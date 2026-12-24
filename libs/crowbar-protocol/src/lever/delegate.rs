@@ -1,9 +1,139 @@
 // SPDX-License-Identifier: MIT
 
-use super::harness::{ReviewStatus, ReviewTarget, ReviewTools};
+use super::harness::{ReviewModel, ReviewStatus, ReviewTarget, ReviewTools};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
+
+/// What a delegate can do: everything its parent can, or only read, with the
+/// tools named here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DelegateAccess {
+    Parent,
+    FilesOnly,
+    Commands,
+    CommandsWithScratch,
+    /// Read-only with whatever tools the harness has. An older task or message
+    /// that named no tools reads as this, and so does one that names none.
+    #[default]
+    ReadOnly,
+}
+
+impl DelegateAccess {
+    pub const ALL: [Self; 5] = [
+        Self::Parent,
+        Self::FilesOnly,
+        Self::Commands,
+        Self::CommandsWithScratch,
+        Self::ReadOnly,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Parent => "parent",
+            Self::FilesOnly => ReviewTools::FilesOnly.id(),
+            Self::Commands => ReviewTools::Commands.id(),
+            Self::CommandsWithScratch => ReviewTools::CommandsWithScratch.id(),
+            Self::ReadOnly => "read-only",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|access| access.id() == id)
+    }
+
+    /// Whether the delegate runs in a read-only session.
+    pub fn limited(self) -> bool {
+        self != Self::Parent
+    }
+
+    /// The read-only tools this names, if any.
+    pub fn tools(self) -> Option<ReviewTools> {
+        ReviewTools::parse(self.id())
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Parent => "The parent’s access",
+            Self::FilesOnly => ReviewTools::FilesOnly.label(),
+            Self::Commands => ReviewTools::Commands.label(),
+            Self::CommandsWithScratch => ReviewTools::CommandsWithScratch.label(),
+            Self::ReadOnly => "Read only",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Parent => "Has the parent’s access.",
+            Self::FilesOnly => ReviewTools::FilesOnly.description(),
+            Self::Commands => ReviewTools::Commands.description(),
+            Self::CommandsWithScratch => ReviewTools::CommandsWithScratch.description(),
+            Self::ReadOnly => "Can read files. The project stays read-only.",
+        }
+    }
+}
+
+impl From<ReviewTools> for DelegateAccess {
+    fn from(tools: ReviewTools) -> Self {
+        match tools {
+            ReviewTools::FilesOnly => Self::FilesOnly,
+            ReviewTools::Commands => Self::Commands,
+            ReviewTools::CommandsWithScratch => Self::CommandsWithScratch,
+        }
+    }
+}
+
+/// One harness that can be given a task, and what a delegate on it would get.
+/// The fields here describe an assignment that asks for nothing. `read_only`
+/// is what it can ask for instead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegateTarget {
+    pub instance: String,
+    pub name: String,
+    pub status: ReviewStatus,
+    /// What to change, when the status alone does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<DelegateAccess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// One sentence on what the delegate could do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allows: Option<String>,
+    /// Why the delegate would have less access than its parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Whether the delegate could exchange messages with others in its group.
+    #[serde(default)]
+    pub messages: bool,
+    pub models: Vec<ReviewModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<ReadOnlyTarget>,
+}
+
+impl DelegateTarget {
+    /// Why this harness is or is not available.
+    pub fn reason(&self) -> &str {
+        self.detail.as_deref().unwrap_or_else(|| self.status.label())
+    }
+}
+
+/// The read-only sessions a harness can open for a delegate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadOnlyTarget {
+    pub status: ReviewStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Each access this harness opens exactly as asked.
+    #[serde(default)]
+    pub access: Vec<DelegateAccess>,
+    #[serde(default)]
+    pub messages: bool,
+    #[serde(default)]
+    pub models: Vec<ReviewModel>,
+}
 
 /// Delegation target requested by the person on a `send` message for one assignment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,8 +141,8 @@ pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
 pub enum SendDelegate {
     /// Exact harness instance, Model and effort selected from `review_targets`.
     Exact {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tools: Option<ReviewTools>,
+        #[serde(default, alias = "tools")]
+        access: DelegateAccess,
         instance: String,
         model: String,
         effort: String,
@@ -25,8 +155,8 @@ pub enum SendDelegate {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnDelegate {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools: Option<ReviewTools>,
+    #[serde(default, alias = "tools")]
+    pub access: DelegateAccess,
     pub instance: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -76,6 +206,13 @@ fn target_display(target: &ReviewTarget) -> &str {
     } else {
         target.name.trim()
     }
+}
+
+fn shown_access(target: &ReviewTarget) -> DelegateAccess {
+    target
+        .capabilities
+        .as_ref()
+        .map_or(DelegateAccess::ReadOnly, |offered| offered.tools.into())
 }
 
 fn eq_ci(a: &str, b: &str) -> bool {
@@ -182,7 +319,7 @@ fn push_unique(out: &mut Vec<TurnDelegate>, candidate: TurnDelegate) {
 pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate) -> Result<TurnDelegate, String> {
     match request {
         SendDelegate::Exact {
-            tools,
+            access,
             instance,
             model,
             effort,
@@ -219,12 +356,12 @@ pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate)
                     target.instance
                 ));
             }
-            let offered_tools = target.capabilities.as_ref().map(|c| c.tools);
-            if tools.is_some() && offered_tools != *tools {
+            let shown = shown_access(target);
+            if *access != DelegateAccess::ReadOnly && *access != shown {
                 return Err("The reviewer’s tools changed. Check the available reviewers and choose again.".into());
             }
             Ok(TurnDelegate {
-                tools: offered_tools,
+                access: shown,
                 instance: target.instance.clone(),
                 name: target_display(target).to_string(),
                 model: offered.id.clone(),
@@ -280,7 +417,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
             push_unique(
                 &mut matches,
                 TurnDelegate {
-                    tools: target.capabilities.as_ref().map(|c| c.tools),
+                    access: shown_access(target),
                     instance: target.instance.clone(),
                     name: target_display(target).to_string(),
                     model: model.to_string(),
@@ -417,7 +554,7 @@ mod tests {
         let ok = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                tools: None,
+                access: DelegateAccess::ReadOnly,
                 instance: "claude-code".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "high".into(),
@@ -427,7 +564,7 @@ mod tests {
         assert_eq!(
             ok,
             TurnDelegate {
-                tools: None,
+                access: DelegateAccess::ReadOnly,
                 instance: "claude-code".into(),
                 name: "Claude Code".into(),
                 model: "claude-opus-4-6".into(),
@@ -516,7 +653,7 @@ mod tests {
         let unknown_inst = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                tools: None,
+                access: DelegateAccess::ReadOnly,
                 instance: "ghost".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "high".into(),
@@ -528,7 +665,7 @@ mod tests {
         let disabled = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                tools: None,
+                access: DelegateAccess::ReadOnly,
                 instance: "codex".into(),
                 model: "gpt-5".into(),
                 effort: "high".into(),
@@ -540,7 +677,7 @@ mod tests {
         let stale_model = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                tools: None,
+                access: DelegateAccess::ReadOnly,
                 instance: "claude-code".into(),
                 model: "claude-sonnet-4".into(),
                 effort: "high".into(),
@@ -552,7 +689,7 @@ mod tests {
         let stale_effort = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                tools: None,
+                access: DelegateAccess::ReadOnly,
                 instance: "claude-code".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "max".into(),
@@ -560,6 +697,72 @@ mod tests {
         )
         .unwrap_err();
         assert!(stale_effort.contains("max"), "{stale_effort}");
+    }
+
+    #[test]
+    fn a_target_picked_with_one_access_never_resolves_to_another() {
+        use crate::lever::ReviewCapabilities;
+        for offered in ReviewTools::ALL {
+            let mut targets = vec![target("one", "One", ReviewStatus::Available, &[("m", &["high"])])];
+            targets[0].capabilities = Some(ReviewCapabilities {
+                tools: offered,
+                file_reads: true,
+                project_writes: false,
+                session_in_folder: false,
+                command_network: false,
+                provider_network: true,
+                free_hosted: false,
+                integrations: Vec::new(),
+            });
+            let resolve = |request: &SendDelegate| resolve_delegate_target(&targets, request).map(|d| d.access);
+            let named = SendDelegate::Named { name: "one".into() };
+            assert_eq!(resolve(&named), Ok(offered.into()));
+            for access in DelegateAccess::ALL {
+                let picked = SendDelegate::Exact {
+                    access,
+                    instance: "one".into(),
+                    model: "m".into(),
+                    effort: "high".into(),
+                };
+                let expected = access == DelegateAccess::ReadOnly || access == offered.into();
+                assert_eq!(
+                    resolve(&picked).ok(),
+                    expected.then(|| offered.into()),
+                    "{access:?} {offered:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_target_saved_with_tools_or_with_neither_word_stays_read_only() {
+        for (saved, access) in [
+            (json!({}), DelegateAccess::ReadOnly),
+            (json!({"tools":"files-only"}), DelegateAccess::FilesOnly),
+            (json!({"tools":"commands"}), DelegateAccess::Commands),
+            (
+                json!({"tools":"commands-with-scratch"}),
+                DelegateAccess::CommandsWithScratch,
+            ),
+            (json!({"access":"parent"}), DelegateAccess::Parent),
+        ] {
+            let mut turn = saved.clone();
+            for part in ["instance", "model", "effort"] {
+                turn[part] = json!("one");
+            }
+            let mut send = turn.clone();
+            send["kind"] = json!("exact");
+            let turn: TurnDelegate = serde_json::from_value(turn).unwrap();
+            assert_eq!(turn.access, access, "{saved}");
+            assert_eq!(serde_json::to_value(&turn).unwrap()["access"], json!(access.id()));
+            let send: SendDelegate = serde_json::from_value(send).unwrap();
+            assert!(
+                matches!(send, SendDelegate::Exact { access: read, .. } if read == access),
+                "{saved}"
+            );
+        }
+        let unknown = json!({"tools":"everything","instance":"one","model":"one","effort":"one"});
+        assert!(serde_json::from_value::<TurnDelegate>(unknown).is_err());
     }
 
     #[test]
@@ -585,7 +788,7 @@ mod tests {
             let targets = vec![target("rev", "Reviewer", status, &[("m", &["high"])])];
             for req in [
                 SendDelegate::Exact {
-                    tools: None,
+                    access: DelegateAccess::ReadOnly,
                     instance: "rev".into(),
                     model: "m".into(),
                     effort: "high".into(),
@@ -694,7 +897,7 @@ mod tests {
     #[test]
     fn wire_frames_roundtrip_delegate_and_stay_backwards_compatible() {
         let delegate = TurnDelegate {
-            tools: None,
+            access: DelegateAccess::ReadOnly,
             instance: "claude-code".into(),
             name: "Claude Code".into(),
             model: "claude-opus-4-6".into(),

@@ -1049,7 +1049,8 @@ fn a_verified_parent_gets_only_the_assigned_answer_and_history_cannot_replay_tas
             let list: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
             assert_eq!(list["total"], 1);
         } else if args.get("thread_id").is_none() && args.get("turn").is_none() {
-            assert!(reply.to_string().contains("Review results for turn 1"));
+            let shown = reply.to_string();
+            assert!(shown.contains("Results for turn 1") && !shown.contains("Review results"));
             assert!(reply.to_string().contains("Summary"));
         }
         for hidden in ["Private", "Assigned answer", "Later answer", "child", "evidence"] {

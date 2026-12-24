@@ -3391,8 +3391,13 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
 }
 
 fn delegation_target_prompt(target: &TurnDelegate) -> Option<String> {
-    let payload = serde_json::to_string(target).ok()?;
-    let escaped = crate::format::escape_prompt_json(&payload);
+    let mut payload = serde_json::to_value(target).ok()?;
+    let fields = payload.as_object_mut()?;
+    fields.remove("access");
+    if let Some(tools) = target.access.tools() {
+        fields.insert("tools".into(), tools.id().into());
+    }
+    let escaped = crate::format::escape_prompt_json(&payload.to_string());
     Some(format!(
         "<delegation-target>\n\
          The person named this delegation target on this message for one read-only assignment: {escaped}\n\

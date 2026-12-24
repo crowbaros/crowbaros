@@ -354,7 +354,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
-            "tools": "commands",
+            "access": "commands",
             "model": "gpt-5.4-mini",
             "effort": "high"
         })
@@ -371,7 +371,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
-            "tools": "commands",
+            "access": "commands",
             "model": "gpt-5.4-mini",
             "effort": "high"
         })
@@ -448,7 +448,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
     assert_eq!(resumed["model"], parent_model);
     assert_eq!(resumed["effort"], parent_effort);
     assert_eq!(resumed["mode"], parent_mode);
-    assert_eq!(resumed["turns"][1]["delegate"]["tools"], "commands");
+    assert_eq!(resumed["turns"][1]["delegate"]["access"], "commands");
 
     let sub_call = delegate_call(
         &auth,
@@ -996,7 +996,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
-            "tools": "commands",
+            "access": "commands",
             "model": "gpt-5.4",
             "effort": "high"
         })
@@ -1126,7 +1126,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
         .find(|t| t["turn"] == 3)
         .expect("turn 3 persisted");
     assert_eq!(turn3["delegate"]["instance"], "review-codex");
-    assert_eq!(turn3["delegate"]["tools"], "commands");
+    assert_eq!(turn3["delegate"]["access"], "commands");
 
     let queued_blocked = svc
         .handle_request(

@@ -852,7 +852,7 @@ fn build_turn_view(
     let mut truncated = false;
 
     let clean_message = if turn.origin == Some(TurnOrigin::TaskResult) {
-        crowbar_protocol::lever::task_result_heading(&turn.message).to_owned()
+        crowbar_protocol::lever::task_result_heading(&turn.message)
     } else {
         crate::fulcrum::strip_share_fences(&turn.message)
     };

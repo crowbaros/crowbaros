@@ -20,8 +20,8 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, HarnessKind, RecoveryState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskState, TaskSummary,
-    ThreadState, TurnOrigin, TurnState,
+    ActState, DelegateAccess, HarnessKind, RecoveryState, ReviewTools, SubagentState, TaskChild, TaskHistory, TaskKind,
+    TaskParent, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use std::collections::{HashMap, HashSet};
@@ -255,7 +255,8 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                           AND c.review_admission='initial' AND c.review_source IS NULL) AS never_sent,
                     CASE WHEN t.state='failed' THEN (SELECT ct.failure FROM turns ct
                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
-                    END AS turn_failure";
+                    END AS turn_failure,
+                    coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -347,7 +348,15 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }
         _ => None,
     };
+    let kind = TaskKind::from(r.get::<_, String>(16)?);
+    let tools = r
+        .get::<_, Option<String>>("review_tools")?
+        .as_deref()
+        .and_then(ReviewTools::parse);
     Ok(TaskSummary {
+        access: saved_access(&kind, tools),
+        mode: r.get("mode")?,
+        changes: None,
         discussion: r
             .get::<_, Option<String>>("discussion")?
             .map(|data| {
@@ -360,15 +369,12 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
                 })
             })
             .transpose()?,
-        tools: r
-            .get::<_, Option<String>>("review_tools")?
-            .as_deref()
-            .and_then(crowbar_protocol::lever::ReviewTools::parse),
+        tools,
         recovery,
         retry,
         waiting: r.get("waiting_for_person")?,
         independent,
-        kind: r.get::<_, String>(16)?.into(),
+        kind,
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,
         id: r.get(3)?,
@@ -398,17 +404,28 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     })
 }
 
+fn saved_access(kind: &TaskKind, tools: Option<ReviewTools>) -> DelegateAccess {
+    if *kind == TaskKind::Work {
+        DelegateAccess::Parent
+    } else {
+        tools.map_or(DelegateAccess::ReadOnly, DelegateAccess::from)
+    }
+}
+
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
+    let kind = TaskKind::from(row.get::<_, String>("kind")?);
+    let tools = row
+        .get::<_, Option<String>>("review_tools")?
+        .as_deref()
+        .and_then(ReviewTools::parse);
     Ok(TaskParent {
-        tools: row
-            .get::<_, Option<String>>("review_tools")?
-            .as_deref()
-            .and_then(crowbar_protocol::lever::ReviewTools::parse),
+        access: saved_access(&kind, tools),
+        tools,
         thread: row.get("parent_thread")?,
         turn: row.get::<_, i64>("parent_turn")? as u64,
         group: row.get("group_id")?,
         task: row.get("task_id")?,
-        kind: row.get::<_, String>("kind")?.into(),
+        kind,
         independent: row.get("independent")?,
         activity: None,
     })

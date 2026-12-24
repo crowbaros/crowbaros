@@ -71,7 +71,7 @@ pub(super) enum Drain<'a> {
 
 fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
     SendDelegate::Exact {
-        tools: delegate.tools,
+        access: delegate.access,
         instance: delegate.instance.clone(),
         model: delegate.model.clone(),
         effort: delegate.effort.clone(),

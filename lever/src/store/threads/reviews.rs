@@ -7,8 +7,8 @@ use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
-    MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember, ReviewMembers,
-    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskState, TaskSummary, TurnDelegate,
+    DelegateAccess, MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember,
+    ReviewMembers, ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskState, TaskSummary, TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -295,7 +295,7 @@ impl Store {
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
                 Ok(TurnDelegate {
-                    tools: None,
+                    access: DelegateAccess::ReadOnly,
                     instance: row.get(0)?,
                     name: String::new(),
                     model: row.get(1)?,

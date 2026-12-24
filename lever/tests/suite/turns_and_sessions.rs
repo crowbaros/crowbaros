@@ -3423,7 +3423,7 @@ fn task_links_survive_paging_and_reconnect_with_bounded_excerpt_only() {
     assert_eq!(older["turns"][1]["tasks"][0]["id"], "old");
     assert!(!older.to_string().contains("Private"));
 
-    let origin = json!({"thread":"parent","turn":22,"group":"new","task":"check"});
+    let origin = json!({"access":"read-only","thread":"parent","turn":22,"group":"new","task":"check"});
     let mut child = handshake(&lever.person);
     assert_eq!(resume(&mut child, "child")["parent"], origin);
     let mut watcher = handshake(&lever.surface);

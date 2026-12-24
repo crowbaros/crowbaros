@@ -363,7 +363,7 @@ fn staged(
                 AgentIntent::Pick(Run::PickDelegate {
                     prefix: String::new(),
                     delegate: TurnDelegate {
-                        tools: None,
+                        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
                         instance: "work".into(),
                         name: "Claude Code".into(),
                         model: "claude-collection-04".into(),

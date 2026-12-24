@@ -11673,7 +11673,7 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
         model.read_with(win, |m, _| {
             let choice = m.agent.render_snapshot().staged_delegate.unwrap();
             assert_eq!(choice.model, "lamp-0");
-            assert_eq!(choice.tools, Some(ReviewTools::CommandsWithScratch));
+            assert_eq!(choice.access, ReviewTools::CommandsWithScratch.into());
             assert_eq!(m.agent.current_draft(), "Review ");
         });
     }

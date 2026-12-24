@@ -663,7 +663,7 @@ fn selecting_a_delegate_without_words_starts_a_draft_before_a_question_arrives()
     ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickDelegate {
         prefix: String::new(),
         delegate: crowbar_protocol::lever::TurnDelegate {
-            tools: None,
+            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
             instance: "codex".into(),
             name: "Codex".into(),
             model: "test-model".into(),

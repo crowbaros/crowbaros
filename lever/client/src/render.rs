@@ -805,12 +805,7 @@ fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: b
 }
 
 fn delegate_label(delegate: &TurnDelegate) -> String {
-    let mut label = plain(&delegate.label()).into_owned();
-    if let Some(tools) = delegate.tools {
-        label.push_str(" · ");
-        label.push_str(tools.label());
-    }
-    label
+    format!("{} · {}", plain(&delegate.label()), delegate.access.label())
 }
 
 /// Prints a queued message's state change to standard error.
@@ -960,6 +955,7 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
         Some(TurnOrigin::Harness) if text == "/compact" => "[background compaction]".into(),
         Some(TurnOrigin::Harness) => "[the Agent went on after a subagent reported]".to_string(),
         Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
+        Some(TurnOrigin::Assignment) => format!("[Brief] > {}", plain(text)),
         Some(TurnOrigin::Review) => format!("[Review brief] > {}", plain(text)),
         Some(TurnOrigin::Research) => format!("[Research brief] > {}", plain(text)),
         Some(TurnOrigin::Desktop) => format!("[Desktop brief] > {}", plain(text)),
@@ -980,13 +976,14 @@ mod tests {
         let mut kinds = 0;
         for origin in TurnOrigin::KNOWN {
             let line = super::message_line(Some(origin), "Fix the count");
-            let brief = origin
-                .assignment()
-                .map(|kind| format!("[{} brief] > Fix the count", kind.label()));
+            let brief = origin.assignment().map(|kind| match origin {
+                TurnOrigin::Assignment => "[Brief] > Fix the count".to_owned(),
+                _ => format!("[{} brief] > Fix the count", kind.label()),
+            });
             assert_eq!(brief.as_ref() == Some(&line), brief.is_some(), "{origin} {line}");
             kinds += usize::from(brief.is_some());
         }
-        assert_eq!(kinds, 4);
+        assert_eq!(kinds, 5);
         assert_eq!(super::message_line(None, "Fix the count"), "> Fix the count");
     }
 
@@ -1347,6 +1344,9 @@ mod tests {
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let base = TaskSummary {
+            access: crowbar_protocol::lever::DelegateAccess::Commands,
+            mode: "read-only+never".into(),
+            changes: None,
             discussion: None,
             tools: Some(crowbar_protocol::lever::ReviewTools::Commands),
             recovery: None,

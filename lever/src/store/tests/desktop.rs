@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_protocol::lever::{ReviewRequest, ReviewTools, TaskKind};
+use crowbar_protocol::lever::{DelegateAccess, ReviewRequest, ReviewTools, TaskKind};
 
 pub(super) fn task() -> ReviewRequest {
     ReviewRequest {
@@ -72,6 +72,9 @@ fn a_saved_desktop_task_opens_only_as_a_read_only_session_whatever_was_saved_of_
             assert!(store.work_link("child").unwrap().is_none());
             let parent = store.task_parent("child").unwrap().unwrap();
             assert_eq!((parent.kind, parent.independent), (TaskKind::Desktop, promoted));
+            let (_, task) = store.task_for_child("child").unwrap().unwrap();
+            let access = named.map_or(DelegateAccess::ReadOnly, DelegateAccess::from);
+            assert_eq!((parent.access, task.access), (access, access));
             store.close().unwrap();
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }

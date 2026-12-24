@@ -844,7 +844,7 @@ impl Service {
             let selected_tools = selected
                 .as_ref()
                 .filter(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
-                .and_then(|target| target.tools);
+                .and_then(|target| target.access.tools());
             let required = choice.tools.or(selected_tools);
             let plan = match self
                 .review_choice(

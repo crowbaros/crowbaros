@@ -637,7 +637,7 @@ impl AgentController {
         let send_delegate = staged_delegate
             .as_ref()
             .map(|r| crowbar_protocol::lever::SendDelegate::Exact {
-                tools: r.tools,
+                access: r.access,
                 instance: r.instance.clone(),
                 model: r.model.clone(),
                 effort: r.effort.clone(),

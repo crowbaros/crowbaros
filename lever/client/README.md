@@ -233,7 +233,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   outcome and open the child with the printed `--resume` command to
   read the answer. Text follow-ups keep the same choices and access.
   When the parent is free, it gets one turn to sum up the outcome.
-  `--resume` shows `[Review results for turn 1]` above that answer.
+  `--resume` shows `[Results for turn 1]` above that answer.
   Open the child for the full review. The parent gets up to 4,096 bytes
   of a successful answer. A parent Stop or archive cancels a pending
   return. A restart holds any result still waiting.

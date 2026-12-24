@@ -181,7 +181,7 @@ fn staged_review_target(
                 AgentIntent::Pick(Run::PickDelegate {
                     prefix: "Review ".into(),
                     delegate: TurnDelegate {
-                        tools: None,
+                        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
                         instance: "work".into(),
                         name: "Claude Code".into(),
                         model: "claude-collection-04-long-name".into(),

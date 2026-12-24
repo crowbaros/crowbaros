@@ -104,7 +104,7 @@ pub const REPEAT_WARNING: &str = "The Model may already have received this assig
 #[cfg(kani)]
 mod proofs {
     use super::*;
-    use crate::lever::{TaskChild, TaskRecovery};
+    use crate::lever::{DelegateAccess, TaskChild, TaskRecovery};
 
     /// A batch can select only an unsent interruption. Uncertain work requires
     /// Send again for that task. Stopped groups, pending returns, independent,
@@ -147,6 +147,9 @@ mod proofs {
             && !return_pending
             && matches!(state, TaskState::Interrupted);
         let task = TaskSummary {
+            access: DelegateAccess::ReadOnly,
+            mode: String::new(),
+            changes: None,
             discussion: None,
             tools: None,
             group_stopped,

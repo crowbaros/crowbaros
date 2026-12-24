@@ -194,8 +194,8 @@ fn typing_at_offers_review_targets_beside_file_references_and_ignores_paths_and_
     let menu = snap.menu.expect("@ menu populated");
     assert_eq!(menu.kind, MenuKind::Targets);
     let ids: Vec<&str> = menu.items.iter().map(|i| i.id.as_str()).collect();
-    assert!(ids.contains(&"target:codex:gpt-5.4:low"), "{ids:?}");
-    assert!(ids.contains(&"target:codex:gpt-5.4:high"), "{ids:?}");
+    assert!(ids.contains(&"target:codex:gpt-5.4:low:read-only"), "{ids:?}");
+    assert!(ids.contains(&"target:codex:gpt-5.4:high:read-only"), "{ids:?}");
     assert!(ids.contains(&"target:files"), "{ids:?}");
     assert!(ids.contains(&"target-unavailable:claude-code"), "{ids:?}");
     for row in &menu.items {
@@ -231,14 +231,14 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
     let high_row = menu
         .items
         .iter()
-        .position(|i| i.id == "target:codex:gpt-5.4:high")
+        .position(|i| i.id == "target:codex:gpt-5.4:high:read-only")
         .unwrap();
 
     let _ = ctrl.handle_intent(AgentIntent::ClickMenuRow(high_row));
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.draft, "Check @\"/tmp/a.rs\" ");
     let expected = TurnDelegate {
-        tools: None,
+        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -377,7 +377,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
     let _ = ctrl.handle_intent(AgentIntent::Pick(Run::New));
 
     let expected = TurnDelegate {
-        tools: None,
+        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -449,7 +449,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
 fn queued_message_preserves_delegate_in_state() {
     let mut ctrl = connected_parent_controller();
     let expected = TurnDelegate {
-        tools: None,
+        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -697,7 +697,7 @@ fn arriving_choices_cannot_exchange_a_delegate_or_its_effort() {
             key: key.clone(),
             targets: targets.clone(),
         });
-        let selection = "target:codex:gpt-5.4:high";
+        let selection = "target:codex:gpt-5.4:high:read-only";
         let at = ctrl
             .menu()
             .unwrap()

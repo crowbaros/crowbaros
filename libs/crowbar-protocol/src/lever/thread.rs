@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::delegate::TurnDelegate;
+use super::delegate::{DelegateAccess, TurnDelegate};
 use super::desktop::{ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{HarnessKind, Switches};
@@ -54,6 +54,8 @@ pub struct SideSource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
+    #[serde(default)]
+    pub access: DelegateAccess,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<super::harness::ReviewTools>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -238,6 +240,14 @@ impl RecoveryState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    #[serde(default)]
+    pub access: DelegateAccess,
+    /// The mode the child has now, or the one it was given when it is gone.
+    #[serde(default)]
+    pub mode: String,
+    /// Files that changed while a child with its parent's access worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Box<TaskChanges>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discussion: Option<Box<TaskDiscussion>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -339,11 +349,7 @@ impl WorkOverlap {
             Some(".") => "This folder".to_owned(),
             Some(file) => on_one_line(file),
         };
-        let files = match self.count {
-            0 | 1 => first,
-            2 => format!("{first} and 1 other file"),
-            n => format!("{first} and {} other files", n - 1),
-        };
+        let files = and_others(first, self.count);
         let other = self
             .title
             .as_ref()
@@ -359,23 +365,63 @@ impl WorkOverlap {
     }
 }
 
+/// Files that changed while a child worked, from the task's folder or whole
+/// when they are outside it. At most [`WorkOverlap::NAMED`] of each kind are
+/// named, and each count covers them all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskChanges {
+    /// Files the child's harness reported that it changed.
+    #[serde(default)]
+    pub reported: Vec<String>,
+    #[serde(default)]
+    pub reported_count: u32,
+    /// Files that changed and that no harness accounts for.
+    #[serde(default)]
+    pub unattributed: Vec<String>,
+    #[serde(default)]
+    pub unattributed_count: u32,
+}
+
+impl TaskChanges {
+    /// One sentence for each kind of change, for the person to read.
+    pub fn lines(&self) -> Vec<String> {
+        let files = |files: &[String], count: u32| files.first().map(|file| and_others(on_one_line(file), count));
+        let reported = files(&self.reported, self.reported_count).map(|files| format!("Changed {files}."));
+        let unattributed = files(&self.unattributed, self.unattributed_count).map(|files| {
+            let it = if self.unattributed_count > 1 { "them" } else { "it" };
+            format!("{files} changed while this thread worked. Lever can’t tell who changed {it}.")
+        });
+        reported.into_iter().chain(unattributed).collect()
+    }
+}
+
+fn and_others(first: String, count: u32) -> String {
+    match count {
+        0 | 1 => first,
+        2 => format!("{first} and 1 other file"),
+        n => format!("{first} and {} other files", n - 1),
+    }
+}
+
 fn on_one_line(text: &str) -> String {
     text.replace(char::is_control, " ")
 }
 
-pub fn task_result_heading(message: &str) -> &str {
+/// The heading to show for a turn that brings results back to a parent. Reports
+/// saved by earlier versions put one word before "results".
+pub fn task_result_heading(message: &str) -> String {
     message
         .lines()
         .next()
         .and_then(|line| line.strip_suffix('.'))
-        .filter(|line| {
-            line.strip_prefix("Review results for turn ")
-                .or_else(|| line.strip_prefix("Research results for turn "))
-                .or_else(|| line.strip_prefix("Desktop results for turn "))
-                .or_else(|| line.strip_prefix("Work results for turn "))
-                .is_some_and(|n| n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty())
+        .and_then(|line| {
+            line.strip_prefix("Results for turn ").or_else(|| {
+                let (word, turn) = line.split_once(" results for turn ")?;
+                (!word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic())).then_some(turn)
+            })
         })
-        .unwrap_or("Review results")
+        .filter(|turn| !turn.is_empty() && turn.len() <= 20 && turn.bytes().all(|b| b.is_ascii_digit()))
+        .map_or_else(|| "Results".into(), |turn| format!("Results for turn {turn}"))
 }
 
 impl TaskSummary {
@@ -1781,6 +1827,9 @@ mod proofs {
             _ => TaskState::Other(String::new()),
         };
         TaskSummary {
+            access: DelegateAccess::ReadOnly,
+            mode: String::new(),
+            changes: None,
             discussion: Some(Box::new(TaskDiscussion {
                 revision,
                 ..TaskDiscussion::default()

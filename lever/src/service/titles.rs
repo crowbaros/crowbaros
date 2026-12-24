@@ -242,7 +242,7 @@ fn thread_so_far_for_title(record: &ThreadRecord) -> String {
     };
     let message = |turn: &TurnRecord| {
         if turn.origin == Some(TurnOrigin::TaskResult) {
-            crowbar_protocol::lever::task_result_heading(&turn.message).to_owned()
+            crowbar_protocol::lever::task_result_heading(&turn.message)
         } else if turn.origin == Some(TurnOrigin::Launch) {
             quoted("Agent launch", &turn.message)
         } else if let Some(kind) = turn.origin.as_ref().and_then(TurnOrigin::assignment) {
@@ -321,7 +321,7 @@ pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
     };
     for turn in &record.turns {
         if turn.origin == Some(TurnOrigin::TaskResult) {
-            says("Lever", crowbar_protocol::lever::task_result_heading(&turn.message));
+            says("Lever", &crowbar_protocol::lever::task_result_heading(&turn.message));
         } else if turn.origin == Some(TurnOrigin::Launch) {
             says("Agent launch", &turn.message);
         } else if let Some(kind) = turn.origin.as_ref().and_then(TurnOrigin::assignment) {
@@ -1227,7 +1227,10 @@ mod tests {
         let rec = record("Check", vec![person, review]);
         for rendered in [thread_markdown(&rec), title_prompt(&rec, true)] {
             assert!(rendered.contains("Check the code."), "{rendered}");
-            assert!(rendered.contains("Review results for turn 1"), "{rendered}");
+            assert!(
+                rendered.contains("Results for turn 1") && !rendered.contains("Review results"),
+                "{rendered}"
+            );
             assert!(rendered.contains("The two reports agree."), "{rendered}");
             assert!(!rendered.contains("Private reviewer evidence"), "{rendered}");
         }

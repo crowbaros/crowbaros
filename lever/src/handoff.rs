@@ -490,7 +490,7 @@ fn format_turn_head(
     if turn.origin == Some(TurnOrigin::Harness) {
         head.push("Origin: harness continuation".to_string());
     } else if turn.origin == Some(TurnOrigin::TaskResult) {
-        head.push(crowbar_protocol::lever::task_result_heading(&turn.message).into());
+        head.push(crowbar_protocol::lever::task_result_heading(&turn.message));
     } else if !turn.message.trim().is_empty() {
         let text = neutralize_quoted_text(turn.message.trim());
         let text = match max_prompt_bytes {
@@ -921,7 +921,7 @@ mod tests {
         turn.origin = Some(TurnOrigin::TaskResult);
         let text = format_turn(&turn, None);
         assert!(
-            text.contains("Review results for turn 1") && text.contains("They agree."),
+            text.contains("\nResults for turn 1\n") && text.contains("They agree."),
             "{text}"
         );
         assert!(

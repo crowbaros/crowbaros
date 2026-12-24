@@ -177,6 +177,7 @@ pub(super) fn scene(name: &str) -> Scene {
             );
             wait_child.working = true;
             wait_child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
                 tools: None,
                 thread: "t-timeline".into(),
                 turn: 1,
@@ -2183,7 +2184,9 @@ fn reviews(name: &str) -> Scene {
         } else {
             crowbar_protocol::lever::ReviewTools::FilesOnly
         });
+        let access = tools.map_or(crowbar_protocol::lever::DelegateAccess::Parent, Into::into);
         let parent = TaskParent {
+            access,
             tools,
             independent: false,
             thread: "parent".into(),
@@ -2228,6 +2231,9 @@ fn reviews(name: &str) -> Scene {
         });
         let waits = retry.as_ref().is_some_and(|retry| retry.state == RetryState::Waiting);
         ask.tasks.push(TaskSummary {
+            access,
+            mode: row.mode.clone().unwrap_or_default(),
+            changes: None,
             discussion: None,
             tools,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),

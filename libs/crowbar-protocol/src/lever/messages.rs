@@ -7,7 +7,7 @@ use super::capabilities::{
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
-use super::delegate::{SendDelegate, TurnDelegate};
+use super::delegate::{DelegateAccess, SendDelegate, TurnDelegate};
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
@@ -138,6 +138,93 @@ pub struct ReviewMember {
     /// Files this child may share with another thread that works now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<super::WorkOverlap>,
+}
+
+/// Gives work to one to three other threads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DelegateRequest {
+    pub thread: String,
+    pub turn: u64,
+    /// Names the request, so that sending it again starts nothing twice.
+    pub key: String,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    /// Whether the delegates can exchange messages with each other and the
+    /// parent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub messages: bool,
+    /// Whether the delegates get the parent's earlier turns.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub earlier_turns: bool,
+    pub assignments: Vec<Assignment>,
+}
+
+/// The work one delegate is given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assignment {
+    pub instance: String,
+    pub model: String,
+    pub effort: String,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    pub brief: String,
+    /// Less access than the parent, or `parent` when nothing less will do.
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub access: Option<DelegateAccess>,
+    /// An earlier child of this parent that takes the work.
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub continue_child: Option<String>,
+    /// Text chosen to go with the brief.
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// The files or folders the delegate is expected to change, relative to
+    /// the thread's folder. They grant and restrict nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<String>,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub stop_when: Option<String>,
+}
+
+/// What became of a [`DelegateRequest`], with one entry for each assignment in
+/// the order they were given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegateReceipt {
+    pub thread: String,
+    pub turn: u64,
+    pub key: String,
+    pub group: String,
+    pub tasks: Vec<DelegateMember>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegateMember {
+    pub task: String,
+    #[serde(flatten)]
+    pub outcome: DelegateOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DelegateOutcome {
+    Started {
+        child: String,
+        access: DelegateAccess,
+        mode: String,
+        /// Why the delegate has less access than its parent although nobody
+        /// asked for that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        /// Files this child may share with another thread that works now.
+        #[serde(default)]
+        overlaps: Vec<super::WorkOverlap>,
+    },
+    Refused {
+        refusal: String,
+    },
 }
 
 pub const MAX_ACTIVE_REVIEWS: usize = 3;

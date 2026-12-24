@@ -10,7 +10,7 @@
 
 use crate::agent::{self, AgentState, Provider};
 use crowbar_protocol::lever::{
-    CommandKind, HarnessInstanceStatus, ReviewCapabilities, ReviewStatus, ReviewTarget, TurnDelegate,
+    CommandKind, DelegateAccess, HarnessInstanceStatus, ReviewCapabilities, ReviewStatus, ReviewTarget, TurnDelegate,
 };
 
 const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
@@ -553,18 +553,22 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
                     let delegate = TurnDelegate {
-                        tools: target.capabilities.as_ref().map(|c| c.tools),
+                        access: target
+                            .capabilities
+                            .as_ref()
+                            .map_or(DelegateAccess::ReadOnly, |offered| offered.tools.into()),
                         instance: target.instance.clone(),
                         name: display.clone(),
                         model: model.id.clone(),
                         effort: effort.clone(),
                     };
                     let search = format!("{display} {} {} {effort}", target.instance, model.id);
-                    let mut id = format!("target:{}:{}:{effort}", target.instance, model.id);
-                    if let Some(tools) = delegate.tools {
-                        id.push(':');
-                        id.push_str(tools.id());
-                    }
+                    let id = format!(
+                        "target:{}:{}:{effort}:{}",
+                        target.instance,
+                        model.id,
+                        delegate.access.id()
+                    );
                     available.push((
                         Item {
                             id,

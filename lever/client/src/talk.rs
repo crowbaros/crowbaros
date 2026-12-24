@@ -1534,7 +1534,7 @@ pub(crate) fn repl(
 /// Whether a turn with this origin began without the person's message here, so
 /// that a terminal which has nothing left to show goes on with it.
 fn starts_unasked(origin: &TurnOrigin) -> bool {
-    origin.assignment().is_some()
+    origin.is_assignment()
         || matches!(
             origin,
             TurnOrigin::Harness | TurnOrigin::TaskResult | TurnOrigin::Launch

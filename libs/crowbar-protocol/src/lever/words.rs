@@ -162,6 +162,8 @@ wire_word! {
         Wait => "wait",
         Launch => "launch",
         TaskResult => "task-result",
+        /// A task the thread's parent gave it.
+        Assignment => "assignment",
         Review => "review",
         Research => "research",
         Desktop => "desktop",
@@ -360,6 +362,8 @@ wire_word! {
     ParentActivity {
         Working => "working",
         WaitingForResearch => "waiting-for-research",
+        /// The parent has ended its turn and a group still works for it.
+        WaitingForResults => "waiting-for-results",
         WaitingForPerson => "waiting-for-person",
     }
 }
@@ -379,6 +383,7 @@ impl ParentActivity {
         match self {
             Self::Working => "Parent working",
             Self::WaitingForResearch => "Parent waiting for research",
+            Self::WaitingForResults => "Parent waiting for results",
             Self::WaitingForPerson => "Parent waiting for you",
             Self::Other(_) => "Parent activity unknown",
         }
@@ -386,12 +391,21 @@ impl ParentActivity {
 }
 
 impl TurnOrigin {
+    /// Whether the turn began with a task the thread's parent gave it.
+    pub fn is_assignment(&self) -> bool {
+        matches!(
+            self,
+            Self::Assignment | Self::Review | Self::Research | Self::Desktop | Self::Work
+        )
+    }
+
     pub fn assignment(&self) -> Option<TaskKind> {
         match self {
             Self::Review => Some(TaskKind::Review),
             Self::Research => Some(TaskKind::Research),
             Self::Desktop => Some(TaskKind::Desktop),
             Self::Work => Some(TaskKind::Work),
+            Self::Assignment => Some(TaskKind::from(self.as_str())),
             _ => None,
         }
     }

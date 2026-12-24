@@ -1927,7 +1927,7 @@ mod tests {
                     name: some("notes.pdf"),
                 }],
                 delegate: Some(crowbar_protocol::lever::SendDelegate::Exact {
-                    tools: None,
+                    access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
                     instance: "claude-code".into(),
                     model: "claude-opus-4-6".into(),
                     effort: "high".into(),

@@ -869,6 +869,9 @@ pub(super) fn timeline_thread() -> ResumedThread {
     ];
     first.tasks = vec![
         TaskSummary {
+            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+            mode: "read-only+never".into(),
+            changes: None,
             discussion: None,
             tools: None,
             recovery: None,
@@ -904,6 +907,9 @@ pub(super) fn timeline_thread() -> ResumedThread {
             overlaps: Vec::new(),
         },
         TaskSummary {
+            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+            mode: "read-only+never".into(),
+            changes: None,
             discussion: None,
             tools: None,
             recovery: None,

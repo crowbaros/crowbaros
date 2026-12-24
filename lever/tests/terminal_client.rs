@@ -1840,7 +1840,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert!(resumed.out.contains("Here are the files."), "{resumed:?}");
     assert!(resumed.out.contains("They pass."), "{resumed:?}");
     assert!(
-        resumed.out.contains("[Review results for turn 40]\nBoth checks agree."),
+        resumed.out.contains("[Results for turn 40]\nBoth checks agree."),
         "{resumed:?}"
     );
     assert!(!resumed.out.contains("Untrusted excerpt"), "{resumed:?}");

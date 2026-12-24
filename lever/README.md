@@ -3028,7 +3028,7 @@ Reading tasks starts no work and subscribes to no events.
 ```
 
 ```json
-{"reply":"tasks","thread":"t-01a2b3c4d5e6","tasks":[{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","tools":"commands-with-scratch","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000,"ended":1796450010}]}
+{"reply":"tasks","thread":"t-01a2b3c4d5e6","tasks":[{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","access":"commands-with-scratch","mode":"read-only+never","tools":"commands-with-scratch","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000,"ended":1796450010}]}
 ```
 
 Each page holds up to 16 groups, newest group first. Pass the reply's
@@ -3036,8 +3036,11 @@ Each page holds up to 16 groups, newest group first. Pass the reply's
 pages. Within a group, tasks appear in the order requested, starting at
 position zero. Each names the parent turn, requested harness instance,
 Model and optional effort. The task and its child’s `parent` link include
-the assigned [`tools`](#review-tools) when recorded. This describes the
-assignment even if the harness fails its launch check. A named review
+the child's `access`: `parent` for the parent's access, or the read-only
+[tools](#review-tools) it was given, repeated in `tools`. A task that recorded
+no tools has `read-only`. This describes the assignment even if the harness
+fails its launch check. A task's `mode` is the child's mode now, or the one
+the task was given once the child is gone. A named review
 has a `purpose` and a named group has a `group_purpose` on each task.
 Both are optional. A refusal
 can have an `error` and no child.
@@ -3124,7 +3127,7 @@ The preview leaves out the brief, raw failure and full transcript. Here the
 child has been deleted, so the link is absent.
 
 ```json
-{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
+{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","access":"read-only","mode":"read-only+never","started":1796450000,"ended":1796450010}}
 ```
 
 ##### Starting an assignment again
@@ -3163,7 +3166,7 @@ away and Lever doesn't start it again by itself.
 From the first failed start on, the task carries `retry`:
 
 ```json
-{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","retry":{"attempt":2,"limit":3,"reason":"exited","state":"waiting"},"turn":1,"position":0,"state":"working","instance":"work","model":"work/one","effort":"high","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000}}
+{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","retry":{"attempt":2,"limit":3,"reason":"exited","state":"waiting"},"turn":1,"position":0,"state":"working","instance":"work","model":"work/one","effort":"high","access":"read-only","mode":"read-only+never","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000}}
 ```
 
 `attempt` is the next start while `state` is `waiting`, and otherwise the last
@@ -6289,14 +6292,14 @@ Request:
   mode. One that changes an existing thread's mode comes with a
   `thread-updated` event before the turn's `message`.
 - `delegate`: optional single delegation target attached by the person from the
-  composer (`{"kind":"exact","instance":"...","model":"...","effort":"...","tools":"files-only"}`)
+  composer (`{"kind":"exact","instance":"...","model":"...","effort":"...","access":"files-only"}`)
   or terminal client (`{"kind":"named","name":"..."}`). Lever resolves it
   against the same live `review-targets` list, access, folder limit and
   capacity checks before starting the turn, refusing unknown, disabled,
   stale or ambiguous targets with a clear reason. The parent thread's own
   harness, Model, effort and mode stay unchanged. The resolved target is
   persisted on the turn (and queued message) and shown identically on
-  `message`, `queued` and `resume`. A selection with `tools` keeps that
+  `message`, `queued` and `resume`. A selection with `access` keeps that
   exact choice through the queue and assignment. Check the available
   reviewers again if the tools changed. If the parent later calls `delegate`
   with another target or more than one assignment on that turn, Lever asks

@@ -35,6 +35,20 @@ pub fn mode_name(id: &str, modes: &[ModeInfo]) -> String {
         .to_string()
 }
 
+/// Whether Lever knows what a mode allows.
+pub fn is_known_mode(id: &str) -> bool {
+    canonical_mode_name(id).is_some() || super::AccessMode::parse(id).is_some()
+}
+
+/// Whether a thread in this mode can change files, by itself or after the
+/// person allows it. A mode Lever does not know counts as one that can't.
+pub fn mode_can_write(id: &str) -> bool {
+    match super::AccessMode::parse(id) {
+        Some(mode) => mode.writes != super::WriteScope::ReadOnly,
+        None => id != "plan" && is_known_mode(id),
+    }
+}
+
 /// Clamps a steered-message byte offset `at` within `whole` (already rendered
 /// up to `from`), ensuring it never moves backwards or splits a UTF-8 code point.
 pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {

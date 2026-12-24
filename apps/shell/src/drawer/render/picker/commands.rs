@@ -58,14 +58,12 @@ impl Choices {
         let summarize = self.summarize || targets;
         let access = match &item.take {
             agent::slash::Take::Run(Run::PickDelegate { delegate, .. }) => {
-                delegate.tools.map_or("Access unknown", |tools| {
-                    use crowbar_protocol::lever::ReviewTools;
-                    match tools {
-                        ReviewTools::FilesOnly => "Files only",
-                        ReviewTools::Commands => "Offline commands",
-                        ReviewTools::CommandsWithScratch => "Offline commands · Scratch space",
-                    }
-                })
+                use crowbar_protocol::lever::DelegateAccess;
+                match delegate.access {
+                    DelegateAccess::Commands => "Offline commands",
+                    DelegateAccess::CommandsWithScratch => "Offline commands · Scratch space",
+                    access => access.label(),
+                }
             }
             _ => detail.as_str(),
         };

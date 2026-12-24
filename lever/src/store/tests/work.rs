@@ -1,7 +1,7 @@
 use super::desktop::{launch, saved_desktop, task};
 use super::*;
 use crate::store::{AssignmentKind, ReviewFolder, ReviewGroup, ReviewPlan, Work};
-use crowbar_protocol::lever::TaskKind;
+use crowbar_protocol::lever::{DelegateAccess, TaskKind};
 use rusqlite::Connection;
 
 fn work(key: &str) -> ReviewGroup {
@@ -52,7 +52,7 @@ fn a_store_from_before_overlaps_keeps_its_work_and_warns_from_then_on() {
 #[test]
 fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on() {
     let target = |model: &str| crowbar_protocol::lever::TurnDelegate {
-        tools: None,
+        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
         instance: "work".into(),
         name: String::new(),
         model: model.into(),
@@ -167,6 +167,20 @@ fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
     }
     give(&store, "child", "full-access");
     assert_eq!(store.task_parent("child").unwrap().unwrap().kind, TaskKind::Work);
+    for (child, access, given) in [
+        ("review", DelegateAccess::Commands, "read-only+never"),
+        ("desktop", DelegateAccess::Commands, "read-only+never"),
+        ("child", DelegateAccess::Parent, "full-access"),
+    ] {
+        let read = || store.task_for_child(child).unwrap().unwrap().1;
+        assert_eq!(store.task_parent(child).unwrap().unwrap().access, access, "{child}");
+        assert_eq!((read().access, read().mode.as_str()), (access, given), "{child}");
+        store
+            .conn
+            .execute("UPDATE threads SET mode='plan' WHERE id=?1", [child])
+            .unwrap();
+        assert_eq!(read().mode, "plan", "{child}");
+    }
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

@@ -8973,6 +8973,9 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             acts: Vec::new(),
         }],
         tasks: vec![TaskSummary {
+            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+            mode: "read-only+never".into(),
+            changes: None,
             discussion: None,
             tools: None,
             recovery: None,
@@ -9236,6 +9239,9 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 acts: Vec::new(),
                             }],
                             tasks: vec![TaskSummary {
+                                access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+                                mode: "read-only+never".into(),
+                                changes: None,
                                 discussion: None,
                                 tools: None,
                                 recovery: None,
