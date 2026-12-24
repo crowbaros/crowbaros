@@ -963,7 +963,7 @@ class Changes(unittest.TestCase):
         key = next(line for line in text.splitlines() if 'key: ci-interface-' in line)
         self.assertIn("hashFiles('Cargo.lock'", key)
         self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', "
-                      "'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt')", key)
+                      "'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py')", key)
 
     def prunes(self, cargo):
         """The environment of a step that prunes builds, where `cargo` is this shell script."""
@@ -1124,7 +1124,7 @@ class Changes(unittest.TestCase):
         self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
         prefix = '${{ steps.rustc.outputs.prefix }}'
         sources = ("${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', "
-                   "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt') }}")
+                   "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}")
         self.assertIn(f'key: {prefix}{sources}\n', job)
         self.assertIn(f'restore-keys: |\n            {prefix}\n            ci-rust-{lock}-\n            ci-rust-\n', job)
         self.assertIn(f'PREFIX: {prefix}\n', job)
