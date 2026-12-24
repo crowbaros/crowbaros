@@ -49,13 +49,15 @@ struct Writer {
     parent: Option<String>,
     /// The parent's turn that got this child's results.
     return_turn: Option<u64>,
+    asked: bool,
 }
 
 impl Writer {
     const COLUMNS: &str = "w.id,w.thread_id,w.turn_number,w.state='working',w.created_at,
         CASE WHEN w.ended_at IS NOT NULL THEN
             max(w.ended_at,coalesce((SELECT max(edited_at) FROM turn_edits WHERE turn_id=w.id),0)) END,
-        t.id,t.files,g.parent_thread,COALESCE(t.read_turn,t.return_turn),a.id,a.turn_number";
+        t.id,t.files,g.parent_thread,COALESCE(t.read_turn,t.return_turn),a.id,a.turn_number,
+        t.read_turn IS NOT NULL";
     const FROM: &str = "turns w
         LEFT JOIN turns a ON a.id=(SELECT s.id FROM turns s WHERE s.thread_id=w.thread_id
             AND s.turn_number<=w.turn_number AND s.origin IS NOT 'harness' ORDER BY s.turn_number DESC LIMIT 1)
@@ -84,11 +86,16 @@ impl Writer {
                 }),
                 _ => None,
             },
+            asked: row.get(12)?,
         })
     }
 
     fn first_turn(&self) -> i64 {
         self.assigned.as_ref().map_or(self.id, |assigned| assigned.id)
+    }
+
+    fn assignment(&self) -> Option<(String, u64)> {
+        Some((self.thread.clone(), self.assigned.as_ref()?.turn))
     }
 
     fn gave(&self, child: &Self) -> bool {
@@ -99,13 +106,19 @@ impl Writer {
         self.gave(child) && child.return_turn.is_some_and(|turn| self.turn >= turn)
     }
 
+    fn at_once(&self, other: &Self) -> bool {
+        self.end.is_none_or(|end| other.start <= end) && other.end.is_none_or(|end| self.start <= end)
+    }
+
     /// Whether two turns worked at the same time, neither of them on the
     /// other's results.
     fn beside(&self, other: &Self) -> bool {
-        self.end.is_none_or(|end| other.start <= end)
-            && other.end.is_none_or(|end| self.start <= end)
-            && !self.follows(other)
-            && !other.follows(self)
+        self.at_once(other) && !self.follows(other) && !other.follows(self)
+    }
+
+    fn explains(&self, other: &Self) -> bool {
+        let asked = other.asked && other.return_turn == Some(self.turn);
+        self.at_once(other) && (asked || !self.follows(other))
     }
 }
 
@@ -239,11 +252,34 @@ impl Store {
             .map_err(failed)
     }
 
-    fn touched_files(&self, child: &str, turn: u64) -> Result<TouchedFiles, String> {
-        let turns = self.writers(
+    fn task_turns(&self, child: &str, turn: u64) -> Result<Vec<Writer>, String> {
+        self.writers(
             "w.thread_id=?1 AND w.turn_number>=?2 AND a.turn_number=?2 ORDER BY w.turn_number",
             params![child, turn as i64],
+        )
+    }
+
+    fn explained(&self, turns: &[Writer]) -> Result<BTreeSet<String>, String> {
+        let Some(first) = turns.first() else {
+            return Ok(BTreeSet::new());
+        };
+        let mut explained = self.edits_since(&turns.iter().map(|turn| turn.id).collect::<Vec<_>>(), 0)?;
+        let mut others = self.writers_at_once(&first.thread, turns)?;
+        others.retain(|other| turns.iter().any(|turn| other.explains(turn)));
+        let tasks: HashSet<_> = others.iter().filter_map(Writer::assignment).collect();
+        let threads: BTreeSet<_> = tasks.iter().map(|(thread, _)| thread).collect();
+        let mut later = self.writers(
+            "w.origin='harness' AND w.thread_id IN (SELECT value FROM json_each(?1))",
+            [serde_json::json!(threads).to_string()],
         )?;
+        later.retain(|turn| turn.assignment().is_some_and(|task| tasks.contains(&task)));
+        let others: Vec<_> = others.iter().chain(&later).map(|turn| turn.id).collect();
+        explained.extend(self.edits_since(&others, first.first_turn())?);
+        Ok(explained)
+    }
+
+    fn touched_files(&self, child: &str, turn: u64) -> Result<TouchedFiles, String> {
+        let turns = self.task_turns(child, turn)?;
         let first = turns.first().ok_or("The child's turn is gone.")?;
         let reported = self.edits_since(&turns.iter().map(|turn| turn.id).collect::<Vec<_>>(), 0)?;
         let compared = self
@@ -265,14 +301,8 @@ impl Store {
             .filter(|file| !reported.contains(file))
             .collect();
         if !unattributed.is_empty() {
-            let beside: Vec<_> = self
-                .writers_beside(child, &turns)?
-                .iter()
-                .map(|other| other.id)
-                .collect();
-            for file in self.edits_since(&beside, first.first_turn())? {
-                unattributed.remove(&file);
-            }
+            let explained = self.explained(&turns)?;
+            unattributed.retain(|file| !explained.contains(file));
         }
         Ok(TouchedFiles {
             expected: first.expected.clone(),
@@ -353,7 +383,7 @@ impl Store {
         Ok(())
     }
 
-    fn writers_beside(&self, thread: &str, own: &[Writer]) -> Result<Vec<Writer>, String> {
+    fn writers_at_once(&self, thread: &str, own: &[Writer]) -> Result<Vec<Writer>, String> {
         let related = self.related_threads(thread).map_err(failed)?;
         let start = own.iter().map(|own| own.start).min();
         if related.is_empty() || start.is_none() {
@@ -370,7 +400,7 @@ impl Store {
                   OR EXISTS (SELECT 1 FROM turn_edits e WHERE e.turn_id=w.id AND e.edited_at>=?3))",
             params![serde_json::json!(related).to_string(), end, start],
         )?;
-        others.retain(|other| own.iter().any(|own| own.beside(other)));
+        others.retain(|other| own.iter().any(|own| own.at_once(other)));
         Ok(others)
     }
 
@@ -380,8 +410,8 @@ impl Store {
     pub(crate) fn note_overlaps(&self, thread: &str, turn: u64) -> Result<Vec<(String, u64)>, String> {
         let own = self.writers("w.thread_id=?1 AND w.turn_number=?2", params![thread, turn as i64])?;
         let mut changed = BTreeSet::new();
-        for other in self.writers_beside(thread, &own)? {
-            for own in &own {
+        for other in self.writers_at_once(thread, &own)? {
+            for own in own.iter().filter(|own| own.beside(&other)) {
                 for (writer, with) in [(own, &other), (&other, own)] {
                     if let (Some(task), Some(assigned)) = (&writer.task, &writer.assigned)
                         && self.replace_overlaps(task, with.id, &self.shared_by_task(writer, assigned, with)?)?
@@ -389,6 +419,11 @@ impl Store {
                         changed.insert((writer.thread.clone(), assigned.turn));
                     }
                 }
+            }
+        }
+        for (child, turn) in self.tasks_beside(thread, turn)? {
+            if self.forget_explained(&child, turn)? {
+                changed.insert((child, turn));
             }
         }
         Ok(changed.into_iter().collect())
@@ -400,10 +435,7 @@ impl Store {
         assigned: &Assigned,
         with: &Writer,
     ) -> Result<BTreeMap<String, OverlapEvidence>, String> {
-        let turns = self.writers(
-            "w.thread_id=?1 AND w.turn_number>=?2 AND a.turn_number=?2",
-            params![writer.thread, assigned.turn as i64],
-        )?;
+        let turns = self.task_turns(&writer.thread, assigned.turn)?;
         let mut common = BTreeMap::new();
         for turn in turns.iter().filter(|turn| turn.beside(with)) {
             for (file, evidence) in self.files_in_common(turn, with)? {
@@ -413,17 +445,48 @@ impl Store {
                     .or_insert(evidence);
             }
         }
+        if common
+            .values()
+            .any(|evidence| *evidence == OverlapEvidence::Unattributed)
+        {
+            let explained = self.explained(&turns)?;
+            common.retain(|file, evidence| *evidence != OverlapEvidence::Unattributed || !explained.contains(file));
+        }
         Ok(common)
     }
 
+    fn forget_explained(&self, child: &str, turn: u64) -> Result<bool, String> {
+        let turns = self.task_turns(child, turn)?;
+        let Some(task) = turns.first().and_then(|turn| turn.task.as_ref()) else {
+            return Ok(false);
+        };
+        let doubted = self
+            .conn
+            .prepare_cached("SELECT 1 FROM work_overlaps WHERE task=?1 AND evidence='unattributed'")
+            .and_then(|mut q| q.exists([task]))
+            .map_err(failed)?;
+        if !doubted {
+            return Ok(false);
+        }
+        let explained = serde_json::json!(self.explained(&turns)?).to_string();
+        self.conn
+            .execute(
+                "DELETE FROM work_overlaps WHERE task=?1 AND evidence='unattributed'
+                   AND path IN (SELECT value FROM json_each(?2))",
+                params![task, explained],
+            )
+            .map(|forgotten| forgotten > 0)
+            .map_err(failed)
+    }
+
     pub(crate) fn tasks_beside(&self, thread: &str, turn: u64) -> Result<Vec<(String, u64)>, String> {
-        let own = self.writers("w.thread_id=?1 AND w.turn_number=?2", params![thread, turn as i64])?;
-        let others = self.writers_beside(thread, &own)?;
-        let tasks: BTreeSet<_> = own
-            .into_iter()
-            .chain(others)
-            .filter_map(|writer| Some((writer.thread, writer.assigned?.turn)))
-            .collect();
+        let mut own = self.writers("w.thread_id=?1 AND w.turn_number=?2", params![thread, turn as i64])?;
+        if let Some(assigned) = own.first().and_then(|own| own.assigned.as_ref()) {
+            own = self.task_turns(thread, assigned.turn)?;
+        }
+        let mut others = self.writers_at_once(thread, &own)?;
+        others.retain(|other| own.iter().any(|own| own.explains(other)));
+        let tasks: BTreeSet<_> = own.iter().chain(&others).filter_map(Writer::assignment).collect();
         Ok(tasks.into_iter().collect())
     }
 
@@ -465,12 +528,9 @@ impl Store {
                     .map(|file| (file.to_owned(), OverlapEvidence::Expected)),
             );
         }
-        let reported = |file: &String| edited.contains(file) || theirs.contains(file);
-        let compared = self.compared_with(own, other)?;
         common.extend(
-            compared
+            self.compared_with(own, other)?
                 .into_iter()
-                .filter(|file| !reported(file))
                 .map(|file| (file, OverlapEvidence::Unattributed)),
         );
         common.extend(
@@ -500,15 +560,15 @@ impl Store {
         let mut rows = query.query(params)?;
         let mut compared = Vec::new();
         while let Some(row) = rows.next()? {
-            let project: String = row.get(12)?;
-            let base = match row.get::<_, Option<String>>(15)? {
+            let project: String = row.get(13)?;
+            let base = match row.get::<_, Option<String>>(16)? {
                 Some(base) => base.into(),
                 None => self.comparison_base(&project)?,
             };
-            let files: Vec<ChangedFile> = serde_json::from_str(&row.get::<_, String>(14)?).unwrap_or_default();
+            let files: Vec<ChangedFile> = serde_json::from_str(&row.get::<_, String>(15)?).unwrap_or_default();
             compared.push(Compared {
                 writer: Writer::read(row)?,
-                incomplete: row.get(13)?,
+                incomplete: row.get(14)?,
                 files: files
                     .iter()
                     .filter_map(|file| full_path(&base, Path::new(&file.path)))

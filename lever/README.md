@@ -3781,7 +3781,7 @@ path, and `.` is the folder itself. `evidence` says how Lever knows:
 | `evidence` | What Lever knows |
 | --- | --- |
 | `reported` | Both harnesses said they changed the file. |
-| `unattributed` | The [comparison](#read-changes) of both turns holds the file, and neither harness said it changed it. A command, the person or another program did. |
+| `unattributed` | The [comparison](#read-changes) of both turns holds the file, and no harness that worked beside the child said it changed it. A command, the person or another program did. The warning goes away if one reports the file later. |
 | `expected` | Both still work, and `files` says one of them would change what the other was also given or has edited. |
 
 The results that return to the parent also hold `files` for each child:

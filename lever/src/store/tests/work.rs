@@ -321,6 +321,10 @@ impl Family {
             .collect()
     }
 
+    fn files(&self, child: &str) -> serde_json::Value {
+        serde_json::json!(self.store.work_files(child, 1).unwrap())
+    }
+
     fn close(self) {
         let path = self.store.path().to_owned();
         self.store.close().unwrap();
@@ -626,27 +630,99 @@ fn what_the_parent_edited_before_the_handover_is_not_counted_against_the_child()
 
 #[test]
 fn each_child_is_told_its_own_files_and_what_nobody_accounts_for_and_never_anothers() {
-    let family = Family::new("changes-own");
-    family.give("before", &[]);
-    family.edits("before", 1, "early.md", 12);
-    family.ends("before", 13);
     let children = ["one", "two", "three"];
-    for child in children {
-        family.give(child, &[]);
-    }
     let own = |child: &str| format!("{child}.md");
-    for child in children {
-        family.edits(child, 1, &own(child), 13);
+    let edits = children.map(|child| (child, true));
+    let compares = children.map(|child| (child, false));
+    let in_turn = children.map(|child| [(child, false), (child, true)]);
+    for steps in [[edits, compares].concat(), [compares, edits].concat(), in_turn.concat()] {
+        let family = Family::new("changes-own");
+        family.give("before", &[]);
+        family.edits("before", 1, "early.md", 12);
+        family.ends("before", 13);
+        for child in children {
+            family.give(child, &[]);
+        }
+        for (child, edits) in steps {
+            if edits {
+                family.edits(child, 1, &own(child), 13);
+            } else {
+                family.ends(child, 20);
+                family.compares(child, &["one.md", "two.md", "three.md", "notes.md", "early.md"]);
+            }
+        }
+        for child in children {
+            let files = family.files(child);
+            assert_eq!(files["reported"], serde_json::json!([own(child)]));
+            assert_eq!(files["unattributed"], serde_json::json!(["early.md", "notes.md"]));
+            let mut others: Vec<_> = children.into_iter().filter(|other| *other != child).collect();
+            others.sort_unstable();
+            let nobody = others.iter().map(|other| {
+                format!("early.md and 1 other file changed while “Work with {other}” worked too. Lever can’t tell who changed them.")
+            });
+            assert_eq!(family.warnings(child), nobody.collect::<Vec<_>>());
+            assert!(family.store.note_overlaps(child, 1).unwrap().is_empty());
+        }
+        family.close();
     }
-    for child in children {
-        family.ends(child, 20);
-        family.compares(child, &["one.md", "two.md", "three.md", "notes.md", "early.md"]);
+}
+
+#[test]
+fn a_file_the_harness_reports_in_a_later_turn_of_its_own_is_that_childs_for_every_child() {
+    for two_ends in [14, 30] {
+        let family = Family::new("changes-later");
+        family.give("one", &[]);
+        family.give("two", &[]);
+        family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
+        family.compares("one", &["a.md"]);
+        family.ends("two", two_ends);
+        family.compares("two", &["a.md"]);
+        assert_eq!((family.warnings("one").len(), family.warnings("two").len()), (1, 1));
+        let harness = Some(TurnOrigin::Harness);
+        assert_eq!(family.store.create_turn("one", "", None, harness, 16).unwrap(), 2);
+        let mut told = family.edits("one", 2, "a.md", 17);
+        told.sort();
+        assert_eq!(told, [("one".to_owned(), 1), ("two".to_owned(), 1)], "{two_ends}");
+        assert_eq!(family.store.tasks_beside("one", 2).unwrap(), told);
+        for child in ["one", "two"] {
+            assert!(family.warnings(child).is_empty(), "{child} {two_ends}");
+            assert_eq!(
+                family.files(child)["unattributed"],
+                serde_json::json!([]),
+                "{child} {two_ends}"
+            );
+        }
+        let (_, task) = family.store.task_for_child("one").unwrap().unwrap();
+        assert_eq!(task.changes.unwrap().reported, ["a.md"]);
+        assert!(family.edits("one", 2, "a.md", 18).is_empty());
+        family.close();
     }
-    for child in children {
-        let files = serde_json::json!(family.store.work_files(child, 1).unwrap());
-        assert_eq!(files["reported"], serde_json::json!([own(child)]));
-        assert_eq!(files["unattributed"], serde_json::json!(["early.md", "notes.md"]));
-    }
+}
+
+#[test]
+fn what_the_parent_reported_stays_its_own_after_the_same_turn_reads_the_result() {
+    let family = Family::new("changes-read");
+    family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+    family.give("one", &[]);
+    family.edits("parent", 2, "a.md", 13);
+    family.ends("one", 20);
+    family.compares("one", &["a.md", "notes.md"]);
+    let unattributed = || family.files("one")["unattributed"].clone();
+    assert_eq!(unattributed(), serde_json::json!(["notes.md"]));
+    let (_, task) = family.store.task_for_child("one").unwrap().unwrap();
+    family.store.result_read("parent", &task.id, 2, true).unwrap();
+    assert_eq!(unattributed(), serde_json::json!(["notes.md"]));
+    family
+        .store
+        .finish_turn("parent", 2, &TurnState::Done, None, 20)
+        .unwrap();
+    family.store.create_turn("parent", "Go on", None, None, 20).unwrap();
+    family.edits("parent", 3, "notes.md", 20);
+    assert_eq!(
+        unattributed(),
+        serde_json::json!(["notes.md"]),
+        "it began after the child ended"
+    );
     family.close();
 }
 
