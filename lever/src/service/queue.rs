@@ -555,7 +555,7 @@ impl Service {
 
     pub(super) fn steer_uncertain(&mut self, steer: u64, log: &mut Log) -> Effects {
         let Some(pending) = self.turns.take_pending_steer(steer) else {
-            return self.notice_answered(steer, false, log);
+            return Effects::default();
         };
         self.finish_untaken(pending, true, log)
     }
@@ -890,7 +890,7 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let Some(pending) = self.turns.take_pending_steer(steer) else {
-            return self.notice_answered(steer, taken.is_ok(), log);
+            return Effects::default();
         };
         if pending.deadline().is_some_and(|deadline| deadline <= now) {
             return self.stop_action_steer(pending, log);

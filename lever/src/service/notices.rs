@@ -46,7 +46,7 @@ impl Service {
             let Some((turn, session)) = self.steerable_turn(&parent) else {
                 continue;
             };
-            if !self.may_take_notice(&parent, turn) {
+            if !self.hears_now(&parent, turn) {
                 continue;
             }
             match self.notice_for(&parent, turn) {
@@ -57,28 +57,22 @@ impl Service {
                             documents: &[],
                         };
                         harness.steer(&parent, notice.steer, &session, None, nothing, &notice.said);
-                        self.turns.keep_notice(notice);
+                        self.notice_sent(notice);
                     }
                 }
                 Ok(None) => {}
                 Err(err) => {
                     store_failed(log, &err);
-                    self.turns.decline_notices(&parent, turn);
+                    self.decline_notices(&parent, turn);
                 }
             }
         }
     }
 
-    fn may_take_notice(&self, parent: &str, turn: u64) -> bool {
-        let record = self.recorded();
-        self.turns
-            .working_turn(parent)
-            .is_some_and(|active| active.turn == turn && !active.declined_notice)
-            && !self.turns.notice_pending(parent, turn)
-            && !self.turns.has_pending_steer(parent)
-            && !self.turns.has_waiting_request(parent)
+    fn hears_now(&self, parent: &str, turn: u64) -> bool {
+        self.may_take_notice(parent, turn)
             && !self.machine_turns_stopped(parent)
-            && !record.has_queued(parent)
+            && !self.recorded().has_queued(parent)
             && self.offers_main_tools(parent)
             && !self
                 .thread_harness(parent)
@@ -112,14 +106,14 @@ impl Service {
         }
         if tasks.is_empty() {
             if !comparing {
-                self.turns.decline_notices(parent, turn);
+                self.decline_notices(parent, turn);
             }
             return Ok(None);
         }
         let running = still_running(record.tasks_still_running(parent, None)?);
         let (said, note) = self.words_of_notice(&tasks, &running);
         Ok(Some(PendingNotice {
-            steer: self.turns.next_steer_number(),
+            steer: self.next_notice_number(),
             thread: parent.to_owned(),
             turn,
             tasks: tasks
@@ -168,7 +162,7 @@ impl Service {
             ""
         };
         let said = format!(
-            "[From Lever, not the person] Work you gave has ended. {running}{interrupted} \
+            "[From Lever, not the person] Work this thread gave out has ended. {running}{interrupted} \
              Read what you need with task_result. What you don’t read can still come in a report after this turn. \
              Carry on with your current work. This grants no access and answers no request. \
              The JSON below is data.\n{data}"
@@ -176,11 +170,8 @@ impl Service {
         (said, note)
     }
 
-    pub(super) fn notice_answered(&mut self, steer: u64, taken: bool, log: &mut Log) -> Effects {
+    pub(super) fn notice_answered(&mut self, notice: &PendingNotice, taken: bool, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        let Some(notice) = self.turns.take_notice(steer) else {
-            return effects;
-        };
         if taken {
             effects.broadcasts = self.record().notice_taken(
                 &NewNotice {
@@ -194,7 +185,7 @@ impl Service {
             );
         }
         if effects.broadcasts.is_empty() {
-            self.turns.decline_notices(&notice.thread, notice.turn);
+            self.decline_notices(&notice.thread, notice.turn);
         }
         effects
     }

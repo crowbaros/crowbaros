@@ -1251,6 +1251,9 @@ impl Service {
             return Ok(ReviewDelivery::Wait);
         }
         let mut results = record.review_results(target)?;
+        if results.is_empty() {
+            return Ok(ReviewDelivery::Heard);
+        }
         let only_work = results
             .first()
             .is_some_and(|result| result.task.kind == crowbar_protocol::lever::TaskKind::Work);
@@ -1272,7 +1275,7 @@ impl Service {
             }
         }
         let Some(first) = results.first() else {
-            return Ok(ReviewDelivery::Heard);
+            return Ok(ReviewDelivery::Hold);
         };
         let kind = first.task.kind.label();
         let guidance = if first.task.kind.is_review() {
@@ -1306,9 +1309,13 @@ impl Service {
     fn rest_of_group(&self, target: &ReviewReturn, results: &[ReviewResult]) -> Result<String, String> {
         let record = self.recorded();
         let running = record.tasks_still_running(&target.parent, Some(&target.group))?;
-        let interrupted = record.group_tasks(&target.parent, &target.group)?.iter().any(|task| {
-            task.state == TaskState::Interrupted && !results.iter().any(|result| result.task.id == task.id)
-        });
+        let interrupted: Vec<_> = record
+            .group_tasks(&target.parent, &target.group)?
+            .into_iter()
+            .filter(|task| task.state == TaskState::Interrupted)
+            .map(|task| task.id)
+            .filter(|id| !results.iter().any(|result| result.task.id == *id))
+            .collect();
         let mut rest = String::new();
         if record.results_read(&target.group)? {
             rest.push_str(" This leaves out what you already read with task_result.");
@@ -1320,8 +1327,12 @@ impl Service {
                 " {running} Lever reports each one when it ends. Answer with what you have and finish your turn to wait."
             );
         }
-        if interrupted {
-            rest.push_str(" Interrupted work in this group waits for the person’s decision. Tell them which.");
+        if !interrupted.is_empty() {
+            let _ = write!(
+                rest,
+                " Interrupted work waits for the person’s decision: {}. Tell them.",
+                interrupted.join(", ")
+            );
         }
         Ok(rest)
     }

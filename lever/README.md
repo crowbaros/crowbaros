@@ -7369,11 +7369,9 @@ which the examples below leave out:
 
   A note with `told` is one Lever also gave the Agent in that turn, as when
   [a task it gave has ended](#when-results-return). `at` says how many bytes of
-  the answer had come, and `order` shares the thread-wide sequence:
-
-  ```json
-  {"event":"note","thread":"t-01a2b3c4d5e6","turn":1,"note":"note-01a2b3c4d5e7","text":"Lever told the Agent: “Checking tests” finished. 1 other task is still running.","told":{"at":120,"order":9}}
-  ```
+  the answer had come, and `order` shares the thread-wide sequence, as in
+  `"told":{"at":120,"order":9}`. Its `text` reads
+  `Lever told the Agent: “Checking tests” finished. 1 other task is still running.`
 
 - **`request`** — a request that waits for the person, and each change to
   it. `kind` is the kind of the act it asks about (including `"question"` for

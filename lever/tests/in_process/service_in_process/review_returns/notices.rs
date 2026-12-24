@@ -443,7 +443,7 @@ fn a_task_that_failed_stopped_or_was_interrupted_is_announced_as_that() {
         event["text"]
             .as_str()
             .unwrap()
-            .contains("waits for the person’s decision")
+            .contains("waits for the person’s decision: third.")
     );
     assert_eq!(scene.delivery(), "held");
     scene.close();
@@ -605,6 +605,29 @@ fn a_harness_that_takes_no_message_in_a_turn_gets_the_report_when_it_ends() {
     scene.close();
 }
 
+#[test]
+fn an_independent_child_still_brings_its_result_to_the_parent_once() {
+    let dir = TempDir::new();
+    let mut scene = Scene::working(&dir, "each", 2);
+    scene
+        .db
+        .execute_batch(
+            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
+             SELECT t.child_thread,'parent',1,'group',t.id,'review',t.instance,t.model,'high',t.cwd,t.access
+             FROM tasks t WHERE t.id='first'",
+        )
+        .unwrap();
+    let stop = json!({"op":"stop","thread":"parent"});
+    scene.finish(0);
+    assert_eq!(scene.answer(Answer::Taken).unwrap(), ["first"]);
+    scene.end_turn();
+    assert_eq!(scene.reports(), [(3, vec!["first".to_owned()])]);
+    assert_eq!(scene.delivery(), "collecting");
+    scene.svc.handle_request(1, true, false, &stop, &mut scene.log);
+    assert_eq!(scene.delivery(), "suppressed");
+    scene.close();
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     Finish(usize),
@@ -624,7 +647,7 @@ fn orders() -> Vec<Vec<Step>> {
         if order.contains(&Finish(1)) && order.contains(&End) {
             found.push(order.clone());
         }
-        if order.len() == 5 {
+        if order.len() == 5 || order.len() == 4 && order.contains(&Step::Answer(Answer::Lost)) {
             continue;
         }
         let answers = order.iter().filter(|step| matches!(step, Step::Answer(_))).count();

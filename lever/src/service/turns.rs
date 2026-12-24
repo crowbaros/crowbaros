@@ -446,20 +446,6 @@ pub(super) struct TurnTracker {
 }
 
 impl TurnTracker {
-    pub(super) fn keep_notice(&mut self, notice: PendingNotice) {
-        self.pending_notices.push(notice);
-    }
-
-    pub(super) fn notice_pending(&self, thread: &str, turn: u64) -> bool {
-        self.pending_notices.iter().any(|notice| notice.is_for(thread, turn))
-    }
-
-    pub(super) fn decline_notices(&mut self, thread: &str, turn: u64) {
-        if let Some(active) = self.working_turn_mut(thread).filter(|active| active.turn == turn) {
-            active.declined_notice = true;
-        }
-    }
-
     pub(super) fn take_notice(&mut self, steer: u64) -> Option<PendingNotice> {
         let at = self.pending_notices.iter().position(|notice| notice.steer == steer)?;
         Some(self.pending_notices.remove(at))
@@ -1705,6 +1691,34 @@ impl Service {
             )
         }) || self.catalog.has_pending_set_model(thread_id)
             || self.catalog.has_mode_in_flight(thread_id)
+    }
+
+    pub(super) fn may_take_notice(&self, thread: &str, turn: u64) -> bool {
+        self.turns
+            .working_turn(thread)
+            .is_some_and(|active| active.turn == turn && !active.declined_notice)
+            && !self
+                .turns
+                .pending_notices
+                .iter()
+                .any(|notice| notice.is_for(thread, turn))
+            && !self.turns.has_pending_steer(thread)
+            && !self.turns.has_waiting_request(thread)
+    }
+
+    pub(super) fn next_notice_number(&mut self) -> u64 {
+        self.turns.next_steer_number()
+    }
+
+    pub(super) fn notice_sent(&mut self, notice: PendingNotice) {
+        self.turns.forget_notices(&notice.thread);
+        self.turns.pending_notices.push(notice);
+    }
+
+    pub(super) fn decline_notices(&mut self, thread: &str, turn: u64) {
+        if let Some(active) = self.turns.working_turn_mut(thread).filter(|active| active.turn == turn) {
+            active.declined_notice = true;
+        }
     }
 
     /// Whether a thread is busy: a turn works on it, or the harness has yet
