@@ -540,7 +540,7 @@ impl AgentSurface {
         let child = state.thread()?;
         let enabled = state.connected() && !state.is_busy();
         let evidence = controller.review_evidence.as_deref().filter(|e| e.task == link.task);
-        if evidence.is_none() && !link.access.limited() {
+        if evidence.is_none() && !controller.may_have_evidence() {
             return None;
         }
         let (title, caution) = if !state.connected() {

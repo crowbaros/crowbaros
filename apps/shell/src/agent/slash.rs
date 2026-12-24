@@ -502,7 +502,10 @@ fn delegate_access(target: &DelegateTarget, state: &AgentState) -> (String, Stri
     let short = if state.works_in_copy() {
         "In a project copy".to_owned()
     } else {
-        format!("Can’t match {}", full_mode_name(state.delegate_parent_mode()))
+        format!(
+            "Can’t match {}",
+            agent::mode_name(state.delegate_parent_mode(), state.modes())
+        )
     };
     (format!("{access} · {short}"), format!("{why} {allows}"))
 }

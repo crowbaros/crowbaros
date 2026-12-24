@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::super::reviews::access_note;
 use super::retry::Drawer;
-use super::{large_text_drawer, review_drawer};
+use super::{connected, large_text_drawer, review_drawer};
+use crate::agent::AgentEvent;
 use crate::agent::wire::parse_agent_event;
 use crowbar_protocol::lever::{DelegateAccess, give_work_title, mode_can_write};
 use gpui::{Role, TestAppContext, VisualTestContext, px, size};
@@ -189,22 +190,92 @@ fn a_long_name_for_the_access_leaves_room_for_the_model_and_the_buttons(cx: &mut
     assert!(model.width() > 30. && model.x1 <= access.x0, "{model:?} {access:?}");
 }
 
+fn finished_child(drawer: &mut Drawer<'_>, access: &str, independent: bool, turns: &Value) {
+    drawer.open_child();
+    drawer.hear(
+        &json!({"reply":"resumed","thread":"child","mode":"full-access","turns":turns,
+        "parent":{"thread":"parent","turn":1,"group":"retry","task":"fix","access":access,"independent":independent}}),
+    );
+}
+
+fn answered(turn: u64, assignment: bool, acts: &Value) -> Value {
+    json!({"turn":turn,"state":"done","message":"Check the limit","answer":"It resets.","acts":acts,
+        "origin":assignment.then_some("assignment")})
+}
+
+fn edit(state: &str) -> Value {
+    json!([{"act":"a","kind":"edit","title":"worker/store.rs","state":state}])
+}
+
 #[gpui::test]
-fn a_task_that_changed_files_offers_no_evidence_it_cannot_have(cx: &mut TestAppContext) {
+fn evidence_that_cannot_be_read_says_so_unless_the_task_can_have_none(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 440.);
-    for (access, unavailable) in [("files-only", true), ("parent", false)] {
-        drawer.open_child();
-        drawer.hear(&json!({"reply":"resumed","thread":"child","mode":"full-access",
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":access},
-            "turns":[{"turn":1,"state":"done","message":"Fix it","answer":"Fixed."}]}));
+    let reads = json!([]);
+    let clean = json!([answered(1, true, &reads)]);
+    let edited = json!([answered(1, true, &edit("done"))]);
+    let follow_up = json!([answered(1, true, &reads), answered(2, false, &edit("done"))]);
+    let failed = json!([answered(1, true, &edit("failed"))]);
+    let earlier = json!([answered(1, true, &edit("done")), answered(2, true, &reads)]);
+    let changes = |kind: &str| json!({"changes":{kind:["worker/store.rs"],format!("{kind}_count"):1}});
+    let overlap = |evidence: &str| json!({"overlaps":[{"thread":"t-2","evidence":evidence,"files":["worker/store.rs"],"count":1}]});
+    let nothing = json!({});
+    for (case, access, independent, turns, record, can_have) in [
+        ("changed nothing", "parent", false, &clean, &nothing, true),
+        ("less access", "files-only", false, &clean, &nothing, true),
+        ("less access, independent", "files-only", true, &clean, &nothing, true),
+        ("independent", "parent", true, &clean, &nothing, false),
+        (
+            "reported a change",
+            "parent",
+            false,
+            &clean,
+            &changes("reported"),
+            false,
+        ),
+        (
+            "another change",
+            "parent",
+            false,
+            &clean,
+            &changes("unattributed"),
+            true,
+        ),
+        ("shared a file", "parent", false, &clean, &overlap("reported"), false),
+        ("may share a file", "parent", false, &clean, &overlap("expected"), true),
+        ("edited", "parent", false, &edited, &nothing, false),
+        ("edited later", "parent", false, &follow_up, &nothing, false),
+        ("could not edit", "parent", false, &failed, &nothing, true),
+        ("edited in an earlier task", "parent", false, &earlier, &nothing, true),
+    ] {
+        let mut task = task("done");
+        task["access"] = json!(access);
+        task["independent"] = json!(independent);
+        task["child"]["turn"] = json!(if case.contains("earlier") { 2 } else { 1 });
+        for (field, value) in record.as_object().unwrap() {
+            task[field] = value.clone();
+        }
+        let record = json!({"reply":"review-parent","thread":"child","parent":parent(&[task])});
+        finished_child(&mut drawer, access, independent, turns);
+        drawer.hear(&record);
+        assert_eq!(drawer.shows("Checking the folder…"), can_have, "{case}");
         drawer.hear(&json!({"reply":"review-evidence","thread":"child"}));
-        assert_eq!(drawer.shows("Evidence unavailable"), unavailable, "{access}");
-        drawer.hear(&json!({"reply":"resumed","thread":"child","mode":"full-access",
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":access},
-            "turns":[{"turn":1,"state":"done","message":"Fix it","answer":"Fixed."}]}));
+        assert_eq!(drawer.shows("Evidence unavailable"), can_have, "{case}");
+        assert_eq!(drawer.shows("Try again"), can_have, "{case}");
+        finished_child(&mut drawer, access, independent, turns);
+        drawer.hear(&record);
         drawer.hear(&json!({"reply":"review-evidence","thread":"child",
-            "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":6},"checked":140}}));
-        assert!(drawer.shows("No observation for this turn"), "{access}");
+            "evidence":{"task":"fix","outcome":"done","assigned":{"turn":1,"answer_bytes":6},"checked":140}}));
+        assert!(drawer.shows("No observation for this turn"), "{case}");
+    }
+    for (independent, turns, can_have) in [(false, &clean, true), (false, &edited, false), (true, &clean, false)] {
+        finished_child(&mut drawer, "parent", independent, turns);
+        drawer.happens(AgentEvent::Disconnected);
+        assert_eq!(
+            drawer.shows("Offline · Check on reconnect"),
+            can_have,
+            "{independent} {turns}"
+        );
+        drawer.happens(connected());
     }
 }
 

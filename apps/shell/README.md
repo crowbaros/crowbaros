@@ -1520,9 +1520,11 @@ exercise the choices and verify which prompts reach the harness.
   for the latest assigned turn and describes the thread’s access.
   A change to the revision, folder or Lever settings
   can make the answer stale. **Refresh** checks again without contacting a
-  Model. A missing observation stays unknown. A thread that changed files
-  with its parent’s access has no comparison, since its own edits would make
-  its answer look stale. Its row lists the files instead. Choose the revision to copy
+  Model. A missing observation stays unknown. If Lever can’t read the
+  comparison, **Try again** asks for it. A thread with its parent’s access
+  that changed files has none, since its own edits would make its answer look
+  stale. Its row lists the files instead. An independent one has none either,
+  since no parent is left to check it against. Choose the revision to copy
   it, or a turn to inspect its work. When the assigned turn has an
   answer and its comparison shows a change, the parent marks the open
   assignment and its group’s return. Switching

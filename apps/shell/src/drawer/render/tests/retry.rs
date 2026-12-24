@@ -41,7 +41,10 @@ impl<'a> Drawer<'a> {
     }
 
     pub(super) fn hear(&mut self, event: &Value) {
-        let event = parse_agent_event(event).unwrap();
+        self.happens(parse_agent_event(event).unwrap());
+    }
+
+    pub(super) fn happens(&mut self, event: crate::agent::AgentEvent) {
         self.model.update(self.win, |m, _| {
             let _ = m.agent.handle_event(event);
         });

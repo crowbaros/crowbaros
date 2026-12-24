@@ -709,7 +709,14 @@ fn each_choice_says_what_a_delegate_could_do_and_why_that_is_less() {
             DelegateAccess::FilesOnly,
             "read-only+never",
             Some(WHY),
-            "Files only · Can’t match Workspace write + network",
+            "Files only · Can’t match Workspace write",
+        ),
+        (
+            "read-only+never",
+            DelegateAccess::FilesOnly,
+            "read-only+never",
+            Some(WHY),
+            "Files only · Can’t match Read only",
         ),
     ] {
         let mut targets = sample_delegate_targets();
