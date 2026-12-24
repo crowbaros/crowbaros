@@ -1633,7 +1633,7 @@ fn a_mode_can_write_unless_it_only_reads_only_plans_or_is_unknown() {
 fn a_request_to_delegate_carries_each_option_and_refuses_what_it_does_not_know() {
     let whole = json!({
         "thread":"t-p","turn":4,"key":"council-1","purpose":"Review the retry fix","messages":true,"earlier_turns":true,
-        "assignments":[{
+        "report":"group","assignments":[{
             "instance":"codex","model":"example","effort":"high","purpose":"Review with Codex","brief":"Check it.",
             "access":"parent","continue_child":"t-a","context":"Only this.","files":["src/store.rs"],
             "done_when":"Each finding names a line.","stop_when":"Stop before pushing."
@@ -1645,6 +1645,7 @@ fn a_request_to_delegate_carries_each_option_and_refuses_what_it_does_not_know()
         {"instance":"codex","model":"example","effort":"high","brief":"Check it."}]});
     let request: DelegateRequest = serde_json::from_value(least.clone()).unwrap();
     assert_eq!(request.assignments[0].access, None);
+    assert_eq!(request.report, TaskReport::Each);
     assert_eq!(serde_json::to_value(&request).unwrap(), least);
     for unknown in ["research", "desktop", "work", "kind"] {
         let mut request = least.clone();
@@ -1660,6 +1661,29 @@ fn a_request_to_delegate_carries_each_option_and_refuses_what_it_does_not_know()
         let mut request = least.clone();
         request["assignments"][0][field] = value;
         assert!(serde_json::from_value::<DelegateRequest>(request).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn asking_for_targets_and_giving_work_have_one_request_and_one_reply_each() {
+    let assignment = json!({"instance":"codex","model":"example","effort":"high","brief":"Check it."});
+    for value in [
+        json!({"op":"delegate","thread":"t-p","turn":4,"key":"k","report":"group","assignments":[assignment]}),
+        json!({"op":"delegate-targets","thread":"t-p","instance":"codex"}),
+        json!({"op":"delegate-targets","cwd":"/work","parent_instance":"codex","parent_mode":"unrestricted"}),
+    ] {
+        let request: ClientRequest = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), value);
+    }
+    for value in [
+        json!({"reply":"delegated","thread":"t-p","turn":4,"key":"k","group":"g-1","tasks":[
+            {"task":"task-1","refusal":"This child is busy."}]}),
+        json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access","delegation":"whenever-useful",
+            "capacity":{"limit":3,"active":0,"available":3},"targets":[]}),
+    ] {
+        let reply: Reply = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(reply, Reply::Delegated(_) | Reply::DelegateTargets { .. }));
+        assert_eq!(serde_json::to_value(reply).unwrap(), value);
     }
 }
 

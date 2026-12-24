@@ -13,7 +13,7 @@ use providers::{Capabilities, ProviderKeys};
 pub(super) use projects::{
     ActionFolders, AssignmentCheck, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion,
     DirectoryRequest, ImageScope, LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove,
-    ProjectResult, ProjectScope, ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
+    ProjectResult, ProjectScope, ReviewFolders, ScopeCheck, ScopeStart, TargetList, VerifiedScope,
 };
 pub(super) use providers::ResolvedImageTarget;
 

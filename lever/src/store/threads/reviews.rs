@@ -8,8 +8,9 @@ use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
-    Assignment, DelegateAccess, MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewMember, ReviewMembers,
-    ReviewReceipt, ReviewTurn, TaskChild, TaskKind, TaskReport, TaskState, TaskSummary, TurnDelegate,
+    Assignment, DelegateAccess, DelegateMember, DelegateOutcome, DelegateReceipt, MAX_ACTIVE_REVIEWS,
+    REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewTurn, TaskChild, TaskKind, TaskReport, TaskState, TaskSummary,
+    TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -56,26 +57,34 @@ fn request_hash(request: &ReviewGroup) -> Result<String, String> {
     Ok(format!("{:x}", Sha256::digest(options)))
 }
 
-fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> ReviewReceipt {
-    let mut members: Vec<_> = tasks
+fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> DelegateReceipt {
+    let tasks = tasks
         .iter()
-        .map(|task| ReviewMember {
+        .map(|task| DelegateMember {
             task: task.id.clone(),
-            child: task.child.as_ref().map(|c| c.thread.clone()),
-            refusal: task.error.clone().filter(|_| task.state == TaskState::Refused),
-            overlaps: task.overlaps.clone(),
+            outcome: match &task.child {
+                Some(child) => DelegateOutcome::Started {
+                    child: child.thread.clone(),
+                    access: task.access,
+                    mode: task.mode.clone(),
+                    why: None,
+                    overlaps: task.overlaps.clone(),
+                },
+                None => DelegateOutcome::Refused {
+                    refusal: task
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "The child that took this work was deleted.".into()),
+                },
+            },
         })
         .collect();
-    ReviewReceipt {
+    DelegateReceipt {
         thread: request.thread.clone(),
         turn: request.turn,
         key: request.key.clone(),
         group,
-        members: if members.len() == 1 {
-            ReviewMembers::One(members.remove(0))
-        } else {
-            ReviewMembers::Group { tasks: members }
-        },
+        tasks,
     }
 }
 
@@ -216,7 +225,7 @@ impl Store {
         Ok(tasks)
     }
 
-    pub(crate) fn prior_review(&self, request: &ReviewGroup) -> Result<Option<(ReviewReceipt, bool)>, String> {
+    pub(crate) fn prior_review(&self, request: &ReviewGroup) -> Result<Option<(DelegateReceipt, bool)>, String> {
         let Some((group, hash)) = self
             .conn
             .query_row(
@@ -249,12 +258,10 @@ impl Store {
     /// and the person has written since or approved work that replaces it.
     pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(String, TurnDelegate)>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
-        self.conn
+        let mut chosen = self
+            .conn
             .prepare(&standing_choices_of(
-                "t.id,t.instance,t.model,COALESCE(t.effort,''),first_value(t.limited_to) OVER (
-                    PARTITION BY t.instance,t.model,COALESCE(t.effort,'') ORDER BY CASE t.limited_to
-                      WHEN 'files-only' THEN 0 WHEN 'read-only' THEN 1 WHEN 'commands' THEN 2
-                      WHEN 'commands-with-scratch' THEN 3 ELSE 4 END) AS limited_to",
+                "t.id,t.instance,t.model,COALESCE(t.effort,''),t.limited_to AS limited_to",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
@@ -268,8 +275,19 @@ impl Store {
                 Ok((row.get(0)?, target))
             })
             .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+            .collect::<Result<Vec<(String, TurnDelegate)>, _>>()
+            .map_err(failed)?;
+        let all: Vec<_> = chosen.iter().map(|(_, target)| target.clone()).collect();
+        for (_, target) in &mut chosen {
+            for other in &all {
+                let lower = target.access.exceeds(other.access)
+                    || (target.access, other.access) == (DelegateAccess::ReadOnly, DelegateAccess::FilesOnly);
+                if lower && other.matches_assignment(&target.instance, &target.model, &target.effort) {
+                    target.access = other.access;
+                }
+            }
+        }
+        Ok(chosen)
     }
 
     /// Whether the person chose the target of what the parent gives on this
@@ -605,7 +623,7 @@ impl Store {
         plans: &[ReviewPlan],
         by_person: bool,
         now: i64,
-    ) -> Result<(ReviewReceipt, Vec<TaskSummary>), String> {
+    ) -> Result<(DelegateReceipt, Vec<TaskSummary>), String> {
         let cwd = folder.cwd.as_str();
         let group = format!("g-{}", sys::random_hex(12));
         let count = plans
@@ -640,7 +658,7 @@ impl Store {
             let kind = if plans.iter().any(|plan| matches!(plan, ReviewPlan::Parent { .. })) {
                 &TaskKind::Work
             } else {
-                &request.kind
+                request.kind.as_ref().unwrap_or(&TaskKind::Review)
             };
             self.conn
                 .execute(
@@ -715,10 +733,10 @@ impl Store {
                     if choice.continue_child.is_some() {
                         return Err("The selected child cannot be replaced by a new one.".into());
                     }
-                    let title = choice
-                        .purpose
-                        .clone()
-                        .unwrap_or_else(|| format!("{} with {name}", kind.label()));
+                    let title = choice.purpose.clone().unwrap_or_else(|| {
+                        let kind = request.kind.as_ref().map_or("Task", |_| kind.label());
+                        format!("{kind} with {name}")
+                    });
                     let thread = NewThread {
                         project: None,
                         title: &title,

@@ -3530,16 +3530,14 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
 
 fn delegation_target_prompt(target: &TurnDelegate) -> Option<String> {
     let mut payload = serde_json::to_value(target).ok()?;
-    let fields = payload.as_object_mut()?;
-    fields.remove("access");
-    if let Some(tools) = target.access.tools() {
-        fields.insert("tools".into(), tools.id().into());
+    if target.access.tools().is_none() {
+        payload.as_object_mut()?.remove("access");
     }
     let escaped = crate::format::escape_prompt_json(&payload.to_string());
     Some(format!(
         "<delegation-target>\n\
-         The person named this delegation target on this message for one read-only assignment: {escaped}\n\
-         Write the brief yourself and call `delegate` with one assignment using that exact `instance`, `model` and `effort`. Keep `tools` when present.\n\
+         The person named this delegation target on this message for one assignment: {escaped}\n\
+         Write the brief yourself and call `delegate` with one assignment using that exact `instance`, `model` and `effort`. Keep `access` when present. Otherwise leave it out.\n\
          Do not start a task group, do not treat this as extra access or skipped confirmation, and ask the person first before replacing this target.\n\
          </delegation-target>"
     ))

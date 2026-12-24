@@ -2533,7 +2533,8 @@ fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verifi
 
 fn delegation(id: &str) -> Value {
     json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"delegate","arguments":{
-        "key":"read","assignments":[{"instance":"claude-code","model":"sonnet","effort":"high","brief":"Check the fixture"}]
+        "key":"read","assignments":[{"instance":"claude-code","model":"sonnet","effort":"high","brief":"Check the fixture",
+            "access":"files-only"}]
     }})
 }
 
@@ -2752,8 +2753,9 @@ fn claude_doing_work_for_a_parent_suggests_a_note_from_its_main_agent_alone() {
     };
     let find = |id: &str| step(id, "find_notes", json!({}));
     let mut work = delegation("give");
-    work["arguments"]["work"] = json!({});
-    work["arguments"]["assignments"][0]["brief"] = json!("Fix the count");
+    let assignment = &mut work["arguments"]["assignments"][0];
+    assignment.as_object_mut().unwrap().remove("access");
+    assignment["brief"] = json!("Fix the count");
     let (lever, mut peer) = configured_parent(
         &dir.0,
         json!({"version":"2.1.345","rules":[
@@ -2957,16 +2959,18 @@ fn claude_launches_require_a_persons_choice_in_every_limited_mode_and_refuse_pla
 fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
     let dir = TempDir::new();
     let cancel = |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"cancel_task","arguments":{"task":"receipt"}});
+    let mut main = delegation("main");
+    main["ask"] = json!(true);
     let rules = json!([
         {"contains":"Choose a reviewer","steps":[
             {"step":"text","text":"Waiting"},
             {"step":"await_steer","timeout_ms":5000},
-            {"step":"call_mcp","id":"choices","server":"crowbar","tool":"review_targets","arguments":{},"ask":true},
+            {"step":"call_mcp","id":"choices","server":"crowbar","tool":"delegate_targets","arguments":{},"ask":true},
             {"step":"subagent","task_id":"native","tool_use_id":"launch","description":"Check","prompt":"Help","steps":[
-                {"step":"call_mcp","id":"worker-ask","server":"crowbar","tool":"review_targets","arguments":{},"ask":true},
+                {"step":"call_mcp","id":"worker-ask","server":"crowbar","tool":"delegate_targets","arguments":{},"ask":true},
                 delegation("worker"),{"step":"text","text":"Native reply"}
             ]},
-            delegation("main"),
+            main,
             {"step":"subagent","task_id":"other","tool_use_id":"launch2","description":"Check","prompt":"Help","steps":[cancel("worker-stop")]},
             {"step":"call_mcp","id":"read","server":"crowbar","tool":"task_result","arguments":{"task":"receipt"}},
             cancel("main-stop"),
@@ -3044,17 +3048,19 @@ fn claude_parent_stop_retires_confirmation_and_rejects_a_repeated_call_id() {
 fn claude_parent_refusal_retires_the_call_before_a_tool_result() {
     for (answer, allowed) in [("no", false), ("once", true)] {
         let dir = TempDir::new();
-        let mut give = delegation("ask");
-        give["ask"] = json!(true);
-        give["ignore_denial"] = json!(true);
-        let rules = json!([{"contains":"Request a review","steps":[give]}]);
+        let stop = json!({"step":"call_mcp","id":"ask","server":"crowbar","tool":"cancel_task",
+            "arguments":{"task":"receipt"},"ask":true,"ignore_denial":true});
+        let rules = json!([
+            {"contains":"Request a review","steps":[delegation("give"), stop]},
+            {"contains":"Check the fixture","steps":[{"step":"sleep_ms","ms":10000}]}
+        ]);
         let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
         let mut person = handshake(&lever.person);
         let (_, n) = send_to(&mut peer, Some(&parent), None, "Request a review", &dir.0.join("work"));
         let ask = read_until(&mut peer, |v| {
             matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
         });
-        assert_eq!(ask["title"], "crowbar_delegate", "{ask}");
+        assert_eq!(ask["title"], "crowbar_cancel_task", "{ask}");
         let reply = call(
             &mut person,
             json!({"op":"answer","thread":parent,"request":ask["request"],"answer":answer}),
@@ -3067,8 +3073,12 @@ fn claude_parent_refusal_retires_the_call_before_a_tool_result() {
             .find(|v| v["event"] == "mcp" && v["id"] == "ask")
             .unwrap();
         assert_eq!(result["ok"], allowed);
-        let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
-        assert_eq!(tasks["tasks"].as_array().unwrap().len(), usize::from(allowed));
+        let mut state = Value::Null;
+        common::wait_until("the task to settle", || {
+            state = call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"].clone();
+            !allowed || state == "stopped"
+        });
+        assert_eq!(state == "stopped", allowed, "{state}");
     }
 }
 
@@ -3112,7 +3122,7 @@ fn claude_parent_rejects_a_prompt_reported_between_stop_and_forced_restart() {
 fn check_stopped_prompt(hold_submit_on_turn: Option<u64>) {
     let dir = TempDir::new();
     let targets =
-        |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"review_targets","arguments":{}});
+        |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"delegate_targets","arguments":{}});
     let (lever, mut peer, parent) = parent_with_script(
         &dir.0,
         json!({
@@ -3188,7 +3198,7 @@ fn claude_parent_listing_before_initialization_waits_for_the_cli_version() {
         let response = read_frame(&mut bridge).unwrap();
         let tools = response["tools"].as_array().unwrap();
         for name in [
-            "review_targets",
+            "delegate_targets",
             "delegate",
             "cancel_task",
             "task_result",

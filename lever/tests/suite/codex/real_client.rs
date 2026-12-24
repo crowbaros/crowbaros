@@ -242,12 +242,11 @@ fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
     let mut request = bridge_assignment("short", "Read the draft.");
-    request["arguments"]["research"] = json!({"collaborate":true});
+    request["arguments"]["messages"] = json!(true);
     request["arguments"]["assignments"][0]["instance"] = json!("real");
     request["arguments"]["assignments"][0]["model"] = json!(CODE_MODE);
     let turn = send_calls(&dir.0, &mut peer, &parent, json!([request]));
-    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
-    assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
+    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0]["tasks"][0].clone();
     let child = receipt["child"].as_str().unwrap();
     let ended = review_ended(&mut watcher, &receipt);
     assert_eq!(ended["state"], "done", "{ended}");

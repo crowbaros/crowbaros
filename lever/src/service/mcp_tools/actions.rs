@@ -1,6 +1,7 @@
 use super::super::catalog::CatalogChoice;
 use super::super::decode::SendRequest;
 use super::super::instances::{ScopeCheck, ScopeStart};
+use super::super::thread_access::acts_freely;
 use super::super::thread_access::{
     InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances,
     checking_instances_timed_out, live_mode, live_session, parent_stopped, parent_unavailable, stale, unavailable,
@@ -9,7 +10,6 @@ use super::super::thread_access::{
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure};
 use super::super::{SendCaller, SendClient};
-use super::caller::acts_freely;
 use super::{
     Broadcast, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };

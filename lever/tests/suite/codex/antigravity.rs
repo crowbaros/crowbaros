@@ -51,7 +51,7 @@ fn antigravity_plan_and_terminal_sandbox_cannot_qualify_a_reviewer_or_its_worker
     );
     assert_eq!(targets["targets"][0]["status"], "unsupported-version", "{targets}");
     assert_eq!(
-        targets["targets"][0]["detail"], "Reviews need Antigravity 1.5.30 or newer.",
+        targets["targets"][0]["detail"], "Read-only delegates need Antigravity 1.5.30 or newer.",
         "{targets}"
     );
     let log = dir.0.join("stub.log");
@@ -144,7 +144,7 @@ fn a_late_bridge_confirmation_expires_when_parent_settings_change_or_antigravity
             json!([bridge_assignment("first", "Withheld brief")]),
         );
         let request = read_until(&mut peer, |v| v["event"] == "request");
-        assert_eq!(request["title"], "delegate");
+        assert_eq!(request["title"], "Give this work to another thread?");
         assert_eq!(request["state"], "waiting");
         let mut replacement = if kind == "antigravity" {
             reviewer(&dir, "gemini-4-neon")
@@ -547,7 +547,7 @@ fn antigravity_promotion_preserves_the_read_only_session_and_stop_in_the_new_roo
 const MAIN: &str = "0a1b2c3d-0000-4000-8000-000000000001";
 const HELPER: &str = "0a1b2c3d-0000-4000-8000-000000000002";
 const MAIN_ONLY: [&str; 11] = [
-    "review_targets",
+    "delegate_targets",
     "delegate",
     "task_result",
     "cancel_task",
@@ -683,7 +683,7 @@ fn only_the_main_antigravity_agent_can_delegate_and_it_gets_the_report() {
         assert!(refused["text"].as_str().unwrap().contains("Only the main"), "{refused}");
     }
     for token in ["", "earlier-token"] {
-        let mut request = caller.request("review_targets", Some(MAIN), &json!({}));
+        let mut request = caller.request("delegate_targets", Some(MAIN), &json!({}));
         request["session"] = token.into();
         for tool in MAIN_ONLY.into_iter().chain([
             "list_waits",
@@ -698,7 +698,7 @@ fn only_the_main_antigravity_agent_can_delegate_and_it_gets_the_report() {
         }
     }
     assert_eq!(caller.tasks(), json!([]));
-    let targets = caller.call("review_targets", Some(MAIN), &json!({}));
+    let targets = caller.call("delegate_targets", Some(MAIN), &json!({}));
     assert!(targets["text"].as_str().unwrap().contains("fixture"), "{targets}");
     let receipt = caller.call("delegate", Some(MAIN), &arguments("delegate"));
     assert_eq!(receipt["ok"], true, "{receipt}");
@@ -711,7 +711,7 @@ fn only_the_main_antigravity_agent_can_delegate_and_it_gets_the_report() {
         call(&mut caller.peer, json!({"op":"stop","thread":thread}))["reply"],
         "ok"
     );
-    let late = caller.call("review_targets", Some(MAIN), &json!({}));
+    let late = caller.call("delegate_targets", Some(MAIN), &json!({}));
     assert_eq!(late["ok"], false, "{late}");
     assert!(caller.dir.0.join("reviews").exists());
 }
@@ -726,7 +726,7 @@ fn work_from_a_full_access_antigravity_parent_starts_on_codex_unasked_and_stops_
     let mut watcher = handshake(&caller.lever.person);
     resume(&mut watcher, &caller.thread);
     let mut give = bridge_assignment("one", "wait")["arguments"].clone();
-    give["work"] = json!({});
+    give["assignments"][0].as_object_mut().unwrap().remove("access");
     let receipt = caller.call("delegate", Some(MAIN), &give);
     assert_eq!(receipt["ok"], true, "{receipt}");
     let given = read_until(&mut watcher, |event| {
@@ -749,7 +749,7 @@ fn a_cli_that_stops_naming_callers_loses_only_what_the_main_agent_may_do() {
         let mut caller = Caller::start(version, "full-access");
         assert_eq!(caller.offered().is_empty(), !named, "{version}");
         for id in [None, Some(MAIN)] {
-            let refused = caller.call("review_targets", id, &json!({}));
+            let refused = caller.call("delegate_targets", id, &json!({}));
             assert_eq!(refused["ok"], false, "{version}");
             assert!(
                 refused["text"].as_str().unwrap().contains("does not say which agent"),
@@ -801,7 +801,7 @@ fn an_antigravity_side_is_told_it_can_message_its_parent_only_when_callers_are_n
     for (version, lost, named) in [("1.6.3", false, true), ("1.6.3", true, false), ("1.5.29", false, false)] {
         let mut caller = Caller::start(version, "full-access");
         if lost {
-            assert_eq!(caller.call("review_targets", None, &json!({}))["ok"], false);
+            assert_eq!(caller.call("delegate_targets", None, &json!({}))["ok"], false);
         }
         let parent = resume(&mut caller.peer, &caller.thread);
         let source = json!({"thread":caller.thread,"instance":parent["instance"],"cwd":parent["cwd"],
@@ -834,7 +834,7 @@ fn a_held_antigravity_review_expires_when_its_turn_session_harness_or_caller_nam
         let request = caller.request("delegate", Some(MAIN), &arguments("delegate"));
         crate::common::write_frame(&mut held, &request).unwrap();
         let asked = read_until(&mut caller.peer, |event| event["event"] == "request");
-        assert_eq!(asked["title"], "delegate", "{asked}");
+        assert_eq!(asked["title"], "Give this work to another thread?", "{asked}");
         let thread = caller.thread.clone();
         match change {
             "turn" => {
@@ -853,7 +853,7 @@ fn a_held_antigravity_review_expires_when_its_turn_session_harness_or_caller_nam
                 assert_eq!(changed["reply"], "instance", "{changed}");
             }
             "names" => {
-                assert_eq!(caller.call("review_targets", None, &json!({}))["ok"], false);
+                assert_eq!(caller.call("delegate_targets", None, &json!({}))["ok"], false);
             }
             _ => {}
         }

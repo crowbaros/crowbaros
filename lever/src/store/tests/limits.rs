@@ -84,11 +84,11 @@ fn give(store: &Store, saved: &Saved, parent: &str, child: &str) -> String {
     let mut request: ReviewGroup = task().into();
     request.thread = parent.into();
     let plan = if saved.kind == "work" {
-        request.kind = TaskKind::Work;
+        request.kind = Some(TaskKind::Work);
         ordinary(child, saved.mode)
     } else {
         if saved.kind == "research" {
-            request.kind = TaskKind::Research;
+            request.kind = Some(TaskKind::Research);
             request.messages = true;
         }
         limited(

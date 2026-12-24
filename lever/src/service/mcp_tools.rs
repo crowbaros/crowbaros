@@ -16,6 +16,7 @@ mod secrets;
 mod thread_request;
 
 use super::decode::McpCall;
+use super::delegation::Card;
 use super::instances::ProjectCaller;
 use super::secrets::boottime;
 use super::shares::{CaptureSite, PendingInputOp};
@@ -59,6 +60,7 @@ impl Confirmation {
 
 struct Approval {
     turn: u64,
+    work: Option<String>,
     replaces: Vec<String>,
 }
 
@@ -610,17 +612,14 @@ impl Service {
         if confirmation.is_some() || review.is_some() {
             let changes = matches!(
                 tool,
-                mcp::TOOL_SET_WAIT
-                    | mcp::TOOL_END_WAIT
-                    | mcp::TOOL_MAKE_PROJECT
-                    | mcp::TOOL_DELEGATE
-                    | mcp::TOOL_CANCEL_TASK
+                mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_MAKE_PROJECT | mcp::TOOL_CANCEL_TASK
             ) || self.actions.get(tool).is_some_and(|a| a.mutates && !a.needs_root);
-            let review_ask = review
-                .as_ref()
-                .map_or(reviews::ReviewAsk::No, |(_, op)| self.review_ask(&thread_id, op));
-            let ask = !matches!(review_ask, reviews::ReviewAsk::No);
-            if ((confirmation == Some(true) && changes) || ask) && confirmed.is_none() {
+            let proposal = match &review {
+                Some((_, reviews::ReviewTool::Give(proposal))) if confirmed.is_none() => Some(proposal),
+                _ => None,
+            };
+            let card = proposal.and_then(|proposal| self.assignment_card(proposal));
+            if ((confirmation == Some(true) && changes) || card.is_some()) && confirmed.is_none() {
                 let (turn, subagent) =
                     match self
                         .recorded()
@@ -632,25 +631,22 @@ impl Service {
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
-                let (title, detail, replaces) = match review_ask {
-                    reviews::ReviewAsk::Substitution {
-                        requested,
-                        proposed,
-                        replaces,
-                    } => (
-                        "Replace requested delegate",
-                        format!("Requested: {requested}\nProposed: {proposed}\n\n{arguments}"),
-                        replaces,
-                    ),
-                    reviews::ReviewAsk::Work { detail, replaces } => (mcp::WORK_APPROVAL_TITLE, detail, replaces),
-                    reviews::ReviewAsk::DelegationPolicy | reviews::ReviewAsk::No => {
-                        (tool, arguments.to_string(), Vec::new())
-                    }
-                };
+                let work = proposal.map(|proposal| proposal.work.clone());
+                let Card {
+                    title,
+                    detail,
+                    replaces,
+                } = card.unwrap_or_else(|| Card {
+                    title: tool.to_owned(),
+                    detail: arguments.to_string(),
+                    replaces: Vec::new(),
+                });
                 if detail.len() > 16 * 1024 {
-                    return mcp_error(
-                        "Shorten the request. The complete arguments must fit in 16 KiB of JSON for confirmation.",
-                    );
+                    return mcp_error(if work.is_some() {
+                        "Shorten the briefs so the person can read them, or give the work one at a time."
+                    } else {
+                        "Shorten the request. The complete arguments must fit in 16 KiB of JSON for confirmation."
+                    });
                 }
                 if !super::requests::can_record_scope(&detail)
                     || self.mcp.confirmations.contains_key(&peer_id)
@@ -665,7 +661,7 @@ impl Service {
                     act: None,
                     subagent: subagent.as_deref(),
                     kind: "other",
-                    title,
+                    title: &title,
                     detail: Some(&detail),
                     path: None,
                     answers: &answers,
@@ -682,7 +678,7 @@ impl Service {
                 self.mcp.confirmations.insert(
                     peer_id,
                     Confirmation::Action(ConfirmedAction {
-                        approval: Approval { turn, replaces },
+                        approval: Approval { turn, work, replaces },
                         auth: auth.into(),
                         session: session.into(),
                         meta: meta_session.map(str::to_string),

@@ -1,14 +1,11 @@
 use super::super::RequestSender;
 use super::super::decode::{MainCaller, MainProof};
+use super::super::thread_access::acts_freely;
 use super::super::turns::TurnDispatch;
 use super::{ErrorCode, HarnessKey, McpCall, RequestOutcome, Service, error_outcome};
 use crowbar_protocol::lever::{AccessMode, WriteScope};
 
 pub(super) const STALE: &str = "This action requires the live main session and its current access.";
-
-pub(super) fn acts_freely(mode: &str) -> bool {
-    matches!(mode, "full-access" | "unrestricted")
-}
 
 impl MainCaller {
     pub(super) fn live_main_mode(&self, service: &Service, thread: &str) -> Option<String> {

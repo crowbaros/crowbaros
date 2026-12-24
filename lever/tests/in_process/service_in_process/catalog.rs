@@ -373,7 +373,7 @@ fn upgrading_a_version_27_store_is_repeatable_and_invalid_catalogs_are_misses() 
     assert_eq!(handle.spawns(), 1);
 }
 
-struct Version(&'static str);
+pub(super) struct Version(pub(super) &'static str);
 
 impl InstanceProber for Version {
     fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {

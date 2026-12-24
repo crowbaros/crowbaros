@@ -90,6 +90,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
         | ClientRequest::ReviewTargets { .. }
+        | ClientRequest::DelegateTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetFreeModels { .. }
         | ClientRequest::SetModel { .. }
@@ -117,6 +118,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Review(_)
         | ClientRequest::Research(_)
         | ClientRequest::Work(_)
+        | ClientRequest::Delegate(_)
         | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::SetDelegation { .. }
@@ -542,6 +544,35 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             reuse_child: Some("t-51c79fa368ab".into()),
             files: vec!["src/a.rs".into()],
         }),
+        ClientRequest::Delegate(crowbar_protocol::lever::DelegateRequest {
+            thread: thread(),
+            turn: 1,
+            key: "key".into(),
+            purpose: None,
+            messages: false,
+            earlier_turns: false,
+            report: crowbar_protocol::lever::TaskReport::Each,
+            assignments: vec![crowbar_protocol::lever::Assignment {
+                instance: "work".into(),
+                model: "chosen".into(),
+                effort: "high".into(),
+                purpose: None,
+                brief: "Fix the count.".into(),
+                access: Some(crowbar_protocol::lever::DelegateAccess::Parent),
+                continue_child: None,
+                context: None,
+                files: vec!["src/a.rs".into()],
+                done_when: None,
+                stop_when: None,
+            }],
+        }),
+        ClientRequest::DelegateTargets {
+            thread: Some(thread()),
+            cwd: None,
+            parent_instance: None,
+            parent_mode: None,
+            instance: None,
+        },
         ClientRequest::ReviewTargets {
             thread: Some(thread()),
             cwd: None,

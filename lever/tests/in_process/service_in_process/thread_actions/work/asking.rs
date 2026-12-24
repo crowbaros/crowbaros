@@ -1,0 +1,588 @@
+use super::*;
+use crowbar_lever::settings::{LeverSettings, SettingsManager};
+
+const FULL: &str = "full-access";
+const READS: &str = "read-only+never";
+const UNMATCHED: &str = "Lever can’t match this harness to the parent’s access, so this delegate can only read.";
+const CARD: &str = "Give this work to another thread?";
+const CHILDREN: [(&str, &str, &str); 5] = [
+    ("claude", "claude-code", "sonnet"),
+    ("codex", "codex", "gpt"),
+    ("opencode", "opencode", "opencode/sample-free"),
+    ("antigravity", "antigravity", "gemini-4-neon"),
+    ("acp", "acp", "sample"),
+];
+
+fn fleet(parent: HarnessKind, mode: &str) -> Pair {
+    let mut pair = Pair::build(mode, None, |store, harness, fulcrum, dir, log| {
+        let mut instances = vec![json!({"id":"fake","name":"Fake","kind":parent,"program":"fake-harness"})];
+        for (id, kind, _) in CHILDREN {
+            let mut instance = json!({"id":id,"name":id,"kind":kind,"program":kind});
+            if id == "claude" {
+                instance["config_dir"] = json!(dir.0.join("no-claude"));
+            }
+            if id == "opencode" {
+                instance["args"] = json!(["acp"]);
+                instance["free_hosted_models"] = json!(true);
+            }
+            instances.push(instance);
+        }
+        let settings = LeverSettings {
+            instances: serde_json::from_value(json!(instances)).unwrap(),
+            ..Default::default()
+        };
+        let mut service = Service::with_settings(
+            store,
+            SettingsManager::in_memory(settings),
+            Box::new(harness.factory()),
+            Box::new(catalog::Version("9.0.0")),
+            crowbar_lever::keyring::MemoryKeyring::unlocked(),
+            Some(fulcrum.sock.clone()),
+            dir.0.join("tool.sock"),
+            DEFAULT_IDLE_TIMEOUT,
+            DEFAULT_STOP_TIMEOUT,
+            DEFAULT_WAKE_QUIET,
+            DEFAULT_DISCOVERY_DEBOUNCE,
+        );
+        catalog::settle_instances(&mut service, log);
+        service
+    });
+    pair.harness.send_models_to_the_asker();
+    for (id, _, model) in CHILDREN {
+        offer_model(&mut pair, id, model);
+    }
+    offer_model(&mut pair, "fake", MODEL);
+    pair.harness.take_calls();
+    pair
+}
+
+fn offer_model(pair: &mut Pair, instance: &str, model: &str) {
+    let read = json!({"op":"models","instance":instance,"cwd":pair.project});
+    pair.service.handle_request(3, true, false, &read, &mut pair.log);
+    pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
+    pair.selected(HarnessEvent::Initialized);
+    let RecordedCall::ProbeModels { cwd, .. } = pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. })) else {
+        unreachable!()
+    };
+    let mut catalog = one_model_catalog(model);
+    catalog.modes = ["ask-first", FULL, "plan"].map(str::to_owned).into();
+    let high = EffortOption {
+        id: "high".into(),
+        name: "High".into(),
+    };
+    catalog.efforts.insert(model.into(), vec![high]);
+    pair.selected(HarnessEvent::ModelsProbed {
+        cwd,
+        result: Ok(catalog),
+    });
+}
+
+fn assign(instance: &str) -> Value {
+    let model = CHILDREN
+        .iter()
+        .find(|(id, ..)| *id == instance)
+        .map_or(MODEL, |(_, _, model)| model);
+    json!({"instance":instance,"model":model,"effort":"high","brief":format!("Check with {instance}.")})
+}
+
+fn with(instance: &str, fields: &Value) -> Value {
+    let mut assignment = assign(instance);
+    for (field, value) in fields.as_object().unwrap() {
+        assignment[field] = value.clone();
+    }
+    assignment
+}
+
+fn asks(instance: &str, access: &str) -> Value {
+    with(instance, &json!({"access":access}))
+}
+
+fn request(key: &str, assignments: &[Value]) -> Value {
+    json!({"key":key,"assignments":assignments})
+}
+
+enum Answer {
+    Card(Value),
+    Reply(Value),
+}
+
+fn give_work(pair: &mut Pair, arguments: Value) -> Answer {
+    let call = tool(pair, "main", "delegate", arguments);
+    let outcome = pair
+        .service
+        .handle_request_from(TOOL, false, true, Some(pair.peer), &call, &mut pair.log);
+    let card = outcome
+        .broadcasts
+        .into_iter()
+        .find(|event| event.message["event"] == "request");
+    match card {
+        Some(card) => Answer::Card(card.message),
+        None => Answer::Reply(outcome.reply.unwrap_or_else(|| pair.next())),
+    }
+}
+
+fn reply(pair: &mut Pair, arguments: Value) -> Value {
+    match give_work(pair, arguments) {
+        Answer::Reply(reply) => reply,
+        Answer::Card(card) => panic!("unexpected card: {card}"),
+    }
+}
+
+fn card(pair: &mut Pair, arguments: Value) -> Value {
+    match give_work(pair, arguments) {
+        Answer::Card(card) => card,
+        Answer::Reply(reply) => panic!("no card: {reply}"),
+    }
+}
+
+fn receipt(reply: &Value) -> Value {
+    assert_eq!(reply["ok"], true, "{reply}");
+    let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    receipt
+}
+
+fn tasks(pair: &Pair) -> i64 {
+    let count = "SELECT count(*) FROM tasks";
+    pair.db.query_row(count, [], |row| row.get(0)).unwrap()
+}
+
+fn by_person(pair: &mut Pair, request: &Value) -> Value {
+    pair.service
+        .handle_request(PERSON, true, false, request, &mut pair.log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON))
+}
+
+fn targets(pair: &mut Pair) -> Vec<Value> {
+    let query = json!({"op":"delegate-targets","thread":pair.caller});
+    let listed = by_person(pair, &query);
+    assert_eq!(listed["reply"], "delegate-targets", "{listed}");
+    listed["targets"].as_array().unwrap().clone()
+}
+
+#[test]
+fn the_list_shows_what_a_delegate_on_each_harness_really_gets_and_why_it_is_less() {
+    let limits = |id: &str| match id {
+        "codex" => json!(["commands"]),
+        "acp" => json!([]),
+        _ => json!(["files-only"]),
+    };
+    for kind in [
+        HarnessKind::ClaudeCode,
+        HarnessKind::OpenCode,
+        HarnessKind::Antigravity,
+        HarnessKind::Acp,
+    ] {
+        for mode in [FULL, "ask-first", "plan"] {
+            let mut pair = fleet(kind, mode);
+            for target in targets(&mut pair) {
+                let id = target["instance"].as_str().unwrap();
+                let case = format!("{kind:?} {mode} {target}");
+                let child: HarnessKind = CHILDREN
+                    .iter()
+                    .find(|(child, ..)| *child == id)
+                    .map_or(kind, |(_, child, _)| serde_json::from_value(json!(child)).unwrap());
+                let same = id == "fake" || child == kind && kind != HarnessKind::Acp;
+                let shown = |field: &str| target[field].as_str().unwrap_or_default().to_owned();
+                if same || mode == FULL {
+                    let expected = if same || child != HarnessKind::Codex {
+                        mode
+                    } else {
+                        "unrestricted"
+                    };
+                    assert_eq!(
+                        (shown("status"), shown("access")),
+                        ("available".into(), "parent".into()),
+                        "{case}"
+                    );
+                    assert_eq!(shown("mode"), expected, "{case}");
+                    assert!(target.get("why").is_none(), "{case}");
+                    let allows = if mode == "plan" {
+                        "Can read files but not"
+                    } else {
+                        "Can change files"
+                    };
+                    assert!(shown("allows").starts_with(allows), "{case}");
+                    assert_eq!(target["messages"], child != HarnessKind::Acp, "{case}");
+                } else if child == HarnessKind::Acp {
+                    assert_ne!(shown("status"), "available", "{case}");
+                    assert!(shown("detail").starts_with(UNMATCHED), "{case}");
+                    assert!(target.get("access").is_none(), "{case}");
+                } else {
+                    let access = limits(id)[0].as_str().unwrap().to_owned();
+                    assert_eq!(
+                        (shown("status"), shown("access")),
+                        ("available".into(), access),
+                        "{case}"
+                    );
+                    assert_eq!(
+                        (shown("mode"), shown("why")),
+                        (READS.into(), UNMATCHED.into()),
+                        "{case}"
+                    );
+                }
+                if id != "fake" && shown("status") == "available" {
+                    assert_eq!(target["read_only"]["access"], limits(id), "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn one_card_shows_when_a_delegate_gets_less_or_could_act_for_a_parent_that_must_ask() {
+    let ask = Some(CARD);
+    for (mode, assignments, title, says) in [
+        (FULL, vec![assign("codex")], None, vec![]),
+        (FULL, vec![asks("codex", "commands")], None, vec![]),
+        (FULL, vec![assign("codex"), asks("claude", "files-only")], None, vec![]),
+        ("ask-first", vec![asks("claude", "files-only")], None, vec![]),
+        (
+            "ask-first",
+            vec![asks("codex", "commands")],
+            ask,
+            vec!["Access: Read-only commands"],
+        ),
+        ("ask-first", vec![assign("fake")], ask, vec!["Access: Ask first"]),
+        (
+            "ask-first",
+            vec![asks("fake", "parent")],
+            ask,
+            vec!["Access: Ask first"],
+        ),
+        (
+            "ask-first",
+            vec![assign("codex")],
+            ask,
+            vec!["Access: Read-only commands", UNMATCHED],
+        ),
+        (
+            "ask-first",
+            vec![assign("claude")],
+            ask,
+            vec!["Access: Files only", UNMATCHED],
+        ),
+        ("plan", vec![assign("fake")], ask, vec!["Access: Plan"]),
+        (
+            "ask-first",
+            vec![asks("claude", "files-only"), assign("fake"), asks("codex", "parent")],
+            Some("Give this work to 2 threads?"),
+            vec![
+                "1. claude",
+                "Access: Files only",
+                "2. Fake",
+                "Access: Ask first",
+                "3. codex",
+                "Won’t start: This assignment needs the parent’s access",
+            ],
+        ),
+    ] {
+        let mut pair = fleet(HarnessKind::OpenCode, mode);
+        let arguments = request("one", &assignments);
+        match (give_work(&mut pair, arguments.clone()), title) {
+            (Answer::Reply(reply), None) => {
+                receipt(&reply);
+            }
+            (Answer::Card(card), Some(title)) => {
+                assert_eq!(card["title"], title, "{arguments}");
+                assert_eq!(tasks(&pair), 0);
+                let detail = card["detail"].as_str().unwrap();
+                for part in says {
+                    assert!(detail.contains(part), "{part}: {detail}");
+                }
+                assert!(detail.contains(pair.project.to_str().unwrap()), "{detail}");
+            }
+            (Answer::Card(card), None) => panic!("{mode} {arguments}: {card}"),
+            (Answer::Reply(reply), Some(_)) => panic!("{mode} {arguments}: {reply}"),
+        }
+    }
+}
+
+#[test]
+fn the_card_holds_all_that_the_delegate_will_be_told_and_no_harness_asks_a_second_time() {
+    let mut pair = fleet(HarnessKind::OpenCode, "ask-first");
+    pair.harness.require_bridge_confirmation();
+    let told = with(
+        "fake",
+        &json!({"context":"The sample has twelve pears.","done_when":"The count matches.","stop_when":"Stop before pushing.",
+            "files":["src/count.rs"]}),
+    );
+    let mut arguments = request("told", &[told]);
+    arguments["messages"] = json!(true);
+    let shown = card(&mut pair, arguments);
+    let detail = shown["detail"].as_str().unwrap();
+    for part in [
+        "Fake · example · high",
+        "This delegate can exchange messages with this thread.",
+        "Check with fake.",
+        "Context: The sample has twelve pears.",
+        "Done when: The count matches.",
+        "Stop when: Stop before pushing.",
+        "Expected to change: src/count.rs",
+    ] {
+        assert!(detail.contains(part), "{part}: {detail}");
+    }
+    receipt(&reply(&mut pair, request("quiet", &[asks("claude", "files-only")])));
+    let long = with("fake", &json!({"brief":"x".repeat(16 * 1024)}));
+    let refused_long = reply(&mut pair, request("long", &[long]));
+    refused(&refused_long, "Shorten the briefs");
+}
+
+#[test]
+fn an_answer_covers_only_the_access_its_card_showed() {
+    for (from, to) in [("ask-first", FULL), (FULL, "ask-first")] {
+        let mut pair = fleet(HarnessKind::OpenCode, from);
+        let policy = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+        assert_eq!(by_person(&mut pair, &policy)["reply"], "ok");
+        let shown = card(&mut pair, request("one", &[assign("fake")]));
+        let mut working = Working {
+            parent: pair.caller.clone(),
+            child: pair.caller.clone(),
+            pair,
+        };
+        let parent = working.parent.clone();
+        working.reports(&parent, "main", to);
+        assert_eq!(working.pair.answer(&shown, "once")["reply"], "ok");
+        refused(&working.pair.next(), "changed after the person allowed it");
+        assert_eq!(tasks(&working.pair), 0, "{from} {to}");
+    }
+}
+
+#[test]
+fn work_that_needed_no_card_does_not_start_once_the_parent_has_less_access() {
+    let mut pair = fleet(HarnessKind::OpenCode, FULL);
+    let call = tool(&pair, "main", "delegate", request("one", &[assign("fake")]));
+    assert_eq!(pair.begin(&call), None);
+    let mut working = Working {
+        parent: pair.caller.clone(),
+        child: pair.caller.clone(),
+        pair,
+    };
+    let parent = working.parent.clone();
+    working.reports(&parent, "main", "ask-first");
+    refused(&working.pair.next(), "changed before the work could start");
+    assert_eq!(tasks(&working.pair), 0);
+}
+
+#[test]
+fn a_request_that_cannot_work_is_refused_whole_with_its_reason_before_anything_starts() {
+    let good = || assign("codex");
+    let twice = json!({"continue_child":"t-1"});
+    let option = |field: &str, value: Value, assignments: &[Value]| {
+        let mut arguments = request("whole", assignments);
+        arguments[field] = value;
+        arguments
+    };
+    let messages = |assignments: &[Value]| option("messages", json!(true), assignments);
+    let mut both = messages(&[with("codex", &json!({"context":"Only this."}))]);
+    both["earlier_turns"] = json!(true);
+    let access = "Give access as parent, files-only, commands or commands-with-scratch.";
+    let fields = "Give a key and one to three assignments";
+    let cases = [
+        (
+            option("earlier_turns", json!(true), &[good()]),
+            "Earlier turns go only to delegates that exchange messages",
+        ),
+        (both, "Choose selected text or earlier turns for context, not both."),
+        (
+            request(
+                "whole",
+                &[good(), with("codex", &json!({"files":["a.rs"],"access":"commands"}))],
+            ),
+            "names files to change but asks for read-only access",
+        ),
+        (request("whole", &[good(), asks("codex", "read-only")]), access),
+        (request("whole", &[asks("codex", "full-access")]), access),
+        (request("whole", &[with("codex", &json!({"access":null}))]), access),
+        (
+            request("whole", &[with("codex", &twice), with("codex", &twice)]),
+            "Give each child one assignment at a time.",
+        ),
+        (
+            messages(&[good(), assign("acp")]),
+            "can’t prove which session is calling",
+        ),
+        (
+            messages(&[good(), asks("antigravity", "files-only")]),
+            "can’t exchange messages with read-only access",
+        ),
+        (
+            messages(&[asks("claude", "files-only")]),
+            "can’t exchange messages with read-only access",
+        ),
+        (option("research", json!({}), &[good()]), fields),
+        (option("work", json!({}), &[good()]), fields),
+        (option("desktop", json!({}), &[good()]), fields),
+        (request("whole", &[with("codex", &json!({"tools":"commands"}))]), fields),
+        (
+            request("whole", &[with("codex", &json!({"reuse_child":"t-1"}))]),
+            fields,
+        ),
+        (request("whole", &[with("codex", &json!({"context":null}))]), fields),
+        (option("messages", json!("yes"), &[good()]), fields),
+        (
+            option("report", json!("never"), &[good()]),
+            "Choose each or group for report",
+        ),
+        (option("thread", json!("other"), &[good()]), "Omit thread and turn"),
+        (option("turn", json!(1), &[good()]), "Omit thread and turn"),
+        (request("whole", &[]), "one to three assignments"),
+        (
+            request("whole", &[good(), good(), good(), good()]),
+            "one to three assignments",
+        ),
+        (
+            option("assignments", json!([["codex"]]), &[]),
+            "Give assignments as a list of objects.",
+        ),
+    ];
+    let mut pair = fleet(HarnessKind::OpenCode, FULL);
+    for (arguments, reason) in cases {
+        let answer = reply(&mut pair, arguments.clone());
+        assert_eq!(answer["ok"], false, "{arguments}");
+        assert!(
+            answer["text"].as_str().unwrap().contains(reason),
+            "{arguments}: {answer}"
+        );
+    }
+    assert_eq!(tasks(&pair), 0);
+}
+
+#[test]
+fn an_assignment_that_cannot_be_given_is_recorded_with_its_reason_and_the_others_start() {
+    let cases = [
+        (
+            "ask-first",
+            with("codex", &json!({"files":["a.rs"]})),
+            "a delegate here could only read",
+        ),
+        ("ask-first", asks("opencode", "parent"), "needs the parent’s access"),
+        ("ask-first", asks("codex", "parent"), "needs the parent’s access"),
+        (
+            "ask-first",
+            asks("opencode", "commands-with-scratch"),
+            "cannot run commands with private scratch space",
+        ),
+        ("ask-first", asks("antigravity", "parent"), "needs the parent’s access"),
+        ("ask-first", asks("acp", "parent"), "needs the parent’s access"),
+        ("ask-first", assign("acp"), "Lever can’t match this harness"),
+        (FULL, asks("codex", "files-only"), "cannot disable commands"),
+        (
+            FULL,
+            asks("codex", "commands-with-scratch"),
+            "cannot run commands with private scratch space",
+        ),
+        (
+            FULL,
+            asks("claude", "commands"),
+            "cannot run commands with read-only access",
+        ),
+        (FULL, asks("acp", "files-only"), "can’t open a read-only session"),
+        (
+            FULL,
+            with("codex", &json!({"model":"missing"})),
+            "does not offer the requested Model",
+        ),
+        (
+            FULL,
+            with("codex", &json!({"continue_child":"t-gone"})),
+            "Choose an idle child",
+        ),
+    ];
+    for (mode, bad, reason) in cases {
+        let mut pair = fleet(HarnessKind::ClaudeCode, mode);
+        let given = match give_work(&mut pair, request("one", &[bad.clone(), assign("fake")])) {
+            Answer::Reply(reply) => reply,
+            Answer::Card(card) => {
+                assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+                pair.next()
+            }
+        };
+        let receipt = receipt(&given);
+        let refusal = receipt["tasks"][0]["refusal"].as_str().unwrap_or_default();
+        assert!(refusal.contains(reason), "{bad}: {receipt}");
+        assert!(receipt["tasks"][1]["child"].is_string(), "{bad}: {receipt}");
+        assert_eq!(receipt["tasks"][1]["access"], "parent", "{receipt}");
+        assert_eq!(receipt["tasks"][1]["mode"], mode, "{receipt}");
+    }
+}
+
+#[test]
+fn the_persons_own_request_is_refused_rather_than_given_less_than_they_would_expect() {
+    let mut pair = fleet(HarnessKind::OpenCode, "ask-first");
+    let caller = pair.caller.clone();
+    let direct =
+        |assignment: Value| json!({"op":"delegate","thread":caller,"turn":1,"key":"direct","assignments":[assignment]});
+    let refusal = by_person(&mut pair, &direct(assign("codex")));
+    assert_eq!(refusal["code"], "refused", "{refusal}");
+    assert_eq!(
+        refusal["message"],
+        format!("{UNMATCHED} Nothing was sent. Give an access this harness offers, such as commands, to go on.")
+    );
+    assert_eq!(tasks(&pair), 0);
+    let given = by_person(&mut pair, &direct(asks("codex", "commands")));
+    assert_eq!(given["reply"], "delegated", "{given}");
+    assert_eq!(given["tasks"][0]["access"], "commands", "{given}");
+    assert!(given["tasks"][0].get("why").is_none(), "{given}");
+}
+
+#[test]
+fn an_allowed_delegate_with_less_access_says_why_in_its_receipt() {
+    let mut pair = fleet(HarnessKind::OpenCode, "ask-first");
+    let shown = card(&mut pair, request("one", &[assign("codex"), assign("fake")]));
+    assert_eq!(pair.answer(&shown, "once")["reply"], "ok");
+    let receipt = receipt(&pair.next());
+    let [less, whole] = [&receipt["tasks"][0], &receipt["tasks"][1]];
+    assert_eq!(
+        (&less["access"], &less["mode"]),
+        (&json!("commands"), &json!(READS)),
+        "{receipt}"
+    );
+    assert_eq!(less["why"], UNMATCHED, "{receipt}");
+    assert_eq!(
+        (&whole["access"], &whole["mode"]),
+        (&json!("parent"), &json!("ask-first")),
+        "{receipt}"
+    );
+    assert!(whole.get("why").is_none(), "{receipt}");
+}
+
+#[test]
+fn a_full_access_antigravity_parent_gives_its_access_to_other_harnesses_and_takes_it_back() {
+    let mut pair = fleet(HarnessKind::Antigravity, FULL);
+    let given = reply(&mut pair, request("pair", &[assign("claude"), assign("codex")]));
+    let receipt = receipt(&given);
+    let children = [("claude", FULL), ("codex", "unrestricted")];
+    for (index, (_, mode)) in children.iter().enumerate() {
+        let member = &receipt["tasks"][index];
+        assert_eq!(
+            (&member["access"], &member["mode"]),
+            (&json!("parent"), &json!(mode)),
+            "{receipt}"
+        );
+    }
+    let mut working = Working {
+        parent: pair.caller.clone(),
+        child: receipt["tasks"][0]["child"].as_str().unwrap().to_owned(),
+        pair,
+    };
+    for (index, (session, mode)) in children.iter().enumerate() {
+        let thread = receipt["tasks"][index]["child"].as_str().unwrap();
+        let model = assign(session)["model"].as_str().unwrap().to_owned();
+        groups::open_on(&mut working, thread, session, mode, &model);
+        assert!(working.prompt_in(thread, 1).is_some(), "{session}");
+    }
+    working.pair.harness.take_calls();
+    let parent = working.parent.clone();
+    working.reports(&parent, "main", "ask-first");
+    let calls = working.pair.harness.calls();
+    for (session, _) in children {
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, RecordedCall::CancelSession { session_id } if session_id == session)),
+            "{session}"
+        );
+    }
+}

@@ -207,7 +207,7 @@ impl Scene {
     }
 
     fn asks_to_replace(&mut self, key: &str) -> bool {
-        self.asks(key).iter().any(|title| title == "Replace requested delegate")
+        self.asks(key).iter().any(|detail| detail.starts_with("Requested: "))
     }
 
     fn asks(&mut self, key: &str) -> Vec<String> {
@@ -226,7 +226,7 @@ impl Scene {
         }
         cards
             .iter()
-            .map(|card| card["title"].as_str().unwrap().to_owned())
+            .map(|card| card["detail"].as_str().unwrap().to_owned())
             .collect()
     }
 
@@ -959,12 +959,11 @@ fn a_chosen_target_the_parent_just_stopped_is_not_replaced_without_the_person() 
             let running: i64 = scene.db.query_row(running, [], |row| row.get(0)).unwrap();
             assert_eq!(running, 1);
             let asked = scene.asks("another");
-            let title = if saved {
-                "Replace requested delegate"
-            } else {
-                "delegate"
+            let [detail] = asked.as_slice() else {
+                panic!("{what} {asked:?}");
             };
-            assert_eq!(asked, [title], "{what}");
+            assert_eq!(detail.starts_with("Requested: "), saved, "{what} {detail}");
+            assert!(detail.contains("Check the ending"), "{what} {detail}");
             if !saved {
                 scene.db.execute_batch("DROP TRIGGER no_stop").unwrap();
             }

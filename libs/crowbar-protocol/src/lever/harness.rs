@@ -1051,7 +1051,7 @@ pub enum ReviewStatus {
 impl ReviewStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Available => "available after a live read-only check",
+            Self::Available => "available",
             Self::ProjectRestricted => "this project does not allow delegation to this harness",
             Self::ProjectUnavailable => "check the project folders in Lever Settings",
             Self::DelegationOff => "delegation is off for this harness",
@@ -1065,10 +1065,10 @@ impl ReviewStatus {
             Self::NoModelSelection => "the harness cannot list Models",
             Self::NoModels => "no visible Models offered for this folder",
             Self::IncompatibleAccess => {
-                "Lever cannot verify this task fits the parent’s access. Choose a compatible mode on the parent and confirm it in this folder before trying again."
+                "Lever can’t confirm the parent’s access in this folder. Check its mode in the parent thread, then try again."
             }
             Self::UnsupportedSettings => "its settings do not allow a read-only session",
-            Self::Unverified => "read-only access for the reviewer and its helpers is unverified",
+            Self::Unverified => "Lever can’t verify a read-only session here",
         }
     }
 }

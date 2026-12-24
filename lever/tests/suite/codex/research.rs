@@ -127,70 +127,38 @@ fn research_rejects_unknown_targets_and_incompatible_access_before_launch() {
 }
 
 #[test]
-fn research_through_the_bridge_needs_a_main_session_and_one_assignment() {
+fn chosen_context_reaches_the_child_once_and_a_retry_cannot_change_it() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = review_parent(&dir.0);
     let mut request = bridge_assignment("ask", "Find the label");
-    request["arguments"]["research"] = json!({"context":"Use sample violet."});
+    request["arguments"]["assignments"][0]["context"] = json!("Use sample violet.");
     let mut worker = request.clone();
     worker["caller"] = json!("worker");
-    let mut group = request.clone();
-    group["arguments"]["assignments"]
-        .as_array_mut()
-        .unwrap()
-        .push(request["arguments"]["assignments"][0].clone());
     let mut forged = request.clone();
-    forged["arguments"]["research"]["history"] = json!(true);
+    forged["arguments"]["history"] = json!(true);
     let mut other = request.clone();
-    other["arguments"]["research"] = json!({});
+    other["arguments"]["assignments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
     let turn = send_calls(
         &dir.0,
         &mut peer,
         &parent,
-        json!([worker, group, forged, request, request, other]),
+        json!([worker, forged, request, request, other]),
     );
     let results = tool_results(&mut peer, &parent, turn);
     let replies = &results["replies"];
-    for i in [0, 1, 2, 5] {
+    for i in [0, 1, 4] {
         assert!(replies[i]["error"].is_string(), "{replies}");
     }
-    assert_eq!(replies[3]["reply"], "research-accepted", "{replies}");
-    assert_eq!(replies[3], replies[4]);
+    assert_eq!(replies[2]["reply"], "delegated", "{replies}");
+    assert_eq!(replies[2], replies[3]);
     assert_eq!(text_of(&turn_events(&mut peer, &parent, turn + 1)), "answered");
     let recorded = std::fs::read_to_string(dir.0.join("reviews")).unwrap();
     assert_eq!(recorded.matches("Find the label").count(), 1);
     assert_eq!(recorded.matches("Use sample violet.").count(), 1);
     assert!(!recorded.contains("Private parent"));
-}
-
-#[test]
-fn malformed_research_cannot_become_a_bridge_assignment() {
-    let dir = TempDir::new();
-    let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let malformed = [Value::Null, json!(["sample"]), json!({"context":null})];
-    let mut calls = malformed
-        .iter()
-        .enumerate()
-        .map(|(index, value)| {
-            let mut call = bridge_assignment(&format!("bad-{index}"), "Find the label");
-            call["arguments"]["research"] = value.clone();
-            call
-        })
-        .collect::<Vec<_>>();
-    let mut positional = bridge_assignment("positional", "Find the label");
-    positional["arguments"]["research"] = json!({});
-    positional["arguments"]["assignments"] = json!([[null, "fixture", "fixture", "high", "Find the label"]]);
-    calls.push(positional);
-    let turn = send_calls(&dir.0, &mut peer, &parent, Value::Array(calls));
-    let results = tool_results(&mut peer, &parent, turn);
-    let replies = results["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), malformed.len() + 1);
-    assert!(replies.iter().all(|reply| reply["error"].is_string()), "{replies:?}");
-    assert_eq!(
-        call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"],
-        json!([])
-    );
-    assert!(!dir.0.join("review-opened").exists());
 }
 
 fn watched_research(surface: &mut UnixStream, parent: &str, child: &str, expected: Value) -> Value {
@@ -435,20 +403,16 @@ fn refusing_research_at_confirmation_starts_no_child() {
     let sized = |bytes: usize| {
         let mut request = bridge_assignment("confirm", "Check the count");
         request["arguments"]["assignments"][0]["done_when"] = json!("Cite the source");
-        let mut context = "Use sample violet.".to_string();
-        request["arguments"]["research"] = json!({"context":context});
-        context.push_str(&"x".repeat(bytes - request["arguments"].to_string().len()));
-        request["arguments"]["research"]["context"] = json!(context);
-        assert_eq!(request["arguments"].to_string().len(), bytes);
+        request["arguments"]["assignments"][0]["context"] = json!(format!("Use sample violet.{}", "x".repeat(bytes)));
         request
     };
-    let large = sized(16 * 1024 + 1);
+    let large = sized(16 * 1024);
     let turn = send_calls(&dir.0, &mut peer, &parent, json!([large]));
     let result = tool_results(&mut peer, &parent, turn);
     assert!(
         result["replies"][0]["error"]
             .as_str()
-            .is_some_and(|s| s.contains("16 KiB")),
+            .is_some_and(|s| s.contains("Shorten the briefs")),
         "{result}"
     );
     let record = resume(&mut person, &parent);
@@ -456,7 +420,7 @@ fn refusing_research_at_confirmation_starts_no_child() {
         record["turns"].as_array().unwrap().last().unwrap()["requests"],
         json!([])
     );
-    let number = send_calls(&dir.0, &mut peer, &parent, json!([sized(16 * 1024)]));
+    let number = send_calls(&dir.0, &mut peer, &parent, json!([sized(15 * 1024)]));
     let event = read_until(&mut peer, |v| {
         matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
     });
@@ -771,20 +735,23 @@ fn the_bridge_reads_each_assigned_answer_by_task_and_deletion_clears_every_link(
     assert_eq!(review_ended(&mut peer, &first)["state"], "done");
     turn_events(&mut peer, &parent, 2);
     let mut request = bridge_assignment("next", "Find the label");
-    request["arguments"]["research"] = json!({"reuse_child":child});
+    request["arguments"]["assignments"][0]["continue_child"] = json!(child);
     request["arguments"]["assignments"][0]["done_when"] = json!("Identify the second label");
     let mut invalid = request.clone();
-    invalid["arguments"]["research"]["reuse_child"] = Value::Null;
+    invalid["arguments"]["assignments"][0]["continue_child"] = Value::Null;
     let mut fresh = request.clone();
-    fresh["arguments"]["research"] = json!({});
+    fresh["arguments"]["assignments"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("continue_child");
     std::fs::write(dir.0.join("finding"), "Later finding").unwrap();
     let turn = send_calls(&dir.0, &mut peer, &parent, json!([invalid, request, request, fresh]));
     let results = tool_results(&mut peer, &parent, turn);
     let replies = &results["replies"];
     assert!(replies[0]["error"].is_string(), "{replies}");
-    let second = &replies[1];
+    let second = &replies[1]["tasks"][0];
     assert_eq!(second["child"], child, "{replies}");
-    assert_eq!(second, &replies[2]);
+    assert_eq!(replies[1], replies[2]);
     assert!(replies[3]["error"].is_string(), "{replies}");
     turn_events(&mut peer, &parent, turn + 1);
     let read = |task: &Value| json!({"name":"task_result","arguments":{"task":task["task"]}});

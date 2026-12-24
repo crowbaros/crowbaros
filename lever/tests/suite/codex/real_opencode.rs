@@ -110,12 +110,12 @@ fn real_opencode_shares_a_message_with_the_parent_in_a_research_group() {
     ready(&mut peer, &work);
     let mut watcher = watching(&lever, &parent);
     let mut request = bridge_assignment("short", "Make the calls.");
-    request["arguments"]["research"] = json!({"collaborate":true});
+    request["arguments"]["messages"] = json!(true);
     request["arguments"]["assignments"][0]["instance"] = json!("real");
     request["arguments"]["assignments"][0]["model"] = json!(MODEL);
+    request["arguments"]["assignments"][0]["access"] = json!("files-only");
     let turn = send_calls(&dir.0, &mut peer, &parent, json!([request]));
-    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
-    assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
+    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0]["tasks"][0].clone();
     let ended = review_ended(&mut watcher, &receipt);
     let child = receipt["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));

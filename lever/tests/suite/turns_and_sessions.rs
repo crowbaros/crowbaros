@@ -1012,6 +1012,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "project-saved",
                 "queued",
                 "research-accepted",
+                "delegated",
                 "resumed",
                 "review-accepted",
                 "review-targets",
@@ -1509,7 +1510,8 @@ fn lever_speaks_every_message_documented_in_readme() {
     );
     let results = crate::codex::tool_results(&mut caller, &parent_id, n);
     let group_receipt = &results["replies"][0];
-    assert_eq!(group_receipt["reply"], "review-accepted", "{results}");
+    assert_eq!(group_receipt["reply"], "delegated", "{results}");
+    record(group_receipt.clone(), &mut seen_replies, &mut seen_events);
     let mut stop = blocks.iter().find(|b| b["op"] == "stop-group").unwrap().clone();
     stop["thread"] = json!(parent_id);
     stop["group"] = group_receipt["group"].clone();
@@ -1741,7 +1743,7 @@ fn lever_speaks_every_message_documented_in_readme() {
 
     for block in &blocks {
         if let Some(name) = block.get("reply").and_then(Value::as_str) {
-            let actual = if name == "review-accepted" && block["tasks"].is_array() {
+            let actual = if name == "delegated" {
                 let members = group_receipt["tasks"].as_array().unwrap();
                 assert_eq!(members.len(), 2);
                 assert!(members[0]["child"].is_string());

@@ -4249,16 +4249,19 @@ thread and project action tools and is told why. Its other Crowbar tools and
 Swarm workers keep working. A named helper also cannot make the thread into a
 project or ask the person for another thread. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
 
-1. Call `review_targets` with `{}` or an `instance` to get
-   [the choices for this project](#review-targets). Use an available
-   instance, Model and effort exactly as listed. Check
-   `capabilities.tools` and give each assignment any required
-   [review tools](#review-tools).
+1. Call `delegate_targets` with `{}` or an `instance` to see who can take a
+   task from this thread. Each target shows the `access` and `mode` a
+   delegate there gets when the assignment leaves `access` out, and `allows`
+   says it in a sentence. `why` appears when that is less than the parent
+   has. `read_only` lists the limits the target can open instead, with their
+   own Models. `messages` says whether a delegate there can exchange
+   [task messages](#task-messages). Use an instance, Model and effort exactly
+   as listed.
 
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
-   person. If access prevents delegation, the message suggests using
-   the parent thread or confirming compatible access there. An unknown
+   person. If Lever can't confirm the parent's access, the message says so
+   and suggests checking its mode with the person. An unknown
    instance returns a general error without echoing the instance.
    Keep folder paths, internal IDs, access details and capacity out of
    the explanation. Ask before replacing a harness, Model or effort the
@@ -4274,9 +4277,10 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    This snapshot reserves nothing and cannot guarantee that a target
    will start. Lever checks the live count before recording a new group.
    An identical retry returns the original receipt even at the limit.
-2. Give `delegate` one to three assignments at once. Each reviewer gets
-   a fresh session, including when two choices use the same harness and
-   Model. A group and each assignment can have a short `purpose` that
+2. Give `delegate` one to three assignments at once. The brief says what the
+   work is. Each delegate gets a fresh session unless its assignment
+   continues an earlier child, including when two choices use the same
+   harness and Model. A group and each assignment can have a short `purpose` that
    names the work. These labels appear in task history, the drawer and
    the terminal. An assignment label also names the child thread. Keep
    private details in the brief. Use one line of up to 96 characters with
@@ -4289,40 +4293,44 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    {"key":"inspect","purpose":"Reviewing the change","assignments":[
      {"instance":"work","model":"work/one","effort":"high",
       "purpose":"Checking recovery","brief":"Check the recovery path.",
-      "done_when":"Identify which operations can safely resume."},
+      "access":"commands","done_when":"Identify which operations can safely resume."},
      {"instance":"work","model":"work/one","effort":"medium",
-      "purpose":"Checking tests","brief":"Check the tests."}
+      "purpose":"Checking tests","brief":"Check the tests.","access":"commands"}
    ]}
    ```
 
-   For research, include `"research":{}` alongside `key` and a single
-   assignment. Use `"research":{"context":"The sample contains twelve pears."}`
-   to pass selected text. To continue an idle child with a new assignment,
-   include its ID in `"research":{"reuse_child":"t-abcdef012346"}`.
-   The reply is [`research-accepted`](#research).
+   These options belong to one assignment:
 
-   For [work that changes files](#work), include `"work":{}` alongside `key`
-   and a single assignment. The reply is `work-accepted`. To send a correction,
-   include the idle child's ID in `"work":{"reuse_child":"t-abcdef012348"}`.
+   | Option | Without it |
+   | --- | --- |
+   | `access`: `files-only`, `commands` or `commands-with-scratch` | The parent's access, or read-only where Lever can't match the two harnesses |
+   | `access`: `parent` | Read-only where Lever can't match them. With it, that assignment is refused instead |
+   | `continue_child`: an idle child's ID | A fresh child |
+   | `context`: text chosen to go with the brief | The brief alone |
+   | `files`: paths it is expected to change | None named |
+   | `done_when`, `stop_when` | No conditions |
+
+   A child that is continued keeps the access it has. It never gets more.
+   `messages` and `earlier_turns` belong to the whole request and are
+   described under [Task messages](#task-messages). An option that can't work
+   is refused with a reason before anything starts.
 
    ```json
-   {"key":"count","work":{},"assignments":[
-     {"instance":"work","model":"work/one","effort":"high",
+   {"key":"count","assignments":[
+     {"instance":"work","model":"work/one","effort":"high","files":["src/jobs.rs"],
       "brief":"Save the retry count with the job and add a test."}
    ]}
    ```
 
-   Omit `research` and `work` for independent reviews. To exchange
-   messages, follow [Task messages](#task-messages).
-
-   One review gets the [single receipt](#review). A group gets
-   `tasks` in request order. Each entry has a task ID, plus a child ID
-   for a saved review or a refusal for an unavailable reviewer.
+   The receipt lists `tasks` in request order. Each entry has a task ID and
+   either the child with its `access` and `mode` or the `refusal`. `why`
+   appears when a delegate has less access than the parent and nobody asked
+   for that.
 
    ```json
-   {"reply":"review-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"inspect","group":"group-a","tasks":[
-     {"task":"task-a","child":"t-abcdef012345"},
-     {"task":"task-b","refusal":"That effort is unavailable for this task. Check the choices with crowbar-agent reviewers THREAD."}
+   {"reply":"delegated","thread":"t-01a2b3c4d5e6","turn":1,"key":"inspect","group":"group-a","tasks":[
+     {"task":"task-a","child":"t-abcdef012345","access":"commands","mode":"read-only+never","overlaps":[]},
+     {"task":"task-b","refusal":"That effort is unavailable for this task. Check the available targets."}
    ]}
    ```
 
@@ -4368,13 +4376,22 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    stays in the queue, even across a restart. A person's Stop on that
    child also clears its queue.
 
-Both giving and cancelling work follow the harness’s rules for changes.
-With **Ask before delegating** or **Only when I ask**, Lever also requires
-the person to approve all assignments together. Lever also asks before the
-parent [replaces a target the person chose](#review) for a task that failed.
-A tool argument cannot establish that the person asked. Lever shows all the
-arguments together and refuses a request that cannot fit the confirmation,
-including JSON over 16 KiB.
+Cancelling work follows the harness’s rules for changes. For giving work,
+Lever's own card is the only question, on every harness. One card covers the
+whole request. Lever shows it when any of these is true:
+
+- The setting is **Ask before delegating** or **Only when I ask**.
+- The request [replaces a target the person chose](#review), or asks for more
+  access than the person saw when choosing it.
+- A delegate would have less access than the parent and nobody asked for that.
+- The parent has to ask before it acts, and a delegate would get the parent's
+  access or could run commands.
+
+The card lists each assignment with its folder, access, brief, context,
+conditions, expected files and the child it continues. A request whose card
+would exceed 16 KiB is refused. The answer covers only what the card showed.
+If the access or the work changed before the person answered, Lever refuses
+the request and starts nothing.
 A disconnected caller or a Stop withdraws a pending confirmation.
 A late answer cannot launch a task.
 
@@ -4383,32 +4400,32 @@ records the requests and delivery order with OpenCode and Codex parents.
 
 #### Task messages
 
-Independent work is the default. For read-only research that needs
-discussion, choose one to three available instances from the
-`collaborators` list in `review_targets`. Use the exact Model and effort
-from each target. Only Codex and OpenCode children support this mode.
-Include `"research":{"collaborate":true}` in `delegate`. The usual
-delegation preference, confirmation, capacity and folder checks apply.
+Independent work is the default. For work that needs discussion, choose one
+to three available instances whose `messages` is true, at the top level of
+the target or in its `read_only` for a delegate given less access. Include
+`"messages":true` in `delegate`. The usual delegation preference,
+confirmation, capacity and folder checks apply.
 
 ```json
-{"key":"draft","purpose":"Review the draft","research":{"collaborate":true},"assignments":[
-  {"instance":"work","model":"work/one","effort":"high","purpose":"Draft","brief":"Check the draft."},
-  {"instance":"other","model":"opencode/example-free","effort":"high","purpose":"Examples","brief":"Count the examples."}
+{"key":"draft","purpose":"Review the draft","messages":true,"assignments":[
+  {"instance":"work","model":"work/one","effort":"high","purpose":"Draft","brief":"Check the draft.","access":"commands"},
+  {"instance":"other","model":"opencode/example-free","effort":"high","purpose":"Examples","brief":"Count the examples.","access":"files-only"}
 ]}
 ```
 
-Each fresh child gets its own brief and conditions. To include text for
-all members, choose either `context` or `"inherit":true` inside `research`.
-Inheritance takes the person's message and the Agent's answer from up to
-eight earlier completed ordinary turns of this parent, within 16 KiB of
+Each fresh child gets its own brief and conditions. To include more text,
+give an assignment its own `context`, or pass `"earlier_turns":true` beside
+`messages` for the whole group. Lever refuses both together. Earlier turns
+bring the person's message and the Agent's answer from up to eight
+earlier completed ordinary turns of this parent, within 16 KiB of
 escaped JSON. It skips turns with requests, steers, shares, attachments
 or extra context. Tool records, reasoning and permissions stay out.
 Lever refuses assignments and messages that include the sender's active
 private input filenames or values covered by [credential redaction](../docs/architecture.md#external-credentials).
 Keep credentials out of the text, including short codes.
-For a follow-up, use `reuse_child` with one assignment and the same
-collaboration setting. The [reuse checks](#research) apply. The child
-keeps its own conversation and joins only the new group.
+For a follow-up, use `continue_child` with the same `messages` setting. The
+[reuse checks](#research) apply. The child keeps its own conversation and
+joins only the new group.
 
 Use `task_messages` to read the group ID, parent, active members, visible
 messages, `open` and `limited`. The parent supplies the receipt's `group`
@@ -4476,7 +4493,7 @@ folder.
 ```
 
 ```json
-{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","capacity":{"limit":3,"active":1,"available":2},"targets":[{"instance":"work","name":"Work","status":"available","capabilities":{"tools":"commands-with-scratch","file_reads":true,"project_writes":false,"command_network":false,"provider_network":true,"integrations":[]},"models":[{"id":"work/one","efforts":["low","high"]}]},{"instance":"other","name":"Other","status":"unsupported-version","detail":"Reviews need Antigravity 1.5.30 or newer.","models":[]}]}
+{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","capacity":{"limit":3,"active":1,"available":2},"targets":[{"instance":"work","name":"Work","status":"available","capabilities":{"tools":"commands-with-scratch","file_reads":true,"project_writes":false,"command_network":false,"provider_network":true,"integrations":[]},"models":[{"id":"work/one","efforts":["low","high"]}]},{"instance":"other","name":"Other","status":"unsupported-version","detail":"Read-only delegates need Antigravity 1.5.30 or newer.","models":[]}]}
 ```
 
 When a harness is unavailable for its version or its settings, `status` is

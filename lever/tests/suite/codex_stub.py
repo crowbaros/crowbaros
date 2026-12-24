@@ -125,8 +125,8 @@ def call_tools(bridge, calls):
                     if not windows:
                         raise
                     result = {"text": text}
-                if "task" in result and isinstance(result["task"], str):
-                    task = result["task"]
+                if result.get("reply") == "delegated":
+                    task = result["tasks"][0]["task"]
                 if windows and isinstance(result, dict) and result.get("event") == "window_opened":
                     window = result["window"]["id"]
                 replies.append(result)
@@ -207,12 +207,13 @@ def count_examples():
 
 def run_council(bridge):
     request = json.loads((home / "council").read_text())
-    targets = call_tools(bridge, [{"name": "review_targets", "arguments": {}}])["replies"][0]["targets"]
-    choices = {(t["instance"], model["id"], effort)
-               for t in targets if t["status"] == "available"
-               for model in t["models"] for effort in model.get("efforts", [])}
+    targets = call_tools(bridge, [{"name": "delegate_targets", "arguments": {}}])["replies"][0]["targets"]
+    choices = {(t["instance"], limited, model["id"], effort)
+               for t in targets for limited, offer in ((False, t), (True, t.get("read_only", {"status": "off"})))
+               if offer["status"] == "available"
+               for model in offer["models"] for effort in model.get("efforts", [])}
     for a in request["assignments"]:
-        if (a["instance"], a["model"], a["effort"]) not in choices:
+        if (a["instance"], a.get("access", "parent") != "parent", a["model"], a["effort"]) not in choices:
             return f"{a['instance']} is unavailable"
     receipt = call_tools(bridge, [{"name": "delegate", "arguments": request}])["replies"][0]
     return json.dumps(receipt)
@@ -680,6 +681,11 @@ for line in sys.stdin:
         turn += 1
         prompt = params["input"]
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
+        briefed = any(block.get("text", "").startswith(("<work-task>", "<delegated-task>")) for block in params["input"])
+        delegate = review or briefed
+        if briefed:
+            with (home / "briefs").open("a") as out:
+                print(text, file=out)
         if review:
             assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
             assert params["model"] == "fixture" and params["effort"] == "high"
@@ -719,18 +725,18 @@ for line in sys.stdin:
             done(answer)
         elif text == "Run the council":
             done(run_council(bridge))
-        elif text.startswith("Review results for turn ") and (home / "council").exists():
+        elif "results for turn " in text.split("\n")[0].lower() and (home / "council").exists():
             done(council_summary(text))
         elif forks and (home / "side-answer").exists():
             done((home / "side-answer").read_text())
-        elif review and (home / "fail-finding").exists():
+        elif delegate and (home / "fail-finding").exists():
             done("", status="failed")
-        elif review and (home / "partial-finding").exists():
+        elif delegate and (home / "partial-finding").exists():
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta=(home / "partial-finding").read_text())
-        elif review and (home / "finding").exists():
+        elif delegate and (home / "finding").exists():
             if answer := (home / "finding").read_text():
                 done(answer)
-        elif review and text in ("part 1", "part 2", "part 3"):
+        elif delegate and text in ("part 1", "part 2", "part 3"):
             index = text[-1]
             (home / f"ready-{index}").touch()
             while not (home / f"release-{index}").exists():
@@ -775,10 +781,10 @@ for line in sys.stdin:
             send(id="command", method="item/commandExecution/requestApproval",
                  params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
                          "itemId": "act", "reason": reason, "availableDecisions": ["accept", "decline"]})
-        elif review and text == "lost command":
+        elif delegate and text == "lost command":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "check", "command": "cargo test"})
             sys.exit()
-        elif review and text == "long command":
+        elif delegate and text == "long command":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "check", "command": "cargo test"})
         elif text == "run":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": "pwd"})

@@ -53,12 +53,12 @@ fn review_tool_requirements_refuse_only_the_incompatible_members() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
     let mut missing = give("missing", &["Withheld"]);
-    missing["arguments"]["assignments"][0]["tools"] = json!("commands-with-scratch");
+    missing["arguments"]["assignments"][0]["access"] = json!("commands-with-scratch");
     let mut mixed = give("mixed", &["Withheld", "Review fixture"]);
-    mixed["arguments"]["assignments"][0]["tools"] = json!("files-only");
-    mixed["arguments"]["assignments"][1]["tools"] = json!("commands");
+    mixed["arguments"]["assignments"][0]["access"] = json!("files-only");
+    mixed["arguments"]["assignments"][1]["access"] = json!("commands");
     let mut different = mixed.clone();
-    different["arguments"]["assignments"][0]["tools"] = json!("commands");
+    different["arguments"]["assignments"][0]["access"] = json!("commands");
     let n = send_calls(&dir.0, &mut peer, &parent, json!([missing, mixed, mixed, different]));
     let result = tool_results(&mut peer, &parent, n);
     let replies = &result["replies"];
@@ -101,8 +101,8 @@ fn unavailable_delegation_keeps_harness_and_parent_details_out_of_tool_results()
         &mut peer,
         &parent,
         json!([
-            {"name":"review_targets","arguments":{"instance":"inactive-harness"}},
-            {"name":"review_targets","arguments":{"instance":"/example/private/profile"}},
+            {"name":"delegate_targets","arguments":{"instance":"inactive-harness"}},
+            {"name":"delegate_targets","arguments":{"instance":"/example/private/profile"}},
             missing
         ]),
     );
@@ -136,12 +136,11 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
     let private = call(&mut other, review(&foreign, "private", "wait"));
     assert_eq!(private["reply"], "review-accepted", "{private}");
 
-    let targets = json!({"name":"review_targets","arguments":{}});
-    let filtered = json!({"name":"review_targets","arguments":{"instance":"spare"}});
-    let available = json!({"name":"review_targets","arguments":{"instance":"fixture"}});
-    let forged = json!({"name":"review_targets","arguments":{"thread":foreign}});
-    let mut research = bridge_assignment("question", "wait");
-    research["arguments"]["research"] = json!({});
+    let targets = json!({"name":"delegate_targets","arguments":{}});
+    let filtered = json!({"name":"delegate_targets","arguments":{"instance":"spare"}});
+    let available = json!({"name":"delegate_targets","arguments":{"instance":"fixture"}});
+    let forged = json!({"name":"delegate_targets","arguments":{"thread":foreign}});
+    let research = bridge_assignment("question", "wait");
     let pair = give("pair", &["wait", "wait"]);
     let extra = bridge_assignment("full", "wait");
     let n = send_calls(
@@ -169,20 +168,26 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
     else {
         panic!("Missing review tool reply: {result}");
     };
+    assert_eq!(denied, &json!({"error":"Give an optional harness instance."}));
+    let target = &partial["targets"][0];
     assert_eq!(
-        denied,
-        &json!({"error":"Give an optional harness instance and an optional work flag."})
+        (&target["access"], &target["mode"]),
+        (&json!("parent"), &json!("unrestricted")),
+        "{target}"
     );
-    assert_eq!(partial["targets"][0]["capabilities"]["tools"], "commands");
-    assert_eq!(partial["targets"][0]["capabilities"]["command_network"], false);
-    let all = call(&mut peer, json!({"op":"review-targets","thread":parent}));
+    assert_eq!(
+        (&target["messages"], &target["read_only"]["access"]),
+        (&json!(true), &json!(["commands"])),
+        "{target}"
+    );
+    let all = call(&mut peer, json!({"op":"delegate-targets","thread":parent}));
     let one = call(
         &mut peer,
-        json!({"op":"review-targets","thread":parent,"instance":"spare"}),
+        json!({"op":"delegate-targets","thread":parent,"instance":"spare"}),
     );
     let fixture_only = call(
         &mut peer,
-        json!({"op":"review-targets","thread":parent,"instance":"fixture"}),
+        json!({"op":"delegate-targets","thread":parent,"instance":"fixture"}),
     );
     assert_eq!(one["targets"][0]["status"], "off", "{one}");
     assert!(
@@ -200,10 +205,9 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
         expected["capacity"] = json!({"limit":3,"active":active,"available":3-active});
         let decoded: crowbar_protocol::lever::Reply = serde_json::from_value(reply.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), expected);
-        expected["collaborators"] = json!(["fixture"]);
         assert_eq!(reply, &expected);
     }
-    assert_eq!(question["reply"], "research-accepted");
+    assert_eq!(question["reply"], "delegated");
     assert_eq!(group["tasks"].as_array().unwrap().len(), 2);
     assert_eq!(retry, question);
     assert_eq!(group_retry, group);
@@ -220,7 +224,7 @@ fn review_targets_reserve_no_places_while_a_group_waits_for_confirmation() {
     let mut person = handshake(&lever.person);
     let settings = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
     assert_eq!(call(&mut person, settings)["reply"], "ok");
-    let targets = json!({"name":"review_targets","arguments":{}});
+    let targets = json!({"name":"delegate_targets","arguments":{}});
     let three = give("inspect", &["One", "Two", "Three"]);
     let n = send_calls(&dir.0, &mut peer, &parent, json!([targets, three, targets]));
     let request = read_until(&mut peer, |event| event["event"] == "request");
@@ -253,7 +257,7 @@ fn review_targets_reclaim_a_place_after_completion_and_after_promotion() {
     let (_, receipt) = group(&mut peer, &dir.0, &parent, &["part 1", "part 2"]);
     let members = &receipt["tasks"];
     let capacity = |peer: &mut UnixStream| {
-        let targets = json!({"name":"review_targets","arguments":{}});
+        let targets = json!({"name":"delegate_targets","arguments":{}});
         let n = send_calls(&dir.0, peer, &parent, json!([targets]));
         tool_results(peer, &parent, n)["replies"][0]["capacity"].clone()
     };
@@ -503,7 +507,10 @@ fn invalid_requests_capacity_and_partial_storage_failures_never_launch_part_of_a
         let refused = call(&mut peer, request);
         assert_eq!(refused["code"], "refused", "{refused}");
         let message = refused["message"].as_str().unwrap();
-        assert!(message.contains(reason) && message.contains("Review 1 ("), "{message}");
+        assert!(
+            message.contains(reason) && message.contains("Assignment 1 ("),
+            "{message}"
+        );
     }
     let valid = give("inspect", &["One", "Two", "Three"]);
     db.execute_batch(
@@ -657,7 +664,7 @@ fn review_purposes_survive_live_updates_history_retries_and_restart() {
     let n = send_calls(&dir.0, &mut peer, &parent, json!([request, request, renamed, changed]));
     let replies = tool_results(&mut peer, &parent, n);
     let receipt = &replies["replies"][0];
-    assert_eq!(receipt["reply"], "review-accepted", "{replies}");
+    assert_eq!(receipt["reply"], "delegated", "{replies}");
     assert_eq!(receipt, &replies["replies"][1]);
     for index in [2, 3] {
         assert!(replies["replies"][index]["error"].is_string());
@@ -714,7 +721,7 @@ fn misleading_or_excessive_review_labels_are_refused_before_launch() {
 
 #[test]
 fn the_council_uses_the_chosen_reviewers_and_cites_one_report_even_if_one_is_stopped() {
-    for cancel in [false, true] {
+    for (cancel, limited) in [(false, false), (true, false), (false, true), (true, true)] {
         let dir = TempDir::new();
         let choices = ["first", "middle", "last"];
         let mut instances = Vec::new();
@@ -725,6 +732,9 @@ fn the_council_uses_the_chosen_reviewers_and_cites_one_report_even_if_one_is_sto
             std::fs::write(home.join("workspace"), name).unwrap();
             let answer = if cancel && name == "middle" { "" } else { finding };
             std::fs::write(home.join("finding"), answer).unwrap();
+            if !limited {
+                std::fs::write(home.join("full"), "").unwrap();
+            }
             instances.push(codex_instance(name, name, &home));
         }
         let lever = start_with_instances(&dir.0, instances);
@@ -739,7 +749,11 @@ fn the_council_uses_the_chosen_reviewers_and_cites_one_report_even_if_one_is_sto
         let mut request = give("council", &[brief; 3])["arguments"].clone();
         request["purpose"] = json!("Reviewing the change");
         for (i, name) in choices.iter().enumerate() {
-            request["assignments"][i]["instance"] = json!(name);
+            let assignment = &mut request["assignments"][i];
+            assignment["instance"] = json!(name);
+            if !limited {
+                assignment.as_object_mut().unwrap().remove("access");
+            }
         }
         let run = |peer: &mut UnixStream, request: &Value| {
             std::fs::write(dir.0.join("council"), request.to_string()).unwrap();
@@ -757,12 +771,15 @@ fn the_council_uses_the_chosen_reviewers_and_cites_one_report_even_if_one_is_sto
 
         let (mut n, answer) = run(&mut peer, &request);
         let receipt: Value = serde_json::from_str(&answer).unwrap();
-        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
         let tasks = receipt["tasks"].as_array().unwrap();
         assert_eq!(tasks.len(), 3);
         assert_eq!(receipt["turn"], n);
+        let access = if limited { "commands" } else { "parent" };
+        assert!(tasks.iter().all(|task| task["access"] == access), "{receipt}");
+        let heard = if limited { "reviews" } else { "briefs" };
         if cancel {
-            crate::common::wait_until("the second review", || dir.0.join("middle/reviews").is_file());
+            crate::common::wait_until("the second review", || dir.0.join("middle").join(heard).is_file());
             let stop = json!({"name":"cancel_task","arguments":{"task":tasks[1]["task"]}});
             n = send_calls(&dir.0, &mut peer, &parent, json!([stop]));
             assert_eq!(tool_results(&mut peer, &parent, n)["replies"][0]["reply"], "ok");
@@ -776,8 +793,10 @@ fn the_council_uses_the_chosen_reviewers_and_cites_one_report_even_if_one_is_sto
         );
         expect_delivery(&store(&lever), "delivered");
         for (i, name) in choices.iter().enumerate() {
-            let message = std::fs::read_to_string(dir.0.join(name).join("reviews")).unwrap();
+            let message = std::fs::read_to_string(dir.0.join(name).join(heard)).unwrap();
             assert_eq!(message, format!("{brief}\n"));
+            let sandbox = std::fs::read_to_string(dir.0.join(name).join("access")).unwrap();
+            assert_eq!(sandbox == "dangerFullAccess/never", !limited, "{sandbox}");
             let read = json!({"name":"task_result","arguments":{"task":tasks[i]["task"]}});
             let turn = send_calls(&dir.0, &mut peer, &parent, json!([read]));
             let result = tool_results(&mut peer, &parent, turn);
@@ -811,12 +830,18 @@ fn a_late_delegation_approval_cannot_revive_a_stopped_group_with_the_same_key() 
     let turn = send_calls(&dir.0, &mut peer, &parent, json!([pending]));
     let ask = read_until(&mut peer, |event| event["event"] == "request");
     assert_eq!(ask["state"], "waiting");
-    let mut assignment = review(&parent, "inspect", "Withheld brief");
-    assignment["turn"] = json!(turn);
+    let mut assignment = bridge_assignment("inspect", "Withheld brief")["arguments"].clone();
+    for (field, value) in [
+        ("op", json!("delegate")),
+        ("thread", json!(parent)),
+        ("turn", json!(turn)),
+    ] {
+        assignment[field] = value;
+    }
     let hold = dir.0.join("hold-review");
     std::fs::write(&hold, "").unwrap();
     let receipt = call(&mut person, assignment);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     crate::common::wait_until("checking access", || dir.0.join("checking-review").exists());
     let stop = json!({"op":"stop-group","thread":parent,"group":receipt["group"]});
     assert_eq!(call(&mut person, stop)["reply"], "ok");

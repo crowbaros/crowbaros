@@ -1,23 +1,19 @@
-use super::super::delegate_access::{Given, Giver, UNCONFIRMED, give, same_harness};
+use super::super::delegate_access::{Giver, UNCONFIRMED};
 use super::super::instances::{ProjectResult, ReviewFolders};
 use super::super::turns::WorkingTurn;
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
-use super::{
-    CatalogDirectory, ReviewCapacity, ReviewStatus, ReviewTarget, ReviewTargetsQuery, Service, ThreadMeta, factory,
-    refused, storage,
-};
+use super::{Service, ThreadMeta, refused, storage};
 use crate::store::TaskEvidence;
-use crowbar_protocol::lever::{
-    AccessMode, DelegateAccess, HarnessInstanceConfig, ProjectDelegation, Reply, mode_can_write,
-};
+use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig};
 
-const CHANGED: &str = "The parent, its access or the folder changed before the work could start. Nothing was sent.";
+pub(super) const CHANGED: &str =
+    "The parent, its access or the folder changed before the work could start. Nothing was sent.";
 
 pub(super) struct Giving<'a> {
     pub(super) instance: &'a HarnessInstanceConfig,
-    mode: String,
-    in_copy: bool,
+    pub(super) mode: String,
+    pub(super) in_copy: bool,
 }
 
 impl Giving<'_> {
@@ -57,100 +53,6 @@ impl Service {
             mode: self.access_now(thread, &parent.mode),
             in_copy: record.in_managed_copy(thread, &parent.cwd).map_err(storage)?,
         })
-    }
-
-    pub(super) fn work_target(
-        &self,
-        inst: &HarnessInstanceConfig,
-        directory: CatalogDirectory<'_>,
-        limits: Option<&[&ProjectDelegation]>,
-        mode: Option<&str>,
-    ) -> ReviewTarget {
-        let state = self.instance_status(inst).state;
-        let (status, models) = match self.review_models(inst, directory, limits, state, &[]) {
-            Err(status) => (status, Vec::new()),
-            Ok(models) => {
-                let models: Vec<_> = models
-                    .into_iter()
-                    .filter(|model| model.efforts.as_ref().is_some_and(|levels| !levels.is_empty()))
-                    .collect();
-                if models.is_empty() {
-                    (ReviewStatus::NoModels, models)
-                } else if mode.is_none() {
-                    (ReviewStatus::IncompatibleAccess, models)
-                } else {
-                    (ReviewStatus::Available, models)
-                }
-            }
-        };
-        let access = mode.and_then(AccessMode::parse);
-        ReviewTarget {
-            capabilities: (status == ReviewStatus::Available).then(|| {
-                factory::work_capabilities(
-                    inst,
-                    mode.is_some_and(mode_can_write),
-                    access.is_none_or(|mode| mode.network),
-                )
-            }),
-            instance: inst.id.clone(),
-            name: inst.name.clone(),
-            status,
-            detail: None,
-            models,
-        }
-    }
-
-    pub(super) fn work_targets(
-        &self,
-        query: &ReviewTargetsQuery<'_>,
-        parent: Option<&ThreadMeta>,
-        directory: CatalogDirectory<'_>,
-        limits: Option<&[&ProjectDelegation]>,
-    ) -> RequestOutcome {
-        let Some((thread, parent)) = query.thread.zip(parent) else {
-            return refused("Choose the parent thread that gives the work.");
-        };
-        let giving = match self.giving(thread, parent) {
-            Ok(giving) => giving,
-            Err(outcome) => return outcome,
-        };
-        let instances = match self.instances_for_query(query.instance) {
-            Ok(instances) => instances,
-            Err(outcome) => return outcome,
-        };
-        let targets: Vec<_> = instances
-            .iter()
-            .map(|inst| {
-                let same = same_harness(giving.instance, inst);
-                let needed = Some(DelegateAccess::Parent);
-                let given = give(Some(&giving.giver()), same, inst.kind, needed, Err(UNCONFIRMED));
-                let mode = given.ok().and_then(|given| match given {
-                    Given::Parent(mode) => Some(mode),
-                    Given::Limited(..) => None,
-                });
-                self.work_target(inst, directory, limits, mode.as_deref())
-            })
-            .collect();
-        let capacity: Option<ReviewCapacity> = targets
-            .iter()
-            .any(|target| target.status == ReviewStatus::Available)
-            .then(|| self.review_capacity(thread).ok())
-            .flatten();
-        RequestOutcome {
-            reply: Some(
-                Reply::ReviewTargets {
-                    thread: thread.into(),
-                    parent_mode: giving.mode.clone(),
-                    delegation: self.delegation_settings().map(|settings| settings.when),
-                    required_access: giving.mode,
-                    capacity,
-                    targets,
-                }
-                .into(),
-            ),
-            subscribe: None,
-            broadcasts: Vec::new(),
-        }
     }
 
     /// The access a child's harness is asked for: the parent's own choice when

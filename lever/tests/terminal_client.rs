@@ -2024,7 +2024,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "Read only",
         "work/one",
         "low, high",
-        "Reviews need Antigravity 1.5.30 or newer.",
+        "Read-only delegates need Antigravity 1.5.30 or newer.",
         "2 of 3 places free",
         "commands-with-scratch",
         "run offline",
@@ -2309,7 +2309,7 @@ fn check_reviewers(free: bool) {
         "opencode",
         "work/one",
         "Delegation · Whenever useful",
-        "Reviews need OpenCode 2.4.5",
+        "Read-only delegates need OpenCode 2.4.5",
         "low, high",
     ] {
         assert!(result.out.contains(part), "{result:?}");
@@ -2331,7 +2331,7 @@ fn check_reviewers(free: bool) {
     );
     assert_eq!(unavailable.status, 1, "{unavailable:?}");
     assert!(
-        unavailable.err.contains("--key ") && unavailable.err.contains("Reviews need OpenCode 2.4.5"),
+        unavailable.err.contains("--key ") && unavailable.err.contains("Read-only delegates need OpenCode 2.4.5"),
         "{unavailable:?}"
     );
     assert_eq!(only_thread(&lab), thread);

@@ -301,7 +301,7 @@ fn review_targets_keep_empty_discovery_private_before_and_after_the_folder_check
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _, _, auth, _) = caller(&dir, HarnessKind::OpenCode);
     let spawns = handle.spawns();
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     for restricted in [false, true] {
         if restricted {
             let rules = json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":dir.0,"allowed":[]}]});
@@ -329,13 +329,13 @@ fn access_lever_cannot_confirm_explains_how_to_proceed_without_exposing_the_pare
     db.execute("UPDATE threads SET mode='configured' WHERE id=?1", [&parent])
         .unwrap();
     let spawns = handle.spawns();
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     let reply = svc.handle_request(2, false, true, &targets, &mut log).reply.unwrap();
     assert_eq!(reply["ok"], true);
     let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         choices,
-        json!({"targets":[],"message":"No harness can take this task with the current access. Use the parent thread or confirm compatible access there."})
+        json!({"targets":[],"message":"Lever can’t confirm this thread’s access, so no harness can take a task. Check its mode with the person or do the work here."})
     );
     assert_eq!(handle.spawns(), spawns);
     svc.shutdown(&mut log).unwrap();
@@ -349,7 +349,7 @@ fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_re
         json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":dir.0,"allowed":["review-codex"]}]});
     assert!(svc.handle_request(1, true, false, &rules, &mut log).reply.is_none());
     assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "ok");
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     let spawns = handle.spawns();
     let pending = svc.handle_request(2, false, true, &targets, &mut log);
     assert!(pending.reply.is_none() && pending.broadcasts.is_empty());
@@ -385,7 +385,7 @@ fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_re
 fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, thread, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     let reply = svc.handle_request(2, false, true, &targets, &mut log).reply.unwrap();
     let choices: serde_json::Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(choices["capacity"]["available"], 3);
@@ -433,7 +433,7 @@ fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
 fn review_targets_report_an_unreadable_count_without_guessing_or_starting_work() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, _, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     let spawns = handle.spawns();
     let polls = svc.wait_poll_fds().len();
     db.execute_batch("ALTER TABLE queued RENAME TO unavailable").unwrap();
@@ -541,14 +541,15 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
             "task_result",
             "task_message",
             "task_messages",
-            "review_targets",
+            "delegate_targets",
             "launch_thread",
             "send_thread",
             "stop_thread",
         ] {
             assert_eq!(tools.iter().any(|t| t["name"] == name), eligible, "{name}");
         }
-        let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+        let targets =
+            json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
         let ask = |svc: &mut Service, log: &mut Log, frame: &serde_json::Value| {
             svc.handle_request(3, false, true, frame, log).reply.unwrap()
         };

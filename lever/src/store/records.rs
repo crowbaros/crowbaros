@@ -2,10 +2,11 @@
 
 use crate::attachments::PictureFile;
 use crowbar_protocol::lever::{
-    ActState, Assignment, CompactionState, DelegateAccess, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire,
-    NotePlace, PendingMoveWire, QueuedState, RequestQuestion, RequestState, ResearchRequest, ReviewAssignment,
-    ReviewRequest, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskReport,
-    TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState, WorkOverlap, WorkRequest,
+    ActState, Assignment, CompactionState, DelegateAccess, DelegateRequest, DocumentAttachmentWire, HarnessKind,
+    ImageAttachmentWire, NotePlace, PendingMoveWire, QueuedState, RequestQuestion, RequestState, ResearchRequest,
+    ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskKind,
+    TaskParent, TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState, WorkOverlap,
+    WorkRequest,
 };
 
 #[derive(serde::Serialize, PartialEq, Eq)]
@@ -131,7 +132,7 @@ pub(crate) enum TaskEvidence<'a> {
 #[derive(serde::Serialize)]
 pub(crate) struct ReviewGroup {
     #[serde(skip)]
-    pub kind: TaskKind,
+    pub kind: Option<TaskKind>,
     #[serde(skip)]
     pub thread: String,
     #[serde(skip)]
@@ -149,6 +150,24 @@ pub(crate) struct ReviewGroup {
     pub replaces: Vec<String>,
 }
 
+impl From<DelegateRequest> for ReviewGroup {
+    fn from(request: DelegateRequest) -> Self {
+        Self {
+            kind: None,
+            thread: request.thread,
+            turn: request.turn,
+            key: request.key,
+            purpose: request.purpose,
+            messages: request.messages,
+            earlier_turns: request.earlier_turns,
+            history: None,
+            report: request.report,
+            assignments: request.assignments,
+            replaces: Vec::new(),
+        }
+    }
+}
+
 impl From<ResearchRequest> for ReviewGroup {
     fn from(task: ResearchRequest) -> Self {
         let mut group = Self::from(ReviewRequest {
@@ -163,7 +182,7 @@ impl From<ResearchRequest> for ReviewGroup {
             done_when: task.done_when,
             stop_when: task.stop_when,
         });
-        group.kind = TaskKind::Research;
+        group.kind = Some(TaskKind::Research);
         for assignment in &mut group.assignments {
             assignment.context.clone_from(&task.context);
             assignment.continue_child.clone_from(&task.reuse_child);
@@ -187,7 +206,7 @@ impl From<WorkRequest> for ReviewGroup {
             done_when: task.done_when,
             stop_when: task.stop_when,
         });
-        group.kind = TaskKind::Work;
+        group.kind = Some(TaskKind::Work);
         for assignment in &mut group.assignments {
             assignment.access = access;
             assignment.continue_child.clone_from(&task.reuse_child);
@@ -200,7 +219,7 @@ impl From<WorkRequest> for ReviewGroup {
 impl From<ReviewRequest> for ReviewGroup {
     fn from(request: ReviewRequest) -> Self {
         Self {
-            kind: TaskKind::Review,
+            kind: Some(TaskKind::Review),
             thread: request.thread,
             turn: request.turn,
             key: request.key,

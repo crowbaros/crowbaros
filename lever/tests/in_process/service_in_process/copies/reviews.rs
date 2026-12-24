@@ -1241,6 +1241,18 @@ fn a_delegate_from_a_copy_reads_and_never_gets_the_parents_access() {
             .contains("needs the parent’s access"),
         "{refused}"
     );
+    let why = "A delegate from a project copy can only read for now.";
+    let query = json!({"op":"delegate-targets","thread":env.parent,"instance":"fake"});
+    let target = reply_for(&mut env.svc, &mut env.log, 1, &query)["targets"][0].clone();
+    assert_eq!(
+        (&target["status"], &target["why"]),
+        (&json!("available"), &json!(why)),
+        "{target}"
+    );
+    let own = json!({"op":"delegate","thread":env.parent,"turn":1,"key":"own","assignments":[
+        {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Check the copy."}]});
+    let less = reply_for(&mut env.svc, &mut env.log, 1, &own);
+    assert!(less["message"].as_str().unwrap().starts_with(why), "{less}");
     let (child, _) = env.assign_review("read", "rev-read");
     env.start_review_prompt(&child);
 }

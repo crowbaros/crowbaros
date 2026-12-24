@@ -695,7 +695,7 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     for tool in [
-        "review_targets",
+        "delegate_targets",
         "delegate",
         "task_result",
         "cancel_task",
@@ -725,7 +725,7 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
         json!({"op":"fork-thread","thread":side,"key":"k"}),
         json!({"op":"send","text":"New thread"}),
         json!({"op":"send","thread":side,"text":"Ask it","delegate":{"instance":"fake","model":"m","effort":"high"}}),
-        json!({"op":"review-targets","thread":side}),
+        json!({"op":"delegate-targets","thread":side}),
     ] {
         let reply = beside
             .pair
@@ -735,7 +735,7 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
             .unwrap();
         assert_eq!(reply["reply"], "error", "{request} {reply}");
     }
-    let by_person = beside.person(json!({"op":"review-targets","thread":side}));
+    let by_person = beside.person(json!({"op":"delegate-targets","thread":side}));
     assert_eq!(by_person["message"], REFUSED, "{by_person}");
     let threads: i64 = beside
         .pair

@@ -388,7 +388,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
-            "access": "commands",
+            "access": "parent",
             "model": "gpt-5.4-mini",
             "effort": "high"
         })
@@ -405,7 +405,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
-            "access": "commands",
+            "access": "parent",
             "model": "gpt-5.4-mini",
             "effort": "high"
         })
@@ -472,7 +472,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
     assert!(ctx.contains("<delegation-target>"), "{ctx}");
     assert!(ctx.contains("review-codex"), "{ctx}");
     assert!(ctx.contains("gpt-5.4"), "{ctx}");
-    assert!(ctx.contains("\"tools\":\"commands\""), "{ctx}");
+    assert!(ctx.contains("\"access\":\"commands\""), "{ctx}");
 
     let resumed = svc
         .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
@@ -496,7 +496,11 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("substituting reviewer must ask person first");
-    assert_eq!(req.message["title"], "Replace requested delegate", "{}", req.message);
+    assert_eq!(
+        req.message["title"], "Give this work to another thread?",
+        "{}",
+        req.message
+    );
     let detail = req.message["detail"].as_str().unwrap();
     assert!(detail.contains("Review Codex · gpt-5.4 · high"), "{detail}");
     assert!(detail.contains("review-codex · gpt-5.4 · low"), "{detail}");
@@ -532,7 +536,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("expanding to a group must ask person first");
-    assert_eq!(group_req.message["title"], "Replace requested delegate");
+    assert_eq!(group_req.message["title"], "Give this work to 2 threads?");
     let group_req_id = group_req.message["request"].as_str().unwrap().to_owned();
     assert_eq!(
         svc.handle_request(
@@ -559,8 +563,8 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
     let exact_reply = exact.reply.unwrap_or_else(|| project_reply(&mut svc, &mut log, 4));
     assert_eq!(exact_reply["ok"], true, "{exact_reply}");
     let receipt: Value = serde_json::from_str(exact_reply["text"].as_str().unwrap()).unwrap();
-    let task_id = receipt["task"].as_str().expect("single assignment receipt");
-    assert!(receipt["child"].as_str().is_some(), "{receipt}");
+    let task_id = receipt["tasks"][0]["task"].as_str().expect("single assignment receipt");
+    assert!(receipt["tasks"][0]["child"].as_str().is_some(), "{receipt}");
     assert_eq!(task_count(&db), 1);
 
     let same_key_retry = svc.handle_request(5, false, true, &exact_call, &mut log);
@@ -587,7 +591,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("confirmation request expected for second assignment on the same turn");
-    assert_eq!(widen_req.message["title"], "Replace requested delegate");
+    assert_eq!(widen_req.message["title"], "Give this work to another thread?");
     assert!(
         widen_req.message["detail"]
             .as_str()
@@ -687,7 +691,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("confirmation request expected");
-    assert_eq!(req.message["title"], "delegate");
+    assert_eq!(req.message["title"], "Give this work to another thread?");
     let req_id = req.message["request"].as_str().unwrap().to_owned();
     assert_eq!(
         svc.handle_request(
@@ -962,7 +966,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
         .unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
     assert_eq!(first_reply["ok"], true, "{first_reply}");
     let first_receipt: Value = serde_json::from_str(first_reply["text"].as_str().unwrap()).unwrap();
-    let child_thread = first_receipt["child"].as_str().unwrap().to_owned();
+    let child_thread = first_receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
 
     let retry_reply = svc
         .handle_request(3, false, true, &call, &mut log)
@@ -1039,11 +1043,11 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
     );
     let tasks = turn2["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 1, "retry with same key must keep one task");
-    assert_eq!(tasks[0]["id"], first_receipt["task"]);
+    assert_eq!(tasks[0]["id"], first_receipt["tasks"][0]["task"]);
     assert_eq!(tasks[0]["instance"], "review-codex");
     assert_eq!(tasks[0]["model"], "gpt-5.4");
     assert_eq!(tasks[0]["effort"], "high");
-    assert_eq!(tasks[0]["child"]["thread"], first_receipt["child"]);
+    assert_eq!(tasks[0]["child"]["thread"], first_receipt["tasks"][0]["child"]);
 
     let db = rusqlite::Connection::open(&db_path).unwrap();
     assert_eq!(task_count(&db), 1);
@@ -1377,7 +1381,7 @@ struct Parent {
 }
 
 fn target(model: &str) -> Value {
-    json!([{"instance":"review-codex","model":model,"effort":"high","brief":"Check the parser."}])
+    json!([{"instance":"review-codex","model":model,"effort":"high","brief":"Check the parser.","access":"commands"}])
 }
 
 impl Parent {
@@ -1440,7 +1444,8 @@ impl Parent {
             .find(|b| b.message["event"] == "request")
             .unwrap()
             .message;
-        assert_eq!(card["title"], "Replace requested delegate", "{key}: {card}");
+        let title = card["title"].as_str().unwrap();
+        assert!(title.starts_with("Give this work to "), "{key}: {card}");
         let detail = card["detail"].as_str().unwrap().to_owned();
         assert!(
             detail.starts_with("Requested: Review Codex · gpt-5.4 · high\nProposed: "),
@@ -1477,7 +1482,7 @@ impl Parent {
     }
 
     fn child_works(&mut self, receipt: &Value) {
-        let child = receipt["child"].as_str().unwrap();
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         let effort = EffortSelector {
             current: "high".into(),
             options: vec![EffortOption {
@@ -1503,7 +1508,7 @@ impl Parent {
     }
 
     fn child_exits(&mut self, receipt: &Value) {
-        self.handle.mark_exited(receipt["child"].as_str().unwrap());
+        self.handle.mark_exited(receipt["tasks"][0]["child"].as_str().unwrap());
         self.svc.on_harness_readable(&mut self.log);
         self.svc.on_wake(&mut self.log);
         let held = "SELECT count(*) FROM task_groups WHERE delivery='held'";
@@ -1512,7 +1517,7 @@ impl Parent {
     }
 
     fn child_ends(&mut self, receipt: &Value, outcome: TurnOutcome) {
-        let child = receipt["child"].as_str().unwrap();
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         drive_init_and_session(
             &mut self.svc,
             &self.handle,
@@ -1545,12 +1550,9 @@ impl Parent {
     }
 
     fn chose(&self, receipt: &Value) -> Option<bool> {
+        let task = receipt["tasks"][0]["task"].as_str().unwrap();
         self.db
-            .query_row(
-                "SELECT person_chose FROM tasks WHERE id=?1",
-                [receipt["task"].as_str().unwrap()],
-                |row| row.get(0),
-            )
+            .query_row("SELECT person_chose FROM tasks WHERE id=?1", [task], |row| row.get(0))
             .unwrap()
     }
 }
@@ -1580,7 +1582,7 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     assert_eq!(parent.chose(&again), Some(true));
     parent.child_ends(&again, failed());
     let (_, result) = parent.reported(3);
-    assert_eq!(result["id"], again["task"]);
+    assert_eq!(result["id"], again["tasks"][0]["task"]);
     assert_eq!(result["person_chose_target"], true, "{result}");
     let approved = parent.must_ask("approved", target("gpt-5.4-mini"), "once");
     assert_eq!(parent.chose(&approved), Some(true));
@@ -1617,12 +1619,12 @@ fn a_direct_request_and_a_task_with_an_unknown_chooser_keep_their_target() {
     for known in [true, false] {
         let dir = TempDir::new();
         let mut parent = Parent::new(&dir);
-        let review = json!({"op":"review","thread":parent.thread,"turn":1,"key":"direct","instance":"review-codex",
-            "model":"gpt-5.4","effort":"high","brief":"Check the parser."});
-        let first = parent.ask(&review);
-        assert_eq!(first["reply"], "review-accepted", "{first}");
+        let direct = json!({"op":"delegate","thread":parent.thread,"turn":1,"key":"direct",
+            "assignments":target("gpt-5.4")});
+        let first = parent.ask(&direct);
+        assert_eq!(first["reply"], "delegated", "{first}");
         assert_eq!(parent.chose(&first), Some(true));
-        assert_eq!(parent.ask(&review), first);
+        assert_eq!(parent.ask(&direct), first);
         if !known {
             parent.db.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();
         }
@@ -1674,11 +1676,9 @@ fn an_approval_replaces_a_chosen_target_only_if_its_card_said_so_and_its_work_wa
         let model = if what == "refused" { "missing" } else { "gpt-5.4-mini" };
         let (title, request) = parent.card("other", target(model));
         if unrelated {
-            assert_eq!(title, "delegate");
             parent.child_exits(&first);
-        } else {
-            assert_eq!(title, "Replace requested delegate", "{what}");
         }
+        assert_eq!(title, "Give this work to another thread?", "{what}");
         let given = parent.answers(&request, "once");
         assert_eq!(given["ok"], unrelated || what == "started", "{what}: {given}");
         if what == "not saved" {
@@ -1693,4 +1693,87 @@ fn an_approval_replaces_a_chosen_target_only_if_its_card_said_so_and_its_work_wa
         }
         parent.svc.shutdown(&mut parent.log).unwrap();
     }
+}
+
+fn chosen_target(model: &str) -> Value {
+    json!([{"instance":"review-codex","model":model,"effort":"high","brief":"Check the parser."}])
+}
+
+#[test]
+fn a_target_picked_as_read_only_stays_so_until_the_person_agrees_to_more() {
+    for (saved, queued) in [
+        (json!({}), false),
+        (json!({"tools":"commands"}), false),
+        (json!({"access":"commands"}), false),
+        (json!({}), true),
+        (json!({"tools":"commands"}), true),
+    ] {
+        let dir = TempDir::new();
+        let mut parent = Parent::new(&dir);
+        let mut send = json!({"op":"send","thread":parent.thread,"text":"Review the parser","delegate":
+            {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}});
+        for (field, value) in saved.as_object().unwrap() {
+            send["delegate"][field] = value.clone();
+        }
+        let mut turn = 2;
+        if queued {
+            parent.begins(2, None);
+            assert_eq!(parent.ask(&send)["reply"], "queued");
+            parent.ends(2);
+            turn = 3;
+        } else {
+            assert_eq!(parent.ask(&send)["reply"], "sent");
+        }
+        parent.prompted(turn);
+        let mut more = chosen_target("gpt-5.4");
+        more[0]["access"] = json!("parent");
+        let (_, request) = parent.card("more", more.clone());
+        assert_eq!(parent.answers(&request, "no")["ok"], false);
+        let first = parent.gives("first", chosen_target("gpt-5.4"));
+        assert_eq!(first["tasks"][0]["access"], "commands", "{saved} {first}");
+        parent.child_ends(&first, failed());
+        parent.reported(turn);
+        let call = delegate_call(&parent.auth, "again", more);
+        let asked = parent.svc.handle_request(2, false, true, &call, &mut parent.log);
+        let card = asked
+            .broadcasts
+            .iter()
+            .find(|event| event.message["event"] == "request")
+            .unwrap();
+        let detail = card.message["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("Access: Full access\nThis is more than you chose for it: Read-only commands"),
+            "{detail}"
+        );
+        let request = card.message["request"].clone();
+        assert_eq!(parent.answers(&request, "no")["ok"], false);
+        let again = parent.gives("retry", chosen_target("gpt-5.4"));
+        assert_eq!(again["tasks"][0]["access"], "commands", "{saved} {again}");
+        parent.svc.shutdown(&mut parent.log).unwrap();
+    }
+}
+
+#[test]
+fn a_queued_target_whose_access_changed_is_dropped_with_the_reason() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    parent.begins(2, None);
+    let send = json!({"op":"send","thread":parent.thread,"text":"Review the parser","delegate":
+        {"kind":"exact","access":"parent","instance":"review-codex","model":"gpt-5.4","effort":"high"}});
+    assert_eq!(parent.ask(&send)["reply"], "queued");
+    parent.handle.set_session_mode("main", "ask-first");
+    parent.handle.push_event(HarnessEvent::CatalogUpdated {
+        thread_id: parent.thread.clone(),
+        catalog: None,
+        current_model: None,
+        current_mode: Some("ask-first".into()),
+        effort_changed: false,
+    });
+    parent.svc.on_harness_readable(&mut parent.log);
+    parent.ends(2);
+    parent.svc.on_wake(&mut parent.log);
+    let record = parent.ask(&json!({"op":"resume","thread":parent.thread})).to_string();
+    assert!(record.contains("This target’s access changed."), "{record}");
+    assert_eq!(turn_count(&parent.db, &parent.thread), 2);
+    parent.svc.shutdown(&mut parent.log).unwrap();
 }

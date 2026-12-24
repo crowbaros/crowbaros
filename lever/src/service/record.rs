@@ -30,13 +30,13 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
-    ChooseForkCopy, CreateProjectCopy, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies,
-    ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
+    ChooseForkCopy, CreateProjectCopy, DelegateOutcome, DelegateReceipt, ForkOrigin, ForkThread, LaunchThread,
+    LaunchWorkspace, ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
-    QueuedState, RequestLink, RequestState, ReviewMembers, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
-    TaskReport, TaskSummary, TurnFailure, TurnOrigin, TurnState,
+    QueuedState, RequestLink, RequestState, SubagentState, TaskChild, TaskHistory, TaskReport, TaskSummary,
+    TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -78,7 +78,7 @@ pub(super) struct ReadOnlyLink {
 }
 
 pub(super) struct RecordedReviews {
-    pub(super) receipt: ReviewReceipt,
+    pub(super) receipt: DelegateReceipt,
     pub(super) turns: Vec<u64>,
     pub(super) broadcasts: Vec<Broadcast>,
 }
@@ -1024,7 +1024,7 @@ impl<'a> Recorded<'a> {
         self.turns.has_live_session_work(parent) || self.journal.task_waits_for_writes(parent)
     }
 
-    pub(super) fn prior_review(&self, request: &ReviewGroup) -> Result<Option<(ReviewReceipt, bool)>, String> {
+    pub(super) fn prior_review(&self, request: &ReviewGroup) -> Result<Option<(DelegateReceipt, bool)>, String> {
         self.store.prior_review(request)
     }
 
@@ -1834,12 +1834,10 @@ impl<'a> Recorder<'a> {
         }
         for (child, turn) in writers {
             for (parent, task) in self.files_noted(&child, turn, false, log) {
-                let members = match &mut receipt.members {
-                    ReviewMembers::One(member) => std::slice::from_mut(member),
-                    ReviewMembers::Group { tasks } => tasks,
-                };
-                if let Some(member) = members.iter_mut().find(|member| member.task == task.id) {
-                    member.overlaps.clone_from(&task.overlaps);
+                if let Some(member) = receipt.tasks.iter_mut().find(|member| member.task == task.id)
+                    && let DelegateOutcome::Started { overlaps, .. } = &mut member.outcome
+                {
+                    overlaps.clone_from(&task.overlaps);
                 }
                 broadcasts.push(task_event(parent, task));
             }

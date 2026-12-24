@@ -34,18 +34,18 @@ use std::time::Duration;
 
 pub use crowbar_protocol::lever::{
     MCP_SERVER_NAME, TOOL_CANCEL_TASK, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK,
-    TOOL_DELEGATE, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_FIND_NOTES,
-    TOOL_GENERATE_IMAGE, TOOL_KEEP_NOTE, TOOL_KEY, TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS,
-    TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION,
-    TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REQUEST_SECRET, TOOL_REQUEST_THREAD,
-    TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL,
+    TOOL_DELEGATE, TOOL_DELEGATE_TARGETS, TOOL_DESKTOP_CONTEXT, TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT,
+    TOOL_FIND_NOTES, TOOL_GENERATE_IMAGE, TOOL_KEEP_NOTE, TOOL_KEY, TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES,
+    TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD,
+    TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_REQUEST_SECRET,
+    TOOL_REQUEST_THREAD, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT, TOOL_SCROLL,
     TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD, TOOL_TASK_MESSAGE,
     TOOL_TASK_MESSAGES, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
 use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 
-/// Built-in `crowbar` MCP tools that are read-only or guarded by Fulcrum /
-/// root elevation, so Ask first auto-allows them on every harness unless
+/// Built-in `crowbar` MCP tools that are read-only or guarded by Fulcrum,
+/// root elevation or Lever's own card, so Ask first auto-allows them on every harness unless
 /// overridden by the person's own rules.
 pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_DESKTOP_CONTEXT,
@@ -79,7 +79,8 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_WAIT_THREAD,
     TOOL_LIST_HARNESSES,
     TOOL_LIST_PROJECTS,
-    TOOL_REVIEW_TARGETS,
+    TOOL_DELEGATE_TARGETS,
+    TOOL_DELEGATE,
     TOOL_TASK_RESULT,
     TOOL_TASK_MESSAGE,
     TOOL_TASK_MESSAGES,
@@ -254,7 +255,7 @@ fn call_timeout(tool: &str) -> Duration {
 }
 
 pub(crate) const MAIN_TOOLS: &[&str] = &[
-    TOOL_REVIEW_TARGETS,
+    TOOL_DELEGATE_TARGETS,
     TOOL_DELEGATE,
     TOOL_TASK_RESULT,
     TOOL_TASK_MESSAGE,
@@ -280,7 +281,12 @@ pub(crate) fn reaches_past_the_child(tool: &str) -> bool {
     THREAD_ACTIONS.contains(&tool) || matches!(tool, TOOL_UPDATE_PROJECT | TOOL_RUN_PROJECT_SCRIPT | TOOL_MAKE_PROJECT)
 }
 
-pub(crate) const WORK_APPROVAL_TITLE: &str = "Let a child thread change files?";
+pub(crate) fn work_approval_title(threads: usize) -> String {
+    match threads {
+        1 => "Give this work to another thread?".into(),
+        _ => format!("Give this work to {threads} threads?"),
+    }
+}
 pub(crate) const LAUNCH_APPROVAL_TITLE: &str = "Start an independent thread?";
 pub(crate) const COPY_APPROVAL_TITLE: &str = "Prepare a separate project copy?";
 
@@ -447,7 +453,7 @@ pub(crate) const STOP_APPROVAL_TITLE: &str = "Stop another thread";
 pub(crate) fn is_review_tool(tool: &str) -> bool {
     matches!(
         tool,
-        TOOL_REVIEW_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK
+        TOOL_DELEGATE_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK
     )
 }
 
@@ -460,7 +466,8 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
             | STOP_APPROVAL_TITLE
             | UPDATE_PROJECT_TITLE
             | RUN_PROJECT_SCRIPT_TITLE
-    ) {
+    ) || (1..=crowbar_protocol::lever::MAX_ACTIVE_REVIEWS).any(|threads| title == work_approval_title(threads))
+    {
         return true;
     }
     let lower = title.trim().to_ascii_lowercase();
@@ -653,44 +660,32 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
     let change = json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true});
     vec![
         json!({
-            "name": TOOL_REVIEW_TARGETS,
-            "description":"List choices for read-only review and research in this folder. Pass work true for work that changes files. No project is required. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. Otherwise capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Check capabilities.tools before assigning work. For task messages, choose instances from collaborators. Commands have no network access. Use the exact instance, Model and effort. Ask before replacing a target the person chose. When a choice of your own fails, another available target can take the work within the same access, privacy and cost limits.",
-            "inputSchema":{"type":"object","properties":{
-                "instance":name,
-                "work":{"type":"boolean","description":"Set true to list only harnesses that can change files for you. required_access is the access a child would get, which is this thread’s own."}
-            },"additionalProperties":false},
+            "name": TOOL_DELEGATE_TARGETS,
+            "description":"List who can take a task from this thread, in this folder. The access, mode and allows of a target are what a delegate there gets when you leave access out. why says when that is less than you have. read_only is what the target offers when you ask for less, with its own Models. messages says whether it can exchange messages. Use the exact instance, Model and effort. If targets is empty, give the person only the message. capacity.available counts free places across this thread’s groups. It reserves nothing. Ask before replacing a target the person chose. When a choice of your own fails, another available target can take the work within the same access, privacy and cost limits.",
+            "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":"Give one to three independent read-only reviews in this thread’s folder, in result order. For read-only research, prefer a native helper when it fits. When a distinct thread or harness is needed, include research. For a child that changes files, include work and one assignment. No project is required. A group receipt lists tasks and refusals in that order. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Keep working or finish your turn to wait. Lever tells you as each task ends and returns what you haven’t read, so do not poll.",
+            "description":"Give work to one to three other threads in this folder. The brief says what the work is: a review, a question, a change or a check. Each delegate gets this thread’s access where Lever can match it and can only read where it can’t. For work that fits a native helper, prefer that. The person may be asked before anything starts. The receipt lists each task in order with the access it has, or why it was refused. Reuse a key only for an identical retry in this turn. Keep working or finish your turn to wait. Lever tells you as each task ends and returns what you haven’t read, so do not poll. Check what a delegate changed yourself.",
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
+                "messages":{"type":"boolean","description":"Let these delegates exchange messages with each other and you, where the person can read them. Omit it to keep their answers independent. Use task_messages with wait_ms in this turn to receive their questions."},
+                "earlier_turns":{"type":"boolean","description":"With messages only. Also give each delegate the recent text of this thread’s earlier turns. It never carries shares, permissions, tool records or reasoning."},
                 "report":{"type":"string","enum":crowbar_protocol::lever::TaskReport::KNOWN,
                     "description":"What wakes you once your turn has ended. Omit it, or pass each, to get every result as its task ends. Pass group for one report when all have ended."},
-                "work":{"type":"object","additionalProperties":false,
-                    "description":"Include this object for one child that edits files, runs commands and reports what it did, when the person asked for that work. Check review_targets with work true first. The child has this thread’s access in the same folder, so say in the brief which files are its own and leave them alone until it ends. It can’t give work to others. Check its changes yourself. Omit research and tools.",
-                    "properties":{
-                        "reuse_child":{"type":"string","minLength":1,"maxLength":128,"description":"Send a correction or the next step to this parent’s idle work child by thread ID, keeping its conversation. Match its folder, instance, Model and effort."},
-                        "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Files or folders you expect this child to change, relative to this folder. Lever warns when another child or you may change them too. They restrict nothing."}
-                    }},
-                "research":{"type":"object","additionalProperties":false,
-                    "description":"One read-only research assignment by default. Omit reuse_child to start fresh. An empty object sends only the assignment. Keep working or finish the turn to wait. The result returns to the original request.",
-                    "properties":{
-                        "collaborate":{"type":"boolean","description":"Opt into visible messages for one to three research assignments. Choose instances from collaborators in review_targets. Keep blind reviews independent. Use task_messages with wait_ms in this turn to receive ordinary questions."},
-                        "inherit":{"type":"boolean","description":"For collaboration only, include recent eligible person and agent text from earlier turns. Omit context when inheriting. Never transfers shares, permissions, tool records or reasoning."},
-                        "reuse_child":{"type":"string","minLength":1,"maxLength":128,"description":"Continue this parent’s idle child by thread ID, keeping its conversation. Match its folder, instance, Model and effort. Never reuse a child for an independent review."},
-                        "context":{"type":"string","minLength":1,"description":"Only the text explicitly selected to accompany the brief. No parent history or shares are inherited."}
-                    }},
                 "assignments":{
                     "type":"array","minItems":1,"maxItems":crowbar_protocol::lever::MAX_ACTIVE_REVIEWS,
                     "items":{
                         "type":"object","properties":{
                             "instance":name,"model":name,"effort":name,"purpose":purpose,
-                            "tools":{"type":"string","enum":crowbar_protocol::lever::ReviewTools::ALL,
-                                "description":"Omit to use the available review tools. Require commands for Git or tests, commands-with-scratch for temporary writes, or files-only to prohibit commands."},
-                            "brief":{"type":"string","minLength":1,"description":"The goal for this child. A plain brief is enough. Keep the whole message, including conditions, selected context and formatting, within 64 KiB."},
+                            "brief":{"type":"string","minLength":1,"description":"What this delegate should do, with the revision and context it needs. If it should leave the project alone, say so. Delegates share this folder, so say which files each one may change. The whole message, with conditions and context, must fit in 64 KiB."},
+                            "access":{"type":"string","enum":["parent","files-only","commands","commands-with-scratch"],
+                                "description":"Omit it for this thread’s access. Pass a limit from read_only.access when the work must not be able to change anything: files-only can only read files, commands runs read-only commands offline, and commands-with-scratch also has a private temporary folder. Pass parent when nothing less will do. The assignment is then refused instead of getting less."},
+                            "continue_child":{"type":"string","minLength":1,"maxLength":128,"description":"Send a correction or the next step to an idle child of this thread by its thread ID. It keeps its conversation and its access. Match its instance, Model and effort. Start fresh for an independent opinion."},
+                            "context":{"type":"string","minLength":1,"description":"Text you choose to go with the brief. The delegate sees nothing else of this thread."},
+                            "files":{"type":"array","maxItems":32,"items":{"type":"string","minLength":1,"maxLength":1024},"description":"Files or folders you expect this delegate to change, relative to this folder. Lever warns when another thread may change them too. They restrict nothing."},
                             "done_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
                                 "description":"Observable result for this assignment, up to 4096 UTF-8 bytes. The parent request can remain open when the child finishes."},
                             "stop_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
@@ -1514,7 +1509,7 @@ pub fn tool_definitions() -> Value {
         project_actions::list_projects_tool(),
         {
             "name": TOOL_LIST_HARNESSES,
-            "description": "Find enabled harnesses and exact Model, provider, Effort and mode IDs in this thread's folder. Search the full catalog with words such as Gemini Neon 8 High. A focused search checks unknown Efforts. Use review_targets for delegated work.",
+            "description": "Find enabled harnesses and exact Model, provider, Effort and mode IDs in this thread's folder. Search the full catalog with words such as Gemini Neon 8 High. A focused search checks unknown Efforts. Use delegate_targets for delegated work.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2043,7 +2038,7 @@ mod tests {
             ("delegate", json!({"vendor/toolUseId":"one"})),
             ("cancel_task", json!({"vendor/toolUseId":"two","sessionId":"other"})),
             ("task_result", json!({"session_id":"owner"})),
-            ("review_targets", json!({"vendor/toolUseId":false})),
+            ("delegate_targets", json!({"vendor/toolUseId":false})),
             ("list_threads", json!({"vendor/toolUseId":"three"})),
             ("request_secret", json!({"vendor/toolUseId":"four"})),
             ("keep_note", json!({"vendor/toolUseId":"five"})),
@@ -2106,12 +2101,41 @@ mod tests {
             assert!(!shared.as_array().unwrap().iter().any(|t| t["name"] == tool));
             let automatic = matches!(
                 tool,
-                "review_targets" | "task_result" | "task_message" | "task_messages"
+                "delegate_targets" | "delegate" | "task_result" | "task_message" | "task_messages"
             );
             assert_eq!(AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool), automatic);
-            if !automatic {
+            if !automatic || tool == TOOL_DELEGATE {
                 assert_eq!(call_timeout(tool), BRIDGE_LONG_CALL_TIMEOUT);
             }
+        }
+    }
+
+    #[test]
+    fn a_card_that_gives_work_keeps_its_brief_out_of_what_other_threads_read() {
+        for threads in 1..=crowbar_protocol::lever::MAX_ACTIVE_REVIEWS {
+            let title = work_approval_title(threads);
+            assert_eq!(
+                crate::thread_read::history_detail(&title, Some("The brief")),
+                None,
+                "{title}"
+            );
+        }
+        assert!(crate::thread_read::history_detail("Bash", Some("ls")).is_some());
+    }
+
+    #[test]
+    fn the_schema_offers_only_access_a_request_may_name() {
+        let tools = review_tool_definitions();
+        let delegate = tools.iter().find(|tool| tool["name"] == TOOL_DELEGATE).unwrap();
+        let assignment = &delegate["inputSchema"]["properties"]["assignments"]["items"];
+        let offered = assignment["properties"]["access"]["enum"].as_array().unwrap();
+        let named = crowbar_protocol::lever::DelegateAccess::ALL
+            .into_iter()
+            .filter(|access| *access != crowbar_protocol::lever::DelegateAccess::ReadOnly);
+        assert_eq!(offered.len(), named.clone().count());
+        assert!(named.into_iter().all(|access| offered.contains(&json!(access.id()))));
+        for part in ["research", "work", "desktop"] {
+            assert!(delegate["inputSchema"]["properties"].get(part).is_none(), "{part}");
         }
     }
 

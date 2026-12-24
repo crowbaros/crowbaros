@@ -39,13 +39,8 @@ fn assignment(brief: &str) -> Value {
     json!({"instance":"codex","model":MODEL,"effort":"high","brief":brief})
 }
 
-fn delegate(pair: &mut Pair, key: &str, work: &Value, assignments: &[Value]) -> Value {
-    let call = tool(
-        pair,
-        "main",
-        "delegate",
-        json!({"key":key,"work":work,"assignments":assignments}),
-    );
+fn delegate(pair: &mut Pair, key: &str, assignments: &[Value]) -> Value {
+    let call = tool(pair, "main", "delegate", json!({"key":key,"assignments":assignments}));
     let reply = pair.response(&call);
     assert_eq!(reply["ok"], true, "{reply}");
     serde_json::from_str(reply["text"].as_str().unwrap()).unwrap()
@@ -53,12 +48,16 @@ fn delegate(pair: &mut Pair, key: &str, work: &Value, assignments: &[Value]) -> 
 
 fn mixed(pair: &mut Pair) -> [String; 2] {
     let mut reader = assignment("Read the pages.");
-    reader["tools"] = json!("commands");
-    let receipt = delegate(pair, "mixed", &json!({}), &[assignment("Fix the pages."), reader]);
+    reader["access"] = json!("commands");
+    let receipt = delegate(pair, "mixed", &[assignment("Fix the pages."), reader]);
     [0, 1].map(|index| receipt["tasks"][index]["child"].as_str().unwrap().to_owned())
 }
 
 fn open(working: &mut Working, thread: &str, session: &str, mode: &str) {
+    open_on(working, thread, session, mode, MODEL);
+}
+
+pub(super) fn open_on(working: &mut Working, thread: &str, session: &str, mode: &str, model: &str) {
     let pair = &mut working.pair;
     offer_high(pair, session);
     drive_harness_start(&mut pair.service, &mut pair.log, thread);
@@ -69,8 +68,8 @@ fn open(working: &mut Working, thread: &str, session: &str, mode: &str) {
         thread_id: thread.into(),
         session_id: session.into(),
         afresh: false,
-        catalog: Some(one_model_catalog(MODEL)),
-        current_model: Some(MODEL.into()),
+        catalog: Some(one_model_catalog(model)),
+        current_model: Some(model.into()),
     });
 }
 
@@ -162,14 +161,10 @@ fn every_member_that_can_write_is_told_which_files_it_may_share() {
     let named = |name: &str| {
         let mut one = assignment("Fix the pages.");
         one["purpose"] = json!(name);
+        one["files"] = json!(["pages.md"]);
         one
     };
-    let receipt = delegate(
-        &mut pair,
-        "shared",
-        &json!({"files":["pages.md"]}),
-        &[named("One"), named("Two"), named("Three")],
-    );
+    let receipt = delegate(&mut pair, "shared", &[named("One"), named("Two"), named("Three")]);
     let names = ["One", "Two", "Three"];
     for (index, member) in receipt["tasks"].as_array().unwrap().iter().enumerate() {
         let shared = member["overlaps"].to_string();
@@ -243,7 +238,7 @@ fn a_member_refused_at_any_point_of_the_check_leaves_the_others_to_start() {
         let members = ["codex", "second"].map(|instance| {
             let mut one = assignment("Read the pages.");
             one["instance"] = json!(instance);
-            one["tools"] = json!("commands");
+            one["access"] = json!("commands");
             one
         });
         let call = tool(&pair, "main", "delegate", json!({"key":"read","assignments":members}));
@@ -319,15 +314,89 @@ fn after_one_check(pair: &mut Pair, idle: usize) -> Option<Value> {
 }
 
 #[test]
-fn a_child_that_only_reads_stays_that_way_when_it_is_given_work() {
+fn a_continued_child_that_can_no_longer_take_work_leaves_the_others_to_start() {
+    for checks in 0..2 {
+        let (mut working, child) = idle_reader();
+        let mut again = assignment("Count the pages.");
+        again["continue_child"] = json!(child);
+        let mut fresh = assignment("Read the notes.");
+        fresh["access"] = json!("commands");
+        let pair = &mut working.pair;
+        let call = tool(
+            pair,
+            "main",
+            "delegate",
+            json!({"key":"pair","assignments":[again, fresh]}),
+        );
+        let idle = pair.service.wait_poll_fds().len();
+        assert!(pair.begin(&call).is_none());
+        if checks == 1 {
+            assert!(after_one_check(pair, idle).is_none());
+        }
+        let away = "UPDATE threads SET cwd='/var' WHERE id=?1";
+        pair.db.execute(away, [&child]).unwrap();
+        let reply = pair.next();
+        assert_eq!(reply["ok"], true, "{checks} {reply}");
+        let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+        let refusal = receipt["tasks"][0]["refusal"].as_str().unwrap_or_default();
+        assert!(refusal.starts_with("Choose an idle child"), "{checks} {receipt}");
+        assert!(receipt["tasks"][1]["child"].is_string(), "{checks} {receipt}");
+    }
+}
+
+#[test]
+fn a_continued_child_keeps_its_own_access_and_way_of_talking() {
+    let (mut working, child) = idle_reader();
+    let again = |fields: Value| {
+        let mut again = assignment("Count the pages.");
+        again["continue_child"] = json!(child);
+        for (field, value) in fields.as_object().unwrap() {
+            again[field] = value.clone();
+        }
+        again
+    };
+    for (key, assignment, messages, reason) in [
+        (
+            "more",
+            again(json!({"access":"parent"})),
+            false,
+            "This child can only read.",
+        ),
+        (
+            "other",
+            again(json!({"access":"files-only"})),
+            false,
+            "This child can only read.",
+        ),
+        (
+            "talk",
+            again(json!({})),
+            true,
+            "This child can’t change how it exchanges messages.",
+        ),
+    ] {
+        let mut arguments = json!({"key":key,"assignments":[assignment]});
+        if messages {
+            arguments["messages"] = json!(true);
+        }
+        let call = tool(&working.pair, "main", "delegate", arguments);
+        refused(&working.pair.response(&call), reason);
+    }
+    let call = tool(
+        &working.pair,
+        "main",
+        "delegate",
+        json!({"key":"same","assignments":[again(json!({"access":"commands"}))]}),
+    );
+    assert_eq!(accepted(&working.pair.response(&call)), child);
+}
+
+fn idle_reader() -> (Working, String) {
     let mut pair = parent_of_codex("full-access");
     let mut reader = assignment("Read the pages.");
-    reader["tools"] = json!("commands");
+    reader["access"] = json!("commands");
     let call = tool(&pair, "main", "delegate", json!({"key":"read","assignments":[reader]}));
-    let reply = pair.response(&call);
-    assert_eq!(reply["ok"], true, "{reply}");
-    let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
-    let child = receipt["child"].as_str().unwrap().to_owned();
+    let child = accepted(&pair.response(&call));
     let mut working = Working {
         parent: pair.caller.clone(),
         pair,
@@ -339,15 +408,17 @@ fn a_child_that_only_reads_stays_that_way_when_it_is_given_work() {
     let account = format!("codex:{}", "a".repeat(64));
     let bind = "UPDATE threads SET session_continuation_key=?2 WHERE id=?1";
     working.pair.db.execute(bind, [&child, &account]).unwrap();
+    (working, child)
+}
+
+#[test]
+fn a_child_that_only_reads_stays_that_way_when_it_is_given_work() {
+    let (mut working, child) = idle_reader();
     let give = |pair: &Pair, key: &str, files: Value| {
-        let work = json!({"reuse_child":child,"files":files});
-        let assignments = [assignment("Count the pages.")];
-        tool(
-            pair,
-            "main",
-            "delegate",
-            json!({"key":key,"work":work,"assignments":assignments}),
-        )
+        let mut again = assignment("Count the pages.");
+        again["continue_child"] = json!(child);
+        again["files"] = files;
+        tool(pair, "main", "delegate", json!({"key":key,"assignments":[again]}))
     };
     let call = give(&working.pair, "files", json!(["pages.md"]));
     refused(&working.pair.response(&call), "could only read");

@@ -102,7 +102,7 @@ fn an_upgrade_keeps_the_kind_of_each_saved_task_and_what_it_may_do() {
             let mut request: ReviewGroup = task().into();
             request.key = kind.into();
             if kind == "research" {
-                request.kind = TaskKind::Research;
+                request.kind = Some(TaskKind::Research);
             }
             launch(&store, &request, kind);
         }

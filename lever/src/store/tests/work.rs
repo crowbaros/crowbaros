@@ -7,7 +7,7 @@ use rusqlite::Connection;
 fn work(key: &str) -> ReviewGroup {
     let mut request: ReviewGroup = task().into();
     request.key = key.into();
-    request.kind = TaskKind::Work;
+    request.kind = Some(TaskKind::Work);
     request.assignments[0].access = Some(DelegateAccess::Parent);
     request
 }

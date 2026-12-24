@@ -3505,7 +3505,7 @@ fn check_interrupted_group_recovery(version: u32) {
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = ReviewGroup {
-        kind: crowbar_protocol::lever::TaskKind::Review,
+        kind: Some(crowbar_protocol::lever::TaskKind::Review),
         messages: false,
         earlier_turns: false,
         history: None,
@@ -3548,7 +3548,12 @@ fn check_interrupted_group_recovery(version: u32) {
         cwd: "/tmp".into(),
         identity: "1:2".into(),
     };
-    let (receipt, tasks) = store.begin_review(&request, &folder, &plans, true, 12).unwrap();
+    let (mut receipt, tasks) = store.begin_review(&request, &folder, &plans, true, 12).unwrap();
+    for member in &mut receipt.tasks {
+        if let crowbar_protocol::lever::DelegateOutcome::Started { access, .. } = &mut member.outcome {
+            *access = crowbar_protocol::lever::DelegateAccess::ReadOnly;
+        }
+    }
     assert_eq!(tasks.len(), 3);
     assert_eq!(
         store.review_session("one", "one").unwrap().unwrap().access,

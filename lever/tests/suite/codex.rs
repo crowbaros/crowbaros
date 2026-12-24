@@ -1664,7 +1664,10 @@ fn review_offers_only_effort_levels_that_codex_keeps_with_helpers_off() {
     let result = call(&mut peer, request);
     assert_eq!(result["code"], "refused", "{result}");
     assert!(
-        result["message"].as_str().unwrap().contains("crowbar-agent reviewers"),
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("Check the available targets"),
         "{result}"
     );
     assert!(!dir.0.join("review-opened").exists());
@@ -1944,7 +1947,7 @@ const NO_HARNESS: &str =
 
 fn bridge_assignment(key: &str, brief: &str) -> Value {
     json!({"name":"delegate","arguments":{"key":key,"assignments":[{
-        "instance":"fixture","model":"fixture","effort":"high","brief":brief
+        "instance":"fixture","model":"fixture","effort":"high","brief":brief,"access":"commands"
     }]}})
 }
 
@@ -1977,13 +1980,13 @@ fn bridge_reviews_require_a_live_main_session_and_return_one_receipt() {
         &mut peer,
         &parent,
         json!([
-            {"name":"review_targets","arguments":{"instance":"fixture"}},
+            {"name":"delegate_targets","arguments":{"instance":"fixture"}},
             missing,helper,forged,request,request,bridge_assignment("check","Other brief")
         ]),
     );
     let result = tool_results(&mut peer, &parent, n);
     for tool in [
-        "review_targets",
+        "delegate_targets",
         "delegate",
         "task_result",
         "cancel_task",
@@ -2001,7 +2004,7 @@ fn bridge_reviews_require_a_live_main_session_and_return_one_receipt() {
     assert_eq!(receipt["thread"], parent);
     assert_eq!(receipt["turn"], n);
     assert_eq!(receipt, &replies[5]);
-    let task = receipt["task"].as_str().unwrap();
+    let task = receipt["tasks"][0]["task"].as_str().unwrap();
     let events = turn_events(&mut peer, &parent, n + 1);
     assert_eq!(text_of(&events), "answered");
     let read = json!({"name":"task_result","arguments":{"task":task}});
@@ -2078,9 +2081,9 @@ fn bridge_reviews_wait_for_the_person_and_a_late_answer_cannot_launch_a_review()
             assert_eq!(answer["reply"], "ok", "{answer}");
             let replies = tool_results(&mut peer, &parent, n);
             if action == "once" {
-                assert!(replies["replies"][0]["task"].is_string(), "{replies}");
+                assert!(replies["replies"][0]["tasks"][0]["task"].is_string(), "{replies}");
                 assert_eq!(text_of(&turn_events(&mut peer, &parent, n + 1)), "answered");
-                let child = replies["replies"][0]["child"].as_str().unwrap();
+                let child = replies["replies"][0]["tasks"][0]["child"].as_str().unwrap();
                 let record = resume(&mut person, child);
                 assert_eq!(record["mode"], "read-only+never");
                 assert!(

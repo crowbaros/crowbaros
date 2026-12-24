@@ -30,6 +30,7 @@ mod notices;
 mod ops;
 mod own_act;
 mod projects;
+mod proposed;
 mod queue;
 mod record;
 mod record_parts;

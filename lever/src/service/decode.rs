@@ -7,11 +7,11 @@
 use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
-    ClientRequest, DelegateAccess, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire,
-    LastPick, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES,
-    NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
-    SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendRetry, SendShare, Switches, TitleModel,
-    TurnDelegate, TurnText,
+    ClientRequest, DelegateAccess, DelegateRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig,
+    ImageAttachmentWire, LastPick, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES,
+    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY,
+    SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument,
+    SendImage, SendRetry, SendShare, Switches, TaskReport, TitleModel, TurnDelegate, TurnText,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -321,6 +321,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Review(_)
         | ClientRequest::Research(_)
         | ClientRequest::Work(_)
+        | ClientRequest::Delegate(_)
+        | ClientRequest::DelegateTargets { .. }
         | ClientRequest::ReviewTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetModel { .. }
@@ -494,6 +496,40 @@ pub(super) fn research_fields(value: &Value) -> bool {
         && value.get("reuse_child").is_none_or(Value::is_string)
 }
 
+const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
+     Access, continue_child, context, files, done_when and stop_when belong to one assignment. \
+     Messages, earlier_turns and report belong to the whole request.";
+
+pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
+    let invalid = |message: &str| error_outcome(ErrorCode::InvalidRequest, message);
+    let assignments = value.get("assignments").and_then(Value::as_array);
+    if !assignments.is_some_and(|assignments| assignments.iter().all(Value::is_object)) {
+        return Err(invalid("Give assignments as a list of objects."));
+    }
+    let asked = assignments
+        .into_iter()
+        .flatten()
+        .filter_map(|choice| choice.get("access"));
+    for access in asked {
+        if !access
+            .as_str()
+            .and_then(DelegateAccess::parse)
+            .is_some_and(|access| access != DelegateAccess::ReadOnly)
+        {
+            return Err(invalid(
+                "Give access as parent, files-only, commands or commands-with-scratch.",
+            ));
+        }
+    }
+    let request: DelegateRequest = serde_json::from_value(value).map_err(|_| invalid(DELEGATE_FIELDS))?;
+    if matches!(request.report, TaskReport::Other(_)) {
+        return Err(invalid(
+            "Choose each or group for report, or omit it to hear each result.",
+        ));
+    }
+    Ok(request)
+}
+
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
@@ -523,7 +559,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
         }
         if let Some(child) = &choice.continue_child {
             if !valid(child, 128) {
-                return invalid("Give the child thread ID or omit reuse_child to start fresh.");
+                return invalid("Give the child thread ID or omit continue_child to start fresh.");
             }
             if !continued.insert(child) {
                 return invalid("Give each child one assignment at a time.");
@@ -1156,7 +1192,16 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             validate_review(&review.clone().into()).map_err(Box::new)?;
             ClientRequest::Review(review)
         }
-        "review-targets" => {
+        "delegate" => {
+            let mut fields = value.clone();
+            if let Some(fields) = fields.as_object_mut() {
+                fields.remove("op");
+            }
+            let request = delegate_request(fields).map_err(Box::new)?;
+            validate_review(&request.clone().into()).map_err(Box::new)?;
+            ClientRequest::Delegate(request)
+        }
+        "delegate-targets" | "review-targets" => {
             let thread = optional_filled(value, "thread", "Expected thread to be a non-empty string or null.")?;
             let cwd = optional_absolute(value, "cwd")?;
             let parent_instance = optional_filled(value, "parent_instance", INSTANCE_OR_NULL)?;
@@ -1174,12 +1219,22 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                     &format!("There is no mode {mode}."),
                 )));
             }
+            let instance = optional_filled(value, "instance", INSTANCE_OR_NULL)?;
+            if op == "delegate-targets" {
+                return Ok(ClientRequest::DelegateTargets {
+                    thread,
+                    cwd,
+                    parent_instance,
+                    parent_mode,
+                    instance,
+                });
+            }
             ClientRequest::ReviewTargets {
                 thread,
                 cwd,
                 parent_instance,
                 parent_mode,
-                instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
+                instance,
                 work: optional_bool(value, "work", "Expected work to be a boolean.")?,
             }
         }
@@ -2308,6 +2363,42 @@ mod tests {
                 reuse_child: some("t-child"),
                 files: vec!["src/a.rs".into()],
             }),
+            ClientRequest::Delegate(crowbar_protocol::lever::DelegateRequest {
+                thread: thread(),
+                turn: 4,
+                key: "council".into(),
+                purpose: some("Check the count"),
+                messages: true,
+                earlier_turns: false,
+                report: crowbar_protocol::lever::TaskReport::Group,
+                assignments: vec![crowbar_protocol::lever::Assignment {
+                    instance: "work".into(),
+                    model: "chosen".into(),
+                    effort: "high".into(),
+                    purpose: some("Read the change"),
+                    brief: "Read the change.".into(),
+                    access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
+                    continue_child: some("t-child"),
+                    context: some("Only this."),
+                    files: Vec::new(),
+                    done_when: some("Name a line."),
+                    stop_when: some("Stop before pushing."),
+                }],
+            }),
+            ClientRequest::DelegateTargets {
+                thread: Some(thread()),
+                cwd: None,
+                parent_instance: None,
+                parent_mode: None,
+                instance: some("work"),
+            },
+            ClientRequest::DelegateTargets {
+                thread: None,
+                cwd: some("/tmp/project"),
+                parent_instance: some("opencode"),
+                parent_mode: some("full-access"),
+                instance: None,
+            },
             ClientRequest::ReviewTargets {
                 thread: Some(thread()),
                 cwd: None,

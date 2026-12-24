@@ -1061,7 +1061,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 message(&tool_msg);
                 if matches!(
                     tool.as_str(),
-                    "review_targets"
+                    "delegate_targets"
                         | "delegate"
                         | "cancel_task"
                         | "task_result"
@@ -1099,7 +1099,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         && !is_error
                         && let Ok(receipt) = serde_json::from_str::<Value>(&text)
                     {
-                        guard.last_task = receipt["task"].as_str().map(str::to_string);
+                        guard.last_task = receipt["tasks"][0]["task"].as_str().map(str::to_string);
                     }
                     append_log(
                         guard.log_path.as_deref(),

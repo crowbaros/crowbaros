@@ -9,6 +9,7 @@ pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, LaunchCopyJoin};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest};
+use super::super::proposed::Proposed;
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
@@ -214,8 +215,16 @@ impl ReviewFolders {
 pub(in super::super) struct AssignmentCheck {
     pub(in super::super) caller: Option<Box<MainCaller>>,
     pub(in super::super) request: Box<ReviewGroup>,
+    pub(in super::super) proposed: Vec<Proposed>,
     pub(in super::super) folders: ReviewFolders,
     pub(in super::super) targets: Option<(ReviewFolder, BTreeSet<String>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum TargetList {
+    Delegates,
+    Reviews,
+    Work,
 }
 
 pub(in super::super) enum ProjectCheck {
@@ -317,8 +326,8 @@ pub(in super::super) enum ProjectCheck {
         turn: u64,
         folders: ReviewFolders,
     },
-    Review {
-        work: bool,
+    Targets {
+        list: TargetList,
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
         parent_instance: Option<String>,
@@ -376,7 +385,7 @@ impl ProjectCheck {
             | Self::ThreadImage { folders: check, .. }
             | Self::Image(check)
             | Self::ImagePrompt { folders: check, .. } => check.thread(),
-            Self::Review { thread, .. } => thread.as_deref(),
+            Self::Targets { thread, .. } => thread.as_deref(),
             Self::Recover { request, .. } => Some(&request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::Prompt { child, .. } => Some(child),
@@ -413,7 +422,7 @@ impl ProjectCheck {
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
             ),
-            Self::Review { cwd, rules, .. } => (
+            Self::Targets { cwd, rules, .. } => (
                 Some(PathBuf::from(cwd)),
                 rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
             ),
@@ -1386,7 +1395,7 @@ impl Service {
                     Err(_) => return failed(),
                 }
             }
-            ProjectCheck::Review { cwd, .. }
+            ProjectCheck::Targets { cwd, .. }
             | ProjectCheck::SendDelegate {
                 folders: ReviewFolders { cwd, .. },
                 ..

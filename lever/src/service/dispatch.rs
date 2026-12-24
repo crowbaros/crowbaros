@@ -4,6 +4,8 @@
 
 mod search;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
+use super::delegation::TargetsQuery;
+use super::instances::TargetList;
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
 use super::wire::{self, error_outcome, guidance_refused, refusal_about};
@@ -253,6 +255,7 @@ impl Service {
             | ClientRequest::Tasks { .. }
             | ClientRequest::Transcript { .. }
             | ClientRequest::ReviewTargets { .. }
+            | ClientRequest::DelegateTargets { .. }
             | ClientRequest::Commands { thread: Some(_), .. }
             | ClientRequest::Send { .. }
             | ClientRequest::Unqueue { .. }
@@ -715,15 +718,39 @@ impl Service {
                 )
             }
             ClientRequest::LaunchThread(request) => self.handle_launch(peer_id, request, None),
-            ClientRequest::Review(_) | ClientRequest::Research(_) | ClientRequest::Work(_) if from_thread => {
+            ClientRequest::Review(_)
+            | ClientRequest::Research(_)
+            | ClientRequest::Work(_)
+            | ClientRequest::Delegate(_)
+                if from_thread =>
+            {
                 error_outcome(
                     ErrorCode::Unauthorized,
                     "Only the person can give a task from the terminal.",
                 )
             }
-            ClientRequest::Review(review) => self.handle_review(peer_id, review.into(), None),
-            ClientRequest::Research(task) => self.handle_review(peer_id, task.into(), None),
-            ClientRequest::Work(task) => self.handle_review(peer_id, task.into(), None),
+            ClientRequest::Review(review) => self.handle_review(peer_id, review.into()),
+            ClientRequest::Research(task) => self.handle_review(peer_id, task.into()),
+            ClientRequest::Work(task) => self.handle_review(peer_id, task.into()),
+            ClientRequest::Delegate(request) => self.handle_review(peer_id, request.into()),
+            ClientRequest::DelegateTargets {
+                thread,
+                cwd,
+                parent_instance,
+                parent_mode,
+                instance,
+            } => self.handle_targets(
+                peer_id,
+                TargetsQuery {
+                    list: TargetList::Delegates,
+                    thread: thread.as_deref(),
+                    cwd: cwd.as_deref(),
+                    parent_instance: parent_instance.as_deref(),
+                    parent_mode: parent_mode.as_deref(),
+                    instance: instance.as_deref(),
+                },
+                None,
+            ),
             ClientRequest::ReviewTargets {
                 thread,
                 cwd,
@@ -731,10 +758,10 @@ impl Service {
                 parent_mode,
                 instance,
                 work,
-            } => self.handle_review_targets(
+            } => self.handle_targets(
                 peer_id,
-                super::delegation::ReviewTargetsQuery {
-                    work,
+                TargetsQuery {
+                    list: if work { TargetList::Work } else { TargetList::Reviews },
                     thread: thread.as_deref(),
                     cwd: cwd.as_deref(),
                     parent_instance: parent_instance.as_deref(),
@@ -857,6 +884,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
         op if capability_operation(op) => is_person,
         "agent-home"
+        | "delegate"
         | "review"
         | "research"
         | "work"

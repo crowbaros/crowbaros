@@ -1,3 +1,4 @@
+use super::proposed::Given;
 use super::thread_access::{has_full_access, within};
 use crate::factory::{can_leave_out_commands, instances_share_modes};
 use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig, HarnessKind, is_known_mode};
@@ -7,7 +8,7 @@ pub(super) const UNCONFIRMED: &str =
 const NEEDS_PARENT: &str = "This assignment needs the parent’s access, which Lever can’t give this harness here.";
 const UNMATCHED: &str = "Lever can’t match this harness to the parent’s access, so this delegate can only read.";
 const FROM_COPY: &str = "A delegate from a project copy can only read for now.";
-const NO_LIMITED_SESSION: &str = "Lever can’t open a read-only session on this harness.";
+pub(super) const NO_LIMITED_SESSION: &str = "Lever can’t open a read-only session on this harness.";
 const ONLY_READS: &str = "This child can only read. Continue it as it is or start a fresh one.";
 const ASKS_OTHERWISE: &str = "This child’s mode and the parent’s differ in when they ask the person, so Lever can’t keep to both. Ask the person to change one, or start fresh.";
 const LESS_THAN_PARENT: &str =
@@ -18,12 +19,6 @@ pub(super) struct Giver<'a> {
     pub(super) kind: HarnessKind,
     pub(super) mode: &'a str,
     pub(super) in_copy: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Given {
-    Parent(String),
-    Limited(DelegateAccess, Option<&'static str>),
 }
 
 pub(super) fn give(
@@ -123,7 +118,8 @@ pub(super) fn continued_mode(own: &str, held: String, needed: Option<&str>) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{Given, Giver, continued, continued_mode, fits, give, same_harness};
+    use super::{Giver, continued, continued_mode, fits, give, same_harness};
+    use crate::service::proposed::Given;
     use crate::service::sides::limited;
     use crate::service::thread_access::{has_full_access, within};
     use crowbar_protocol::lever::{

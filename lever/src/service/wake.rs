@@ -395,8 +395,8 @@ impl Service {
                         .extend(self.checked_review_prompt(&child, turn, &folders, &result, log));
                     continue;
                 }
-                ProjectCheck::Review {
-                    work,
+                ProjectCheck::Targets {
+                    list,
                     thread,
                     parent_instance,
                     parent_mode,
@@ -406,9 +406,9 @@ impl Service {
                     caller,
                 } => {
                     let check = || {
-                        self.checked_review_targets(
-                            super::delegation::ReviewTargetsQuery {
-                                work,
+                        self.checked_targets(
+                            &super::delegation::TargetsQuery {
+                                list,
                                 thread: thread.as_deref(),
                                 cwd: Some(&cwd),
                                 parent_instance: parent_instance.as_deref(),
@@ -421,7 +421,7 @@ impl Service {
                         )
                     };
                     if let Some(caller) = caller {
-                        self.review_targets_reply(if thread.as_deref().is_some_and(|id| caller.valid(self, id)) {
+                        Self::targets_reply(if thread.as_deref().is_some_and(|id| caller.valid(self, id)) {
                             check()
                         } else {
                             stale_review_caller()

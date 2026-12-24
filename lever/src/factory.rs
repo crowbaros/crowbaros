@@ -18,7 +18,8 @@ use crate::opencode;
 #[cfg(test)]
 use crate::opencode::OpenCodeAcpDialect;
 use crowbar_protocol::lever::{
-    DelegateAccess, HarnessInstanceConfig, HarnessKind, ReviewCapabilities, ReviewStatus, ReviewTools,
+    AccessMode, DelegateAccess, HarnessInstanceConfig, HarnessKind, ReviewCapabilities, ReviewStatus, ReviewTools,
+    mode_can_write,
 };
 use std::sync::Arc;
 
@@ -236,6 +237,16 @@ pub(crate) fn work_capabilities(
     }
 }
 
+pub(crate) fn ordinary_access(mode: &str) -> String {
+    let network = AccessMode::parse(mode).is_none_or(|mode| mode.network);
+    let access = match (mode_can_write(mode), network) {
+        (true, true) => "Can change files and run commands with network access.",
+        (true, false) => "Can change files and run commands offline.",
+        (false, _) => "Can read files but not change them.",
+    };
+    format!("{access} The harness can contact its provider.")
+}
+
 pub(crate) fn instances_share_modes(kind: HarnessKind) -> bool {
     kind != HarnessKind::Acp
 }
@@ -257,7 +268,7 @@ pub(crate) fn check_review_program(instance: &HarnessInstanceConfig) -> Result<(
         && !instance.program.contains('/')
         && instance.sensitive_env.iter().any(|k| k == "PATH")
     {
-        return Err("Choose an absolute program path for OpenCode reviews when the keyring sets PATH.");
+        return Err("Choose an absolute program path for read-only OpenCode delegates when the keyring sets PATH.");
     }
     Ok(())
 }
@@ -278,24 +289,24 @@ pub(crate) fn review_block(
             "Lever could not read the version of this harness. Check the program in Lever Settings.",
         )),
         HarnessKind::ClaudeCode if !claude::supports_review(version) => {
-            too_old("Reviews need Claude Code 2.1.345 or newer.")
+            too_old("Read-only delegates need Claude Code 2.1.345 or newer.")
         }
         HarnessKind::ClaudeCode if !instance.args.is_empty() => {
-            settings("Claude Code reviews need an instance without extra arguments.")
+            settings("Read-only Claude Code delegates need an instance without extra arguments.")
         }
         HarnessKind::ClaudeCode => None,
         HarnessKind::Antigravity if parsed.is_some_and(|v| v < antigravity::review::MIN_VERSION) => {
-            too_old("Reviews need Antigravity 1.5.30 or newer.")
+            too_old("Read-only delegates need Antigravity 1.5.30 or newer.")
         }
         HarnessKind::Antigravity if !antigravity::review::supported(instance) => settings(
-            "Antigravity reviews need the default config folder and sign-in. Clear the instance’s Config folder and environment.",
+            "Read-only Antigravity delegates need the default config folder and sign-in. Clear the instance’s Config folder and environment.",
         ),
         HarnessKind::Antigravity => None,
         HarnessKind::OpenCode if parsed.is_none_or(|v| v < opencode::review::MIN_VERSION) => {
-            too_old("Reviews need OpenCode 2.4.5 or newer. Base includes one.")
+            too_old("Read-only delegates need OpenCode 2.4.5 or newer. Base includes one.")
         }
         HarnessKind::OpenCode if !instance.free_hosted_models => {
-            settings("Turn on Free hosted Models to use OpenCode for reviews.")
+            settings("Turn on Free hosted Models to use OpenCode for read-only delegates.")
         }
         HarnessKind::OpenCode
             if check_review_program(instance).is_err()
@@ -305,7 +316,7 @@ pub(crate) fn review_block(
                     true,
                 ) =>
         {
-            settings("OpenCode reviews need an absolute program path and acp as the only argument.")
+            settings("Read-only OpenCode delegates need an absolute program path and acp as the only argument.")
         }
         HarnessKind::OpenCode => None,
     }

@@ -471,6 +471,7 @@ fn antigravity_shown_as_not_signed_in_still_takes_every_kind_of_work() {
 
     let mut assignment = target;
     assignment["brief"] = "Review the chapter.".into();
+    assignment["access"] = "files-only".into();
     let delegated = rig.call(
         &thread,
         "delegate",

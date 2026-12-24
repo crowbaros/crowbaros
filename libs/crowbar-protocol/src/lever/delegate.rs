@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::harness::{ReviewModel, ReviewStatus, ReviewTarget, ReviewTools};
+use super::harness::{ReviewModel, ReviewStatus, ReviewTools};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
@@ -46,6 +46,25 @@ impl DelegateAccess {
     /// Whether the delegate runs in a read-only session.
     pub fn limited(self) -> bool {
         self != Self::Parent
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::ReadOnly | Self::FilesOnly => 0,
+            Self::Commands => 1,
+            Self::CommandsWithScratch => 2,
+            Self::Parent => 3,
+        }
+    }
+
+    /// Whether this lets a delegate do more than `other` does.
+    pub fn exceeds(self, other: Self) -> bool {
+        self.rank() > other.rank()
+    }
+
+    /// Whether a read-only delegate can run commands.
+    pub fn runs_commands(self) -> bool {
+        matches!(self, Self::Commands | Self::CommandsWithScratch)
     }
 
     /// The read-only tools this names, if any.
@@ -135,11 +154,18 @@ pub struct ReadOnlyTarget {
     pub models: Vec<ReviewModel>,
 }
 
+impl ReadOnlyTarget {
+    /// Why a read-only session is or is not available.
+    pub fn reason(&self) -> &str {
+        self.detail.as_deref().unwrap_or_else(|| self.status.label())
+    }
+}
+
 /// Delegation target requested by the person on a `send` message for one assignment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SendDelegate {
-    /// Exact harness instance, Model and effort selected from `review_targets`.
+    /// Exact harness instance, Model and effort selected from the available targets.
     Exact {
         #[serde(default, alias = "tools")]
         access: DelegateAccess,
@@ -147,7 +173,7 @@ pub enum SendDelegate {
         model: String,
         effort: String,
     },
-    /// A name typed by the person, resolved by Lever against live `review_targets`.
+    /// A name typed by the person, resolved by Lever against the live targets.
     Named { name: String },
 }
 
@@ -200,7 +226,10 @@ fn valid_token(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-fn target_display(target: &ReviewTarget) -> &str {
+const CHOOSE_TARGET: &str = "Choose a harness, Model and effort from the available targets.";
+const ACCESS_CHANGED: &str = "This target’s access changed. Check the choices and pick again.";
+
+fn target_display(target: &DelegateTarget) -> &str {
     if target.name.trim().is_empty() {
         &target.instance
     } else {
@@ -208,11 +237,45 @@ fn target_display(target: &ReviewTarget) -> &str {
     }
 }
 
-fn shown_access(target: &ReviewTarget) -> DelegateAccess {
-    target
-        .capabilities
-        .as_ref()
-        .map_or(DelegateAccess::ReadOnly, |offered| offered.tools.into())
+fn cannot_take(target: &DelegateTarget, reason: &str) -> String {
+    format!(
+        "{} ({}) cannot take a delegated assignment right now: {}.",
+        target_display(target),
+        target.instance,
+        reason.trim_end_matches('.')
+    )
+}
+
+/// The access and Models a target offers for what the person picked.
+fn offered_for(target: &DelegateTarget, picked: DelegateAccess) -> Result<(DelegateAccess, &[ReviewModel]), String> {
+    if !picked.limited() {
+        if target.status != ReviewStatus::Available {
+            return Err(cannot_take(target, target.reason()));
+        }
+        return match target.access {
+            Some(DelegateAccess::Parent) => Ok((DelegateAccess::Parent, &target.models)),
+            _ => Err(ACCESS_CHANGED.into()),
+        };
+    }
+    let Some(limited) = &target.read_only else {
+        return Err(if target.status == ReviewStatus::Available {
+            ACCESS_CHANGED.into()
+        } else {
+            cannot_take(target, target.reason())
+        });
+    };
+    if limited.status != ReviewStatus::Available {
+        return Err(cannot_take(target, limited.reason()));
+    }
+    let access = if picked == DelegateAccess::ReadOnly {
+        limited.access.iter().copied().max_by_key(|access| access.rank())
+    } else {
+        limited.access.iter().copied().find(|access| *access == picked)
+    };
+    access
+        .filter(|access| access.limited())
+        .map(|access| (access, limited.models.as_slice()))
+        .ok_or_else(|| ACCESS_CHANGED.into())
 }
 
 fn eq_ci(a: &str, b: &str) -> bool {
@@ -262,11 +325,11 @@ fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-fn matches_inst(target: &ReviewTarget, query: &str) -> bool {
+fn matches_inst(target: &DelegateTarget, query: &str) -> bool {
     eq_ci(&target.instance, query) || (!target.name.trim().is_empty() && eq_ci(target.name.trim(), query))
 }
 
-fn strip_inst_prefixes<'a>(query: &'a str, target: &ReviewTarget) -> [Option<&'a str>; 2] {
+fn strip_inst_prefixes<'a>(query: &'a str, target: &DelegateTarget) -> [Option<&'a str>; 2] {
     let by_id = strip_prefix_ci(query, &target.instance);
     let name = target.name.trim();
     let by_name = (!name.is_empty()).then(|| strip_prefix_ci(query, name)).flatten();
@@ -277,7 +340,7 @@ fn strip_inst_prefixes<'a>(query: &'a str, target: &ReviewTarget) -> [Option<&'a
     }
 }
 
-fn strip_inst_prefix<'a>(query: &'a str, target: &ReviewTarget) -> Option<&'a str> {
+fn strip_inst_prefix<'a>(query: &'a str, target: &DelegateTarget) -> Option<&'a str> {
     match strip_inst_prefixes(query, target) {
         [Some(a), Some(b)] => Some(if b.len() < a.len() { b } else { a }),
         [a, b] => a.or(b),
@@ -313,10 +376,13 @@ fn push_unique(out: &mut Vec<TurnDelegate>, candidate: TurnDelegate) {
     }
 }
 
-/// Resolves a requested delegate target against the live `review_targets` list.
+/// Resolves a requested delegate target against the live targets.
+///
+/// What the person picked with the parent’s access never becomes less, and
+/// what they picked as read-only never becomes more.
 ///
 /// Refuses unknown, disabled, stale, or ambiguous targets with a specific reason.
-pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate) -> Result<TurnDelegate, String> {
+pub fn resolve_delegate_target(targets: &[DelegateTarget], request: &SendDelegate) -> Result<TurnDelegate, String> {
     match request {
         SendDelegate::Exact {
             access,
@@ -325,20 +391,13 @@ pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate)
             effort,
         } => {
             if !valid_token(instance) || !valid_token(model) || !valid_token(effort) {
-                return Err("Choose an exact harness, Model and effort from review_targets.".into());
+                return Err(CHOOSE_TARGET.into());
             }
             let Some(target) = targets.iter().find(|t| t.instance == *instance) else {
                 return Err(format!("No harness named “{instance}” is configured."));
             };
-            if target.status != ReviewStatus::Available {
-                return Err(format!(
-                    "{} ({}) cannot take a delegated assignment right now: {}.",
-                    target_display(target),
-                    target.instance,
-                    target.reason().trim_end_matches('.')
-                ));
-            }
-            let Some(offered) = target.models.iter().find(|m| m.id == *model) else {
+            let (access, models) = offered_for(target, *access)?;
+            let Some(offered) = models.iter().find(|m| m.id == *model) else {
                 return Err(format!(
                     "{} ({}) does not offer Model “{model}” for delegation in this folder.",
                     target_display(target),
@@ -356,12 +415,8 @@ pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate)
                     target.instance
                 ));
             }
-            let shown = shown_access(target);
-            if *access != DelegateAccess::ReadOnly && *access != shown {
-                return Err("The reviewer’s tools changed. Check the available reviewers and choose again.".into());
-            }
             Ok(TurnDelegate {
-                access: shown,
+                access,
                 instance: target.instance.clone(),
                 name: target_display(target).to_string(),
                 model: offered.id.clone(),
@@ -372,26 +427,26 @@ pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate)
     }
 }
 
-fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<TurnDelegate, String> {
+fn resolve_named_target(targets: &[DelegateTarget], raw_name: &str) -> Result<TurnDelegate, String> {
     if raw_name.len() > MAX_DELEGATE_NAME_BYTES || raw_name.chars().any(char::is_control) {
-        return Err("Choose a delegation target from review_targets.".into());
+        return Err(CHOOSE_TARGET.into());
     }
     let raw = raw_name.trim();
     if raw.is_empty() {
-        return Err("Choose a delegation target from review_targets.".into());
+        return Err(CHOOSE_TARGET.into());
     }
     if raw.starts_with("@\"") || raw.starts_with('"') {
         return Err(
-            "That looks like a file reference, not a delegation target. Keep file references in the message text and choose a target from review_targets."
+            "That looks like a file reference, not a delegation target. Keep file references in the message text and choose one of the available targets."
                 .into(),
         );
     }
     let query = raw.strip_prefix('@').unwrap_or(raw).trim();
     if query.is_empty() {
-        return Err("Choose a delegation target from review_targets.".into());
+        return Err(CHOOSE_TARGET.into());
     }
 
-    let available: Vec<(&ReviewTarget, &str, &str)> = targets
+    let available: Vec<(&DelegateTarget, &str, &str)> = targets
         .iter()
         .filter(|t| t.status == ReviewStatus::Available)
         .flat_map(|t| {
@@ -417,7 +472,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
             push_unique(
                 &mut matches,
                 TurnDelegate {
-                    access: shown_access(target),
+                    access: target.access.unwrap_or_default(),
                     instance: target.instance.clone(),
                     name: target_display(target).to_string(),
                     model: model.to_string(),
@@ -436,7 +491,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
         ));
     }
 
-    let unavailable: Vec<&ReviewTarget> = targets
+    let unavailable: Vec<&DelegateTarget> = targets
         .iter()
         .filter(|t| t.status != ReviewStatus::Available)
         .filter(|t| {
@@ -449,12 +504,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
         .collect();
     if unavailable.len() == 1 {
         let target = unavailable[0];
-        return Err(format!(
-            "{} ({}) cannot take a delegated assignment right now: {}.",
-            target_display(target),
-            target.instance,
-            target.reason().trim_end_matches('.')
-        ));
+        return Err(cannot_take(target, target.reason()));
     }
     if unavailable.len() > 1 {
         let names: Vec<String> = unavailable
@@ -475,7 +525,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
         ));
     }
 
-    let inst_prefixed: Vec<(&ReviewTarget, &str)> = targets
+    let inst_prefixed: Vec<(&DelegateTarget, &str)> = targets
         .iter()
         .filter(|t| t.status == ReviewStatus::Available)
         .filter_map(|t| strip_inst_prefix(query, t).map(|rest| (t, rest)))
@@ -512,7 +562,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
     }
 
     Err(format!(
-        "No eligible target matches “{raw}” in this folder. Check the available choices with review_targets."
+        "No eligible target matches “{raw}” in this folder. Check the available targets."
     ))
 }
 
@@ -522,20 +572,33 @@ mod tests {
     use crate::lever::{ClientRequest, Event, QueuedWire, ReviewModel, TurnWire};
     use serde_json::json;
 
-    fn target(instance: &str, name: &str, status: ReviewStatus, models: &[(&str, &[&str])]) -> ReviewTarget {
-        ReviewTarget {
-            detail: None,
-            capabilities: None,
+    fn target(instance: &str, name: &str, status: ReviewStatus, models: &[(&str, &[&str])]) -> DelegateTarget {
+        let models: Vec<_> = models
+            .iter()
+            .map(|(id, efforts)| ReviewModel {
+                id: (*id).into(),
+                efforts: Some(efforts.iter().map(|e| (*e).into()).collect()),
+            })
+            .collect();
+        let available = status == ReviewStatus::Available;
+        DelegateTarget {
             instance: instance.into(),
             name: name.into(),
             status,
-            models: models
-                .iter()
-                .map(|(id, efforts)| ReviewModel {
-                    id: (*id).into(),
-                    efforts: Some(efforts.iter().map(|e| (*e).into()).collect()),
-                })
-                .collect(),
+            detail: None,
+            access: available.then_some(DelegateAccess::FilesOnly),
+            mode: available.then(|| "read-only+never".into()),
+            allows: None,
+            why: None,
+            messages: false,
+            read_only: available.then(|| ReadOnlyTarget {
+                status,
+                detail: None,
+                access: vec![DelegateAccess::FilesOnly],
+                messages: false,
+                models: models.clone(),
+            }),
+            models,
         }
     }
 
@@ -564,7 +627,7 @@ mod tests {
         assert_eq!(
             ok,
             TurnDelegate {
-                access: DelegateAccess::ReadOnly,
+                access: DelegateAccess::FilesOnly,
                 instance: "claude-code".into(),
                 name: "Claude Code".into(),
                 model: "claude-opus-4-6".into(),
@@ -701,36 +764,96 @@ mod tests {
 
     #[test]
     fn a_target_picked_with_one_access_never_resolves_to_another() {
-        use crate::lever::ReviewCapabilities;
-        for offered in ReviewTools::ALL {
-            let mut targets = vec![target("one", "One", ReviewStatus::Available, &[("m", &["high"])])];
-            targets[0].capabilities = Some(ReviewCapabilities {
-                tools: offered,
-                file_reads: true,
-                project_writes: false,
-                session_in_folder: false,
-                command_network: false,
-                provider_network: true,
-                free_hosted: false,
-                integrations: Vec::new(),
-            });
-            let resolve = |request: &SendDelegate| resolve_delegate_target(&targets, request).map(|d| d.access);
-            let named = SendDelegate::Named { name: "one".into() };
-            assert_eq!(resolve(&named), Ok(offered.into()));
-            for access in DelegateAccess::ALL {
+        let limits = [
+            DelegateAccess::FilesOnly,
+            DelegateAccess::Commands,
+            DelegateAccess::CommandsWithScratch,
+        ];
+        let offers = (0..8).map(|bits| {
+            let offered = limits.iter().enumerate().filter(|(index, _)| bits >> index & 1 == 1);
+            offered.map(|(_, access)| *access).collect::<Vec<_>>()
+        });
+        let model = |id: &str| ReviewModel {
+            id: id.into(),
+            efforts: Some(vec!["high".into()]),
+        };
+        for (offered, top) in offers.flat_map(|offered| DelegateAccess::ALL.map(|top| (offered.clone(), top))) {
+            let mut targets = vec![target("one", "One", ReviewStatus::Available, &[])];
+            targets[0].access = Some(top);
+            targets[0].models = vec![model("shared"), model("ordinary")];
+            let limited = targets[0].read_only.as_mut().unwrap();
+            limited.access.clone_from(&offered);
+            limited.models = vec![model("shared"), model("limited")];
+            let resolve = |access, model: &str| {
                 let picked = SendDelegate::Exact {
                     access,
                     instance: "one".into(),
-                    model: "m".into(),
+                    model: model.into(),
                     effort: "high".into(),
                 };
-                let expected = access == DelegateAccess::ReadOnly || access == offered.into();
-                assert_eq!(
-                    resolve(&picked).ok(),
-                    expected.then(|| offered.into()),
-                    "{access:?} {offered:?}"
-                );
+                resolve_delegate_target(&targets, &picked).map(|resolved| resolved.access)
+            };
+            for picked in DelegateAccess::ALL {
+                let expected = match picked {
+                    DelegateAccess::Parent => (top == picked).then_some(picked),
+                    DelegateAccess::ReadOnly => offered.last().copied(),
+                    limit => offered.contains(&limit).then_some(limit),
+                };
+                let case = format!("{picked:?} {top:?} {offered:?}");
+                assert_eq!(resolve(picked, "shared").ok(), expected, "{case}");
+                let own = if picked.limited() { "limited" } else { "ordinary" };
+                assert_eq!(resolve(picked, own).ok(), expected, "{case}");
+                let other = if picked.limited() { "ordinary" } else { "limited" };
+                assert!(resolve(picked, other).is_err(), "{case}");
+                if expected.is_none() {
+                    assert_eq!(resolve(picked, "shared").unwrap_err(), ACCESS_CHANGED, "{case}");
+                }
             }
+            let named = SendDelegate::Named {
+                name: "one/ordinary".into(),
+            };
+            assert_eq!(resolve_delegate_target(&targets, &named).unwrap().access, top);
+        }
+    }
+
+    #[test]
+    fn a_target_whose_read_only_session_is_unavailable_says_why() {
+        let mut one = target("one", "One", ReviewStatus::Available, &[("m", &["high"])]);
+        one.access = Some(DelegateAccess::Parent);
+        let limited = one.read_only.as_mut().unwrap();
+        limited.status = ReviewStatus::UnsupportedVersion;
+        limited.detail = Some("Update it first.".into());
+        let pick = |access| SendDelegate::Exact {
+            access,
+            instance: "one".into(),
+            model: "m".into(),
+            effort: "high".into(),
+        };
+        let targets = [one];
+        assert!(resolve_delegate_target(&targets, &pick(DelegateAccess::Parent)).is_ok());
+        for access in DelegateAccess::ALL.into_iter().filter(|access| access.limited()) {
+            let refusal = resolve_delegate_target(&targets, &pick(access)).unwrap_err();
+            assert!(refusal.ends_with("Update it first."), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn one_access_exceeds_another_by_what_it_lets_a_delegate_do() {
+        use DelegateAccess::{Commands, CommandsWithScratch, FilesOnly, Parent, ReadOnly};
+        let order: [&[DelegateAccess]; 4] = [&[ReadOnly, FilesOnly], &[Commands], &[CommandsWithScratch], &[Parent]];
+        for (one, high) in order.iter().enumerate() {
+            for (other, low) in order.iter().enumerate() {
+                for (a, b) in high.iter().flat_map(|a| low.iter().map(move |b| (a, b))) {
+                    assert_eq!(a.exceeds(*b), one > other, "{a:?} {b:?}");
+                }
+            }
+        }
+        for access in DelegateAccess::ALL {
+            assert_eq!(
+                access.runs_commands(),
+                access.limited() && access.exceeds(FilesOnly),
+                "{access:?}"
+            );
         }
     }
 

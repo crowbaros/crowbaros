@@ -126,6 +126,10 @@ pub(super) fn writable_turn(service: &Service, thread: &str, turn: u64) -> Optio
     .then_some(meta.mode)
 }
 
+pub(super) fn acts_freely(mode: &str) -> bool {
+    matches!(mode, "full-access" | "unrestricted")
+}
+
 pub(super) fn has_full_access(kind: HarnessKind, mode: &str) -> bool {
     if kind.configured_access() {
         AccessMode::parse(mode)

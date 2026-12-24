@@ -2,6 +2,7 @@ mod notes;
 
 use super::*;
 
+mod asking;
 mod groups;
 mod overlaps;
 mod starts;
@@ -56,14 +57,12 @@ fn tool(pair: &Pair, session: &str, name: &str, arguments: Value) -> Value {
 }
 
 fn give(pair: &Pair, key: &str, reuse: Option<&str>) -> Value {
-    let work = reuse.map_or_else(|| json!({}), |child| json!({"reuse_child":child}));
-    tool(
-        pair,
-        "main",
-        "delegate",
-        json!({"key":key,"work":work,"assignments":[
-            {"instance":"fake","model":MODEL,"effort":"high","brief":"Fix the count in chapter two."}]}),
-    )
+    let mut assignment =
+        json!({"instance":"fake","model":MODEL,"effort":"high","brief":"Fix the count in chapter two."});
+    if let Some(child) = reuse {
+        assignment["continue_child"] = json!(child);
+    }
+    tool(pair, "main", "delegate", json!({"key":key,"assignments":[assignment]}))
 }
 
 /// The card a call raises before anything else happens.
@@ -83,8 +82,8 @@ fn asked(pair: &mut Pair, call: &Value) -> Value {
 fn accepted(reply: &Value) -> String {
     assert_eq!(reply["ok"], true, "{reply}");
     let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
-    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
-    receipt["child"].as_str().unwrap().to_owned()
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    receipt["tasks"][0]["child"].as_str().unwrap().to_owned()
 }
 
 fn refused(reply: &Value, reason: &str) {
@@ -363,16 +362,21 @@ impl Working {
 #[test]
 fn a_child_works_with_its_parents_access_and_its_answer_comes_back_once() {
     let mut pair = parent("full-access");
-    let targets = pair.response(&tool(&pair, "main", "review_targets", json!({"work":true})));
+    let targets = pair.response(&tool(&pair, "main", "delegate_targets", json!({})));
     let targets: Value = serde_json::from_str(targets["text"].as_str().unwrap()).unwrap();
-    assert_eq!(targets["required_access"], "full-access", "{targets}");
-    assert_eq!(targets["targets"][0]["status"], "available");
-    assert_eq!(targets["targets"][0]["capabilities"]["project_writes"], true);
-    let reviews = pair.response(&tool(&pair, "main", "review_targets", json!({})));
-    assert!(
-        !reviews["text"].as_str().unwrap().contains("\"project_writes\":true"),
-        "{reviews}"
+    assert_eq!(targets["parent_mode"], "full-access", "{targets}");
+    let target = &targets["targets"][0];
+    assert_eq!(
+        (&target["status"], &target["access"]),
+        (&json!("available"), &json!("parent")),
+        "{target}"
     );
+    assert_eq!(target["mode"], "full-access", "{target}");
+    assert!(
+        target["allows"].as_str().unwrap().starts_with("Can change files"),
+        "{target}"
+    );
+    assert!(target.get("why").is_none(), "{target}");
 
     let call = give(&pair, "one", None);
     let child = accepted(&pair.response(&call));
@@ -464,8 +468,8 @@ fn a_child_cannot_give_work_reach_other_threads_or_change_the_project() {
         .filter_map(|tool| tool["name"].as_str())
         .collect();
     for (name, arguments) in [
-        ("delegate", json!({"key":"k","work":{},"assignments":[]})),
-        ("review_targets", json!({})),
+        ("delegate", json!({"key":"k","assignments":[]})),
+        ("delegate_targets", json!({})),
         ("launch_thread", json!({"plain_talk":true})),
         ("cancel_task", json!({"task":"task"})),
         ("send_thread", json!({"thread_id":other,"message":"Hello"})),
@@ -486,7 +490,7 @@ fn a_child_cannot_give_work_reach_other_threads_or_change_the_project() {
         json!({"op":"send","text":"New thread"}),
         json!({"op":"send","thread":working.parent,"text":"Hello"}),
         json!({"op":"send","thread":other,"text":"Hello"}),
-        json!({"op":"review-targets","thread":child,"work":true}),
+        json!({"op":"delegate-targets","thread":child}),
         json!({"op":"promote","thread":child,"task":"task"}),
         json!({"op":"answer","thread":child,"request":"r-1","answer":"once"}),
         json!({"op":"stop","thread":working.parent}),
@@ -498,7 +502,7 @@ fn a_child_cannot_give_work_reach_other_threads_or_change_the_project() {
             .unwrap();
         assert_eq!(reply["reply"], "error", "{request} {reply}");
     }
-    let by_person = person(pair, &json!({"op":"review-targets","thread":child}));
+    let by_person = person(pair, &json!({"op":"delegate-targets","thread":child}));
     assert!(
         by_person["message"]
             .as_str()
@@ -522,7 +526,7 @@ fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_its_own_acces
     let mut pair = parent("ask-first");
     let call = give(&pair, "one", None);
     let card = asked(&mut pair, &call);
-    assert_eq!(card["title"], "Let a child thread change files?", "{card}");
+    assert_eq!(card["title"], "Give this work to another thread?", "{card}");
     let detail = card["detail"].as_str().unwrap();
     for part in ["Fix the count in chapter two.", MODEL, "high", "Ask first", "Book"] {
         assert!(detail.contains(part), "{part}: {detail}");
@@ -541,11 +545,13 @@ fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_its_own_acces
     assert_eq!(working.state(&working.child), "working");
 
     let mut pair = parent("plan");
-    let call = tool(&pair, "main", "review_targets", json!({"work":true}));
+    let call = tool(&pair, "main", "delegate_targets", json!({}));
     let targets = pair.response(&call);
     let targets: Value = serde_json::from_str(targets["text"].as_str().unwrap()).unwrap();
     assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
-    assert_eq!(targets["targets"][0]["capabilities"]["project_writes"], false);
+    assert_eq!(targets["targets"][0]["mode"], "plan", "{targets}");
+    let allows = targets["targets"][0]["allows"].as_str().unwrap();
+    assert!(allows.starts_with("Can read files but not change them"), "{allows}");
     let mut request = json!({"op":"work","thread":pair.caller,"turn":1,"key":"k","instance":"fake","model":MODEL,"effort":"high","brief":"Fix it"});
     assert_eq!(person(&mut pair, &request)["code"], "unsupported");
     let by_person = |pair: &mut Pair, request: &Value| {
@@ -582,7 +588,7 @@ fn a_child_lowered_to_planning_takes_no_files_to_change_and_is_told_so() {
     working.end(&child, 1);
     assert_eq!(working.choose_mode(&child, "plan")["reply"], "mode-set");
     let mut again = give(&working.pair, "two", Some(&child));
-    again["arguments"]["work"]["files"] = json!(["chapter-two.md"]);
+    again["arguments"]["assignments"][0]["files"] = json!(["chapter-two.md"]);
     refused(&working.pair.response(&again), "could only read");
     let again = give(&working.pair, "three", Some(&child));
     assert_eq!(accepted(&working.pair.response(&again)), child);
@@ -715,8 +721,8 @@ fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() 
         &working.pair,
         "main",
         "delegate",
-        json!({"key":"four","research":{"reuse_child":child},"assignments":[
-            {"instance":"fake","model":MODEL,"effort":"high","brief":"Read it"}]}),
+        json!({"key":"four","assignments":[{"instance":"fake","model":MODEL,"effort":"high","brief":"Read it",
+            "continue_child":child,"access":"files-only"}]}),
     );
     refused(&working.pair.response(&research), "has its parent’s access");
     working
@@ -730,7 +736,7 @@ fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() 
     let mut reader = give(&working.pair, "five", Some(&child));
     refused(&working.pair.response(&reader), "No harness can take this task");
     reader["arguments"]["key"] = json!("six");
-    reader["arguments"]["work"]["files"] = json!(["chapter-two.md"]);
+    reader["arguments"]["assignments"][0]["files"] = json!(["chapter-two.md"]);
     refused(&working.pair.response(&reader), "No harness can take this task");
     let turns = "SELECT CAST(count(*) AS TEXT) FROM turns WHERE thread_id=?1";
     assert_eq!(working.text(turns, &child), "2");
@@ -747,34 +753,6 @@ fn an_independent_child_keeps_its_access_when_the_parent_gets_less() {
     working.reports(&parent, "main", "ask-first");
     working.pair.service.on_wake(&mut working.pair.log);
     assert_eq!(working.mode(), "full-access");
-}
-
-#[test]
-fn only_one_kind_can_be_chosen_and_one_child_continued_for_work() {
-    let mut pair = parent("full-access");
-    let one = json!({"instance":"fake","model":MODEL,"effort":"high","brief":"Fix it"});
-    for (index, arguments) in [
-        json!({"work":{},"research":{},"assignments":[one]}),
-        json!({"work":{},"desktop":{},"assignments":[one]}),
-        json!({"work":true,"assignments":[one]}),
-        json!({"work":{"access":"full-access"},"assignments":[one]}),
-        json!({"work":{"reuse_child":7},"assignments":[one]}),
-        json!({"work":{"reuse_child":"t-1"},"assignments":[one, one]}),
-        json!({"work":{},"assignments":[one, one, one, one]}),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut arguments = arguments;
-        arguments["key"] = json!(format!("key-{index}"));
-        let call = tool(&pair, "main", "delegate", arguments.clone());
-        assert_eq!(pair.response(&call)["ok"], false, "{arguments}");
-    }
-    let tasks: i64 = pair
-        .db
-        .query_row("SELECT count(*) FROM tasks", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(tasks, 0);
 }
 
 #[test]
@@ -820,7 +798,7 @@ fn replacing_the_delegate_the_person_named_still_says_the_child_can_change_files
             .unwrap();
         let call = give(&pair, "one", None);
         let card = asked(&mut pair, &call);
-        assert_eq!(card["title"], "Let a child thread change files?", "{mode} {card}");
+        assert_eq!(card["title"], "Give this work to another thread?", "{mode} {card}");
         let detail = card["detail"].as_str().unwrap();
         for part in ["Requested:", "Fix the count in chapter two.", "Access:", "Book"] {
             assert!(detail.contains(part), "{mode} {part}: {detail}");
@@ -831,7 +809,7 @@ fn replacing_the_delegate_the_person_named_still_says_the_child_can_change_files
 #[test]
 fn replacing_a_chosen_work_target_that_failed_asks_the_person_first() {
     let pair = parent("full-access");
-    let named = json!({"instance":"fake","name":"Fake","model":MODEL,"effort":"high"});
+    let named = json!({"access":"parent","instance":"fake","name":"Fake","model":MODEL,"effort":"high"});
     pair.db
         .execute(
             "UPDATE turns SET delegate=?1 WHERE thread_id=?2",
@@ -858,7 +836,7 @@ fn replacing_a_chosen_work_target_that_failed_asks_the_person_first() {
     let mut other = give(&working.pair, "other", None);
     other["arguments"]["assignments"][0]["effort"] = json!("low");
     let card = asked(&mut working.pair, &other);
-    assert_eq!(card["title"], "Let a child thread change files?", "{card}");
+    assert_eq!(card["title"], "Give this work to another thread?", "{card}");
     let detail = card["detail"].as_str().unwrap();
     assert!(
         detail.starts_with("Requested: Fake · example · high\nProposed: fake · example · low\n"),
@@ -886,6 +864,12 @@ fn a_correction_keeps_the_stricter_mode_the_person_chose_and_not_a_limit_that_ha
     working.pair.harness.take_calls();
     assert_eq!(working.choose_mode(&child, "ask-first")["reply"], "mode-set");
     assert_eq!(working.mode(), "ask-first");
+    let mut whole = give(&working.pair, "whole", Some(&child));
+    whole["arguments"]["assignments"][0]["access"] = json!("parent");
+    refused(
+        &working.pair.response(&whole),
+        "This child has less access than this thread.",
+    );
     let third = give(&working.pair, "three", Some(&child));
     assert_eq!(accepted(&working.pair.response(&third)), child);
     assert_eq!(working.mode(), "ask-first");
@@ -1037,10 +1021,7 @@ fn a_thread_that_began_as_a_child_is_told_plainly_that_it_cannot_give_work() {
     let child = working.child.clone();
     working.end(&child, 1);
     assert_eq!(working.promote()["reply"], "ok");
-    let targets = person(
-        &mut working.pair,
-        &json!({"op":"review-targets","thread":child,"work":true}),
-    );
+    let targets = person(&mut working.pair, &json!({"op":"delegate-targets","thread":child}));
     assert_eq!(targets["code"], "refused", "{targets}");
     assert!(
         targets["message"].as_str().unwrap().contains("began as a child"),

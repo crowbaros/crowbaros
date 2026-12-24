@@ -378,8 +378,8 @@ fn a_child_reused_after_its_parent_moved_reaches_neither_projects_notes() {
     );
     assert!(working.prompt_in(&parent, turns + 1).is_some());
     (working.pair.auth, working.pair.token) = mcp_credentials(&working.pair.harness, &parent);
-    let again = json!({"key":"again","work":{"reuse_child":child},"assignments":[
-        {"instance":"fake","model":MODEL,"effort":"high","brief":"Fix chapter three."}]});
+    let again = json!({"key":"again","assignments":[
+        {"instance":"fake","model":MODEL,"effort":"high","brief":"Fix chapter three.","continue_child":child}]});
     let call = tool(&working.pair, "moved", "delegate", again);
     let reused = working.pair.response(&call);
     assert_eq!(reused["ok"], true, "{reused}");

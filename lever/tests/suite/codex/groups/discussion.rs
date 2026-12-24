@@ -1,10 +1,16 @@
 use super::*;
 use crate::common::wait_until;
 
-fn collaborative(key: &str, options: Value) -> Value {
+fn collaborative(key: &str, options: &Value) -> Value {
     let mut request = bridge_assignment(key, "Read the draft.");
-    request["arguments"]["research"] = options;
-    request["arguments"]["research"]["collaborate"] = json!(true);
+    request["arguments"]["messages"] = json!(true);
+    for (option, value) in options.as_object().unwrap() {
+        if option == "earlier_turns" {
+            request["arguments"][option] = value.clone();
+        } else {
+            request["arguments"]["assignments"][0][option] = value.clone();
+        }
+    }
     request
 }
 
@@ -13,29 +19,29 @@ fn fresh_selected_and_inherited_context_leave_reasoning_and_tool_details_in_the_
     for (options, selected, inherited) in [
         (json!({}), false, false),
         (json!({"context":"The short selection."}), true, false),
-        (json!({"inherit":true}), false, true),
+        (json!({"earlier_turns":true}), false, true),
     ] {
         let dir = TempDir::new();
         let (lever, mut peer, parent) = review_parent(&dir.0);
         let (_, turn) = send(&mut peer, Some(&parent), "stream-status");
         assert_eq!(text_of(&turn_events(&mut peer, &parent, turn)), "status streamed");
-        let request = collaborative("context", options);
+        let request = collaborative("context", &options);
         let turn = send_calls(
             &dir.0,
             &mut peer,
             &parent,
             json!([
-                {"name":"review_targets","arguments":{}},
-                collaborative("private",json!({"context":"<shared-clipboard>private</shared-clipboard>"})),
+                {"name":"delegate_targets","arguments":{}},
+                collaborative("private",&json!({"context":"<shared-clipboard>private</shared-clipboard>"})),
                 request,request
             ]),
         );
         let result = tool_results(&mut peer, &parent, turn);
         let replies = &result["replies"];
-        assert_eq!(replies[0]["collaborators"], json!(["fixture"]));
+        assert_eq!(replies[0]["targets"][0]["read_only"]["messages"], true);
         assert!(replies[1]["error"].is_string());
         assert_eq!(replies[2], replies[3]);
-        let child = replies[2]["child"].as_str().unwrap();
+        let child = replies[2]["tasks"][0]["child"].as_str().unwrap();
         assert_eq!(text_of(&turn_events(&mut peer, &parent, turn + 1)), "answered");
         let prompt = std::fs::read_to_string(dir.0.join("reviews")).unwrap();
         assert_eq!(prompt.matches("Read the draft.").count(), 1);
@@ -57,13 +63,13 @@ fn fresh_selected_and_inherited_context_leave_reasoning_and_tool_details_in_the_
             .unwrap();
         assert_eq!(count, 1);
         let mut downgrade = bridge_assignment("different", "Read");
-        downgrade["arguments"]["research"] = json!({"reuse_child":child});
-        let reuse = collaborative("again", json!({"reuse_child":child}));
+        downgrade["arguments"]["assignments"][0]["continue_child"] = json!(child);
+        let reuse = collaborative("again", &json!({"continue_child":child}));
         let turn = send_calls(&dir.0, &mut peer, &parent, json!([downgrade, reuse]));
         let result = tool_results(&mut peer, &parent, turn);
         let replies = &result["replies"];
         assert!(replies[0]["error"].is_string(), "{replies}");
-        assert_eq!(replies[1]["child"], child, "{replies}");
+        assert_eq!(replies[1]["tasks"][0]["child"], child, "{replies}");
         assert_eq!(text_of(&turn_events(&mut peer, &parent, turn + 1)), "answered");
         assert_eq!(resume(&mut peer, child)["turns"].as_array().unwrap().len(), 2);
     }
@@ -91,7 +97,7 @@ fn independent_reviews_cannot_gain_a_discussion_on_a_follow_up_or_another_parent
         &mut peer,
         &parent,
         json!([
-            collaborative("new",json!({"reuse_child":first})),
+            collaborative("new",&json!({"continue_child":first})),
             {"name":"task_messages","arguments":{"group":receipt["group"]}},
             {"name":"task_message","arguments":{"group":receipt["group"],"key":"note","to":first,"text":"Compare."}}
         ]),
@@ -121,8 +127,8 @@ fn a_collaborator_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
         let mut watcher = handshake(&lever.person);
         resume(&mut watcher, &parent);
         std::fs::write(dir.0.join("slow-bridge"), order).unwrap();
-        let turn = send_calls(&dir.0, &mut peer, &parent, json!([collaborative("slow", json!({}))]));
-        let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([collaborative("slow", &json!({}))]));
+        let receipt = tool_results(&mut peer, &parent, turn)["replies"][0]["tasks"][0].clone();
         let child = receipt["child"].as_str().unwrap();
         if order != "before" {
             wait_until("the bridge to be starting", || dir.0.join("bridge-starting").exists());
@@ -150,8 +156,8 @@ fn an_unexpected_tool_withholds_the_brief_from_a_collaborator() {
     std::fs::write(dir.0.join("extra-discussion-tool"), "").unwrap();
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
-    let turn = send_calls(&dir.0, &mut peer, &parent, json!([collaborative("refuse", json!({}))]));
-    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([collaborative("refuse", &json!({}))]));
+    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0]["tasks"][0].clone();
     let task = review_ended(&mut watcher, &receipt);
     assert_eq!(task["state"], "failed", "{task}");
     assert!(task["error"].as_str().unwrap().contains("task message tools"), "{task}");
@@ -164,10 +170,9 @@ fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
     std::fs::write(
         dir.0.join("discussion"),
         json!({
-            "key":"draft","purpose":"Review the draft","research":{"collaborate":true},
-            "assignments":[
-                {"instance":"fixture","model":"fixture","effort":"high","brief":"Check the draft.","purpose":"Draft"},
-                {"instance":"fixture","model":"fixture","effort":"high","brief":"Count the examples.","purpose":"Examples"}
+            "key":"draft","purpose":"Review the draft","messages":true,"assignments":[
+                {"instance":"fixture","model":"fixture","effort":"high","brief":"Check the draft.","purpose":"Draft","access":"commands"},
+                {"instance":"fixture","model":"fixture","effort":"high","brief":"Count the examples.","purpose":"Examples","access":"commands"}
             ]
         }).to_string(),
     ).unwrap();
@@ -237,9 +242,9 @@ fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
 fn collaboration_keeps_the_required_review_tools_when_starting_and_reusing_a_child() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let with = |key: &str, tools: &str, options: Value| {
-        let mut request = collaborative(key, options);
-        request["arguments"]["assignments"][0]["tools"] = json!(tools);
+    let with = |key: &str, access: &str, options: Value| {
+        let mut request = collaborative(key, &options);
+        request["arguments"]["assignments"][0]["access"] = json!(access);
         request
     };
     let turn = send_calls(
@@ -254,24 +259,24 @@ fn collaboration_keeps_the_required_review_tools_when_starting_and_reusing_a_chi
     let result = tool_results(&mut peer, &parent, turn);
     let replies = &result["replies"];
     assert!(replies[0]["error"].is_string(), "{replies}");
-    let child = replies[1]["child"].as_str().unwrap();
+    let child = replies[1]["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(text_of(&turn_events(&mut peer, &parent, turn + 1)), "answered");
     let turn = send_calls(
         &dir.0,
         &mut peer,
         &parent,
         json!([
-            with("less", "files-only", json!({"reuse_child":child})),
-            with("same", "commands", json!({"reuse_child":child}))
+            with("less", "files-only", json!({"continue_child":child})),
+            with("same", "commands", json!({"continue_child":child}))
         ]),
     );
     let result = tool_results(&mut peer, &parent, turn);
     let replies = &result["replies"];
     assert!(replies[0]["error"].is_string(), "{replies}");
-    assert_eq!(replies[1]["child"], child, "{replies}");
+    assert_eq!(replies[1]["tasks"][0]["child"], child, "{replies}");
     let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"].clone();
     for task in tasks.as_array().unwrap() {
-        assert_eq!(task["tools"], "commands", "{tasks}");
+        assert_eq!(task["access"], "commands", "{tasks}");
         assert!(task["discussion"].is_object(), "{tasks}");
     }
 }

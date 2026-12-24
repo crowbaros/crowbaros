@@ -7,7 +7,7 @@ use super::capabilities::{
 use super::copies::{
     CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, ProjectCopies, ProjectCopy, ProjectCopyStatus,
 };
-use super::delegate::{DelegateAccess, SendDelegate, TurnDelegate};
+use super::delegate::{DelegateAccess, DelegateTarget, SendDelegate, TurnDelegate};
 use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
@@ -27,7 +27,7 @@ use super::thread::{
     SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText,
     TurnsWire, WaitWire, WorkingFolderIdentity,
 };
-use super::words::{ClosedWhy, ErrorCode, QueuedState, TurnOrigin};
+use super::words::{ClosedWhy, ErrorCode, QueuedState, TaskReport, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -157,7 +157,18 @@ pub struct DelegateRequest {
     /// Whether the delegates get the parent's earlier turns.
     #[serde(default, skip_serializing_if = "is_false")]
     pub earlier_turns: bool,
+    /// When the parent hears of the results once its turn has ended.
+    #[serde(default = "each_result", skip_serializing_if = "is_each_result")]
+    pub report: TaskReport,
     pub assignments: Vec<Assignment>,
+}
+
+fn each_result() -> TaskReport {
+    TaskReport::Each
+}
+
+fn is_each_result(report: &TaskReport) -> bool {
+    *report == TaskReport::Each
 }
 
 /// The work one delegate is given.
@@ -584,6 +595,21 @@ pub enum ClientRequest {
     Review(ReviewRequest),
     Research(ResearchRequest),
     Work(WorkRequest),
+    Delegate(DelegateRequest),
+    /// Who can be given a task, and the access each would have. A thread that
+    /// has not started yet is described by its folder, harness and mode.
+    DelegateTargets {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+    },
     ReviewTargets {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
@@ -870,6 +896,7 @@ pub enum Reply {
     ReviewAccepted(ReviewReceipt),
     ResearchAccepted(ReviewReceipt),
     WorkAccepted(ReviewReceipt),
+    Delegated(DelegateReceipt),
     Text(TextSliceWire),
     ForkFolder {
         thread: String,
@@ -1008,6 +1035,15 @@ pub enum Reply {
         created: bool,
     },
     Dirs(DirListing),
+    DelegateTargets {
+        thread: String,
+        parent_mode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delegation: Option<DelegationWhen>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capacity: Option<ReviewCapacity>,
+        targets: Vec<DelegateTarget>,
+    },
     ReviewTargets {
         thread: String,
         parent_mode: String,

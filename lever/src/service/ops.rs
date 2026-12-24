@@ -37,10 +37,11 @@ use crate::store::{
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DocumentAttachmentWire, ErrorCode,
-    Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState,
-    Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire,
-    ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage, mode_can_write,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DelegateOutcome,
+    DocumentAttachmentWire, ErrorCode, Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire,
+    MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare,
+    SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    mode_can_write,
 };
 use std::collections::HashSet;
 
@@ -4214,7 +4215,7 @@ impl Service {
             );
         };
         let by_person = matches!(requester, ReviewRequester::Person);
-        let (plans, catalog_folder) = match self.plan_delegates(&mut check, requester, &parent, result, folder) {
+        let (plans, catalog_folder) = match self.plan_delegates(&mut check, &requester, &parent, result, folder) {
             Ok(ReviewPlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
             Ok(ReviewPlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
@@ -4266,7 +4267,7 @@ impl Service {
         }
         let started_at = unix_now();
         let super::record::RecordedReviews {
-            receipt,
+            mut receipt,
             mut broadcasts,
             turns,
         } = match self
@@ -4280,6 +4281,11 @@ impl Service {
             let mut recorded = RecordedTurn::ready(SendOrigin::Assignment(given), &message, target, turn, started_at);
             recorded.prepared.access = access;
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
+        }
+        for (member, proposed) in receipt.tasks.iter_mut().zip(&check.proposed) {
+            if let DelegateOutcome::Started { why, .. } = &mut member.outcome {
+                *why = proposed.why().map(str::to_owned);
+            }
         }
         RequestOutcome {
             reply: Some(request.accepted(receipt).into()),

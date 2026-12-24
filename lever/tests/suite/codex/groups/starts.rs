@@ -26,7 +26,7 @@ fn a_reviewer_that_exits_twice_before_it_is_ready_still_answers_once_and_keeps_i
     lever.kill_and_wait();
     let lever = start(&dir.0);
     let task = &tasks(&mut handshake(&lever.person), &parent)[0];
-    assert_eq!(task["id"], receipt["task"]);
+    assert_eq!(task["id"], receipt["tasks"][0]["task"]);
     assert_eq!(task["child"]["turn"], 1);
     assert_eq!(
         task["retry"],

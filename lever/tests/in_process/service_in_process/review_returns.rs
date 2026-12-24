@@ -1004,7 +1004,8 @@ fn stopping_the_current_turn_withdraws_an_earlier_assignment_still_checking_its_
         .reply
         .unwrap();
     assert_eq!(second["turn"], 2, "{second}");
-    let review = json!({"op":"review","thread":parent,"turn":1,"key":"early","instance":"fake","model":"example","effort":"high","brief":"Check this."});
+    let review = json!({"op":"delegate","thread":parent,"turn":1,"key":"early","assignments":[
+        {"instance":"fake","model":"example","effort":"high","brief":"Check this."}]});
     let pending = svc.handle_request(2, true, false, &review, &mut log);
     assert!(pending.reply.is_none(), "{:?}", pending.reply);
     let stop = svc

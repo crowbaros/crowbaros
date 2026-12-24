@@ -47,20 +47,10 @@ fn research_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str,
     frame
 }
 
-fn delegate_call(key: &str, instance: &str, brief: &str, is_research: bool) -> Value {
-    let mut arguments = json!({
-        "key": key,
-        "assignments": [{
-            "instance": instance,
-            "model": "fixture",
-            "effort": "high",
-            "brief": brief
-        }]
-    });
-    if is_research {
-        arguments["research"] = json!({});
-    }
-    json!({"name": "delegate", "arguments": arguments})
+fn delegate_call(key: &str, instance: &str, brief: &str) -> Value {
+    let mut call = bridge_assignment(key, brief);
+    call["arguments"]["assignments"][0]["instance"] = json!(instance);
+    call
 }
 
 fn launch_copy_parent(
@@ -169,22 +159,22 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
     );
 
     let restricted_calls = json!([
-        delegate_call("bridge-rev-desk", "desk", "Review through bridge", false),
-        delegate_call("bridge-res-desk", "desk", "Research through bridge", true)
+        delegate_call("bridge-one-desk", "desk", "Review through bridge"),
+        delegate_call("bridge-two-desk", "desk", "Research through bridge")
     ]);
     let n = send_calls(&dir.0, &mut peer, &parent, restricted_calls);
     let replies = tool_results(&mut peer, &parent, n)["replies"].clone();
     assert_eq!(replies, json!([{"error":NO_HARNESS},{"error":NO_HARNESS}]));
 
     let mut parent_turns = n as usize;
-    for (key, is_research) in [("bridge-rev-ok", false), ("bridge-res-ok", true)] {
+    for key in ["bridge-one-ok", "bridge-two-ok"] {
         let m = send_calls(
             &dir.0,
             &mut peer,
             &parent,
-            json!([delegate_call(key, "fixture", "Allowed through bridge", is_research)]),
+            json!([delegate_call(key, "fixture", "Allowed through bridge")]),
         );
-        let receipt = tool_results(&mut peer, &parent, m)["replies"][0].clone();
+        let receipt = tool_results(&mut peer, &parent, m)["replies"][0]["tasks"][0].clone();
         let child = receipt["child"].as_str().unwrap_or_else(|| panic!("{receipt}"));
         assert_eq!(turn_done(&mut peer, child, 1)["state"], "done");
         parent_turns = m as usize + 1;

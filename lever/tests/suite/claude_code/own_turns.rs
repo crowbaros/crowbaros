@@ -217,7 +217,7 @@ fn a_request_from_an_agent_lever_does_not_know_leaves_no_turn_working() {
 fn claude_cannot_use_a_tool_of_the_persons_turn_in_a_turn_it_began_itself() {
     let dir = TempDir::new();
     let targets =
-        |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"review_targets","arguments":{}});
+        |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"delegate_targets","arguments":{}});
     let steps = json!([
         {"step":"background","task_id":"build","after_ms":50,"steps":[targets("own")]},
         targets("persons")

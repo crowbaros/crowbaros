@@ -10,8 +10,8 @@ fn give_files(pair: &Pair, key: &str, files: &Value) -> Value {
         pair,
         "main",
         "delegate",
-        json!({"key":key,"work":{"files":files},"assignments":[
-            {"instance":"fake","model":MODEL,"effort":"high","brief":"Fix the notes.","purpose":"Notes"}]}),
+        json!({"key":key,"assignments":[{"instance":"fake","model":MODEL,"effort":"high","brief":"Fix the notes.",
+            "purpose":"Notes","files":files}]}),
     )
 }
 
@@ -196,7 +196,7 @@ fn expected_files_warn_at_the_start_and_stop_still_ends_the_work() {
     let call = give_files(&two.working.pair, "three", &json!(["drafts/one.md"]));
     let reply = two.working.pair.response(&call);
     let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
-    let evidence: Vec<_> = receipt["overlaps"].as_array().unwrap().iter().collect();
+    let evidence: Vec<_> = receipt["tasks"][0]["overlaps"].as_array().unwrap().iter().collect();
     assert_eq!(evidence.len(), 2, "{receipt}");
     assert!(evidence.iter().all(|o| o["evidence"] == "expected"), "{receipt}");
     let parent = two.working.parent.clone();
