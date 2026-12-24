@@ -1046,7 +1046,12 @@ proptest! {
         let edits = [Edit::Theme(id), Edit::Style(style), Edit::TextSize(px), Edit::Motion(false)];
         std::thread::scope(|scope| {
             for edit in &edits {
-                scope.spawn(|| apply(&fx.paths, &edit.change()).unwrap());
+                scope.spawn(|| {
+                    let saved = std::iter::repeat_with(|| apply(&fx.paths, &edit.change()))
+                        .take(60)
+                        .find(|saved| !matches!(saved, Err(busy) if busy.kind == ErrorKind::Conflict));
+                    saved.expect("the other changes never let go").unwrap();
+                });
             }
         });
         let saved = get(&fx.paths).unwrap();

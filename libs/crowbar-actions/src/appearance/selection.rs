@@ -132,11 +132,15 @@ impl Selection {
             return true;
         }
         let id = self.theme.as_ref().map_or(self.saved.theme_id(), |theme| &theme.id);
-        let Some(current) = store.get_theme(id) else {
+        let Some(entry) = store.library_theme(id) else {
             return false;
         };
+        let current = entry.theme;
         revision::same_look(&self.saved, lock.current())
-            && self.theme.as_ref().is_none_or(|theme| *theme == current)
+            && self
+                .theme
+                .as_ref()
+                .is_none_or(|theme| !entry.hidden && *theme == current)
             && match &self.picture {
                 Picture::Background(background) => background.is_unchanged(store, &current),
                 _ => true,

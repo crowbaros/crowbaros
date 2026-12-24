@@ -117,6 +117,24 @@ fn keeping_a_trial_rechecks_its_owner_and_the_reviewed_files() {
 }
 
 #[test]
+fn a_theme_deleted_during_its_trial_cannot_be_applied_until_it_is_restored() {
+    let fx = Fixture::new();
+    let store = fx.paths.theme_store();
+    let trial = ThemeTrial::stage(&fx.paths, "nord", None).unwrap();
+    let version = store.get_theme("nord").unwrap().version();
+    assert!(
+        crate::appearance::library::delete_theme(&fx.paths, "nord", &version)
+            .unwrap()
+            .hidden
+    );
+    let error = trial.apply(&fx.paths, false, || true).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conflict);
+    assert_eq!(get(&fx.paths).unwrap().revision, 0);
+    crate::appearance::library::restore_theme(&fx.paths, "nord").unwrap();
+    trial.apply(&fx.paths, false, || true).unwrap();
+}
+
+#[test]
 fn a_trial_repairs_unreadable_controls_without_touching_the_theme() {
     let fx = Fixture::new();
     let mut colors = crowbar_theme::builtin::nord().colors;
