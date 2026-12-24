@@ -10275,7 +10275,7 @@ fn a_long_copy_leaves_other_requests_free_and_can_be_cancelled() {
     use serde_json::json;
     let sock = short_temp_dir("copy").join("lever");
     let listener = UnixListener::bind(&sock).unwrap();
-    let copying = std::sync::Arc::new(std::sync::Mutex::new(None::<UnixStream>));
+    let copying = std::sync::Arc::new(std::sync::OnceLock::<UnixStream>::new());
     std::thread::spawn(move || {
         for peer in listener.incoming() {
             let copying = copying.clone();
@@ -10285,17 +10285,17 @@ fn a_long_copy_leaves_other_requests_free_and_can_be_cancelled() {
                     let reply = match request["op"].as_str() {
                         None => request,
                         Some("create-project-copy") => {
-                            *copying.lock().unwrap() = peer.try_clone().ok();
+                            copying.set(peer.try_clone().unwrap()).unwrap();
                             continue;
                         }
                         Some("check-work-folder") => {
+                            copying.wait();
                             json!({"reply":"work-folder","project":request["project"],"folder":"/work/book"})
                         }
                         Some("cancel-project-copy") => {
                             assert_eq!((&request["project"], &request["key"]), (&json!("one"), &json!("draft")));
                             let stopped = json!({"reply":"error","code":"cancelled","message":"Stopped."});
-                            let mut waiting = copying.lock().unwrap().take().unwrap();
-                            waiting.write_all(&encode_frame(&stopped)).unwrap();
+                            copying.wait().write_all(&encode_frame(&stopped)).unwrap();
                             json!({"reply":"ok"})
                         }
                         Some(_) => continue,
