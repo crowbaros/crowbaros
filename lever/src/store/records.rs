@@ -233,7 +233,7 @@ impl ReviewGroup {
         match &self.assignment {
             AssignmentKind::Research(research) => research.reuse_child.as_deref(),
             AssignmentKind::Work(work) => work.reuse_child.as_deref(),
-            _ => None,
+            AssignmentKind::Review => None,
         }
     }
 
