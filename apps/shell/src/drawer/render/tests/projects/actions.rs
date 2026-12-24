@@ -39,6 +39,8 @@ fn run(status: Status) -> ProjectScriptRun {
         stderr: String::new(),
         stdout_truncated: false,
         stderr_truncated: false,
+        stdout_omitted_bytes: 0,
+        stderr_omitted_bytes: 0,
         exit_code: None,
         signal: None,
         diagnostic: None,
@@ -210,7 +212,12 @@ impl Drawer<'_> {
             .unwrap()
             .nodes
             .iter()
-            .any(|(_, node)| node.label().is_some_and(|label| label.contains(words)))
+            .any(|(_, node)| {
+                [node.label(), node.value()]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| text.contains(words))
+            })
     }
 
     fn in_view(&mut self, control: &str) {
@@ -237,6 +244,70 @@ impl Drawer<'_> {
             .map(|top| top >= card.top() - px(0.01) && top + line <= bottom + px(0.01))
             .collect();
         (((bottom - card.top()) / line) as usize, lines)
+    }
+
+    fn ends_shown(&mut self) -> [Option<bool>; 2] {
+        self.view.update_in(self.win, |v, w, cx| {
+            let line = v.palette(cx).mono.line(18.);
+            let card = v.project_review_scroll().bounds();
+            let screen = gpui::Bounds::new(gpui::Point::default(), w.viewport_size());
+            v.project_row.output.shown().map(|shown| {
+                let shown = shown.filter(|shown| !shown.text.is_empty())?;
+                let at_end = shown.scroll.max_offset().y + shown.scroll.offset().y < px(1.);
+                let last = shown.scroll.bounds().bottom();
+                let inside = |area: gpui::Bounds<gpui::Pixels>| {
+                    area.top() <= last - line + px(0.1) && last <= area.bottom() + px(0.1)
+                };
+                let whole_line = shown.scroll.bounds().size.height + px(0.1) >= line;
+                Some(at_end && whole_line && inside(card) && inside(screen))
+            })
+        })
+    }
+
+    fn focused(&mut self) -> Option<String> {
+        let tree = crowbar_ui::capture_window_tree(self.win).unwrap();
+        let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus)?;
+        node.1.label().map(str::to_owned)
+    }
+
+    fn tab_to(&mut self, control: &str) {
+        for _ in 0..12 {
+            self.keys("tab");
+            if self.focused().as_deref() == Some(control) {
+                return;
+            }
+        }
+        panic!("Tab never reached {control}");
+    }
+
+    fn output_lines(&mut self) -> [f32; 2] {
+        self.view.read_with(self.win, |v, cx| {
+            let line = v.palette(cx).mono.line(18.);
+            v.project_row
+                .output
+                .shown()
+                .map(|shown| shown.map_or(0., |shown| shown.scroll.bounds().size.height / line))
+        })
+    }
+
+    fn output_offset(&mut self, stream: usize) -> gpui::Pixels {
+        self.view.read_with(self.win, |v, _| {
+            v.project_row.output.shown()[stream].as_ref().unwrap().scroll.offset().y
+        })
+    }
+
+    fn wheel_over(&mut self, stream: usize, down: f32) {
+        let area = self.view.read_with(self.win, |v, _| {
+            let card = v.project_review_scroll().bounds();
+            let shown = v.project_row.output.shown()[stream].as_ref().unwrap().scroll.bounds();
+            shown.intersect(&card)
+        });
+        self.win.simulate_event(gpui::ScrollEvent {
+            position: area.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-down))),
+            ..Default::default()
+        });
+        self.frame();
     }
 
     fn latest(&mut self) -> u64 {
@@ -280,11 +351,13 @@ fn the_keyboard_reviews_and_runs_an_action_from_the_project_menu_and_reads_why_i
     assert_eq!(service.join().unwrap(), [request(None)]);
     d.report(run(Status::Running));
     assert!(has(d.win, Role::Status, "Running · 1m 05s"));
-    assert!(d.says("Output · Not saved\nReading chapter one"));
+    assert!(has(d.win, Role::Log, "Output · Not saved"));
+    assert!(d.says("Reading chapter one"));
     d.in_view("stop-action:1");
     d.finish();
     assert!(has(d.win, Role::Status, "Failed · 1m 05s · Exit code 2"));
-    assert!(d.says("Error output · Not saved\nMissing map.png"));
+    assert!(has(d.win, Role::Log, "Error output · Not saved"));
+    assert!(d.says("Missing map.png"));
     assert!(has(
         d.win,
         Role::Alert,
@@ -436,6 +509,302 @@ fn long_commands_and_output_keep_run_and_stop_in_view_on_small_drawers(cx: &mut 
         d.resize(width, height, text);
         d.in_view("stop-action:1");
     }
+}
+
+fn printed(lines: usize) -> String {
+    (1..=lines).map(|n| format!("Page {n}\n")).collect()
+}
+
+fn printing(out: usize, err: usize) -> ProjectScriptRun {
+    ProjectScriptRun {
+        stdout: printed(out),
+        stderr: printed(err),
+        ..run(Status::Running)
+    }
+}
+
+fn cut(run: ProjectScriptRun) -> ProjectScriptRun {
+    ProjectScriptRun {
+        stdout_truncated: true,
+        stderr_truncated: true,
+        stdout_omitted_bytes: 999_949_999,
+        stderr_omitted_bytes: 999_949_999,
+        ..run
+    }
+}
+
+#[gpui::test]
+fn the_newest_lines_of_both_streams_show_while_an_action_runs_and_when_it_fails(cx: &mut TestAppContext) {
+    for (width, height, text) in [
+        (360., 600., 13),
+        (240., 480., 13),
+        (360., 420., 13),
+        (240., 360., 13),
+        (240., 300., 13),
+        (360., 300., 13),
+        (240., 560., 20),
+        (360., 400., 20),
+        (420., 760., 20),
+        (720., 900., 16),
+    ] {
+        let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+        d.resize(width, height, text);
+        d.report(printing(1, 0));
+        d.view_run(1);
+        for (out, err) in [(3, 0), (80, 0), (80, 1), (90, 60), (90, 200), (900, 200)] {
+            for run in [printing(out, err), cut(printing(out, err))] {
+                d.report(run);
+                assert_eq!(
+                    d.ends_shown(),
+                    [Some(true), (err > 0).then_some(true)],
+                    "{width}x{height} at {text}, {out} and {err} lines"
+                );
+            }
+        }
+        d.report(ProjectScriptRun {
+            status: Status::Failed,
+            exit_code: Some(2),
+            diagnostic: failed().diagnostic,
+            ..cut(printing(950, 260))
+        });
+        assert_eq!(d.ends_shown(), [Some(true); 2], "{width}x{height} at {text}, failed");
+        d.keys("escape");
+        d.view_run(1);
+        assert_eq!(
+            d.ends_shown(),
+            [Some(true); 2],
+            "{width}x{height} at {text}, opened again"
+        );
+        d.win.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn a_short_error_shows_whole_beside_long_output_and_two_long_streams_share_the_room(cx: &mut TestAppContext) {
+    for (width, height, text) in [(360., 600., 13), (240., 600., 13), (420., 800., 20)] {
+        let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+        d.resize(width, height, text);
+        let wrapped = "chapters/09.md:41: missing figure harbor-map.png in the ninth chapter\nError\n";
+        d.report(ProjectScriptRun {
+            stderr: wrapped.into(),
+            ..printing(500, 0)
+        });
+        d.view_run(1);
+        let whole = d.view.read_with(d.win, |v, _| {
+            v.project_row.output.shown()[1].as_ref().unwrap().scroll.max_offset().y
+        });
+        assert_eq!(whole, px(0.), "{width}x{height} at {text}");
+        assert_eq!(d.ends_shown(), [Some(true); 2]);
+        assert!(d.output_lines()[0] >= 1.);
+        d.report(printing(500, 400));
+        let [out, err] = d.output_lines();
+        assert!(
+            (out - err).abs() < 0.2,
+            "{width}x{height} at {text}: {out} and {err} lines"
+        );
+        let later = |out, err| ProjectScriptRun {
+            elapsed_ms: 70_000,
+            ..printing(out, err)
+        };
+        d.report(later(2, 400));
+        let [out, err] = d.output_lines();
+        assert!(err > out && (out - 2.).abs() < 0.1, "{out} and {err} lines");
+        for long in ["chapter ".repeat(65), "\u{7b2c}".repeat(500)] {
+            d.report(ProjectScriptRun {
+                stdout: long,
+                ..later(0, 400)
+            });
+            let [out, err] = d.output_lines();
+            assert!(
+                (out - err).abs() < 0.2,
+                "{width}x{height} at {text}, one long line: {out} and {err} lines"
+            );
+            d.report(later(2, 401));
+            let [out, err] = d.output_lines();
+            assert!(err > out && (out - 2.).abs() < 0.1, "{out} and {err} lines");
+        }
+        d.win.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn one_press_returns_to_the_newest_output_by_pointer_or_keyboard(cx: &mut TestAppContext) {
+    for pointer in [false, true] {
+        let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+        d.report(printing(200, 200));
+        d.view_run(1);
+        let newest = "action-errors-newest";
+        assert!(control_bounds(&d.view, d.win, newest).is_none());
+        d.keys("pageup");
+        d.report(ProjectScriptRun {
+            stderr: "Missing map.png\n".into(),
+            status: Status::Failed,
+            ..printing(210, 0)
+        });
+        assert!(!d.says("Missing map.png"));
+        assert!(control_bounds(&d.view, d.win, "action-output-newest").is_none());
+        d.in_view(newest);
+        if pointer {
+            click_drawer_control(&d.view, d.win, newest);
+            d.settle();
+        } else {
+            d.tab_to("Jump to the newest error output");
+            d.keys("enter");
+            assert!(has(d.win, Role::Status, "Failed · 1m 05s"));
+        }
+        assert!(d.says("Missing map.png"), "pointer {pointer}");
+        assert_eq!(d.ends_shown(), [Some(true); 2]);
+        assert!(control_bounds(&d.view, d.win, newest).is_none());
+        d.keys("up down");
+        d.win.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn focus_on_output_never_strands_the_keyboard_or_stops_the_action(cx: &mut TestAppContext) {
+    let newest = "Jump to the newest error output";
+    for (control, key) in [
+        (newest, "end"),
+        (newest, "pagedown pagedown"),
+        ("Output · Not saved", "fits"),
+    ] {
+        let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+        d.report(printing(30, 200));
+        d.view_run(1);
+        let first = d.focused();
+        d.keys("pageup");
+        d.tab_to(control);
+        if key == "fits" {
+            d.report(printing(1, 200));
+            d.report(printing(1, 201));
+        } else {
+            d.keys(key);
+            assert_eq!(d.ends_shown(), [Some(true); 2], "{control}, {key}");
+        }
+        assert!(first.is_some() && d.focused() == first, "{control}, {key}");
+        d.keys("home");
+        assert_eq!(d.output_offset(1), px(0.), "{control}, {key}");
+        d.tab_to("Error output · Not saved");
+        d.keys("escape");
+        assert!(!has(d.win, Role::Status, "Running · 1m 05s"), "{control}, {key}");
+        d.win.update(|w, _| w.remove_window());
+    }
+
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    d.report(printing(200, 200));
+    d.view_run(1);
+    for output in ["Output · Not saved", "Error output · Not saved"] {
+        d.tab_to(output);
+        d.keys("up up enter");
+        assert_eq!(d.focused().as_deref(), Some(output));
+        let stopping = d
+            .view
+            .read_with(d.win, |v, cx| v.model.read(cx).scripts.runs.last().unwrap().stopping);
+        assert!(!stopping, "{output}");
+    }
+}
+
+#[gpui::test]
+fn reading_back_holds_the_text_still_until_the_person_returns_to_the_end(cx: &mut TestAppContext) {
+    let cut = |last: usize, omitted: u64| ProjectScriptRun {
+        stderr: format!("Page 1\n[{omitted} bytes left out here]\n{}Page {last}\n", printed(400)),
+        stderr_truncated: true,
+        stderr_omitted_bytes: omitted,
+        ..printing(50, 0)
+    };
+    for pointer in [false, true] {
+        let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+        d.report(printing(50, 300));
+        d.view_run(1);
+        assert_eq!(d.ends_shown(), [Some(true); 2]);
+        if pointer {
+            d.wheel_over(1, -90.);
+        } else {
+            d.keys("pageup");
+        }
+        let place = d.output_offset(1);
+        assert_eq!(d.ends_shown(), [Some(true), Some(false)], "pointer {pointer}");
+        d.report(printing(60, 350));
+        assert_eq!(d.output_offset(1), place);
+        assert_eq!(d.ends_shown(), [Some(true), Some(false)], "pointer {pointer}");
+        assert!(d.says("Page 350"));
+        for last in [901, 902] {
+            d.report(cut(last, 70_000 + last as u64));
+            assert_eq!(d.output_offset(1), place);
+            assert!(!d.says(&format!("Page {last}")) && d.says("Page 350"));
+        }
+        d.report(ProjectScriptRun {
+            status: Status::Failed,
+            ..cut(903, 71_000)
+        });
+        assert_eq!(d.output_offset(1), place, "pointer {pointer}");
+        assert!(!d.says("Page 903"));
+        if pointer {
+            d.wheel_over(1, 9000.);
+        } else {
+            d.keys("end");
+        }
+        assert!(d.says("Page 903"));
+        assert!(has(d.win, Role::Log, "Error output · 71.0 KB left out · Not saved"));
+        assert_eq!(d.ends_shown(), [Some(true); 2], "pointer {pointer}");
+        d.win.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn slow_scrolling_leaves_the_end_and_only_the_output_under_the_pointer_moves(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    d.report(printing(200, 200));
+    d.view_run(1);
+    let card = |d: &mut Drawer<'_>| d.view.read_with(d.win, |v, _| v.project_review_scroll().offset().y);
+    let (place, errors) = (card(&mut d), d.output_offset(1));
+    let before = d.output_offset(0);
+    for _ in 0..10 {
+        d.wheel_over(0, -2.);
+    }
+    assert_eq!(d.output_offset(0), before + px(20.));
+    assert_eq!((card(&mut d), d.output_offset(1)), (place, errors));
+    d.wheel_over(0, 500.);
+    assert_eq!(d.ends_shown(), [Some(true); 2]);
+}
+
+#[gpui::test]
+fn the_keyboard_reads_each_stream_back_to_its_start_and_reaches_the_command(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    d.report(printing(200, 200));
+    d.view_run(1);
+    d.keys("home");
+    assert_eq!(d.output_offset(1), px(0.));
+    let card = |d: &mut Drawer<'_>| d.view.read_with(d.win, |v, _| v.project_review_scroll().offset().y);
+    assert!(card(&mut d) < px(0.));
+    d.keys("home");
+    assert_eq!(card(&mut d), px(0.));
+    d.keys("end");
+    assert_eq!(d.ends_shown(), [Some(true); 2]);
+    d.tab_to("Output · Not saved");
+    d.keys("home");
+    assert_eq!(d.output_offset(0), px(0.));
+    assert_eq!(d.ends_shown(), [Some(false), Some(true)]);
+    d.keys("end");
+    assert_eq!(d.ends_shown(), [Some(true); 2]);
+}
+
+#[gpui::test]
+fn a_lever_that_kept_only_the_start_is_not_said_to_have_left_out_the_middle(cx: &mut TestAppContext) {
+    let (mut d, _service) = drawer(cx, saved(), vec![Reply::Ok]);
+    let mut sent = serde_json::to_value(ProjectScriptRun {
+        stdout_truncated: true,
+        ..failed()
+    })
+    .unwrap();
+    let fields = sent.as_object_mut().unwrap();
+    for field in ["stdout_omitted_bytes", "stderr_omitted_bytes"] {
+        fields.remove(field).unwrap();
+    }
+    d.report(serde_json::from_value(sent).unwrap());
+    d.view_run(1);
+    assert!(has(d.win, Role::Log, "Output · Only the start is kept · Not saved"));
+    assert!(has(d.win, Role::Log, "Error output · Not saved"));
 }
 
 #[gpui::test]

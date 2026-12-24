@@ -2099,8 +2099,15 @@ exercise the choices and verify which prompts reach the harness.
   and **Stop action**, which takes a press once this view has been open
   for half a second. Afterwards it shows the exit code or signal, what
   went wrong and **Run again**, which opens the review. Nothing starts
-  again on its own or moves to another folder. The first 32 KB of each
-  stream is kept in memory. It isn't saved as a log.
+  again on its own or moves to another folder.
+  Output and error output each have their own box, so the newest lines
+  of both stay in view while the action runs and when it ends. Scroll
+  back in a box to read and its text holds still. Return to its end, or
+  press the down arrow in its corner, to follow again. Page Up, Page
+  Down, Home and End move the lower box, then the folder and command
+  above it. Tab reaches each box that scrolls, and the arrow keys work
+  there too. Long output keeps its start and its end, and the label says
+  how much was left out of the middle. It isn't saved as a log.
   Closing the drawer leaves the action running. A line above the message
   box, or at the top of the thread list, names it and offers **Details**
   and Stop. An action the Agent runs appears the same way in its thread and in the

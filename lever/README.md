@@ -5464,18 +5464,38 @@ The run request waits for a final result. On a second connection, use
 Each snapshot replaces the previous one for that `run_id`.
 
 ```json
-{"event":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"starting","elapsed_ms":0,"stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false}
+{"event":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"starting","elapsed_ms":0,"stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false,"stdout_omitted_bytes":0,"stderr_omitted_bytes":0}
 ```
 
 ```json
-{"reply":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"succeeded","elapsed_ms":920,"stdout":"book.pdf\n","stderr":"","stdout_truncated":false,"stderr_truncated":false,"exit_code":0}
+{"reply":"project-script","run_id":"a-build","project":"p-book","script_id":"pdf","name":"Build PDF","command":"make pdf","cwd":"/work/Book","thread_id":"t-new","setup":false,"status":"succeeded","elapsed_ms":920,"stdout":"book.pdf\n","stderr":"","stdout_truncated":false,"stderr_truncated":false,"stdout_omitted_bytes":0,"stderr_omitted_bytes":0,"exit_code":0}
 ```
 
 Final status is `succeeded`, `failed`, `stopped` or `timed-out`. Check
-`exit_code` or `signal` when present and `diagnostic` on failure. The
-bridge returns the same result as JSON and marks unsuccessful calls
-as errors. Each stream keeps the first 32 KiB, replacing invalid UTF-8
-and flagging truncation. Output is live and is not a durable log.
+`exit_code` or `signal` when present and `diagnostic` on failure. Output
+is live and is not a durable log.
+
+Each stream is at most 32 KiB of text. Longer output keeps its first
+8 KiB and its end, where a failing build prints the reason. The end can
+begin inside a line. A line of its own between them says how much is
+missing, as in `[1,204,388 bytes left out here]`. `stdout_truncated` and
+`stderr_truncated` say whether a stream was cut. `stdout_omitted_bytes`
+and `stderr_omitted_bytes` give the exact number of bytes the command
+printed that the text leaves out. Read the amount there, because a
+command can print a line like that one itself. An earlier Lever kept only
+the first 32 KiB and sends no amount. Bytes that are not UTF-8 become
+U+FFFD. [Setup of a new copy](#launch-thread) reports a failure to the
+person with the same text.
+
+The bridge returns the result as JSON with the same fields and marks
+unsuccessful calls as errors. A harness cuts a long tool result before its
+Model reads it, which can drop the end of a stream. So the Agent gets
+shorter streams, cut in the same way, with their own exact amounts. The
+whole result stays under 10,000 bytes of JSON, or 25,000 when the action
+succeeded, since a harness cuts a failure sooner. The two streams share the
+room, and one that needs less than half leaves the rest to the other. A
+long `command` is cut in the same way there. A failed setup gives the Agent
+the same shorter streams.
 
 ```json
 {"op":"cancel-project-script","run_id":"a-build"}

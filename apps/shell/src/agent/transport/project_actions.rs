@@ -401,6 +401,8 @@ pub(crate) mod tests {
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stdout_omitted_bytes: 0,
+                stderr_omitted_bytes: 0,
                 exit_code: Some(0),
                 signal: None,
                 diagnostic: None,

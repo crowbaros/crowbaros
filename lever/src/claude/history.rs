@@ -1,5 +1,5 @@
 use super::events::usable_task_title;
-use super::format::{HistoryRedactor, format_tool_call, format_tool_result_detail};
+use super::format::{HistoryRedactor, crowbar_mcp_tool_name, format_tool_call, format_tool_result_detail};
 use super::protocol::is_valid_uuid;
 use super::transcript::{MAX_TRANSCRIPT, Transcript, entries, projects};
 use super::{configured_dir, store_key};
@@ -106,7 +106,7 @@ fn read_history(root: &Path, home: &Path, id: &str, cwd: &str) -> Result<Session
 }
 
 enum Call {
-    Act(usize, usize),
+    Act(usize, usize, bool),
     Helper(usize, usize),
     Hidden,
 }
@@ -262,7 +262,9 @@ impl<'a> Replay<'a> {
                 ..ImportedSubagent::default()
             });
         } else {
-            self.calls.insert(id.into(), Call::Act(index, turn.acts.len()));
+            let from_lever = crowbar_mcp_tool_name(name).is_some();
+            self.calls
+                .insert(id.into(), Call::Act(index, turn.acts.len(), from_lever));
             let formatted = format_tool_call(name, input, self.home, None);
             turn.acts.push(ImportedAct {
                 harness_call_id: id.into(),
@@ -282,10 +284,10 @@ impl<'a> Replay<'a> {
         let failed = block["is_error"] == true;
         let state = if failed { "failed" } else { "done" };
         match self.calls.get(id) {
-            Some(&Call::Act(t, i)) => {
+            Some(&Call::Act(t, i, from_lever)) => {
                 let act = &mut self.turns[t].turn.acts[i];
                 act.state = state.into();
-                if let Some(output) = format_tool_result_detail(&act.title, block.get("content"), failed) {
+                if let Some(output) = format_tool_result_detail(&act.title, from_lever, block.get("content"), failed) {
                     act.detail = Some(output);
                 }
             }
@@ -296,8 +298,8 @@ impl<'a> Replay<'a> {
                 if let Some(agent) = agent {
                     self.agents.link(id, agent);
                 }
-                let detail = format_tool_result_detail("", result.get("content"), failed)
-                    .or_else(|| format_tool_result_detail("", block.get("content"), failed))
+                let detail = format_tool_result_detail("", false, result.get("content"), failed)
+                    .or_else(|| format_tool_result_detail("", false, block.get("content"), failed))
                     .map(|text| {
                         let visible = text
                             .lines()

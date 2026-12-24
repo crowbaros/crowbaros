@@ -282,6 +282,58 @@ fn failed_launch_setup_keeps_unique_work_reports_both_streams_and_requires_delib
     assert!(!dir.0.join("work/work").exists());
 }
 
+#[test]
+fn a_long_failed_setup_shows_its_end_to_the_person_the_drawer_and_the_agent() {
+    let dir = TempDir::new();
+    let steps = json!([bridge_launch("launch"),{"step":"text","text":"Done"}]);
+    let (lever, mut peer, parent, prepared) = launch_with_actions(&dir.0, "full-access", steps, LONG_FAILURE);
+    let mut drawer = watch(&lever);
+    let mut person = handshake(&lever.person);
+    let mut args = launch(&prepared["project"]);
+    args["request_id"] = json!("by-hand");
+    review(&dir.0, &mut person, &args);
+    let failed = call(&mut person, args);
+    assert_eq!(failed["reply"], "error", "{failed}");
+    let run = script_event(&mut drawer, "failed");
+    shows_the_end_of_both_streams(&run, 32 * 1024);
+    let [out, err] = ["stdout", "stderr"].map(|stream| run[stream].as_str().unwrap().trim_end());
+    let both = format!("\nStandard output\n{out}\n\nStandard error\n{err}");
+    let said = failed["message"].as_str().unwrap();
+    assert!(said.trim_end().ends_with(&both), "{said}");
+
+    let (_, turn) = send_to(&mut peer, Some(&parent), None, "Run the action", &dir.0.join("work"));
+    let card = next_card(&mut peer);
+    let thread = card["detail"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("New thread    "))
+        .unwrap();
+    simulated_action_group(&dir.0.join("groups"), thread);
+    answer(&mut person, &parent, &card, "once");
+    let events = turn_events(&mut peer, &parent, turn);
+    assert_eq!(calls(&dir.0), json!([["launch", false]]), "{events:?}");
+    let act = events
+        .iter()
+        .rev()
+        .find(|event| event["event"] == "act" && event["state"] == "failed")
+        .unwrap();
+    let detail = act["detail"].as_str().unwrap();
+    assert!(detail.starts_with("Setup failed."), "{detail}");
+    assert!(detail.len() < 10_000, "{}", detail.len());
+    let (_, streams) = detail.split_once("\nStandard output\n").unwrap();
+    let (out, err) = streams.split_once("\nStandard error\n").unwrap();
+    let left_out = |text: &str| {
+        let marker = text.lines().find(|line| line.starts_with('[')).unwrap();
+        let digits: String = marker.chars().filter(char::is_ascii_digit).collect();
+        digits.parse::<u64>().unwrap()
+    };
+    let run = json!({"stdout":out,"stdout_omitted_bytes":left_out(out),"stdout_truncated":true,
+        "stderr":format!("{err}\n"),"stderr_omitted_bytes":left_out(err),"stderr_truncated":true});
+    shows_the_end_of_both_streams(&run, 5_000);
+    assert_eq!(prompts(&dir.0), 0);
+}
+
 fn answer(person: &mut UnixStream, thread: &str, card: &Value, choice: &str) {
     let reply = call(
         person,

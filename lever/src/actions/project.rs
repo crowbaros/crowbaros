@@ -3,7 +3,7 @@ use crate::cgroup::ProjectActionGroup;
 use crate::project::copies;
 use crate::sys;
 use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectScriptRun, ProjectScriptStatus as Status};
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -11,7 +11,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const OUTPUT_LIMIT: usize = 32 * 1024;
+mod output;
+
+pub(crate) use output::Printed;
+
 const GROUP_FAILED: &str = "Could not start in the action’s control group. Check the thread and its permissions.";
 const FOLDER_FAILED: &str =
     "The project folder or copy is missing or was replaced. Check the destination and try again.";
@@ -23,51 +26,6 @@ pub(crate) struct Script {
     pub(crate) copy: Option<Box<ProjectCopy>>,
     pub(crate) group: PathBuf,
     pub(crate) wayland_display: Option<PathBuf>,
-}
-
-#[derive(Default)]
-struct Output {
-    bytes: Vec<u8>,
-    truncated: bool,
-    closed: bool,
-}
-
-impl Output {
-    fn read(&mut self, pipe: &mut impl Read) -> io::Result<()> {
-        let mut buf = [0; 8192];
-        for _ in 0..8 {
-            match pipe.read(&mut buf) {
-                Ok(0) => {
-                    self.closed = true;
-                    break;
-                }
-                Ok(n) => {
-                    let take = n.min(OUTPUT_LIMIT - self.bytes.len());
-                    self.bytes.extend_from_slice(&buf[..take]);
-                    self.truncated |= take < n;
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(())
-    }
-
-    fn poll(&self, pipe: &impl AsRawFd) -> libc::pollfd {
-        libc::pollfd {
-            fd: if self.closed { -1 } else { pipe.as_raw_fd() },
-            events: libc::POLLIN,
-            revents: 0,
-        }
-    }
-
-    fn snapshot(&self) -> (String, bool) {
-        let mut text = String::from_utf8_lossy(&self.bytes).into_owned();
-        let truncated = self.truncated || text.len() > OUTPUT_LIMIT;
-        text.truncate(text.floor_char_boundary(OUTPUT_LIMIT));
-        (text, truncated)
-    }
 }
 
 fn elapsed(start: Instant) -> u64 {
@@ -82,23 +40,22 @@ fn failed(run: &mut ProjectScriptRun, status: Status, diagnostic: impl Into<Stri
 fn collect(
     worker: &mut WorkerChild,
     run: &mut ProjectScriptRun,
+    printed: &mut Printed,
     start: Instant,
     timeout: Duration,
     cancel: &AtomicBool,
-    mut report: impl FnMut(&ProjectScriptRun),
+    mut report: impl FnMut(&ProjectScriptRun, &Printed),
 ) -> io::Result<()> {
     let pipe_error = || io::Error::other("Missing command output.");
     let mut stdout = worker.child().stdout.take().ok_or_else(pipe_error)?;
     let mut stderr = worker.child().stderr.take().ok_or_else(pipe_error)?;
     sys::set_nonblocking(stdout.as_raw_fd())?;
     sys::set_nonblocking(stderr.as_raw_fd())?;
-    let mut out = Output::default();
-    let mut err = Output::default();
     let mut next = start;
     run.status = Status::Running;
     loop {
-        out.read(&mut stdout)?;
-        err.read(&mut stderr)?;
+        printed.stdout.read(&mut stdout)?;
+        printed.stderr.read(&mut stderr)?;
         if cancel.load(Ordering::Acquire) {
             failed(
                 run,
@@ -131,23 +88,25 @@ fn collect(
         }
         if Instant::now() >= next {
             run.elapsed_ms = elapsed(start);
-            (run.stdout, run.stdout_truncated) = out.snapshot();
-            (run.stderr, run.stderr_truncated) = err.snapshot();
-            report(run);
+            printed.show(run);
+            report(run, printed);
             next = Instant::now() + Duration::from_millis(250);
         }
-        sys::poll(&mut [out.poll(&stdout), err.poll(&stderr)], 25)?;
+        sys::poll(&mut [printed.stdout.poll(&stdout), printed.stderr.poll(&stderr)], 25)?;
     }
     worker.finish(Duration::ZERO);
-    out.read(&mut stdout)?;
-    err.read(&mut stderr)?;
-    (run.stdout, run.stdout_truncated) = out.snapshot();
-    (run.stderr, run.stderr_truncated) = err.snapshot();
+    printed.stdout.drain(&mut stdout)?;
+    printed.stderr.drain(&mut stderr)?;
+    printed.show(run);
     Ok(())
 }
 
 impl Script {
-    pub(crate) fn run(self, cancel: &AtomicBool, report: impl FnMut(&ProjectScriptRun)) -> ProjectScriptRun {
+    pub(crate) fn run(
+        self,
+        cancel: &AtomicBool,
+        report: impl FnMut(&ProjectScriptRun, &Printed),
+    ) -> (ProjectScriptRun, Printed) {
         self.run_with_limit(INVOKE_TIMEOUT, cancel, report)
     }
 
@@ -155,10 +114,11 @@ impl Script {
         mut self,
         timeout: Duration,
         cancel: &AtomicBool,
-        report: impl FnMut(&ProjectScriptRun),
-    ) -> ProjectScriptRun {
+        report: impl FnMut(&ProjectScriptRun, &Printed),
+    ) -> (ProjectScriptRun, Printed) {
         let start = Instant::now();
-        if let Err(reason) = self.execute(start, timeout, cancel, report) {
+        let mut printed = Printed::default();
+        if let Err(reason) = self.execute(&mut printed, start, timeout, cancel, report) {
             failed(&mut self.run, Status::Failed, reason);
         }
         if self.run.setup
@@ -167,15 +127,16 @@ impl Script {
             message.push_str(" Setup did not finish. The copy is kept. Review its contents and retry setup there.");
         }
         self.run.elapsed_ms = elapsed(start);
-        self.run
+        (self.run, printed)
     }
 
     fn execute(
         &mut self,
+        printed: &mut Printed,
         start: Instant,
         timeout: Duration,
         cancel: &AtomicBool,
-        report: impl FnMut(&ProjectScriptRun),
+        report: impl FnMut(&ProjectScriptRun, &Printed),
     ) -> Result<(), &'static str> {
         let (mut group, procs) =
             ProjectActionGroup::open(&self.group, self.run.thread_id.is_none()).map_err(|_| GROUP_FAILED)?;
@@ -236,7 +197,7 @@ impl Script {
                 "Could not start the shell in the selected folder. Check the folder and command."
             }
         })?;
-        let result = collect(&mut child, &mut self.run, start, timeout, cancel, report);
+        let result = collect(&mut child, &mut self.run, printed, start, timeout, cancel, report);
         child.finish(Duration::ZERO);
         group
             .finish()

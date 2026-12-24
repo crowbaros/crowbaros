@@ -1035,7 +1035,9 @@ impl ClaudeHarness {
                     }
 
                     let fmt = format_tool_call(name, &input, &self.home, None);
-                    self.tool_titles.insert(call_id.clone(), fmt.title.clone());
+                    let from_lever = crowbar_mcp_tool_name(name).is_some();
+                    self.tool_titles
+                        .insert(call_id.clone(), (fmt.title.clone(), from_lever));
                     self.picture_calls.remove(&call_id);
                     self.edit_calls.remove(&call_id);
                     if fmt.kind == "edit"
@@ -1182,8 +1184,11 @@ impl ClaudeHarness {
                 continue;
             }
             let state = if is_error { "failed" } else { "done" };
-            let title = self.tool_titles.get(call_id).map_or("", String::as_str);
-            let detail = format_tool_result_detail(title, block.get("content"), is_error)
+            let (title, from_lever) = self
+                .tool_titles
+                .get(call_id)
+                .map_or(("", false), |(title, from_lever)| (title.as_str(), *from_lever));
+            let detail = format_tool_result_detail(title, from_lever, block.get("content"), is_error)
                 .map(|d| self.redact_for_thread(Some(&thread_id), &d));
 
             let images = self

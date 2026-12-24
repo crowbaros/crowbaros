@@ -1,5 +1,5 @@
 use super::PendingActions;
-use crate::actions::project::Script;
+use crate::actions::project::{Printed, Script};
 use crowbar_protocol::lever::{ProjectScriptRun, ProjectScriptStatus};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,9 +10,10 @@ const MAX_RUNNING: usize = 4;
 
 pub(super) struct Running {
     pub(super) current: ProjectScriptRun,
+    printed: Printed,
     pub(super) turn: Option<u64>,
     cancel: Arc<AtomicBool>,
-    updates: mpsc::Receiver<ProjectScriptRun>,
+    updates: mpsc::Receiver<(ProjectScriptRun, Printed)>,
 }
 
 impl Drop for Running {
@@ -85,6 +86,7 @@ impl PendingActions {
         let cancel = Arc::new(AtomicBool::new(false));
         let entry = Running {
             current: script.run.clone(),
+            printed: Printed::default(),
             turn,
             cancel: cancel.clone(),
             updates,
@@ -92,8 +94,8 @@ impl PendingActions {
         std::thread::Builder::new()
             .name("project-action".into())
             .spawn(move || {
-                let finished = script.run(&cancel, |progress| {
-                    if tx.try_send(progress.clone()).is_ok() {
+                let finished = script.run(&cancel, |progress, printed| {
+                    if tx.try_send((progress.clone(), printed.clone())).is_ok() {
                         let _ = wake.write_all(&[1]);
                     }
                 });
@@ -123,7 +125,7 @@ impl PendingActions {
         self.cancel_scripts();
         let deadline = Instant::now() + Duration::from_secs(3);
         for (_, entry) in self.scripts.drain() {
-            while let Ok(run) = entry
+            while let Ok((run, _)) = entry
                 .updates
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             {
@@ -134,12 +136,12 @@ impl PendingActions {
         }
     }
 
-    pub(in crate::service) fn script_updates(&mut self) -> Vec<(u64, ProjectScriptRun)> {
+    pub(in crate::service) fn script_updates(&mut self) -> Vec<(u64, ProjectScriptRun, Printed)> {
         let mut updates = Vec::new();
         self.scripts.retain(|&peer, entry| {
             loop {
                 match entry.updates.try_recv() {
-                    Ok(run) => entry.current = run,
+                    Ok((run, printed)) => (entry.current, entry.printed) = (run, printed),
                     Err(mpsc::TryRecvError::Empty) => return true,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         entry.current.status = ProjectScriptStatus::Failed;
@@ -152,7 +154,7 @@ impl PendingActions {
                     entry.current.status = ProjectScriptStatus::Stopped;
                     entry.current.diagnostic = Some("The action was stopped. Check any files it wrote.".into());
                 }
-                updates.push((peer, entry.current.clone()));
+                updates.push((peer, entry.current.clone(), entry.printed.clone()));
                 if entry.current.status.finished() {
                     return false;
                 }
