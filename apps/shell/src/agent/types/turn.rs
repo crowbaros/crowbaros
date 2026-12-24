@@ -868,7 +868,8 @@ pub(crate) struct Queued {
     /// Lever's ID for it.
     pub(crate) id: String,
     pub(crate) text: String,
-    /// `queued`, `dropped`, or, in an event alone, `sent` or `removed`.
+    /// `queued`, `steering`, `confirming`, `dropped`, `uncertain`, or, in an
+    /// event alone, `sent` or `removed`.
     pub(crate) state: QueuedState,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) images: Vec<ImageAttachmentWire>,
@@ -1676,6 +1677,21 @@ impl Turn {
                 .find(|a| a.id == act_id)
                 .is_some_and(|a| a.append_detail_slice(part))
         }
+    }
+
+    pub(crate) fn has_yet_to_read(&self, steer: &Steer) -> bool {
+        let Some(taken) = steer.seq else {
+            return false;
+        };
+        let after = |seq: Option<u64>| seq.is_none_or(|seq| seq > taken);
+        self.state == TurnState::Working
+            && steer.at >= self.answer_bytes()
+            && self.acts.iter().any(|act| {
+                matches!(act.state, ActState::Pending | ActState::Working) && act.seq.is_some_and(|seq| seq < taken)
+            })
+            && !self.acts.iter().any(|act| after(act.seq))
+            && !self.thoughts.iter().any(|thought| after(thought.seq))
+            && !self.subagents.iter().any(|subagent| after(subagent.seq))
     }
 
     /// Chronologically interleaved timeline of compactions, standalone reasoning,

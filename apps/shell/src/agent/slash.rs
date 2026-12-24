@@ -1522,7 +1522,8 @@ mod tests {
             .collect();
         assert_eq!(
             refused,
-            ["/model", "/effort", "/mode", "/new", "/launch", "/threads", "/project"]
+            ["/model", "/effort", "/mode", "/project"],
+            "a message Lever has yet to answer leaves the other threads open"
         );
         for name in ["/model", "/effort", "/mode", "/project"] {
             let item = working.items.iter().find(|item| item.label == name).unwrap();

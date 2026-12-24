@@ -252,8 +252,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             more: page.more,
         }),
         WireReply::Sent { thread, turn, .. } => Some(AgentEvent::Sent { thread, turn }),
-        WireReply::Steered { thread, turn } => Some(AgentEvent::SteerTaken { thread, turn }),
-        WireReply::Queued { thread, turn, .. } => Some(AgentEvent::QueueTaken { thread, turn }),
+        WireReply::Queued { thread, turn, .. } => Some(AgentEvent::MessageSaved { thread, turn }),
         WireReply::ThreadFinished {
             thread,
             turns,
@@ -481,9 +480,15 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         WireEvent::TurnChanges { thread, turn, changes } => Some(AgentEvent::TurnChanges { thread, turn, changes }),
         WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
         WireEvent::Text { thread, turn, text } => Some(AgentEvent::Text { thread, turn, text }),
-        WireEvent::Steered { thread, turn, steer } => Some(AgentEvent::Steered {
+        WireEvent::Steered {
             thread,
             turn,
+            queued,
+            steer,
+        } => Some(AgentEvent::Steered {
+            thread,
+            turn,
+            queued,
             steer: steer_from_wire(steer, 0),
         }),
         WireEvent::Queued { thread, turn, queued } => Some(AgentEvent::Queued {

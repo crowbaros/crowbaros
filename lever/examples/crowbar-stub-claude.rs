@@ -138,6 +138,22 @@ enum Step {
         #[serde(default)]
         meanwhile: Option<Value>,
     },
+    #[serde(rename = "command")]
+    Command {
+        id: String,
+        #[serde(default)]
+        until: Option<PathBuf>,
+        #[serde(default)]
+        registers_ms: u64,
+        #[serde(default = "yes")]
+        movable: bool,
+        #[serde(default)]
+        output: String,
+        #[serde(default)]
+        fails: bool,
+        #[serde(default)]
+        steps: Vec<Step>,
+    },
     #[serde(rename = "emit")]
     Emit { message: Value },
     #[serde(rename = "end_with")]
@@ -420,7 +436,14 @@ struct BackgroundWork {
     meanwhile: Option<Value>,
 }
 
+struct Foreground {
+    call: String,
+    moved: bool,
+}
+
 struct SharedState {
+    foreground: Option<Foreground>,
+    moved: Vec<String>,
     turn_running: bool,
     interrupted: bool,
     result: Option<Value>,
@@ -450,7 +473,9 @@ impl SharedState {
         let tasks: Vec<_> = self
             .background
             .iter()
-            .map(|work| json!({"task_id":work.task_id,"task_type":"local_bash"}))
+            .map(|work| &work.task_id)
+            .chain(&self.moved)
+            .map(|task_id| json!({"task_id":task_id,"task_type":"local_bash"}))
             .collect();
         json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks})
     }
@@ -585,7 +610,7 @@ fn emit_stream_text(out: &Arc<Mutex<io::BufWriter<io::Stdout>>>, text: &str, par
 struct StubCtx<'a> {
     shared: &'a Arc<(Mutex<SharedState>, Condvar)>,
     out: &'a Arc<Mutex<io::BufWriter<io::Stdout>>>,
-    next_req_id: &'a AtomicU64,
+    next_req_id: &'a Arc<AtomicU64>,
 }
 
 fn send_can_use_tool(
@@ -1166,6 +1191,90 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         "task_type":"local_bash","is_backgrounded":true}),
                 );
             }
+            Step::Command {
+                id,
+                until,
+                registers_ms,
+                movable,
+                output,
+                fails,
+                steps,
+            } => {
+                message(&json!({"type":"assistant","message":{"content":[
+                    {"type":"tool_use","id":id,"name":"Bash","input":{"command":format!("./{id}")}}]}}));
+                let task_id = format!("task-{id}");
+                let command = RunningCommand {
+                    call: id.clone(),
+                    task_id: task_id.clone(),
+                    until: until.clone(),
+                    output: output.clone(),
+                    fails: *fails,
+                    steps: steps.clone(),
+                };
+                let ended = |status: &str, output_file: Option<&Path>| {
+                    json!({"type":"system","subtype":"task_notification","task_id":task_id,"tool_use_id":id,
+                        "status":status,"output_file":output_file.unwrap_or(Path::new("")),"summary":""})
+                };
+                let registers = Instant::now() + Duration::from_millis(*registers_ms);
+                let mut registered = false;
+                let result = loop {
+                    if *movable && !registered && Instant::now() >= registers {
+                        registered = true;
+                        lock.lock().unwrap().foreground = Some(Foreground {
+                            call: id.clone(),
+                            moved: false,
+                        });
+                        emit(
+                            out,
+                            &json!({"type":"system","subtype":"task_started","task_id":task_id,"tool_use_id":id,
+                            "task_type":"local_bash","is_backgrounded":false}),
+                        );
+                    }
+                    let mut guard = lock.lock().unwrap();
+                    if guard.interrupted {
+                        guard.foreground = None;
+                        drop(guard);
+                        emit(out, &ended("stopped", None));
+                        break ("The user doesn't want to proceed with this tool use.".to_owned(), true);
+                    }
+                    if guard.foreground.as_ref().is_some_and(|foreground| foreground.moved) {
+                        guard.foreground = None;
+                        drop(guard);
+                        command.runs_on(ctx);
+                        break (
+                            format!("Command was manually backgrounded by user with ID: {task_id}."),
+                            false,
+                        );
+                    }
+                    if command.has_ended() {
+                        guard.foreground = None;
+                        drop(guard);
+                        emit(out, &ended("completed", None));
+                        break (output.clone(), *fails);
+                    }
+                    drop(cv.wait_timeout(guard, Duration::from_millis(10)).unwrap());
+                };
+                message(&json!({"type":"user","message":{"content":[
+                    {"type":"tool_result","tool_use_id":id,"content":result.0,"is_error":result.1}]}}));
+                loop {
+                    let mut guard = lock.lock().unwrap();
+                    if guard.interrupted {
+                        break;
+                    }
+                    let Some(steer) = guard.steers.pop_front() else {
+                        break;
+                    };
+                    let session = guard.session_id.clone();
+                    drop(guard);
+                    callback(ctx, "UserPromptSubmit", json!({}));
+                    emit(
+                        out,
+                        &json!({"type":"command_lifecycle","session_id":session,
+                        "command_uuid":steer.uuid,"state":"started"}),
+                    );
+                    stream_text(&format!("Read: {} ", steer.text));
+                }
+            }
             Step::EndWith { result } => lock.lock().unwrap().result = Some(result.clone()),
             Step::ExitMidTurn { code } => {
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
@@ -1197,6 +1306,77 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 stream_text(&summary);
             }
         }
+    }
+}
+
+struct RunningCommand {
+    call: String,
+    task_id: String,
+    until: Option<PathBuf>,
+    output: String,
+    fails: bool,
+    steps: Vec<Step>,
+}
+
+impl RunningCommand {
+    fn has_ended(&self) -> bool {
+        self.until.as_ref().is_some_and(|file| file.exists())
+    }
+
+    fn runs_on(self, ctx: &StubCtx<'_>) {
+        let (shared, out, next_req_id) = (Arc::clone(ctx.shared), Arc::clone(ctx.out), Arc::clone(ctx.next_req_id));
+        thread::spawn(move || {
+            let (lock, cv) = &*shared;
+            let mut guard = lock.lock().unwrap();
+            let stopped = loop {
+                if guard.stopped_tasks.contains(&self.task_id) {
+                    break true;
+                }
+                if self.has_ended() {
+                    break false;
+                }
+                guard = cv.wait_timeout(guard, Duration::from_millis(10)).unwrap().0;
+            };
+            guard.moved.retain(|task_id| task_id != &self.task_id);
+            let session = guard.session_id.clone();
+            let file = std::env::temp_dir().join(format!("{}-{session}.output", self.task_id));
+            std::fs::write(&file, &self.output).unwrap();
+            let (status, summary) = match (stopped, self.fails) {
+                (true, _) => ("stopped", self.call.clone()),
+                (_, true) => (
+                    "failed",
+                    "Background command \"Run the tests\" failed with exit code 3".to_owned(),
+                ),
+                _ => (
+                    "completed",
+                    "Background command \"Run the tests\" completed (exit code 0)".to_owned(),
+                ),
+            };
+            emit(
+                &out,
+                &json!({"type":"system","subtype":"task_notification","task_id":self.task_id,
+                "tool_use_id":self.call,"status":status,"output_file":file,"summary":summary}),
+            );
+            emit(&out, &guard.background_tasks());
+            if stopped {
+                return;
+            }
+            while guard.turn_running {
+                guard = cv.wait(guard).unwrap();
+            }
+            guard.turn_running = true;
+            guard.interrupted = false;
+            drop(guard);
+            let ctx = StubCtx {
+                shared: &shared,
+                out: &out,
+                next_req_id: &next_req_id,
+            };
+            let init = json!({"type":"system","subtype":"init","session_id":session});
+            run_unprompted(&ctx, &init, &self.steps, &json!({"kind":"task-notification"}));
+            lock.lock().unwrap().turn_running = false;
+            cv.notify_all();
+        });
     }
 }
 
@@ -1473,6 +1653,8 @@ fn main() -> ExitCode {
             fast: false,
             session_allow_tools: HashSet::new(),
             control_replies: HashMap::new(),
+            foreground: None,
+            moved: Vec::new(),
             steers: VecDeque::new(),
             background: VecDeque::new(),
             hooks: Value::Null,
@@ -1749,7 +1931,7 @@ fn main() -> ExitCode {
                         let cancel_queued = req.get("cancel_queued").and_then(Value::as_bool).unwrap_or(false);
                         append_log(
                             guard.log_path.as_deref(),
-                            &json!({ "event": "interrupt", "cancel_queued": cancel_queued }),
+                            &json!({ "event": "interrupt", "cancel_queued": cancel_queued, "send_now": req["send_now"] }),
                         );
                         let mut cancelled = Vec::new();
                         let mut still_queued = Vec::new();
@@ -1827,6 +2009,37 @@ fn main() -> ExitCode {
                                 }
                             }),
                         );
+                    }
+                    "background_tasks" => {
+                        let call = req["tool_use_id"].as_str().unwrap_or_default();
+                        append_log(
+                            guard.log_path.as_deref(),
+                            &json!({ "event": "background_tasks", "tool_use_id": call }),
+                        );
+                        let moved = guard
+                            .foreground
+                            .as_mut()
+                            .filter(|foreground| foreground.call == call && !foreground.moved)
+                            .is_some_and(|foreground| {
+                                foreground.moved = true;
+                                true
+                            });
+                        if moved {
+                            let task_id = format!("task-{call}");
+                            guard.moved.push(task_id.clone());
+                            emit(&out, &guard.background_tasks());
+                            emit(
+                                &out,
+                                &json!({"type":"system","subtype":"task_updated","task_id":task_id,
+                                "patch":{"is_backgrounded":true}}),
+                            );
+                        }
+                        emit(
+                            &out,
+                            &json!({"type":"control_response","response":{"subtype":"success",
+                            "request_id":req_id,"response":{"backgrounded":moved}}}),
+                        );
+                        cv.notify_all();
                     }
                     "stop_task" => {
                         if let Some(tid) = req.get("task_id").and_then(Value::as_str) {

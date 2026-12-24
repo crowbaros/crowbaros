@@ -628,7 +628,7 @@ fn a_message_the_harness_had_yet_to_take_waits_with_the_rest() {
     let mut rig = Rig::new(&dir);
     let send = json!({"op":"send","thread":rig.thread,"text":"then list it"});
     let outcome = rig.svc.handle_request(PERSON, true, false, &send, &mut rig.log);
-    assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
+    assert_eq!(outcome.reply.unwrap()["state"], "steering");
     rig.fail(1, unreachable());
     let steer = rig
         .handle

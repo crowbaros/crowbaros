@@ -2917,6 +2917,9 @@ impl Service {
                 },
                 &message,
             );
+            if from_person {
+                harness.hurry_message();
+            }
         }
         if let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.dispatch = TurnDispatch::PromptInFlight {

@@ -112,6 +112,18 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(chrome_thread()),
             then: Vec::new(),
         },
+        "follow-up" | "follow-up-taken" => Scene {
+            events: with(follow_up_thread(name == "follow-up-taken")),
+            then: Vec::new(),
+        },
+        "follow-up-list" => Scene {
+            events: with(follow_up_thread(false)),
+            then: vec![
+                Then::Intent(AgentIntent::DraftChanged("Then import my bookmarks".into())),
+                Then::Intent(AgentIntent::Enter),
+                action(ThreadAction::List),
+            ],
+        },
         "thread-more" => Scene {
             events: with(chrome_thread()),
             then: vec![action(ThreadAction::HeaderMenu)],

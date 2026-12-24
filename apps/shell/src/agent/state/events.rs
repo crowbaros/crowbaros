@@ -328,7 +328,7 @@ impl AgentState {
             } => {
                 let mut changed = !self.connected || self.error != resume_error || self.missing_model.is_some();
                 self.connected = true;
-                self.sending.message = None;
+                self.sending.unanswered.clear();
                 self.error = resume_error;
                 self.missing_model = None;
                 self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
@@ -398,7 +398,7 @@ impl AgentState {
                 }
                 self.loading = false;
                 let changed = self.connected
-                    || self.sending()
+                    || self.sends_unanswered()
                     || self.lever_version.is_some()
                     || self.harness_started
                     || !self.harnesses.is_empty()
@@ -424,7 +424,7 @@ impl AgentState {
                 self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
                 self.thread_instance.suggestion = None;
                 self.connected = false;
-                self.sending.message = None;
+                self.sending.unanswered.clear();
                 self.active_turn = None;
                 self.lever_version = None;
                 self.harness_started = false;
@@ -493,10 +493,10 @@ impl AgentState {
                 true
             }
             AgentEvent::Sent { thread, turn } => {
-                let sent = self
-                    .sending
-                    .message
-                    .take()
+                let from = self.send_that_became(&thread).map(|sent| sent.thread.clone());
+                let sent = from
+                    .and_then(|from| self.end_sending(from.as_deref()))
+                    .map(|sent| sent.message)
                     .filter(|_| self.thread().is_none_or(|current| current == thread));
                 self.working_before_disconnect = None;
                 if self.thread.as_deref() != Some(thread.as_str()) {
@@ -591,9 +591,6 @@ impl AgentState {
                 let from_wait = origin == Some(TurnOrigin::Wait);
                 let from_task = origin == Some(TurnOrigin::TaskResult);
                 let assignment = origin.as_ref().and_then(TurnOrigin::assignment);
-                if origin.is_none() {
-                    self.sending.message = None;
-                }
                 self.active_turn = Some(turn);
                 let existing = self.live_turn(turn);
                 existing.message = text;
@@ -638,19 +635,11 @@ impl AgentState {
                     false
                 }
             }
-            AgentEvent::SteerTaken { thread, .. } => {
+            AgentEvent::MessageSaved { thread, .. } => {
+                self.end_sending(Some(&thread));
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                self.sending.message = None;
-                self.error = None;
-                true
-            }
-            AgentEvent::QueueTaken { thread, .. } => {
-                if self.thread.as_deref() != Some(thread.as_str()) {
-                    return false;
-                }
-                self.sending.message = None;
                 self.error = None;
                 true
             }
@@ -675,12 +664,14 @@ impl AgentState {
             AgentEvent::Steered {
                 thread,
                 turn,
+                queued,
                 mut steer,
             } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
+                    existing.queued.retain(|waiting| Some(&waiting.id) != queued.as_ref());
                     steer.at = existing.answer_bytes();
                     steer.seq = steer.seq.or_else(|| Some(existing.next_local_seq()));
                     existing.steered.push(steer);
@@ -1609,7 +1600,6 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                self.sending.message = None;
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.state = TurnState::Failed(calm_turn_error(&message));
                     existing.failure = failure;
@@ -1631,7 +1621,6 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                self.sending.message = None;
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.state = TurnState::Interrupted;
                     existing.failure = failure;
@@ -1839,7 +1828,7 @@ impl AgentState {
                     return true;
                 }
                 self.loading = false;
-                let was_sending = self.sending.message.take().is_some();
+                let was_sending = self.end_sending(self.thread.clone().as_deref()).is_some();
                 for turn in &mut self.turns {
                     for request in &mut turn.requests {
                         request.sending = None;

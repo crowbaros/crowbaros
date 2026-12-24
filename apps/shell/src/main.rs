@@ -356,9 +356,17 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
-            Event::SendNotSent { draft_key, message } => {
+            Event::SendNotSent {
+                thread,
+                draft_key,
+                message,
+            } => {
                 let effects = model.update(cx, |m, _| {
-                    m.agent.handle_intent(AgentIntent::SendNotSent { draft_key, message })
+                    m.agent.handle_intent(AgentIntent::SendNotSent {
+                        thread,
+                        draft_key,
+                        message,
+                    })
                 });
                 if drawer::apply_effects_from_app(model, effects, cx) {
                     refresh = true;

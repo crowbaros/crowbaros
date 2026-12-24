@@ -572,7 +572,8 @@ fn a_busy_project_rejects_choices_before_reading_offers_and_keeps_steering_and_q
     assert_eq!(svc.wait_poll_fds().len(), idle);
     assert!(handle.take_calls().is_empty());
     let send = json!({"op":"send","thread":thread,"text":"continue"});
-    assert!(svc.handle_request(5, true, false, &send, &mut log).reply.is_none());
+    let saved = svc.handle_request(5, true, false, &send, &mut log).reply.unwrap();
+    assert_eq!(saved["state"], "steering", "{saved}");
     let steer = handle
         .take_calls()
         .into_iter()
@@ -585,7 +586,9 @@ fn a_busy_project_rejects_choices_before_reading_offers_and_keeps_steering_and_q
         steer,
         taken: Err("busy".into()),
     });
-    assert_eq!(svc.on_harness_readable(&mut log).replies[0].message["reply"], "queued");
+    let refused = &svc.on_harness_readable(&mut log).broadcasts[0].message;
+    assert_eq!(refused["queued"], saved["queued"], "{refused}");
+    assert_eq!(refused["state"], "queued", "{refused}");
     finish_turn(&mut svc, &handle, &mut log, &thread, 1);
     finish_checks(&mut svc, &mut log, idle);
     assert_continued(&handle);

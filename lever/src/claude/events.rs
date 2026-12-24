@@ -551,6 +551,14 @@ impl ClaudeHarness {
                 }
                 self.flush_deferred_turn_finish(events);
             }
+            PendingControl::MoveToBackground { call_id, task_id } => {
+                if ok && body["backgrounded"] == true {
+                    if self.stop_requested {
+                        self.stop_task(&task_id);
+                    }
+                    self.step_work.moved(call_id, task_id);
+                }
+            }
             PendingControl::StopTask | PendingControl::SwitchesSent { .. } => {}
         }
     }
@@ -1193,6 +1201,7 @@ impl ClaudeHarness {
                 self.tracked_plan_files
                     .insert(plan_path.to_string_lossy().into_owned(), content);
             }
+            self.step_work.answered(call_id);
             if self.pending_subagent_launches.contains_key(call_id) || self.launcher_to_task.contains_key(call_id) {
                 continue;
             }
@@ -1204,8 +1213,12 @@ impl ClaudeHarness {
                 .tool_titles
                 .get(call_id)
                 .map_or(("", false), |(title, from_lever)| (title.as_str(), *from_lever));
-            let detail = format_tool_result_detail(title, from_lever, block.get("content"), is_error)
-                .map(|d| self.redact_for_thread(Some(&thread_id), &d));
+            let detail = if self.step_work.runs_on(call_id) {
+                Some(background::RUNS_ON.to_owned())
+            } else {
+                format_tool_result_detail(title, from_lever, block.get("content"), is_error)
+                    .map(|d| self.redact_for_thread(Some(&thread_id), &d))
+            };
 
             let images = self
                 .picture_calls
@@ -1329,6 +1342,8 @@ impl ClaudeHarness {
                 }
             }
             "task_started" => {
+                self.step_work.started(value);
+                self.free_step();
                 if value.get("task_type").and_then(Value::as_str).is_some_and(|task_type| {
                     !matches!(
                         task_type,
@@ -1442,6 +1457,10 @@ impl ClaudeHarness {
                 }
             }
             "task_notification" => {
+                if let Some(ended) = self.step_work.ended(value) {
+                    let detail = self.redact_for_thread(Some(&thread_id), &ended.detail);
+                    self.command_ended(&thread_id, ended.call_id, ended.done, detail, events);
+                }
                 let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
                 let task_id = value
                     .get("task_id")
@@ -1562,6 +1581,64 @@ impl ClaudeHarness {
         let req_id = transport.next_request_id();
         transport.send_json(&interrupt_request(&req_id));
         self.pending_controls.insert(req_id, PendingControl::Interrupt);
+    }
+
+    pub(super) fn stop_task(&mut self, task_id: &str) {
+        let Some(transport) = self.transport.as_mut() else {
+            return;
+        };
+        let req_id = transport.next_request_id();
+        transport.send_json(&stop_task_request(&req_id, task_id));
+        self.pending_controls.insert(req_id, PendingControl::StopTask);
+    }
+
+    pub(super) fn free_step(&mut self) {
+        let waits = self.pending_steers.iter().any(|s| s.hurried && !s.cancel_sent)
+            || (self.prompt_hurried && !self.prompt_taken && self.active_turn.is_some());
+        if !waits || self.stop_requested {
+            return;
+        }
+        let Some(transport) = self.transport.as_mut() else {
+            return;
+        };
+        for (call_id, task_id) in self.step_work.take_waited_on() {
+            let req_id = transport.next_request_id();
+            transport.send_json(&background_task_request(&req_id, &call_id));
+            self.pending_controls
+                .insert(req_id, PendingControl::MoveToBackground { call_id, task_id });
+        }
+    }
+
+    fn command_ended(
+        &self,
+        thread_id: &str,
+        call_id: String,
+        done: bool,
+        detail: String,
+        events: &mut Vec<HarnessEvent>,
+    ) {
+        if !self.emitted_tool_ids.contains(&call_id) {
+            return;
+        }
+        events.push(HarnessEvent::Act {
+            thread_id: thread_id.to_owned(),
+            harness_call_id: call_id,
+            is_new: false,
+            kind: None,
+            title: None,
+            state: Some(if done { "done" } else { "failed" }.to_owned()),
+            detail: Some(detail),
+        });
+    }
+
+    pub(super) fn moved_work_exited(&mut self, events: &mut Vec<HarnessEvent>) {
+        let Some(thread_id) = self.active_thread_id().map(str::to_string) else {
+            return;
+        };
+        for call_id in self.step_work.exited() {
+            let detail = "Claude Code exited before the command ended.".to_owned();
+            self.command_ended(&thread_id, call_id, false, detail, events);
+        }
     }
 
     pub(super) fn send_cancel_for_pending_steers(&mut self) {
@@ -1754,6 +1831,8 @@ impl ClaudeHarness {
         self.active_turn = None;
         self.prompt_uuid = None;
         self.prompt_taken = false;
+        self.prompt_hurried = false;
+        self.step_work = background::StepWork::default();
         self.own_turn = OwnTurn::None;
         self.background_work = false;
         self.deferred_turn_finish = None;

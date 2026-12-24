@@ -201,16 +201,13 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
     },
-    SteerTaken {
-        thread: String,
-        turn: u64,
-    },
     Steered {
         thread: String,
         turn: u64,
+        queued: Option<String>,
         steer: Steer,
     },
-    QueueTaken {
+    MessageSaved {
         thread: String,
         turn: u64,
     },

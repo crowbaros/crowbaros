@@ -138,13 +138,25 @@ fn serialize_efforts<S: serde::Serializer>(
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Outgoing {
-    message: Option<std::sync::Arc<str>>,
+    unanswered: Vec<UnansweredSend>,
     answered: Option<String>,
+}
+
+impl Outgoing {
+    fn waits_from(&self, thread: Option<&str>) -> bool {
+        self.unanswered.iter().any(|sent| sent.thread.as_deref() == thread)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnansweredSend {
+    pub(crate) thread: Option<String>,
+    message: std::sync::Arc<str>,
 }
 
 impl Serialize for Outgoing {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bool(self.message.is_some())
+        serializer.serialize_bool(!self.unanswered.is_empty())
     }
 }
 
@@ -1129,14 +1141,9 @@ impl AgentState {
 
     pub(crate) fn has_pending_follow_up(&self) -> bool {
         use super::types::QueuedState;
-        self.turns.iter().any(|t| {
-            t.queued.iter().any(|q| {
-                matches!(
-                    q.state,
-                    QueuedState::Queued | QueuedState::Steering | QueuedState::Confirming
-                )
-            })
-        })
+        self.turns
+            .iter()
+            .any(|t| t.queued.iter().any(|q| q.state == QueuedState::Queued))
     }
 
     pub(crate) fn queues_follow_up(&self) -> bool {
@@ -1323,7 +1330,6 @@ impl AgentState {
     }
 
     fn apply_resumed(&mut self, resumed: ResumedThread, drawer_up: bool) {
-        self.sending.message = None;
         self.loading = false;
         self.title = if resumed.title.is_empty() {
             None
@@ -1489,11 +1495,15 @@ impl AgentState {
     }
 
     pub(crate) fn sending(&self) -> bool {
-        self.sending.message.is_some()
+        self.sends_from(self.thread())
+    }
+
+    pub(crate) fn sends_from(&self, thread: Option<&str>) -> bool {
+        self.sending.waits_from(thread)
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.sending() || self.loading
+        self.loading
     }
 
     pub(crate) fn request_waits(&self, link: &crowbar_protocol::lever::RequestLink) -> bool {
@@ -1989,8 +1999,36 @@ impl AgentState {
     }
 
     pub(crate) fn begin_sending(&mut self, message: &str) {
-        self.sending.message = Some(message.into());
+        self.sending.unanswered.push(UnansweredSend {
+            thread: self.thread.clone(),
+            message: message.into(),
+        });
         self.error = None;
+    }
+
+    pub(super) fn sends_unanswered(&self) -> bool {
+        !self.sending.unanswered.is_empty()
+    }
+
+    pub(super) fn follows_another_send(&self) -> bool {
+        self.sending.unanswered.len() > 1
+    }
+
+    pub(super) fn send_that_became(&self, thread: &str) -> Option<&UnansweredSend> {
+        let sent = &self.sending.unanswered;
+        sent.iter()
+            .find(|sent| sent.thread.as_deref() == Some(thread))
+            .or_else(|| sent.iter().find(|sent| sent.thread.is_none()))
+    }
+
+    pub(super) fn oldest_unanswered_send(&self) -> Option<&UnansweredSend> {
+        self.sending.unanswered.first()
+    }
+
+    pub(super) fn end_sending(&mut self, thread: Option<&str>) -> Option<UnansweredSend> {
+        let sent = &mut self.sending.unanswered;
+        let at = sent.iter().position(|sent| sent.thread.as_deref() == thread)?;
+        Some(sent.remove(at))
     }
 
     pub(crate) fn report_no_models_available(&mut self) {

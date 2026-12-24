@@ -108,6 +108,7 @@ struct Inner {
     review_process_cwds: HashMap<String, std::path::PathBuf>,
     capabilities: HarnessCapabilities,
     decline_steer: bool,
+    hurried: usize,
     confirm_bridge: bool,
     planning: HashMap<String, bool>,
     covered_mode: Option<String>,
@@ -356,6 +357,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn take_calls(&self) -> Vec<RecordedCall> {
         std::mem::take(&mut self.inner.lock().unwrap().calls)
+    }
+
+    pub(crate) fn take_hurried(&self) -> usize {
+        std::mem::take(&mut self.inner.lock().unwrap().hurried)
     }
 
     pub(crate) fn calls(&self) -> Vec<RecordedCall> {
@@ -899,6 +904,10 @@ impl Harness for FakeHarness {
     fn can_steer(&self, _session_id: &str) -> bool {
         let g = self.handle.inner.lock().unwrap();
         self.initialized && g.capabilities.supports_steering && !g.decline_steer
+    }
+
+    fn hurry_message(&mut self) {
+        self.handle.inner.lock().unwrap().hurried += 1;
     }
 
     fn steer(

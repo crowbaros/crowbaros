@@ -128,6 +128,19 @@ impl ReplyFrame {
 }
 
 impl Effects {
+    pub(super) fn into_outcome(self) -> RequestOutcome {
+        let (reply, subscribe) = self
+            .replies
+            .into_iter()
+            .next()
+            .map_or((None, None), |reply| (Some(reply.message), reply.subscribe));
+        RequestOutcome {
+            reply,
+            subscribe,
+            broadcasts: self.broadcasts,
+        }
+    }
+
     pub(super) fn extend(&mut self, other: Effects) {
         self.broadcasts.extend(other.broadcasts);
         self.replies.extend(other.replies);
@@ -332,9 +345,6 @@ pub(super) fn thread_receipt(reply: &ReplyFrame, link: &str, queued_note: &str) 
         Some(wire::Reply::Sent { thread, turn, .. }) => {
             serde_json::json!({"thread_id":thread,"link":link,"delivered":"started","turn":turn,"state":"working"})
         }
-        Some(wire::Reply::Steered { thread, turn }) => {
-            serde_json::json!({"thread_id":thread,"link":link,"delivered":"steered","turn":turn,"state":"working"})
-        }
         Some(wire::Reply::Queued { thread, queued, .. }) => {
             serde_json::json!({
                 "thread_id": thread, "link": link, "delivered": "queued", "queued_id": queued, "state": "working",
@@ -367,14 +377,13 @@ pub(super) fn mode_set(thread: &str, mode: &str) -> RequestOutcome {
 }
 
 pub(super) fn thread_failure(reply: &ReplyFrame) -> ReplyFrame {
-    mcp_result(
-        false,
-        reply
-            .refusal_message()
-            .unwrap_or("Lever could not complete the thread action.")
-            .into(),
-        None,
-    )
+    reply
+        .refusal_message()
+        .map_or_else(unfinished, |message| mcp_result(false, message.into(), None))
+}
+
+pub(super) fn unfinished() -> ReplyFrame {
+    mcp_result(false, "Lever could not complete the thread action.".into(), None)
 }
 
 pub(super) fn mcp_result(ok: bool, text: String, image: Option<wire::McpImageBlock>) -> ReplyFrame {

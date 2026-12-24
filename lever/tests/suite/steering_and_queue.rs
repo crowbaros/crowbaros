@@ -35,19 +35,17 @@ fn a_message_sent_while_a_turn_works_is_steered_into_it_where_the_harness_can() 
     let (thread, turn) = send(&mut peer, None, "Do the long task");
     read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "Looking. ");
 
-    write_frame(
-        &mut other,
-        &json!({ "op": "send", "thread": thread, "text": "Also check the docs" }),
-    )
-    .unwrap();
-    let steered = read_until(&mut other, |f| f.get("reply").is_some());
-    assert_eq!(
-        steered,
-        json!({ "reply": "steered", "thread": thread, "turn": turn }),
-        "{steered}"
-    );
+    let taken = steer(&mut other, &thread, "Also check the docs");
 
     let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(
+        events[0],
+        json!({
+            "event": "queued", "thread": thread, "turn": turn, "queued": taken["queued"],
+            "text": "Also check the docs", "state": "steering",
+        }),
+        "the message shows before the harness takes it"
+    );
     let at = events
         .iter()
         .position(|e| e["event"] == "steered")
@@ -60,6 +58,7 @@ fn a_message_sent_while_a_turn_works_is_steered_into_it_where_the_harness_can() 
             "event": "steered",
             "thread": thread,
             "turn": turn,
+            "queued": taken["queued"],
             "text": "Also check the docs",
             "order": 1,
             "created_at": created_at,
@@ -393,7 +392,8 @@ fn a_message_the_harness_had_yet_to_answer_keeps_its_place_ahead_of_one_sent_aft
     assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
     assert_eq!(send_while_working(&mut peer, &thread, "Then this")["reply"], "queued");
     let first = read_until(&mut other, |f| f.get("reply").is_some());
-    assert_eq!(first["reply"], "queued", "{first}");
+    assert_eq!(first["state"], "steering", "{first}");
+    read_until(&mut other, |f| f["queued"] == first["queued"] && f["state"] == "queued");
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn + 1)), "Changed.");
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn + 2)), "This too.");
 

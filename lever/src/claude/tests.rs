@@ -1354,6 +1354,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
             steer_id: 7,
             uuid: "u-7".into(),
             cancel_sent: true,
+            hurried: false,
         });
         h.pending_controls.insert(
             "req_c".into(),
@@ -2648,6 +2649,7 @@ fn a_run_begins_its_own_turn_only_after_the_turn_of_a_message_let_go_has_ended()
         steer_id: 9,
         uuid: "steer".into(),
         cancel_sent: false,
+        hurried: false,
     });
     assert!(heard(&mut harness, lifecycle(&uuid, "refused")).is_empty());
     let events = heard(&mut harness, spoken());

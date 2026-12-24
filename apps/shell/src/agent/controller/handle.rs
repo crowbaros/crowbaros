@@ -286,7 +286,7 @@ impl AgentController {
                     if let Some(draft) = resolved.edit_draft.filter(|text| !text.is_empty()) {
                         self.composer.drafts.insert(thread.clone(), draft);
                     }
-                    if resolved.open && self.drawer_up && !self.project_form_open() {
+                    if resolved.open && self.drawer_up && !self.project_form_open() && !self.state.sending() {
                         let opened = self.apply_action(ThreadAction::Open(thread.clone()), &mut effects);
                         if opened && self.state.thread() == Some(thread.as_str()) {
                             effects.push(AgentEffect::Focus(FocusTarget::Composer));
@@ -318,23 +318,26 @@ impl AgentController {
                     self.composer.checking_receipt = false;
                     vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
                 } else {
-                    self.update_event(AgentEvent::Error {
-                        request: None,
-                        code,
-                        message,
-                    })
+                    self.send_refused(None, code, message)
                 }
             }
             AgentEvent::Error {
                 request: None,
                 code,
                 message,
-            } if self.composer.pending_key().is_some()
-                && self.state.sending()
-                && code.as_str() != crate::agent::types::DISCONNECTED =>
+            } if code.as_str() != crate::agent::types::DISCONNECTED && self.state.sends_unanswered() => {
+                let from = self.state.oldest_unanswered_send().and_then(|sent| sent.thread.clone());
+                if from.is_none() && self.composer.pending_key().is_some() {
+                    self.state.show_error(message);
+                    vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
+                } else {
+                    self.send_refused(from, code, message)
+                }
+            }
+            AgentEvent::Sent { ref thread, .. } | AgentEvent::MessageSaved { ref thread, .. }
+                if self.answers_elsewhere(thread) =>
             {
-                self.state.show_error(message);
-                vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
+                self.answered_elsewhere(&event)
             }
             event => self.update_event(event),
         };
@@ -430,11 +433,13 @@ impl AgentController {
         {
             if !saved {
                 self.cancel_before_send(
+                    None,
                     "Could not save this draft. Check local storage and try again.",
                     &mut effects,
                 );
-            } else if !self.state.connected() || !self.state.sending() {
+            } else if !self.state.connected() || !self.state.sends_from(None) {
                 self.cancel_before_send(
+                    None,
                     "Lever disconnected before sending. Try again when it reconnects.",
                     &mut effects,
                 );
@@ -448,6 +453,84 @@ impl AgentController {
         effects
     }
 
+    fn in_view(&self, thread: Option<&str>) -> bool {
+        match thread {
+            Some(thread) => self.state.thread() == Some(thread),
+            None => {
+                self.state.thread().is_none()
+                    && !self.state.list_view()
+                    && self
+                        .composer
+                        .sent_draft()
+                        .is_none_or(|draft| draft == self.composer.active_key(&self.state))
+            }
+        }
+    }
+
+    fn sent_from(&self, thread: &str) -> Option<Option<String>> {
+        if let Some(sent) = self.state.send_that_became(thread) {
+            return Some(sent.thread.clone());
+        }
+        let at = self.composer.submission_that_became(thread)?;
+        let owner = &self.composer.submitted.get(at)?.owner;
+        Some((owner == thread).then(|| thread.to_owned()))
+    }
+
+    fn answers_elsewhere(&self, thread: &str) -> bool {
+        self.sent_from(thread).map_or_else(
+            || self.state.thread().is_some_and(|open| open != thread),
+            |from| !self.in_view(from.as_deref()),
+        )
+    }
+
+    fn send_refused(&mut self, from: Option<String>, code: ErrorCode, message: String) -> Vec<AgentEffect> {
+        let mut effects = Vec::new();
+        self.shares
+            .revoke_unsent_shares(&self.state, from.as_deref(), &mut effects);
+        if self.in_view(from.as_deref()) {
+            effects.extend(self.update_event(AgentEvent::Error {
+                request: None,
+                code,
+                message,
+            }));
+            return effects;
+        }
+        self.state.end_sending(from.as_deref());
+        self.composer.request_receipt(&self.state, &mut effects);
+        let title = from.map_or_default(|thread| self.thread_title(&thread));
+        self.state.show_error(if title.is_empty() {
+            format!("A message in another thread was not sent. It is still in its message box. {message}")
+        } else {
+            format!("The message in “{title}” was not sent. It is still in its message box. {message}")
+        });
+        effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+        effects
+    }
+
+    fn answered_elsewhere(&mut self, answer: &AgentEvent) -> Vec<AgentEffect> {
+        let (AgentEvent::Sent { thread, .. } | AgentEvent::MessageSaved { thread, .. }) = answer else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        let from = self.state.send_that_became(thread).and_then(|sent| sent.thread.clone());
+        self.state.end_sending(from.as_deref());
+        self.shares.sent(&self.state, thread, from.is_none(), &mut effects);
+        self.acknowledge_message(thread, false);
+        effects.push(AgentEffect::SendLeverCommand(match self.state.thread() {
+            Some(open) => AgentCommand::RememberThread(ThreadSource::Conversation(open.to_owned())),
+            None => AgentCommand::Select { thread: None },
+        }));
+        if self.state.configured() && !self.state.harness_started() {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
+        }
+        effects.extend([
+            AgentEffect::RefreshWindows,
+            AgentEffect::SyncAgentView,
+            AgentEffect::NotifyDrawer,
+        ]);
+        effects
+    }
+
     fn refresh_after_refusal(&mut self, effects: &mut Vec<AgentEffect>) {
         let rejected = self.state.error().map(str::to_owned);
         self.refresh_project_start(effects);
@@ -456,11 +539,13 @@ impl AgentController {
         }
     }
 
-    fn cancel_before_send(&mut self, message: &str, effects: &mut Vec<AgentEffect>) {
-        self.composer.submitted = None;
+    fn cancel_before_send(&mut self, from: Option<String>, message: &str, effects: &mut Vec<AgentEffect>) {
+        let from = from.as_deref();
+        self.composer.forget_submission(from);
         self.composer.checking_receipt = false;
-        self.shares.restore_unsent_picks();
-        self.shares.revoke_unsent_shares(&self.state, effects);
+        self.shares.restore_unsent_picks(from);
+        self.shares.revoke_unsent_shares(&self.state, from, effects);
+        self.state.end_sending(from);
         self.state.share_grant_failed(None, message.to_owned());
         self.refresh_after_refusal(effects);
         effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
@@ -488,7 +573,7 @@ impl AgentController {
             {
                 self.composer.set_composer_text_only(text.clone(), &mut effects);
             }
-        } else if let Some(submitted) = self.composer.submitted.take() {
+        } else if let Some(submitted) = self.composer.forget_submission(None) {
             self.composer.prune_unsent_if_empty(&submitted.owner);
             if active && self.state.error().is_none() {
                 self.state
@@ -746,10 +831,8 @@ impl AgentController {
             }
             self.forget_ended_thread(thread, *deleted, &mut effects);
         }
-        let is_sent = matches!(
-            event,
-            AgentEvent::Sent { .. } | AgentEvent::SteerTaken { .. } | AgentEvent::QueueTaken { .. }
-        );
+        let is_sent = matches!(event, AgentEvent::Sent { .. } | AgentEvent::MessageSaved { .. });
+        let first_message = is_sent && self.state.sends_from(None);
         let is_disconnected = matches!(event, AgentEvent::Disconnected);
         let connected = matches!(event, AgentEvent::Connected { .. });
         if let AgentEvent::Connected {
@@ -1042,9 +1125,8 @@ impl AgentController {
         if is_disconnected {
             effects.push(AgentEffect::History(HistoryDelivery::Disconnected));
             self.composer.checking_receipt = false;
-            if self.composer.pending_key().is_none() || self.composer.waiting_for_save.take().is_some() {
-                self.composer.submitted = None;
-            }
+            let keep = self.composer.waiting_for_save.take().is_none();
+            self.composer.submitted.retain(|sent| keep && sent.key.is_some());
             self.shares.disconnected(&self.state, &mut effects);
         }
 
@@ -1055,7 +1137,7 @@ impl AgentController {
         }
         if is_error {
             self.shares
-                .lever_refused(&self.state, error_request.as_deref(), error_code.as_ref(), &mut effects);
+                .lever_refused(error_request.as_deref(), error_code.as_ref(), &mut effects);
         }
         if connected
             || (is_error
@@ -1068,8 +1150,8 @@ impl AgentController {
         }
         if is_sent {
             self.unfolded.changes = None;
-            self.shares.sent(&self.state, &mut effects);
             let new_key = draft_key(&self.state);
+            self.shares.sent(&self.state, &new_key, first_message, &mut effects);
             if let Some(next) = self.acknowledge_message(&new_key, self.drawer_up) {
                 self.slash_menu.forget_dismissal_unless_for(&next);
                 self.composer.current_draft.clone_from(&next);
@@ -1598,6 +1680,7 @@ impl AgentController {
             AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
                 if self.composer.waiting_for_save.take().is_some() {
                     self.cancel_before_send(
+                        None,
                         "The Agent was stopped before sending. Send this message again to carry on.",
                         &mut effects,
                     );
@@ -1804,6 +1887,13 @@ impl AgentController {
                 target,
                 message,
             } => {
+                let sending = thread
+                    .as_deref()
+                    .filter(|id| request.is_none() && self.shares.sends_with(id));
+                if let Some(thread) = sending {
+                    self.state.end_sending(Some(thread));
+                    self.composer.forget_submission(Some(thread));
+                }
                 let pending_grant_failed = self.shares.grant_failed(
                     &self.state,
                     thread.as_deref(),
@@ -1813,6 +1903,7 @@ impl AgentController {
                     &mut effects,
                 );
                 if pending_grant_failed {
+                    self.state.end_sending(None);
                     self.state.share_grant_failed(None, message);
                     self.composer.request_receipt(&self.state, &mut effects);
                 } else if let Some(thread) = thread.as_deref().filter(|id| Some(*id) != self.state.thread()) {
@@ -1835,13 +1926,21 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
-            AgentIntent::SendNotSent { draft_key, message } => {
-                if draft_key.as_deref() != self.composer.pending_key() {
+            AgentIntent::SendNotSent {
+                thread,
+                draft_key,
+                message,
+            } => {
+                let ours = match &thread {
+                    Some(thread) => self.state.sends_from(Some(thread)),
+                    None => draft_key.as_deref() == self.composer.pending_key(),
+                };
+                if !ours {
                     return effects;
                 }
                 // Keep `hands_stopped` true so the retry resumes Fulcrum before sending.
                 self.state.mark_hands_stopped();
-                self.cancel_before_send(&message, &mut effects);
+                self.cancel_before_send(thread, &message, &mut effects);
             }
             AgentIntent::AddQuote(input) => {
                 if !self.add_quote(*input, &mut effects) {

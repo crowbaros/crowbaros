@@ -542,10 +542,16 @@ fn stop_all_settles_a_thread_steer_without_waiting_for_a_harness_answer() {
 #[test]
 fn waiting_for_the_harness_keeps_the_callers_slot_until_the_steer_is_settled() {
     let mut pair = Pair::new("full-access");
+    pair.harness.take_hurried();
     assert!(pair.begin(&pair.send("steer")).is_none());
     let RecordedCall::Steer { steer, .. } = pair.wait_for(|c| matches!(c, RecordedCall::Steer { .. })) else {
         unreachable!()
     };
+    assert_eq!(
+        pair.harness.take_hurried(),
+        0,
+        "another thread's message waits for the step to end"
+    );
     let stop = pair.stop();
     let another = pair.begin(&stop).expect("the first call is still waiting");
     assert_eq!(another["ok"], false);

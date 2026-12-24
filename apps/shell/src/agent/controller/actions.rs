@@ -566,8 +566,8 @@ impl AgentController {
                 self.new_draft(project, None, effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
-            ThreadAction::LauncherPrompt { text, .. } => {
-                if text.trim().is_empty() || !self.can_open_from_launcher() {
+            ThreadAction::LauncherPrompt { text, send } => {
+                if text.trim().is_empty() || !self.can_open_from_launcher() || send && self.first_message_waits() {
                     return false;
                 }
                 self.new_draft(None, Some(text), effects);
@@ -1987,6 +1987,9 @@ impl AgentController {
     }
 
     fn retry(&mut self, turn: u64, repeat: bool, effects: &mut Vec<AgentEffect>) -> bool {
+        if self.state.sending() {
+            return false;
+        }
         let asks = self.state.retry_offer(turn).is_some_and(|offer| offer.ask.is_some());
         if asks && !repeat {
             return self.apply_action(ThreadAction::AskRetry(turn), effects);
@@ -2001,14 +2004,7 @@ impl AgentController {
             thread,
             retry: SendRetry { turn, repeat },
         };
-        effects.push(if self.resumes_hands() {
-            AgentEffect::ResumeAndSend {
-                grants: Vec::new(),
-                command,
-            }
-        } else {
-            AgentEffect::SendLeverCommand(command)
-        });
+        effects.push(self.dispatch(command, Vec::new(), false));
         effects.push(AgentEffect::Focus(FocusTarget::Composer));
         true
     }

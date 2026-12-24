@@ -1480,6 +1480,7 @@ mod tests {
             WireEvent::Steered {
                 thread: "t-1".into(),
                 turn: 1,
+                queued: None,
                 steer: crowbar_protocol::lever::SteerWire {
                     text: "Switch approach".into(),
                     at: None,

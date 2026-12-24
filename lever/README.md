@@ -1069,6 +1069,22 @@ ACP today:
   not ended within `--stop-timeout-ms`. A request from an agent Lever does not
   know opens no turn. Tools kept for the main session on the person's turn,
   such as `delegate`, are refused in a turn Claude Code begins.
+
+  When the person sends a message while a step waits on a command or a
+  subagent, Lever sends `background_tasks` with that call's ID, as Ctrl+B does
+  in the terminal. Claude Code moves it to the background, takes the message
+  in the same turn, and reports the result in a later turn of its own. The
+  command's action says it was moved, and shows the end of its output once it
+  ends. Claude Code can move a command from about three seconds in. Lever
+  asks for one that has only begun as soon as it can be moved, once for each
+  command, and never for one a subagent runs. What it can't move, such as a
+  tool of Lever's, holds the message until the step ends.
+
+  Lever does not use `interrupt` with `send_now`. In
+  [the check](../docs/development/lever-claude-follow-ups-2026-12-24.md) it
+  ended the command and the turn. A Stop ends the commands that Lever moved,
+  in the turn they came from or a later one. While only a moved command runs
+  and no turn works, the thread has nothing to stop.
 - **Stop and OpenCode's background work.** OpenCode's `session/cancel` stops
   only a prompt in flight. A subagent that outlives its turn, and a turn the
   harness began, go on when told to stop, so Lever stops the harness after
@@ -1141,11 +1157,18 @@ ACP today:
   person sends one as a message that begins with `/` and its name. Lever does
   nothing with such a message but send it: the harness takes it for a slash
   command or for words.
-- **Steering.** A person can send another message while a turn works.
-  When the harness takes it into the turn, Lever records the message at
-  the place the answer had reached. Otherwise the message waits behind
-  the turn, or stays visible with delivery uncertain (see `send`).
-  ACP's first version leaves steering to the harness.
+- **Steering.** A person can send another message while a turn works. It shows
+  in the thread as soon as Lever has saved it. When the harness takes it into
+  the turn, Lever records the message at the place the answer had reached.
+  Otherwise the message waits behind the turn, or stays visible with delivery
+  uncertain (see `send`). An Agent reads a message between two steps, so a
+  command it waits on holds the message back. For a message from the person,
+  Lever asks Claude Code to free the step, as its background work says below.
+  Codex and OpenCode take the message at once and have the Agent read it when
+  the step ends. For Codex that is at most as long as the command may hold a
+  step, ten seconds unless the Agent chose otherwise. A message from another
+  thread or from Lever itself always waits for the step. ACP's first version
+  leaves steering to the harness.
   - OpenCode advertises `_meta.steering.supported` at `initialize`. It
     replies to `_session/steering` with `injected` when it takes the message
     at the next step, or `promptRequired` when no prompt runs.
@@ -6380,35 +6403,53 @@ attempt. If the harness fails to start, the same turn ends as `failed`.
 
 A message sent while a turn of the person's works is taken into that turn
 where the harness can steer one, as [the harness](#the-harness) says. The
-reply waits on the harness's answer. When it took the message, the reply is
-`steered`, with the turn it went into, and a `steered` event follows:
+reply comes once Lever has saved the message, whatever the harness does
+next. It has Lever's ID for the message, the turn, and a `state`:
 
 ```json
-{"reply":"steered","thread":"t-01a2b3c4d5e6","turn":1}
+{"reply":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6","state":"steering"}
 ```
 
+`steering` and `confirming` both mean that Lever has asked the harness to
+take the message into the turn. The thread shows it, and `resume` has it
+under the turn's `queued`. What became of it arrives as one event with the
+same `queued` ID:
+
+| Event | Meaning |
+| --- | --- |
+| `steered` | The harness took it into the turn |
+| `queued`, `"state":"queued"` | The harness did not take it. It waits for a turn of its own |
+| `queued`, `"state":"dropped"` | The person stopped the turn first |
+| `queued`, `"state":"uncertain"` | The harness may have it. Lever won't send it again |
+
+That event comes when the turn ends at the latest, so a client that waits
+for it waits no longer than the turn. `send_thread` is the exception. Its
+one reply waits for the harness and names what happened, within the 180
+seconds [it has](#sending-and-stopping-another-thread).
+
 Codex confirms a steer by returning the ID of the turn Lever named.
-Antigravity's CLI gives no separate receipt. Lever treats the earlier
-prompt's `end_turn` after the new prompt has been written as a handoff.
-The same reply can also mean the earlier prompt finished on its own.
-If either harness disconnects before confirmation or leaves delivery in
-doubt, Lever replies with `harness-error` and records the message as
-`uncertain`. It stays visible in the thread. Lever never resends it, even
-after a restart. Check the thread before sending it again.
+Antigravity's CLI gives no separate receipt. Lever treats the earlier prompt's
+`end_turn` after the new prompt has been written as a handoff. The same reply
+can also mean the earlier prompt finished on its own. Claude Code says that it
+`started` the message, when the step it works on has ended. If one of these
+disconnects before confirmation or leaves delivery in doubt, or Lever restarts
+before any harness has answered, the message is `uncertain`. It stays visible in
+the thread. Lever never resends it. Check the thread before sending it again. A
+Claude Code that exits without a word of the message never read it, so it waits
+for a later turn.
 
 A message waits behind the turn when the harness cannot steer or refuses
 the message, a subagent is asking a question, or the harness has yet to
 receive the turn's prompt. For Antigravity it also waits while a question,
 permission request, worker lookup, write to the CLI or prompt handoff
 is outstanding.
-An unanswered steer to a harness other than Codex or Antigravity waits
-when the harness exits. A message for a thread with messages waiting
-waits behind them, whether or not a turn works. The reply is `queued`,
-with Lever's ID for the message and the turn it waits behind, and a
-`queued` event follows:
+An unanswered steer to OpenCode waits when the harness exits. A message for a
+thread with messages waiting waits behind them, whether or not a turn works. The
+reply is `queued`, with Lever's ID for the message and the
+turn it waits behind, and a `queued` event follows:
 
 ```json
-{"reply":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6"}
+{"reply":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6","state":"queued"}
 ```
 
 Messages that wait go one at a time, in the order sent, each as its own
@@ -6417,7 +6458,7 @@ turn, in the thread's mode, Model, and effort as they are when it goes. One goes
 harness to say whether it took a message: one it had yet to answer keeps its
 place ahead of those sent after it. Stop drops the messages waiting
 on the thread and keeps them in the record as `dropped`. A message
-already on its way to Codex or Antigravity can still be `uncertain`
+already on its way to Codex, Antigravity or Claude Code can still be `uncertain`
 if Stop interrupts its confirmation. Lever never retries it. A message the
 person sends lifts the hold a Stop put on the thread's waits, as
 [the harness](#the-harness) says. What waits behind a turn that was interrupted, or stopped without
@@ -6726,11 +6767,10 @@ it carried when it had one, `at` for how many bytes of the turn's `answer` had
 come when the harness took it, optional `created_at` in Unix seconds, and optional `order` sharing the thread-wide
 chronological sequence with `acts`, `thoughts`, `compactions`, `subagents`, and
 `tasks`; an act of the turn carries the same `at` and `order` for where it
-began),
-and the messages that wait behind it, that a Stop dropped, or whose delivery
-is uncertain (`"queued":[...]`, each with Lever's `queued` ID, its `text`, the
-`context` it carried when it had one, and a `state` of `queued`, `dropped`,
-or `uncertain`). A turn the harness began itself carries
+began), and the messages that wait behind it or for its harness, that a Stop
+dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
+`queued` ID, its `text`, the `context` it carried when it had one, and a `state`
+of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`). A turn the harness began itself carries
 `"origin":"harness"` and an empty `"message"`. An idle compaction has the
 same origin with `"message":"/compact"`. A thread's `"working"` is `true`
 while any of its turns or subagents still works.
@@ -7191,16 +7231,18 @@ which the examples below leave out:
   ```
 
 - **`steered`** — the harness took a message of the person's into the turn
-  under way. It shows after what of the answer has come, with optional
+  under way. It shows after what of the answer has come, in place of the
+  message that waited under the same `queued` ID, with optional
   `created_at` in Unix seconds and optional `order` sharing the thread-wide
   timeline sequence:
 
   ```json
-  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs","created_at":1797634680,"order":2}
+  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6","text":"Also check the docs","created_at":1797634680,"order":2}
   ```
 
-- **`queued`** — a message that waits behind the turn, and each change to it.
-  `state` is `queued`, `sent` (it went as its own turn, whose `message` event
+- **`queued`** — a message that waits behind the turn or for its harness, and
+  each change to it. `state` is `steering` or `confirming` (Lever has asked the
+  harness to take it into the turn), `queued`, `sent` (it went as its own turn, whose `message` event
   follows), `dropped` (a Stop dropped it), `uncertain` (the harness may have
   taken it and Lever will never resend it), or `removed` (the person took it
   back). Queued messages carry no ambient desktop context:

@@ -1021,7 +1021,6 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "thread-launched",
                 "sent",
                 "status",
-                "steered",
                 "switches-set",
                 "text",
                 "turns",
@@ -1348,7 +1347,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         &json!({ "op": "send", "thread": thread_id, "text": "Also check the docs" }),
     )
     .unwrap();
-    while !seen_replies.contains_key("steered") || !seen_events.contains_key("steered") {
+    while !seen_events.contains_key("steered") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
     write_frame(
@@ -1356,10 +1355,12 @@ fn lever_speaks_every_message_documented_in_readme() {
         &json!({ "op": "send", "thread": thread_id, "text": "Then run the tests" }),
     )
     .unwrap();
-    while !seen_replies.contains_key("queued") || !seen_events.contains_key("queued") {
-        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
-    }
-    let queued_id = seen_replies["queued"]["queued"].clone();
+    let queued_id = loop {
+        let event = record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+        if event["event"] == "queued" && event["state"] == "queued" {
+            break event["queued"].clone();
+        }
+    };
     write_frame(
         &mut peer,
         &json!({ "op": "unqueue", "thread": thread_id, "queued": queued_id }),

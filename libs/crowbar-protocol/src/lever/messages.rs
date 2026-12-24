@@ -27,7 +27,7 @@ use super::thread::{
     SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText,
     TurnsWire, WaitWire, WorkingFolderIdentity,
 };
-use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
+use super::words::{ClosedWhy, ErrorCode, QueuedState, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -800,15 +800,19 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Switches::is_empty")]
         switches: Switches,
     },
-    Steered {
-        thread: String,
-        turn: u64,
-    },
+    /// Lever has saved a message sent while a turn worked. A `queued` event
+    /// follows each change to it, and a `steered` event names it once the
+    /// harness has taken it.
     Queued {
         thread: String,
         turn: u64,
         #[serde(default)]
         queued: String,
+        /// `queued` when it waits for a turn of its own, or `steering` or
+        /// `confirming` when Lever has asked the harness to take it into the
+        /// turn.
+        #[serde(default)]
+        state: QueuedState,
     },
     Archived {
         thread: String,
@@ -1261,6 +1265,9 @@ pub enum Event {
     Steered {
         thread: String,
         turn: u64,
+        /// The ID the message had while it waited for the harness to take it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued: Option<String>,
         #[serde(flatten)]
         steer: SteerWire,
     },

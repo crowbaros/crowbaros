@@ -15,7 +15,7 @@ fn rows(reply: Option<u64>) -> Value {
     ]})
 }
 
-fn drawer<'a>(
+pub(super) fn drawer<'a>(
     cx: &'a mut TestAppContext,
     width: f32,
     thread: &str,
@@ -74,7 +74,7 @@ fn drawer<'a>(
     (view, win)
 }
 
-fn receive(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event: Value) {
+pub(super) fn receive(view: &Entity<AgentSurface>, win: &mut VisualTestContext, event: Value) {
     win.update(|w, cx| {
         let model = view.read(cx).model.clone();
         let effects = model.update(cx, |m, _| m.agent.handle_event(parse_agent_event(&event).unwrap()));
@@ -900,7 +900,7 @@ fn focused_label(win: &mut VisualTestContext) -> Option<String> {
         .and_then(|(_, n)| n.label().map(str::to_owned))
 }
 
-fn arrow_to_row(win: &mut VisualTestContext, title: &str) {
+pub(super) fn arrow_to_row(win: &mut VisualTestContext, title: &str) {
     win.simulate_keystrokes("ctrl-l");
     win.run_until_parked();
     assert!(

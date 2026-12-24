@@ -6,7 +6,8 @@ use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 
 impl AgentController {
     pub(super) fn acknowledge_message(&mut self, thread: &str, open: bool) -> Option<String> {
-        if let Some(submission) = &self.composer.submitted
+        if let Some(at) = self.composer.submission_that_became(thread)
+            && let Some(submission) = self.composer.submitted.get(at)
             && let Some(source) = self
                 .composer
                 .quotes
@@ -403,7 +404,7 @@ impl AgentController {
             self.refuse("Finish choosing the working folder before sending.".into(), effects);
             return;
         }
-        if self.composer.pending_key().is_some() {
+        if self.state.thread().is_none() && self.composer.pending_key().is_some() {
             self.composer.retry_receipt(&mut self.state, None, effects);
             return;
         }
@@ -504,6 +505,7 @@ impl AgentController {
             self.shares.close_share_menu();
             self.composer.forget_removed_quotes();
             self.composer.notices = Default::default();
+            let effect = self.dispatch(command, Vec::new(), false);
             self.composer.submit(
                 Submission {
                     key,
@@ -514,7 +516,7 @@ impl AgentController {
                     documents: Vec::new(),
                     delegate: None,
                 },
-                AgentEffect::SendLeverCommand(command),
+                effect,
                 effects,
             );
             self.reconcile_ui(effects);
@@ -682,19 +684,7 @@ impl AgentController {
                 delegate: send_delegate,
             }
         };
-        let effect = if self.resumes_hands() {
-            AgentEffect::ResumeAndSend {
-                grants: grants_before_send,
-                command: cmd,
-            }
-        } else if route_via_share_worker {
-            AgentEffect::SendWithShare {
-                grants: grants_before_send,
-                command: cmd,
-            }
-        } else {
-            AgentEffect::SendLeverCommand(cmd)
-        };
+        let effect = self.dispatch(cmd, grants_before_send, route_via_share_worker);
         self.composer.submit(submission, effect, effects);
         effects.push(AgentEffect::NotifyDrawer);
     }

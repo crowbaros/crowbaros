@@ -5405,7 +5405,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     assert_eq!(sub.acts.len(), 1);
 }
 
-fn lever_event(value: serde_json::Value) -> AgentEvent {
+pub(super) fn lever_event(value: serde_json::Value) -> AgentEvent {
     parse_agent_event(&value).unwrap()
 }
 
@@ -5529,16 +5529,12 @@ fn a_reconnect_that_cannot_resume_leaves_no_cached_subagent_working_or_its_reque
 
 #[test]
 fn only_a_new_turn_receipt_uses_the_outgoing_message_and_the_echo_has_the_last_word() {
-    for event in ["sent", "queued", "steered", "error", "disconnected", "other thread"] {
+    for event in ["sent", "queued", "error", "disconnected", "other thread"] {
         let mut state = connected_state(true);
         state.select_thread(Some("bay".into()));
         state.begin_sending("Follow up");
         let received = match event {
-            "queued" => AgentEvent::QueueTaken {
-                thread: "bay".into(),
-                turn: 1,
-            },
-            "steered" => AgentEvent::SteerTaken {
+            "queued" => AgentEvent::MessageSaved {
                 thread: "bay".into(),
                 turn: 1,
             },
@@ -5658,13 +5654,32 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
     assert!(state.steering());
     state.set_sending_for_test(true);
     state.apply(
-        lever_event(serde_json::json!({ "reply": "steered", "thread": "t-1", "turn": 1 })),
+        lever_event(serde_json::json!({
+            "reply": "queued", "thread": "t-1", "turn": 1, "queued": "q-2", "state": "steering"
+        })),
         true,
     );
     assert!(!state.sending(), "the reply ends the sending");
     state.apply(
-        lever_event(serde_json::json!({ "event": "steered", "thread": "t-1", "turn": 1, "text": "Also the docs" })),
+        lever_event(serde_json::json!({
+            "event": "queued", "thread": "t-1", "turn": 1, "queued": "q-2", "text": "Also the docs", "state": "steering"
+        })),
         true,
+    );
+    assert_eq!(state.turns()[0].queued.len(), 1);
+    assert!(
+        !state.has_pending_follow_up(),
+        "the harness has it, so the next one follows it"
+    );
+    state.apply(
+        lever_event(serde_json::json!({
+            "event": "steered", "thread": "t-1", "turn": 1, "queued": "q-2", "text": "Also the docs"
+        })),
+        true,
+    );
+    assert!(
+        state.turns()[0].queued.is_empty(),
+        "it shows once, at its place in the turn"
     );
     state.apply(
         lever_event(serde_json::json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "Took it." })),

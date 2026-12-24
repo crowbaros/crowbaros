@@ -152,7 +152,11 @@ impl AgentState {
     }
 
     pub(crate) fn set_sending_for_test(&mut self, sending: bool) {
-        self.sending.message = sending.then(|| "".into());
+        if sending {
+            self.begin_sending("");
+        } else {
+            self.sending.unanswered.clear();
+        }
     }
 
     pub(crate) fn set_thread_for_test(&mut self, thread: Option<String>) {

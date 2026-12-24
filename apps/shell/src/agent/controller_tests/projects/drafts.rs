@@ -897,6 +897,7 @@ fn a_delayed_worker_stop_cannot_cancel_a_newer_first_send() {
     let pending = submitted_share(&mut ctrl, &drafts);
     for draft_key in [None, Some("earlier".into())] {
         let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+            thread: None,
             draft_key,
             message: "Stopped before sending".into(),
         });
@@ -912,6 +913,7 @@ fn a_delayed_worker_stop_cannot_cancel_a_newer_first_send() {
         )));
     }
     let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        thread: None,
         draft_key: drafts.key().map(str::to_owned),
         message: "Stopped before sending".into(),
     });
@@ -2014,7 +2016,6 @@ fn launcher_prompts_send_plain_text_with_the_default_choices_and_never_dispatch_
         assert!(has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send {
             thread: None, project: None, text, model, shares, ..
         } if text == query && model.as_deref() == Some("acme/small") && shares.is_empty())));
-        assert!(!ctrl.can_open_from_launcher());
         let next = act(
             &mut ctrl,
             ThreadAction::LauncherPrompt {

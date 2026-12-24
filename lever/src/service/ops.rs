@@ -2125,7 +2125,15 @@ impl Service {
     ) -> RequestOutcome {
         let mut outcome = self.send_message(SendOrigin::Client(client), request, attached, pre_thread_id, log);
         let reply = outcome.reply.as_ref().and_then(ReplyFrame::as_reply);
-        if let Some(WireReply::Sent { thread, .. } | WireReply::Queued { thread, .. }) = reply {
+        if let Some(
+            WireReply::Sent { thread, .. }
+            | WireReply::Queued {
+                thread,
+                state: QueuedState::Queued,
+                ..
+            },
+        ) = reply
+        {
             outcome
                 .broadcasts
                 .extend(self.message_accepted(thread, client.caller, log));

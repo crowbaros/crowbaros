@@ -1094,7 +1094,15 @@ exercise the choices and verify which prompts reach the harness.
   harness took it, as the person's message does, set to the right, and stays
   there when the thread is read again. Where the harness cannot take one, or
   did not take this one, it waits under the turn, faded, and goes as its
-  own turn when the turns before it end. **Take back** (`unqueue`) removes
+  own turn when the turns before it end. The text stays in the box until Lever
+  has saved the message. Then the box is empty and the message shows under the
+  turn, while the harness has yet to take it, with **The Agent will read this
+  when the current step ends**. A message the harness took says **To be read
+  after this step** for as long as a command that began before it still runs and
+  the Agent has done nothing since. A message Lever has yet to answer holds back only the next
+  one from its own thread. The list, **New thread** and every other thread
+  stay open meanwhile. One that is refused after you left its thread stays in
+  its box, and the drawer names the thread. **Take back** (`unqueue`) removes
   a waiting message while connected and returns the keyboard to the
   message box. Anything you were typing stays there. The box says
   **Queue a follow-up** when a message will queue, including while an
@@ -1249,7 +1257,8 @@ exercise the choices and verify which prompts reach the harness.
   one-line row (`Context compacted`, `Compacting…`, `Compaction failed`, or `Compaction
   cancelled`), replacing legacy raw `Compact context` acts when structured compactions exist.
   A turn's `turn.changes` file link stays visible after the answer without opening a burst.
-  The first send shows **Sending message…** until the turn arrives.
+  The first send shows **Sending message…** until the turn arrives. You can open
+  another thread meanwhile, and the new one waits in the list.
   Below the message, **Working** gives way to **Replying** as the answer
   streams in. After ten seconds with no activity from the Agent, the status
   says **Waiting for first response**. The elapsed time covers the whole turn.

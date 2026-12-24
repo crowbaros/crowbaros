@@ -32,6 +32,16 @@ pub(super) struct QueuedMessage<'a> {
     pub(super) delegate: Option<TurnDelegate>,
 }
 
+impl SendCaller {
+    pub(super) fn may_move_running_work(self) -> bool {
+        self == Self::Person
+    }
+
+    fn awaits_outcome(self) -> bool {
+        matches!(self, Self::Action { .. })
+    }
+}
+
 impl PendingSteer {
     pub(super) fn deadline(&self) -> Option<Instant> {
         match self.caller {
@@ -73,8 +83,9 @@ impl Service {
     }
 
     /// Steers a message into a thread's turn under way, when its harness can
-    /// take one. The reply waits on the harness's answer: `steered`, or
-    /// `not-steered` with why.
+    /// take one. The message shows in the thread, and its sender is answered,
+    /// once Lever has saved it. An action's reply waits on what the harness
+    /// does with it, for as long as the action may take.
     pub(super) fn steer_into_turn(
         &mut self,
         client: SendClient,
@@ -286,12 +297,21 @@ impl Service {
                 },
                 text,
             );
+            if client.caller.may_move_running_work() {
+                harness.hurry_message();
+            }
         }
+        let announced = Self::announce_queued(
+            (!client.caller.awaits_outcome()).then_some(client.peer_id),
+            thread_id,
+            turn,
+            &queued,
+        );
         self.turns.push_pending_steer(PendingSteer {
             checking_queue: false,
             steer,
             caller: client.caller,
-            peer_id: Some(client.peer_id),
+            peer_id: client.caller.awaits_outcome().then_some(client.peer_id),
             thread_id: thread_id.to_string(),
             turn,
             text: text.to_string(),
@@ -304,11 +324,7 @@ impl Service {
             stopped: false,
             queued,
         });
-        RequestOutcome {
-            reply: None,
-            subscribe: None,
-            broadcasts: Vec::new(),
-        }
+        announced.into_outcome()
     }
 
     /// Whether a message sent now can wait behind the thread's turn: one of
@@ -454,13 +470,7 @@ impl Service {
             },
             log,
         );
-        let mut replies = effects.replies.into_iter();
-        let reply = replies.next();
-        RequestOutcome {
-            reply: reply.as_ref().map(|r| r.message.clone()),
-            subscribe: reply.and_then(|r| r.subscribe),
-            broadcasts: effects.broadcasts,
-        }
+        effects.into_outcome()
     }
 
     pub(super) fn next_steer_check(&self) -> Option<Duration> {
@@ -573,7 +583,7 @@ impl Service {
             mut queued,
             ..
         } = pending;
-        let action = matches!(caller, SendCaller::Action { .. });
+        let action = caller.awaits_outcome();
         let strict = matches!(caller, SendCaller::Action { steer_only: true, .. });
         let to = if uncertain {
             QueuedState::Uncertain
@@ -596,17 +606,13 @@ impl Service {
         }
         if let Err(err) = self.record().settle_steer(&thread_id, &queued, &to) {
             self.discard_delivery(&queued.id);
-            store_failed(log, &err);
+            self.record().could_not_save(&thread_id, &err, log);
             return Effects {
                 broadcasts: Vec::new(),
                 replies: peer_id
                     .map(|peer_id| PeerReply {
                         peer_id,
-                        message: if action {
-                            super::wire::mcp_result(false, "Could not record the steering result.".into(), None)
-                        } else {
-                            error_reply(ErrorCode::StorageError, &err)
-                        },
+                        message: super::wire::mcp_result(false, "Could not record the steering result.".into(), None),
                         subscribe: None,
                     })
                     .into_iter()
@@ -766,8 +772,9 @@ impl Service {
         }
     }
 
-    /// Tells who watches a thread of a message that now waits behind `turn`,
-    /// or was dropped there, and answers `peer_id` with `queued`.
+    /// Tells who watches a thread of a message that now waits behind `turn` or
+    /// for its harness, or was dropped there, and answers `peer_id` with
+    /// `queued`.
     fn announce_queued(peer_id: Option<u64>, thread_id: &str, turn: u64, queued: &QueuedRecord) -> Effects {
         Effects {
             broadcasts: vec![Broadcast {
@@ -784,6 +791,7 @@ impl Service {
                             thread: thread_id.to_string(),
                             turn,
                             queued: queued.id.clone(),
+                            state: queued.state.clone(),
                         }.into()
                     },
                     subscribe: queued.from_person.then(|| thread_id.to_string()),
@@ -937,6 +945,7 @@ impl Service {
         let event = WireEvent::Steered {
             thread: thread_id.clone(),
             turn: pending.turn,
+            queued: Some(pending.queued.id),
             steer: SteerWire {
                 text: pending.text,
                 at: None,
@@ -961,24 +970,12 @@ impl Service {
                 .peer_id
                 .map(|peer_id| PeerReply {
                     peer_id,
-                    message: {
-                        let reply = WireReply::Steered {
-                            thread: thread_id.clone(),
-                            turn: pending.turn,
-                        }
-                        .into();
-                        if matches!(pending.caller, SendCaller::Action { .. }) {
-                            delivery
-                                .filter(|delivery| delivery.permit.can_report(self))
-                                .map_or_else(
-                                    || super::wire::thread_failure(&reply),
-                                    |delivery| delivery.permit.receipt(&reply),
-                                )
-                        } else {
-                            reply
-                        }
-                    },
-                    subscribe: (pending.caller == SendCaller::Person).then(|| thread_id.clone()),
+                    message: delivery
+                        .filter(|delivery| delivery.permit.can_report(self))
+                        .map_or_else(super::wire::unfinished, |delivery| {
+                            delivery.permit.steered(pending.turn)
+                        }),
+                    subscribe: None,
                 })
                 .into_iter()
                 .collect(),

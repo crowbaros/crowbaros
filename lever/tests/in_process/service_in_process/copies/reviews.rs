@@ -614,7 +614,8 @@ fn steer_refuses_when_review_harness_process_cwd_leaves_the_copy() {
         .is_none()
     );
     wait_for_workers(&env.svc, idle, 1);
-    assert!(env.svc.on_wake(&mut env.log).replies.is_empty());
+    let saved = &env.svc.on_wake(&mut env.log).replies[0].message;
+    assert_eq!(saved["state"], "steering", "{saved}");
     assert!(
         env.handle
             .take_calls()
@@ -803,7 +804,8 @@ fn promoted_managed_copy_child_refuses_steer_when_copy_is_reserved() {
         .is_none()
     );
     wait_for_workers(&env.svc, idle, 1);
-    assert!(env.svc.on_wake(&mut env.log).replies.is_empty());
+    let saved = &env.svc.on_wake(&mut env.log).replies[0].message;
+    assert_eq!(saved["state"], "steering", "{saved}");
     assert!(
         env.handle
             .take_calls()

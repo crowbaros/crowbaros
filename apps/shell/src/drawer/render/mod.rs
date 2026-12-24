@@ -874,7 +874,7 @@ impl Render for AgentSurface {
             && let Some(notice) = self.history_notice(&controller, column, p, cx)
         {
             body = body.child(notice.px_0());
-        } else if state.turns().is_empty() && (state.is_busy() || state.working()) {
+        } else if state.turns().is_empty() && (state.is_busy() || state.sending() || state.working()) {
             let status = if state.loading() {
                 "Opening thread…"
             } else if state.sending() {

@@ -143,6 +143,16 @@ pub(crate) fn cancel_async_message_request(request_id: &str, message_uuid: &str)
     )
 }
 
+pub(super) fn background_task_request(request_id: &str, tool_use_id: &str) -> Value {
+    control_request_line(
+        request_id,
+        json!({
+            "subtype": "background_tasks",
+            "tool_use_id": tool_use_id,
+        }),
+    )
+}
+
 pub(crate) fn stop_task_request(request_id: &str, task_id: &str) -> Value {
     control_request_line(
         request_id,

@@ -446,22 +446,26 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   answers, acts, notes, and errors are shown as their Unicode pictures (`␛` for
   escape) and do nothing. Line ends and tabs stay, and carriage returns are
   dropped.
-- **A message while the Agent works.** `crowbar-agent --resume ID
-  "<request>"` sent while the thread works on a turn is taken into that turn
-  where its harness can steer one: the client says so on standard error, and
-  writes the rest of the turn's answer, with the message as `> <request>` where
-  the Agent took it. Every client that follows the turn shows it there, and
-  `--resume ID` shows it there in the record. Where the harness cannot take a
-  message into a turn under way, or did not take this one, the message waits
-  and goes as its own turn when the turns before it end, and the client
-  follows that turn. Ctrl-C while it waits takes it back, as `crowbar-agent
-  --resume ID --unqueue Q` does from another terminal. A client that follows
-  the thread shows it as `[waiting] <request>`, with how to take it back, and
-  a Stop of the turn before it drops it: `[not sent] <request>`, here and in
-  `--resume ID`. When Codex or Antigravity leaves delivery in doubt,
-  `--resume ID` shows `[delivery uncertain, no retry]`. Check the answer
-  before sending that message again. The line-at-a-time mode takes no
-  message while a turn works.
+- **A message while the Agent works.** `crowbar-agent --resume ID "<request>"`
+  sent while the thread works on a turn is taken into that turn where its
+  harness can steer one. Lever has the message at once. The client says that the
+  Agent reads it when the current step ends, waits for that, says so on standard
+  error, and writes the rest of the turn's answer, with the message as `>
+  <request>` where the Agent took it. It waits no longer than the turn. Ctrl-C
+  leaves the message with the Agent, and `--resume ID` shows what became of it.
+  Every client that follows the turn shows it there, and `--resume ID` shows it
+  there in the record. Where the harness cannot take a message into a turn under
+  way, or did not take this one, the message waits and goes as its own turn when
+  the turns before it end, and the client follows that turn. Ctrl-C while it
+  waits takes it back, as `crowbar-agent --resume ID --unqueue Q` does from
+  another terminal. A client that follows the thread shows it as `[waiting]
+  <request>`, with how to take it back, or as `[read when the current step ends]
+  <request>` while the harness has it, and a Stop of the turn before it drops
+  it: `[not sent] <request>`, here and in `--resume ID`. When Codex or
+  Antigravity leaves delivery in doubt, the client says so and exits with status
+  1, and `--resume ID` shows `[delivery uncertain, no retry]`. Check the answer
+  before sending that message again. The line-at-a-time mode takes no message
+  while a turn works.
 - **A message without an answer.** When a turn fails or is interrupted, the
   client says why where Lever [knows the cause](../README.md#the-harness), with
   the harness's own words, and exits with status 1. If the harness needs a
