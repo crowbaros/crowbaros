@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 
 use super::{SYSTEM_THEMES_DIR, ThemeStore, collection, contained, installed_root};
-#[cfg(feature = "images")]
-use crate::{ActiveTheme, wallpaper};
 use crate::{Theme, artwork, is_builtin_id, preferences::Wallpaper, slugify, validate_filename, validate_slug};
 use std::path::{Path, PathBuf};
 
@@ -63,26 +61,6 @@ impl ThemeStore {
             return None;
         }
         root.file_name()?.to_str().filter(|id| collection::is_original(id))
-    }
-
-    /// Match a bundled wallpaper to its installed original, including the published pixels.
-    #[cfg(feature = "images")]
-    pub fn original_family(&self, active: &ActiveTheme, info: &wallpaper::Info, rgba: &[u8]) -> Option<String> {
-        if info.origin != wallpaper::Origin::Bundled || active.background_revision.as_ref() != Some(&info.revision) {
-            return None;
-        }
-        let file = active.background.as_deref()?;
-        let theme = self.get_theme(&active.theme_id)?;
-        let family = self.collection_family(&theme, file)?;
-        let path = self.resolve_background_path(&theme, Some(file))?;
-        if active.background_path.as_ref() != Some(&path) {
-            return None;
-        }
-        let image = crate::images::load(&path).ok()?;
-        if image.dimensions() != (info.width, info.height) || image.as_raw() != rgba {
-            return None;
-        }
-        Some(family.to_owned())
     }
 
     /// Name a picture to add to the theme `id`, after the file it came from. `taken` is the
