@@ -1231,6 +1231,7 @@ impl AgentState {
             | AgentEvent::Projects(..)
             | AgentEvent::ProjectSaved(_)
             | AgentEvent::Notes(_)
+            | AgentEvent::FilesEdited
             | AgentEvent::ProjectArchivePreview(_)
             | AgentEvent::ProjectArchived { .. }
             | AgentEvent::ProjectUpdated { .. }

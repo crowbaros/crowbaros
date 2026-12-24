@@ -1134,6 +1134,11 @@ pub enum Event {
     NotesChanged {
         project: String,
     },
+    /// A thread changed a file it had not changed in its turn. Who works in a
+    /// folder may differ from what `check-work-folder` last said.
+    FilesEdited {
+        thread: String,
+    },
     Projects {
         projects: Vec<ProjectSummary>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

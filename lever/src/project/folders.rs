@@ -14,6 +14,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectPaths {
@@ -581,19 +582,50 @@ pub(crate) struct ThreadAtWork {
     pub(crate) files: BTreeSet<String>,
 }
 
+struct RealPaths {
+    lookups: usize,
+    until: Instant,
+}
+
+impl RealPaths {
+    fn new() -> Self {
+        Self {
+            lookups: 4096,
+            until: Instant::now() + Duration::from_secs(2),
+        }
+    }
+
+    fn find(&mut self, path: &Path) -> Option<PathBuf> {
+        for known in path.ancestors() {
+            self.lookups = self.lookups.checked_sub(1)?;
+            if Instant::now() >= self.until {
+                return None;
+            }
+            match known.canonicalize() {
+                Ok(real) if known == path => return Some(real),
+                Ok(real) => return Some(real.join(path.strip_prefix(known).ok()?)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
 impl ThreadAtWork {
-    fn in_folder(&self, folder: &Path, home: &Path) -> Option<FolderWriter> {
-        let mut files: Vec<_> = self
+    fn in_folder(&self, folder: &Path, home: &Path, paths: &mut RealPaths) -> Option<FolderWriter> {
+        let within = |path: &Path| {
+            let file = path.strip_prefix(folder).ok()?;
+            Some(if file.as_os_str().is_empty() {
+                ".".to_owned()
+            } else {
+                file.to_string_lossy().into_owned()
+            })
+        };
+        let files: BTreeSet<_> = self
             .files
             .iter()
-            .filter_map(|file| Path::new(file).strip_prefix(folder).ok())
-            .map(|file| {
-                if file.as_os_str().is_empty() {
-                    ".".into()
-                } else {
-                    file.to_string_lossy().into_owned()
-                }
-            })
+            .filter_map(|file| within(Path::new(file)).or_else(|| within(&paths.find(Path::new(file))?)))
             .collect();
         let cwd = Path::new(&self.cwd).canonicalize().ok();
         let here = cwd.as_ref().is_some_and(|cwd| cwd.starts_with(folder));
@@ -602,11 +634,10 @@ impl ThreadAtWork {
             return None;
         }
         let count = files.len() as u32;
-        files.truncate(FolderWriter::NAMED);
         Some(FolderWriter {
             thread: self.thread.clone(),
             title: self.title.clone(),
-            files,
+            files: files.into_iter().take(FolderWriter::NAMED).collect(),
             count,
             around,
         })
@@ -627,12 +658,13 @@ impl FolderVisit {
         copies::verify(&self.folder)?;
         let path = Path::new(&self.folder.path);
         let home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+        let mut paths = RealPaths::new();
         Ok(WorkFolder {
             git: copies::starts(path).unwrap_or_default(),
             writers: self
                 .at_work
                 .iter()
-                .filter_map(|thread| thread.in_folder(path, &home))
+                .filter_map(|thread| thread.in_folder(path, &home, &mut paths))
                 .collect(),
             project: self.project,
             copy_by_default: self.copy_by_default,

@@ -7,14 +7,17 @@ use crowbar_protocol::lever::{
 };
 use std::io::Result;
 
-fn visit(lever: &mut Connection, request: &CheckWorkFolder) -> Result<Option<Box<WorkFolder>>> {
+type Visited = std::result::Result<Box<WorkFolder>, Option<ErrorCode>>;
+
+fn visit(lever: &mut Connection, request: &CheckWorkFolder) -> Result<Visited> {
     match lever.request(&ClientRequest::CheckWorkFolder(request.clone()))? {
-        Reply::WorkFolder(folder) => Ok(Some(folder)),
+        Reply::WorkFolder(folder) => Ok(Ok(folder)),
         reply => {
-            if refused(&reply) == Some(&ErrorCode::InvalidRequest) {
+            let code = refused(&reply);
+            if code == Some(&ErrorCode::InvalidRequest) {
                 eprintln!("Use crowbar-agent projects to check project IDs and folders.");
             }
-            Ok(None)
+            Ok(Err(code.cloned()))
         }
     }
 }
@@ -56,6 +59,7 @@ fn prepare(
     let Reply::ProjectCopy { copy } = reply else {
         refused(&reply);
         eprintln!("Nothing was sent. The project's folder is as it was.");
+        eprintln!("To leave part of a large folder out of a copy, use --exclude PATH.");
         return Ok(None);
     };
     show_copy(&copy);
@@ -69,32 +73,28 @@ pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Resul
     let Some(project) = launch.project.clone() else {
         return Ok(true);
     };
-    let folder = match &launch.workspace {
-        Some(LaunchWorkspace::Root { folder }) => folder.clone(),
-        Some(LaunchWorkspace::Copy(options)) => options.folder.clone(),
-        Some(LaunchWorkspace::ExistingCopy { .. }) | None => None,
-    };
-    let Some(folder) = visit(lever, &CheckWorkFolder { project, folder })? else {
+    if let Some(LaunchWorkspace::ExistingCopy { id, .. }) = &launch.workspace {
+        let reply = lever.request(&ClientRequest::ProjectCopies(ProjectCopies {
+            project,
+            before: None,
+            id: id.clone(),
+        }))?;
+        let Reply::ProjectCopies { copies, .. } = reply else {
+            refused(&reply);
+            return Ok(false);
+        };
+        for row in &copies {
+            show_copy(&row.copy);
+        }
+        return Ok(true);
+    }
+    let folder = launch.cwd.clone();
+    let Ok(folder) = visit(lever, &CheckWorkFolder { project, folder })? else {
         return Ok(false);
     };
     let wanted = match &launch.workspace {
         Some(LaunchWorkspace::Copy(options)) => options.as_ref().clone(),
         None if folder.copy_by_default => LaunchCopy::default(),
-        Some(LaunchWorkspace::ExistingCopy { id, .. }) => {
-            let reply = lever.request(&ClientRequest::ProjectCopies(ProjectCopies {
-                project: folder.project,
-                before: None,
-                id: id.clone(),
-            }))?;
-            let Reply::ProjectCopies { copies, .. } = reply else {
-                refused(&reply);
-                return Ok(false);
-            };
-            for row in &copies {
-                show_copy(&row.copy);
-            }
-            return Ok(true);
-        }
         _ => {
             eprintln!("Folder  {}", plain(&folder.folder));
             if let Some(others) = folder.others() {
@@ -141,13 +141,7 @@ fn list(lever: &mut Connection, project: &str) -> Result<Option<Vec<ProjectCopyS
     }
 }
 
-pub(crate) fn copies(lever: &mut Connection, request: &CheckWorkFolder) -> Result<Ended> {
-    let Some(folder) = visit(lever, request)? else {
-        return Ok(Ended::Failed);
-    };
-    let Some(copies) = list(lever, &folder.project)? else {
-        return Ok(Ended::Failed);
-    };
+fn show_folder(folder: &WorkFolder) {
     println!("Folder  {}", plain(&folder.folder));
     if let Some(others) = folder.others() {
         println!("{}", plain(&others));
@@ -159,7 +153,25 @@ pub(crate) fn copies(lever: &mut Connection, request: &CheckWorkFolder) -> Resul
         starts.extend(git.branches.iter().map(|name| format!("branch={name}")));
         println!("Copy from  {}", plain(&starts.join("  ")));
     }
-    for row in copies.iter().filter(|row| row.copy.source.path == folder.folder) {
+}
+
+pub(crate) fn copies(lever: &mut Connection, request: &CheckWorkFolder) -> Result<Ended> {
+    let visited = visit(lever, request)?;
+    if !matches!(visited, Ok(_) | Err(Some(ErrorCode::ProjectError))) {
+        return Ok(Ended::Failed);
+    }
+    let Some(copies) = list(lever, &request.project)? else {
+        return Ok(Ended::Failed);
+    };
+    let (source, ended) = match visited {
+        Ok(folder) => {
+            show_folder(&folder);
+            (Some(folder.folder), Ended::Done)
+        }
+        Err(_) => (request.folder.clone(), Ended::Failed),
+    };
+    let from = |row: &&ProjectCopyStatus| source.as_ref().is_none_or(|source| row.copy.source.path == *source);
+    for row in copies.iter().filter(from) {
         let state = row.unavailable().unwrap_or_else(|| "Available".into());
         println!(
             "\n{}  {}\n{}",
@@ -171,5 +183,5 @@ pub(crate) fn copies(lever: &mut Connection, request: &CheckWorkFolder) -> Resul
             println!("{line}");
         }
     }
-    Ok(Ended::Done)
+    Ok(ended)
 }

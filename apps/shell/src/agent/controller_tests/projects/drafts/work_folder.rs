@@ -88,7 +88,13 @@ fn draft(text: &str) -> AgentController {
     ctrl
 }
 
+fn offer(ctrl: &mut AgentController) -> Vec<AgentEffect> {
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())))
+}
+
 fn sent(ctrl: &mut AgentController) -> (String, Option<LaunchWorkspace>) {
+    offer(ctrl);
     let entered = ctrl.handle_intent(AgentIntent::Enter);
     let drafts = archive(&entered);
     let effects = ctrl.handle_event(saved_event(&drafts, true));
@@ -396,6 +402,7 @@ fn the_draft_names_who_else_works_there_and_asks_again_when_that_changes() {
         ]))
         .unwrap()
     };
+    tell(&mut ctrl, found("one", "/work/Books"));
     let changed = ctrl.handle_event(AgentEvent::Threads {
         threads: rows(true),
         finished: false,
@@ -434,4 +441,172 @@ fn the_draft_names_who_else_works_there_and_asks_again_when_that_changes() {
     ctrl.handle_intent(AgentIntent::DrawerClosed);
     assert_eq!(asked(&ctrl.handle_intent(AgentIntent::DrawerOpened)).len(), 1);
     assert!(matches!(place(&ctrl), DraftPlace::Copying(_)));
+}
+
+fn several_folders() -> AgentController {
+    let mut ctrl = draft("Fix the cover");
+    let project = ProjectSummary {
+        folders: vec!["/work/Art".into()],
+        ..super::saved("one", "/work/Books")
+    };
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None));
+    ctrl
+}
+
+fn show(ctrl: &mut AgentController) {
+    choose(ctrl, FolderAction::Show);
+    ctrl.handle_event(AgentEvent::ProjectCopies {
+        copies: Vec::new(),
+        before: None,
+    });
+}
+
+#[test]
+fn the_folder_in_use_stays_marked_after_looking_at_another() {
+    let mut ctrl = several_folders();
+    let marked = |ctrl: &AgentController| ctrl.render_snapshot().folder_picker.unwrap().in_folder();
+    show(&mut ctrl);
+    assert!(marked(&ctrl));
+    choose(&mut ctrl, FolderAction::Root("/work/Art".into()));
+    assert!(!marked(&ctrl));
+    choose(&mut ctrl, FolderAction::Root("/work/Books".into()));
+    assert!(marked(&ctrl));
+
+    let mut ctrl = several_folders();
+    tell(
+        &mut ctrl,
+        WorkFolder {
+            copy_by_default: true,
+            ..found("one", "/work/Books")
+        },
+    );
+    show(&mut ctrl);
+    for root in ["/work/Art", "/work/Books"] {
+        assert!(!marked(&ctrl));
+        choose(&mut ctrl, FolderAction::Root(root.into()));
+    }
+    assert!(!marked(&ctrl));
+}
+
+fn looks_for_models_in(ctrl: &AgentController, effects: &[AgentEffect], folder: &str) {
+    assert_eq!(ctrl.state().catalog_scope().cwd.as_deref(), Some(folder));
+    assert!(
+        has_command(
+            effects,
+            |c| matches!(c, AgentCommand::FetchModes { scope, .. } if scope.cwd.as_deref() == Some(folder))
+        ),
+        "{folder} {effects:?}"
+    );
+}
+
+#[test]
+fn models_are_looked_up_where_the_draft_works() {
+    let mut ctrl = several_folders();
+    show(&mut ctrl);
+    choose(&mut ctrl, FolderAction::Root("/work/Art".into()));
+    let chosen = choose(&mut ctrl, FolderAction::Folder);
+    looks_for_models_in(&ctrl, &chosen, "/work/Art");
+    assert_eq!(ctrl.state().review_targets_key().cwd.as_deref(), Some("/work/Art"));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+
+    let request = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+    assert_eq!(request.folder.as_deref(), Some("/work/Art"));
+    assert_eq!(ctrl.state().catalog_scope().cwd.as_deref(), Some("/work/Art"));
+    let made = finish(&mut ctrl, &request, Ok(()));
+    looks_for_models_in(&ctrl, &made, "/state/copies/c-one");
+    assert_eq!(ctrl.state().review_targets_key().cwd.as_deref(), Some("/work/Art"));
+    let id = active(&ctrl);
+    act(&mut ctrl, ThreadAction::New);
+    assert_eq!(ctrl.state().catalog_scope().cwd, None);
+    act(&mut ctrl, ThreadAction::OpenDraft(id));
+    let entered = ctrl.handle_intent(AgentIntent::Enter);
+    looks_for_models_in(&ctrl, &entered, "/state/copies/c-one");
+    let drafts = archive(&offer(&mut ctrl));
+    assert!(has_command(&ctrl.handle_event(saved_event(&drafts, true)), |c| {
+        matches!(c, AgentCommand::Send { workspace: Some(place), .. } if Some(&place.workspace) == in_copy().as_ref())
+    }));
+
+    let mut ctrl = draft("Fix the cover");
+    let request = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+    finish(&mut ctrl, &request, Ok(()));
+    offer(&mut ctrl);
+    let left = retarget(&mut ctrl, Some("two"));
+    looks_for_models_in(&ctrl, &left, "/other/Books");
+}
+
+fn fail_look(ctrl: &mut AgentController, reason: &str) -> Vec<AgentEffect> {
+    ctrl.handle_event(AgentEvent::WorkFolder {
+        request: CheckWorkFolder {
+            project: "one".into(),
+            folder: Some("/work/Books".into()),
+        },
+        found: Err(reason.into()),
+    })
+}
+
+#[test]
+fn a_folder_lever_cannot_check_says_so_can_be_checked_again_and_never_holds_up_send() {
+    let mut ctrl = draft("Check the ending");
+    let line = |ctrl: &AgentController| {
+        let place = ctrl.render_snapshot().work_place.unwrap();
+        (place.unchecked, place.checking)
+    };
+    assert_eq!(line(&ctrl), (None, true));
+    assert!(asked(&fail_look(&mut ctrl, "The folder is missing.")).is_empty());
+    assert_eq!(line(&ctrl), (Some("The folder is missing.".into()), false));
+    let again = choose(&mut ctrl, FolderAction::Check);
+    assert_eq!(asked(&again).len(), 1);
+    assert_eq!(line(&ctrl), (Some("The folder is missing.".into()), true));
+    assert!(asked(&choose(&mut ctrl, FolderAction::Check)).is_empty());
+    tell(&mut ctrl, found("one", "/work/Books"));
+    assert_eq!(line(&ctrl), (None, false));
+
+    show(&mut ctrl);
+    tell(&mut ctrl, found("one", "/work/Books"));
+    let looked = choose(&mut ctrl, FolderAction::Check);
+    assert_eq!(asked(&looked).len(), 1);
+    fail_look(&mut ctrl, "Too slow.");
+    let picker = ctrl.render_snapshot().folder_picker.unwrap();
+    assert_eq!((picker.unchecked.as_deref(), picker.error), (Some("Too slow."), None));
+    choose(&mut ctrl, FolderAction::Close);
+
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert_eq!(line(&ctrl).0.as_deref(), Some("Lever is offline."));
+    let back = ctrl.handle_event(connected(true));
+    assert_eq!(asked(&back).len(), 1);
+    fail_look(&mut ctrl, "Too slow.");
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+    assert!(ctrl.render_snapshot().send_blocker().is_none());
+    let entered = ctrl.handle_intent(AgentIntent::Enter);
+    let drafts = archive(&entered);
+    assert!(has_command(&ctrl.handle_event(saved_event(&drafts, true)), |c| {
+        matches!(c, AgentCommand::Send { .. })
+    }));
+}
+
+#[test]
+fn an_edit_elsewhere_checks_the_visible_folder_again_one_look_at_a_time() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    for _ in 0..3 {
+        assert!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).is_empty());
+    }
+    let answer = |ctrl: &mut AgentController| {
+        ctrl.handle_event(AgentEvent::WorkFolder {
+            request: CheckWorkFolder {
+                project: "one".into(),
+                folder: Some("/work/Books".into()),
+            },
+            found: Ok(Box::new(found("one", "/work/Books"))),
+        })
+    };
+    assert_eq!(asked(&answer(&mut ctrl)).len(), 1);
+    assert!(asked(&answer(&mut ctrl)).is_empty());
+    assert_eq!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).len(), 1);
+    answer(&mut ctrl);
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    assert!(asked(&ctrl.handle_event(AgentEvent::FilesEdited)).is_empty());
+    assert_eq!(asked(&ctrl.handle_intent(AgentIntent::DrawerOpened)).len(), 1);
 }

@@ -15,11 +15,12 @@ use std::{
     net::Shutdown,
     os::{fd::AsFd, unix::net::UnixStream},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
 const LAUNCH_DEADLINE: Duration = Duration::from_secs(210);
+const CANCEL_AGAIN: Duration = Duration::from_millis(100);
 const COPY_DEADLINE: Duration = Duration::from_secs(150);
 const LOOK_DEADLINE: Duration = Duration::from_secs(15);
 const OFFLINE: &str = "Lever is offline. Try again when it reconnects.";
@@ -80,6 +81,44 @@ impl LaunchControl {
     }
 }
 
+#[derive(Default)]
+pub(super) struct CopyControl(Mutex<CopyRequest>);
+
+#[derive(Default, PartialEq, Eq)]
+enum CopyRequest {
+    #[default]
+    Unsent,
+    Sent,
+    Ended,
+}
+
+impl CopyControl {
+    fn state(&self) -> MutexGuard<'_, CopyRequest> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn submit(&self, stream: &mut FramedStream, request: &ClientRequest, deadline: Instant) -> bool {
+        let mut state = self.state();
+        if *state != CopyRequest::Unsent || stream.write_frame_before(request, deadline).is_err() {
+            return false;
+        }
+        *state = CopyRequest::Sent;
+        true
+    }
+
+    fn running_when_cancelled(&self) -> bool {
+        let mut state = self.state();
+        if *state == CopyRequest::Unsent {
+            *state = CopyRequest::Ended;
+        }
+        *state == CopyRequest::Sent
+    }
+
+    fn end(&self) {
+        *self.state() = CopyRequest::Ended;
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ProjectActions(Arc<Path>);
 
@@ -136,25 +175,39 @@ impl ProjectActions {
         }
     }
 
-    pub(super) fn prepare_copy(&self, copy: CreateProjectCopy) -> Result<Box<ProjectCopy>, String> {
+    pub(super) fn prepare_copy(
+        &self,
+        copy: CreateProjectCopy,
+        control: &CopyControl,
+    ) -> Result<Box<ProjectCopy>, String> {
         let start = Instant::now();
         let mut stream = self.connect(start + INIT_DEADLINE).ok_or(OFFLINE)?;
         let key = copy.key.clone();
-        match exchange(
-            &mut stream,
-            &ClientRequest::CreateProjectCopy(copy),
-            start + COPY_DEADLINE,
-        ) {
+        let request = ClientRequest::CreateProjectCopy(copy);
+        let reply = control
+            .submit(&mut stream, &request, start + INIT_DEADLINE)
+            .then(|| reply_before(&mut stream, start + COPY_DEADLINE))
+            .flatten();
+        control.end();
+        match reply {
             Some(Reply::ProjectCopy { copy }) if copy.key == key => Ok(copy),
             Some(Reply::Error { message, .. }) => Err(message),
             _ => Err("The connection to Lever was lost. Nothing was sent. Try again.".into()),
         }
     }
 
-    pub(super) fn cancel_copy(&self, copy: CancelProjectCopy) {
-        let deadline = Instant::now() + INIT_DEADLINE;
-        if let Some(mut stream) = self.connect(deadline) {
-            exchange(&mut stream, &ClientRequest::CancelProjectCopy(copy), deadline);
+    pub(super) fn cancel_copy(&self, copy: CancelProjectCopy, control: &CopyControl) {
+        let start = Instant::now();
+        let request = ClientRequest::CancelProjectCopy(copy);
+        while control.running_when_cancelled() && start.elapsed() < COPY_DEADLINE {
+            let deadline = Instant::now() + INIT_DEADLINE;
+            let reply = self
+                .connect(deadline)
+                .and_then(|mut stream| exchange(&mut stream, &request, deadline));
+            if matches!(reply, Some(Reply::Ok)) {
+                return;
+            }
+            std::thread::sleep(CANCEL_AGAIN);
         }
     }
 
@@ -164,7 +217,7 @@ impl ProjectActions {
         match exchange(&mut stream, &ClientRequest::CheckWorkFolder(folder), deadline) {
             Some(Reply::WorkFolder(folder)) => Ok(folder),
             Some(Reply::Error { message, .. }) => Err(message),
-            _ => Err("Could not check the folder. Try again.".into()),
+            _ => Err("Lever did not answer.".into()),
         }
     }
 

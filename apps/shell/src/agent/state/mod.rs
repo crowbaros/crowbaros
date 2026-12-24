@@ -317,6 +317,8 @@ struct WorkingFolder {
     path: Option<String>,
     #[serde(skip)]
     choice: FolderChoice,
+    #[serde(skip)]
+    source: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -1221,10 +1223,7 @@ impl AgentState {
     /// The active thread's `review_targets` lookup key (or draft folder,
     /// harness and mode when starting a new thread).
     pub(crate) fn review_targets_key(&self) -> ReviewTargetsKey {
-        let cwd = self
-            .draft_project()
-            .map(|p| p.primary.clone())
-            .or_else(|| self.cwd().map(str::to_owned));
+        let cwd = self.cwd.source.clone().or_else(|| self.cwd().map(str::to_owned));
         ReviewTargetsKey {
             thread: self.thread.clone(),
             cwd,
@@ -1642,6 +1641,18 @@ impl AgentState {
         self.new_thread.project = project;
         self.on_instance_switch();
         self.error = None;
+    }
+
+    pub(crate) fn folder_choices_shown(&self) -> bool {
+        self.offer_known() || self.modes_loading() || self.new_thread_model().is_some()
+    }
+
+    pub(crate) fn work_in(&mut self, folder: String, source: String) {
+        if self.cwd.path.as_ref() != Some(&folder) {
+            self.forget_folder_catalog();
+            self.cwd.path = Some(folder);
+        }
+        self.cwd.source = Some(source);
     }
 
     pub(crate) fn catalog_scope(&self) -> CatalogScope {

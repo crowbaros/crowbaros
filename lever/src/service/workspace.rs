@@ -99,7 +99,7 @@ impl Service {
                 }
                 Ok(Workspace::Managed(copy))
             }
-            None if found.workspace == "copy" => new_copy(project, folder, &LaunchCopy::default()),
+            None if found.starts_in_copies() => new_copy(project, folder, &LaunchCopy::default()),
             None => Ok(Workspace::Root(folder.to_owned())),
         }
     }

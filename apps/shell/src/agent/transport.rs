@@ -16,8 +16,9 @@ use drafts::DraftWriter;
 use images::OriginalFile;
 #[cfg(test)]
 pub(super) use images::viewed_reads;
-use project_actions::LaunchControl;
+use project_actions::{CopyControl, LaunchControl};
 use std::{
+    collections::HashMap,
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -408,6 +409,7 @@ pub(super) fn start_with_stream_clone(
     let path_for_cmds = state_path.clone();
     std::thread::spawn(move || {
         let mut launch = Arc::new(LaunchControl::default());
+        let mut copies: HashMap<String, Arc<CopyControl>> = HashMap::new();
         for cmd in cmd_rx {
             let selection = match &cmd {
                 AgentCommand::Select { thread } => Some(thread.clone().map(ThreadSource::Conversation)),
@@ -519,16 +521,21 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::CreateProjectCopy(request) => {
                     let projects = launch_projects.clone();
                     let events = events_for_cmds.clone();
+                    let control = Arc::new(CopyControl::default());
+                    copies.retain(|_, control| Arc::strong_count(control) > 1);
+                    copies.insert(request.key.clone(), control.clone());
                     std::thread::spawn(move || {
                         let key = request.key.clone();
-                        let made = projects.prepare_copy(request);
+                        let made = projects.prepare_copy(request, &control);
                         let _ = events.send(AgentEvent::CopyFinished { key, made });
                     });
                     continue;
                 }
                 AgentCommand::CancelProjectCopy(request) => {
-                    let projects = launch_projects.clone();
-                    std::thread::spawn(move || projects.cancel_copy(request));
+                    if let Some(control) = copies.get(&request.key).cloned() {
+                        let projects = launch_projects.clone();
+                        std::thread::spawn(move || projects.cancel_copy(request, &control));
+                    }
                     continue;
                 }
                 AgentCommand::CheckWorkFolder(request) => {

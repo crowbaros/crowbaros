@@ -12,9 +12,9 @@ use crowbar_protocol::lever::{
 use std::path::Path;
 
 pub(super) fn validate(args: &LaunchThread) -> Result<(), RequestOutcome> {
-    if usize::from(args.project.is_some()) + usize::from(args.cwd.is_some()) + usize::from(args.plain_talk) != 1 {
+    if args.plain_talk == (args.project.is_some() || args.cwd.is_some()) {
         return Err(invalid(
-            "Choose exactly one destination. Give a project, a registered cwd or plain_talk set to true.",
+            "Choose one destination. Give a project, one of its registered folders as cwd or plain_talk set to true.",
         ));
     }
     if args.create_folder {

@@ -474,7 +474,6 @@ fn parse_switch(value: Option<&String>) -> Result<(String, bool), String> {
 
 #[derive(Default)]
 struct PlaceOptions {
-    folder: Option<String>,
     copy: Option<String>,
     exclude: Vec<String>,
     branch: Option<String>,
@@ -500,23 +499,20 @@ impl PlaceOptions {
         let copy_options = !self.exclude.is_empty() || self.branch.is_some();
         match (self.existing, self.copy.as_deref()) {
             (Some(_), Some(_)) => Err("Use --copy for a new copy or --use-copy for one that is there.".into()),
-            (Some(_), None) if copy_options || self.folder.is_some() => {
-                Err("--use-copy already names the folder and its files.".into())
-            }
+            (Some(_), None) if copy_options => Err("--use-copy already names the folder and its files.".into()),
             (Some(id), None) => Ok(Some(LaunchWorkspace::ExistingCopy {
                 id: Some(id),
                 path: None,
             })),
             (None, Some(start)) if start != "none" => Ok(Some(LaunchWorkspace::Copy(Box::new(LaunchCopy {
-                folder: self.folder,
                 start: Some(copy_start(start)?),
                 branch: self.branch,
                 exclude: self.exclude,
                 ..Default::default()
             })))),
             (None, _) if copy_options => Err("--exclude and --branch go with --copy.".into()),
-            (None, None) if self.folder.is_none() => Ok(None),
-            (None, _) => Ok(Some(LaunchWorkspace::Root { folder: self.folder })),
+            (None, None) => Ok(None),
+            (None, Some(_)) => Ok(Some(LaunchWorkspace::Root { folder: None })),
         }
     }
 }
@@ -569,7 +565,7 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
             continue;
         }
         let choice = match flag.as_str() {
-            "--folder" => &mut place.folder,
+            "--folder" => &mut launch.cwd,
             "--copy" => &mut place.copy,
             "--branch" => &mut place.branch,
             "--use-copy" => &mut place.existing,
@@ -589,7 +585,10 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
     }
     launch.switches = Some(switches);
     launch.workspace = place.workspace()?;
-    if launch.plain_talk && launch.workspace.is_some() {
+    if launch.cwd.is_some() && matches!(launch.workspace, Some(LaunchWorkspace::ExistingCopy { .. })) {
+        return Err("--use-copy already names the folder and its files.".into());
+    }
+    if launch.plain_talk && (launch.workspace.is_some() || launch.cwd.is_some()) {
         return Err("Choose a project to pick a folder or a copy.".into());
     }
     launch.message = match rest {
@@ -1485,7 +1484,9 @@ mod tests {
         for option in ["--project", "--path", "--resume", "--delegate", "--no-project"] {
             assert!(read(&["launch", "Book", option, "other"]).is_err());
         }
-        assert!(read(&["launch", "--no-project", "--copy", "current"]).is_err());
+        for option in [["--copy", "current"], ["--folder", "/work"]] {
+            assert!(read(&["launch", "--no-project", option[0], option[1]]).is_err());
+        }
         assert!(read(&["launch"]).is_err());
         assert!(read(&["launch", " ", "message"]).is_err());
         assert!(read(&["launch", "Book", "--key", &"é".repeat(65)]).is_err());
@@ -1497,16 +1498,28 @@ mod tests {
         let place = |options: &[&str]| {
             let line: Vec<_> = ["launch", "Book"].iter().chain(options).copied().collect();
             read(&line).map(|command| match command {
-                Command::Launch(request) => request
-                    .workspace
-                    .map(|workspace| serde_json::to_string(&workspace).unwrap()),
+                Command::Launch(request) => (
+                    request.cwd,
+                    request
+                        .workspace
+                        .map(|workspace| serde_json::to_string(&workspace).unwrap()),
+                ),
                 other => panic!("{other:?}"),
             })
         };
-        assert_eq!(place(&[]), Ok(None));
+        assert_eq!(place(&[]), Ok((None, None)));
+        let folder = Some("/work/art".to_owned());
+        assert_eq!(place(&["--folder", "/work/art"]), Ok((folder.clone(), None)));
+        assert_eq!(
+            place(&["--folder", "/work/art", "--copy", "none"]),
+            Ok((folder.clone(), Some(r#"{"type":"root"}"#.into())))
+        );
+        assert_eq!(
+            place(&["--copy", "current", "--folder", "/work/art"]),
+            Ok((folder, Some(r#"{"type":"copy","start":"current"}"#.into())))
+        );
         for (options, wire) in [
             (&["--copy", "none"][..], r#"{"type":"root"}"#),
-            (&["--folder", "/work/art"], r#"{"type":"root","folder":"/work/art"}"#),
             (&["--copy", "current"], r#"{"type":"copy","start":"current"}"#),
             (
                 &["--copy", "remote-default"],
@@ -1524,8 +1537,6 @@ mod tests {
                 &[
                     "--copy",
                     "branch=edition",
-                    "--folder",
-                    "/work/art",
                     "--exclude",
                     "a",
                     "--exclude",
@@ -1533,11 +1544,11 @@ mod tests {
                     "--branch",
                     "proof",
                 ],
-                r#"{"type":"copy","folder":"/work/art","start":{"branch":"edition"},"branch":"proof","exclude":["a","b"]}"#,
+                r#"{"type":"copy","start":{"branch":"edition"},"branch":"proof","exclude":["a","b"]}"#,
             ),
             (&["--use-copy", "c-one"], r#"{"type":"existing_copy","id":"c-one"}"#),
         ] {
-            assert_eq!(place(options), Ok(Some(wire.into())), "{options:?}");
+            assert_eq!(place(options), Ok((None, Some(wire.into()))), "{options:?}");
         }
         for options in [
             &["--copy", "branch="][..],
@@ -1546,6 +1557,7 @@ mod tests {
             &["--copy", "none", "--exclude", "notes"],
             &["--exclude", "notes"],
             &["--branch", "proof"],
+            &["--use-copy", "c-one", "--exclude", "notes"],
             &["--use-copy", "c-one", "--folder", "/work"],
             &["--folder", "/one", "--folder", "/two"],
         ] {

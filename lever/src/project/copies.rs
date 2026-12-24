@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);
-pub(crate) const TIMEOUT: &str = "The copy took more than two minutes. Try a smaller folder or exclude large files.";
+pub(crate) const TIMEOUT: &str = "The copy took more than two minutes. Try again or choose another place to work.";
 const NO_SPACE: &str =
-    "There is not enough free space for this copy. Free some space or exclude large folders, then try again.";
+    "There is not enough free space for this copy. Free some space and try again, or choose another place to work.";
 const MAX_ENTRIES: usize = 150_000;
 const MAX_DEPTH: usize = 64;
 const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -310,6 +310,7 @@ struct Progress<'a> {
     tracked: BTreeSet<PathBuf>,
     submodules: BTreeSet<PathBuf>,
     ignores: Ignores,
+    has_own_git: bool,
 }
 
 impl<'a> Progress<'a> {
@@ -327,6 +328,7 @@ impl<'a> Progress<'a> {
             tracked: BTreeSet::new(),
             submodules: BTreeSet::new(),
             ignores: Ignores::default(),
+            has_own_git: false,
         }
     }
 
@@ -350,7 +352,7 @@ impl<'a> Progress<'a> {
             || path.as_os_str().len() > MAX_PATH
         {
             return Err(failure(
-                "This folder has too many entries or is too deep. Exclude some folders and try again.",
+                "This folder has too many entries or is too deep to copy. Choose another place to work.",
             ));
         }
         Ok(())
@@ -359,7 +361,7 @@ impl<'a> Progress<'a> {
     fn charge(&mut self, size: u64) -> Result<()> {
         if size > MAX_FILE || size > self.remaining {
             return Err(failure(
-                "This copy exceeds the 1 GiB file or 4 GiB total limit. Exclude large files and try again.",
+                "This copy exceeds the 1 GiB file or 4 GiB total limit. Choose another place to work.",
             ));
         }
         self.remaining -= size;
@@ -367,6 +369,9 @@ impl<'a> Progress<'a> {
     }
 
     fn skip(&mut self, path: &Path, why: CopyExclusion) {
+        if self.has_own_git && path == Path::new(".git") {
+            return;
+        }
         self.excluded.entry(why).or_default().insert(path.to_owned());
     }
 

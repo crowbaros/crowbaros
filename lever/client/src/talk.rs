@@ -435,6 +435,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::ThreadChanges { .. }
         | Event::ProjectScript(_)
         | Event::NotesChanged { .. }
+        | Event::FilesEdited { .. }
         | Event::Threads { .. }
         | Event::Models(_)
         | Event::FreeModels { .. }

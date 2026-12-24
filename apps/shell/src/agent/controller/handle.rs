@@ -357,10 +357,21 @@ impl AgentController {
             self.in_hand.organization.dismiss();
         }
         self.mark_visible_thread_seen(&mut effects);
-        self.composer.tend_folders(&self.state, self.drawer_up, &mut effects);
+        self.tend_folders(&mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects.append(&mut guidance);
         effects
+    }
+
+    fn tend_folders(&mut self, effects: &mut Vec<AgentEffect>) {
+        if let Some((folder, source)) = self.composer.working_folder(&self.state) {
+            if self.state.cwd() == Some(folder.as_str()) {
+                self.state.work_in(folder, source);
+            } else {
+                self.move_draft(|state| state.work_in(folder, source), effects);
+            }
+        }
+        self.composer.tend_folders(&self.state, self.drawer_up, effects);
     }
 
     fn leave_archive(&mut self, effects: &mut Vec<AgentEffect>) {
@@ -672,6 +683,10 @@ impl AgentController {
                     self.project.error = Some(message);
                 }
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
+            }
+            AgentEvent::FilesEdited => {
+                self.composer.files_edited();
                 return effects;
             }
             AgentEvent::Notes(event) => {
@@ -1266,7 +1281,7 @@ impl AgentController {
         {
             self.keep_selection();
         }
-        self.composer.tend_folders(&self.state, self.drawer_up, &mut effects);
+        self.tend_folders(&mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects
     }

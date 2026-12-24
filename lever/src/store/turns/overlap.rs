@@ -152,8 +152,19 @@ impl Store {
 
     /// Saves the files a harness said it changed. Each keeps the newest turn
     /// that had begun by then, which orders edits and turns within a second.
-    pub(crate) fn files_edited(&self, thread: &str, turn: u64, paths: &[PathBuf], now: i64) -> Result<(), String> {
+    /// Whether any is new to the turn.
+    pub(crate) fn files_edited(&self, thread: &str, turn: u64, paths: &[PathBuf], now: i64) -> Result<bool, String> {
         let folder = self.working_folder(thread)?;
+        let known = || {
+            self.conn
+                .prepare_cached(
+                    "SELECT count(*) FROM turn_edits e JOIN turns t ON t.id=e.turn_id
+                     WHERE t.thread_id=?1 AND t.turn_number=?2",
+                )
+                .and_then(|mut q| q.query_row(params![thread, turn as i64], |row| row.get::<_, i64>(0)))
+                .map_err(failed)
+        };
+        let before = known()?;
         for path in paths.iter().filter_map(|path| full_path(&folder, path)) {
             self.conn
                 .prepare_cached(
@@ -166,7 +177,7 @@ impl Store {
                 .and_then(|mut q| q.execute(params![thread, turn as i64, path, now, MAX_EDITS]))
                 .map_err(failed)?;
         }
-        Ok(())
+        Ok(known()? > before)
     }
 
     /// Saves the files a parent expects a child to change.

@@ -134,10 +134,16 @@ impl Service {
         {
             return Ok(());
         }
-        if workspace.is_none() && record.launch_project(Some(project), Some(cwd)).is_err() {
-            return Ok(());
-        }
-        match self.resolve_workspace(project, cwd, workspace.as_ref())? {
+        let folder = if workspace.is_some() {
+            cwd.clone()
+        } else {
+            match record.launch_project(Some(project), None) {
+                Ok(found) => found.folder.path,
+                Err(_) => return Ok(()),
+            }
+        };
+        match self.resolve_workspace(project, &folder, workspace.as_ref())? {
+            Workspace::Root(_) if workspace.is_none() => {}
             Workspace::Root(folder) => *cwd = folder,
             Workspace::Create(_) => {
                 return Err(error_outcome(

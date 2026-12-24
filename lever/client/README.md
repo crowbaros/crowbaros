@@ -133,7 +133,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   it prints the real folder and which other threads
   [work there now](../README.md#check-work-folder), with the files Lever
   knows of. Lever can't tell which files a command will change. Use
-  `--folder DIR` for another of the project's folders.
+  `--folder DIR` for another of the project's folders. A project that starts
+  work in copies then copies that folder. A message without `launch` always
+  works in the folder you are in.
 
   ```sh
   crowbar-agent copies Book
@@ -145,8 +147,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   and `remote-default` give a clean copy, and `--branch NAME` names its new
   branch. Lever doesn't fetch. The copy is made first. Its folder and what it
   leaves out are printed, and then the message goes. `--use-copy ID` continues
-  in a copy that `copies` shows as available. `--copy none` works in the
-  folder of a project that starts in copies.
+  in a copy that `copies` shows as available, even while the project's primary
+  folder is missing. `--copy none` works in the folder itself when a project
+  starts in copies.
 
   If the copy can't be made, or you press Ctrl-C meanwhile, nothing is sent
   and nothing runs in the original. If the launch is refused afterwards, the

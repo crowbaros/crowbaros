@@ -29,8 +29,14 @@ impl AgentController {
         accepted.then_some(started)
     }
 
-    /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
-    /// drawer notification, or `false` if it returned early without doing so.
+    pub(super) fn move_draft(&mut self, change: impl FnOnce(&mut AgentState), effects: &mut Vec<AgentEffect>) {
+        let recheck = self.state.folder_choices_shown();
+        change(&mut self.state);
+        if recheck || self.state.new_thread_model().is_some() || self.state.new_thread_effort().is_some() {
+            self.fetches.recheck_destination(&mut self.state, effects);
+        }
+    }
+
     pub(super) fn folder_action(&mut self, action: FolderAction, effects: &mut Vec<AgentEffect>) -> bool {
         let mut desk = Desk {
             movable: self.can_change_destination(),
@@ -40,6 +46,8 @@ impl AgentController {
         self.composer.folder_act(action, &mut desk, effects)
     }
 
+    /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
+    /// drawer notification, or `false` if it returned early without doing so.
     pub(super) fn apply_action(&mut self, action: ThreadAction, effects: &mut Vec<AgentEffect>) -> bool {
         let was_header_menu = std::mem::take(&mut self.unfolded.header_menu);
         let allowed_while_busy = matches!(
@@ -536,12 +544,7 @@ impl AgentController {
                 if self.state.draft_project().map(|draft| &draft.id) != project.as_ref().map(|chosen| &chosen.id) {
                     self.composer.leave_workspace();
                 }
-                let recheck =
-                    self.state.offer_known() || self.state.modes_loading() || self.state.new_thread_model().is_some();
-                self.state.choose_destination(project);
-                if recheck || self.state.new_thread_model().is_some() || self.state.new_thread_effort().is_some() {
-                    self.fetches.recheck_destination(&mut self.state, effects);
-                }
+                self.move_draft(|state| state.choose_destination(project), effects);
                 self.composer.refresh_active_unsent_meta(&self.state);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }

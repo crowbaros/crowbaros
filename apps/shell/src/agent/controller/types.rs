@@ -190,6 +190,7 @@ pub(crate) enum FolderAction {
     Choose(String),
     Cancel,
     Retry,
+    Check,
     Close,
 }
 

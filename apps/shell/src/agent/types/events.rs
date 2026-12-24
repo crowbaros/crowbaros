@@ -131,6 +131,7 @@ pub(crate) enum AgentEvent {
         request: crowbar_protocol::lever::CheckWorkFolder,
         found: Result<Box<crowbar_protocol::lever::WorkFolder>, String>,
     },
+    FilesEdited,
     PromptSuggestion {
         thread: String,
         turn: u64,

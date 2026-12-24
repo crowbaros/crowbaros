@@ -148,6 +148,13 @@ pub(crate) enum DraftPlace {
 }
 
 impl DraftWorkspace {
+    pub(crate) fn path(&self) -> &str {
+        match &self.place {
+            DraftPlace::Copy(copy) => &copy.working.path,
+            _ => &self.folder,
+        }
+    }
+
     pub(crate) fn blocker(&self) -> Option<&'static str> {
         match self.place {
             DraftPlace::Folder | DraftPlace::Copy(_) => None,

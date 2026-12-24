@@ -5956,7 +5956,7 @@ while a launch by another caller, or setup, has not finished there. A copy
 that your own refused launch left is free. A thread can start only in a copy
 with neither. Keep unavailable copies visible. Send the
 returned `before` value to get the next page, or supply `id` alone with
-`project` to inspect one copy. A project with no copies returns an
+`project` to inspect one copy. `project` takes an ID or a unique name. A project with no copies returns an
 empty list.
 
 ```json
@@ -6036,7 +6036,8 @@ its folders. A folder that is missing or was replaced gives `project-error`.
 - `writers` lists the threads at work now that can change files here. They
   work in the folder, in a subfolder or in a folder that contains it, which
   sets `around` to `true`. Threads in Plan or read-only access are left out.
-  A thread at home or elsewhere is listed once it changed a file here. `files` names up
+  A thread at home or elsewhere is listed once it changed a file here, also
+  through a link to the folder or the file. `files` names up
   to eight of `count` files that its harness
   [said it changed](#overlapping-edits) in this turn or that it was given.
   No harness reports what a command changes, so Lever can't tell whether the
@@ -6044,6 +6045,15 @@ its folders. A folder that is missing or was replaced gives `project-error`.
 - `copy_by_default` is `true` when the project starts work in copies.
 - `setup` names the project's actions that a [launch](#setup-during-launch)
   runs in a new copy.
+
+The answer ages while threads work. When a harness says that a turn changed
+a file for the first time, connections that sent `projects` with `watch` get:
+
+```json
+{"event":"files-edited","thread":"t-01a2b3c4d5e6"}
+```
+
+Ask again if the answer is still on screen.
 
 #### `launch-thread`
 
@@ -6062,20 +6072,23 @@ folders with `crowbar-agent projects` when names coincide. The Agent
 can [look up its project](#list-projects-and-update-project) with
 `list_projects` before calling `launch_thread`.
 
-Choose exactly one destination.
+Choose one destination.
 
 - `project` accepts a project ID or unique name and uses its primary folder.
 - `cwd` accepts a registered project folder's absolute path or its path
-  from `~/`. Shared folders need an unambiguous project choice even if
+  from `~/`. Give it with `project` for another of that project's folders.
+  Shared folders need an unambiguous project choice even if
   only one owner is visible. Specify that project's ID to launch there.
 - `"plain_talk":true` starts without a project in the person's home.
 
 Choose where the thread works with `workspace`. Omit it for the project's
-saved choice, initially the project folder. **No project** has no copies.
+saved choice, initially the project folder. Naming a folder in `cwd` is not
+that choice: a project that starts work in copies copies the folder you named.
+**No project** has no copies.
 
 | `workspace` | Working folder |
 | --- | --- |
-| `{"type":"root"}` | Work directly in the selected project folder. Set `folder` to another folder of the project named by `project`. |
+| `{"type":"root"}` | Work directly in the selected project folder. Set `folder` to another folder of the project when `cwd` names none. |
 | `{"type":"copy"}` | Prepare a separate copy of current work, including local edits. |
 | `{"type":"existing_copy","id":"c-ending"}` | Continue in an available managed copy of this project. Its exact absolute working `path` can replace `id`. |
 

@@ -9,9 +9,10 @@ use crowbar_protocol::lever::{
     ProjectCopy, ProjectCopyStatus, WorkFolder,
 };
 
-const SCENES: [&str; 7] = [
+const SCENES: [&str; 8] = [
     "draft-folder",
     "draft-writers",
+    "draft-unchecked",
     "draft-copying",
     "draft-copy-failed",
     "draft-copy",
@@ -65,38 +66,42 @@ fn left_out() -> Vec<CopyExclusions> {
     .into()
 }
 
-fn folder(git: bool, busy: bool) -> AgentEvent {
+fn look(found: Result<Box<WorkFolder>, String>) -> AgentEvent {
     AgentEvent::WorkFolder {
         request: CheckWorkFolder {
             project: PROJECT.into(),
             folder: Some(FOLDER.into()),
         },
-        found: Ok(Box::new(WorkFolder {
-            project: PROJECT.into(),
-            folder: FOLDER.into(),
-            copy_by_default: false,
-            git: git.then(|| GitStarts {
-                branch: Some("main".into()),
-                committed: true,
-                branches: ["captions", "edition/second", "illustrations", "main"]
-                    .map(str::to_owned)
-                    .into(),
-                remote_default: Some("origin/main".into()),
-            }),
-            setup: Vec::new(),
-            writers: if busy {
-                vec![FolderWriter {
-                    thread: "t-footnotes".into(),
-                    title: "Check the footnotes and references in the last three chapters".into(),
-                    files: vec!["chapters/eleven.md".into(), "chapters/twelve.md".into()],
-                    count: 2,
-                    around: false,
-                }]
-            } else {
-                Vec::new()
-            },
-        })),
+        found,
     }
+}
+
+fn folder(git: bool, busy: bool) -> AgentEvent {
+    look(Ok(Box::new(WorkFolder {
+        project: PROJECT.into(),
+        folder: FOLDER.into(),
+        copy_by_default: false,
+        git: git.then(|| GitStarts {
+            branch: Some("main".into()),
+            committed: true,
+            branches: ["captions", "edition/second", "illustrations", "main"]
+                .map(str::to_owned)
+                .into(),
+            remote_default: Some("origin/main".into()),
+        }),
+        setup: Vec::new(),
+        writers: if busy {
+            vec![FolderWriter {
+                thread: "t-footnotes".into(),
+                title: "Check the footnotes and references in the last three chapters".into(),
+                files: vec!["chapters/eleven.md".into(), "chapters/twelve.md".into()],
+                count: 2,
+                around: false,
+            }]
+        } else {
+            Vec::new()
+        },
+    })))
 }
 
 pub(super) fn scene(name: &str) -> Option<Scene> {
@@ -126,10 +131,13 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
         })
     };
     match name {
+        "draft-unchecked" => then.push(event(look(Err(format!(
+            "The folder is missing or was replaced. Check {FOLDER}."
+        ))))),
         "draft-copying" => then.push(act(FolderAction::Create(CopyStart::Current))),
         "draft-copy-failed" => then.extend([
             act(FolderAction::Create(CopyStart::Current)),
-            made(Err("There is not enough free space for this copy. Free some space or exclude large folders, then try again.".into())),
+            made(Err("There is not enough free space for this copy. Free some space and try again, or choose another place to work.".into())),
         ]),
         "draft-copy" => then.extend([
             act(FolderAction::Create(CopyStart::Current)),

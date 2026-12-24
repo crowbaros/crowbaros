@@ -228,10 +228,10 @@ impl AgentController {
         let mut unsent_threads = self.composer.unsent_threads.clone();
         unsent_threads.retain(|draft| !self.project.draft_in_archive(draft));
         for draft in &mut unsent_threads {
-            let folder = draft.project.as_ref().map(|p| p.primary.as_str());
+            let in_view = self.composer.draft_folder(draft) == self.state.cwd();
             self.state.draft_labels(
                 draft.project.as_ref().map(|p| &p.start),
-                folder == self.state.cwd(),
+                in_view,
                 draft.inherited_instance,
                 &mut draft.instance,
                 &mut draft.model,

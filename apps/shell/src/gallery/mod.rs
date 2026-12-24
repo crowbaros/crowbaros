@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 140] = [
+pub(crate) const SCENES: [&str; 148] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -209,6 +209,7 @@ pub(crate) const SCENES: [&str; 140] = [
     "project-clone-parent",
     "draft-folder",
     "draft-writers",
+    "draft-unchecked",
     "draft-copying",
     "draft-copy-failed",
     "draft-copy",
@@ -1324,10 +1325,12 @@ mod tests {
                 | "action-failed" => {
                     assert!(controller.project_form_open(), "{name}");
                 }
-                "draft-folder" | "draft-writers" | "draft-copying" | "draft-copy-failed" | "draft-copy" => {
+                "draft-folder" | "draft-writers" | "draft-unchecked" | "draft-copying" | "draft-copy-failed"
+                | "draft-copy" => {
                     use crate::agent::controller::DraftPlace;
                     let work = controller.render_snapshot().work_place.unwrap();
                     let reached = match work.workspace.place {
+                        DraftPlace::Folder if work.unchecked.is_some() => "draft-unchecked",
                         DraftPlace::Folder => ["draft-folder", "draft-writers"][usize::from(work.others.is_some())],
                         DraftPlace::Copying(_) => "draft-copying",
                         DraftPlace::Failed { .. } => "draft-copy-failed",

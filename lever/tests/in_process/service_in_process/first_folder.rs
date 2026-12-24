@@ -233,6 +233,18 @@ fn a_project_that_starts_in_copies_waits_for_a_choice() {
         "{refused}"
     );
     assert_eq!(refused["request"], KEY);
+    let link = desk.home.0.join("Link");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    for named in [link, folder.join("")] {
+        let refused = desk.call(&first(&project, &named, Value::Null));
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("separate copies"),
+            "{named:?} {refused}"
+        );
+    }
     assert!(desk.threads().is_empty());
     let sent = desk.call(&first(&project, &folder, json!({"type":"root"})));
     assert_eq!(sent["reply"], "sent", "{sent}");
@@ -372,6 +384,67 @@ fn a_folder_names_the_threads_that_can_change_it_and_the_files_lever_knows_of() 
     fs::rename(&folder, desk.home.0.join("Moved")).unwrap();
     let missing = desk.call(&json!({"op":"check-work-folder","project":project}));
     assert_eq!(missing["code"], "project-error", "{missing}");
+}
+
+#[test]
+fn watchers_hear_once_that_a_turn_changed_a_file() {
+    let mut desk = Desk::new();
+    let folder = desk.folder("Book");
+    let writer = desk.work_in(&folder, "Fix the ending", "full-access");
+    let mut heard = |files: &[&str]| {
+        desk.harness.push_event(HarnessEvent::FilesEdited {
+            thread_id: writer.clone(),
+            paths: files.iter().map(PathBuf::from).collect(),
+        });
+        let effects = desk.svc.on_harness_readable(&mut desk.log);
+        effects.broadcasts.iter().map(|b| b.message.clone()).collect::<Vec<_>>()
+    };
+    let edited = json!({"event":"files-edited","thread":writer});
+    assert_eq!(heard(&["one.md", "two.md"]), std::slice::from_ref(&edited));
+    assert!(heard(&["two.md"]).is_empty());
+    assert_eq!(heard(&["two.md", "three.md"]), [edited]);
+}
+
+#[test]
+fn a_folder_names_the_files_changed_through_links_to_it() {
+    let mut desk = Desk::new();
+    let folder = desk.folder("Book");
+    fs::create_dir(folder.join("chapters")).unwrap();
+    let elsewhere = desk.folder("Elsewhere");
+    fs::write(elsewhere.join("mine"), "").unwrap();
+    let link = desk.home.0.join("BookLink");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    std::os::unix::fs::symlink(folder.join("text"), elsewhere.join("shared")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, folder.join("out")).unwrap();
+    let project = desk.open(&folder);
+    let away = desk.work_in(&elsewhere, "From elsewhere", "full-access");
+    let linked = desk.work_in(&link, "In the link", "full-access");
+    let deleted = link.join("chapters/gone/deleted.md");
+    for (thread, paths) in [
+        (&away, vec![elsewhere.join("mine"), elsewhere.join("shared"), deleted]),
+        (&linked, vec![link.join("text"), folder.join("text"), "new.md".into()]),
+    ] {
+        desk.harness.push_event(HarnessEvent::FilesEdited {
+            thread_id: thread.clone(),
+            paths,
+        });
+        desk.svc.on_harness_readable(&mut desk.log);
+    }
+    let seen = desk.visit(&project);
+    let named: Vec<_> = seen["writers"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|row| (row["thread"].as_str().unwrap(), &row["files"], &row["count"]))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (away.as_str(), &json!(["chapters/gone/deleted.md", "text"]), &json!(2)),
+            (linked.as_str(), &json!(["new.md", "text"]), &json!(2)),
+        ],
+        "{seen}"
+    );
 }
 
 #[test]

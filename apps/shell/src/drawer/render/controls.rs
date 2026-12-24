@@ -161,6 +161,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
                 FolderAction::Choose(id) => format!("copy:{id}"),
                 FolderAction::Cancel => "copy-cancel".into(),
                 FolderAction::Retry => "copy-retry".into(),
+                FolderAction::Check => "work-folder-check".into(),
                 FolderAction::Close => "work-folder-close".into(),
             }
         }

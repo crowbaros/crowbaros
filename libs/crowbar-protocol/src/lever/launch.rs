@@ -46,12 +46,14 @@ pub struct LaunchCopy {
 pub struct LaunchThread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// One of the project's folders. Naming it chooses no `workspace`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub plain_talk: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub create_folder: bool,
+    /// Where to work, or none for what the project starts with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<LaunchWorkspace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

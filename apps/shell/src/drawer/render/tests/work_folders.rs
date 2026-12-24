@@ -340,3 +340,61 @@ fn the_line_above_the_message_box_fits_a_narrow_drawer_in_large_text(cx: &mut Te
         assert_eq!(place, DraftPlace::Folder);
     }
 }
+
+#[gpui::test]
+fn a_folder_lever_could_not_check_is_checked_again_from_the_keyboard(cx: &mut TestAppContext) {
+    const LINE: &str = "Lever can’t tell who else works here. The folder is missing.";
+    let (model, commands) = desk(cx, false);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+    let looks = || {
+        let looked = |command: &AgentCommand| matches!(command, AgentCommand::CheckWorkFolder(_));
+        commands.try_iter().filter(looked).count()
+    };
+    let missing = || AgentEvent::WorkFolder {
+        request: CheckWorkFolder {
+            project: "one".into(),
+            folder: Some("/work/Books".into()),
+        },
+        found: Err("The folder is missing.".into()),
+    };
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Rewrite the ending");
+    hear(&view, win, missing());
+    assert!(has(win, Role::Status, "Works in /work/Books"));
+    assert!(has(win, Role::Status, LINE));
+    assert!(has(win, Role::Button, "Check & send"));
+    looks();
+    focus_button(win, "Check again");
+    win.simulate_keystrokes("enter");
+    assert_eq!(looks(), 1);
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    assert!(has(win, Role::Status, "Checking who else works here…"));
+    assert!(!has(win, Role::Button, "Check again"));
+    hear(&view, win, missing());
+
+    focus_button(win, "Choose where to work");
+    win.simulate_keystrokes("enter");
+    deliver(&view, win, json!({"reply":"project-copies","copies":[]}));
+    hear(&view, win, missing());
+    assert!(has(win, Role::Dialog, "Where to work"));
+    assert!(has(win, Role::Status, LINE));
+    looks();
+    focus_button(win, "Check again");
+    win.simulate_keystrokes("enter");
+    assert_eq!(looks(), 1);
+    assert!(has(win, Role::Status, "Checking who else works here…"));
+    folder(&view, win, &json!({}));
+    assert!(has(win, Role::Dialog, "Where to work"));
+    assert!(!has(win, Role::Button, "Check again"));
+    win.simulate_keystrokes("escape");
+    assert!(!has(win, Role::Dialog, "Where to work"));
+
+    hear(&view, win, AgentEvent::Disconnected);
+    assert!(has(
+        win,
+        Role::Status,
+        "Lever can’t tell who else works here. Lever is offline."
+    ));
+    assert!(!has(win, Role::Button, "Check again"));
+}

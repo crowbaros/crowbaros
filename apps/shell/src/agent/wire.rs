@@ -399,6 +399,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         WireEvent::CapabilityStatus(_) => None,
         WireEvent::Projects { projects, hidden } => Some(AgentEvent::Projects(hidden, projects, None)),
         WireEvent::NotesChanged { project } => Some(AgentEvent::Notes(NotesEvent::Stale(project))),
+        WireEvent::FilesEdited { .. } => Some(AgentEvent::FilesEdited),
         WireEvent::ThreadChanges {
             threads,
             removed,

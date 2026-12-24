@@ -1048,6 +1048,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "compaction",
                 "done",
                 "failed",
+                "files-edited",
                 "free-models",
                 "instances",
                 "interrupted",
@@ -1106,6 +1107,14 @@ fn lever_speaks_every_message_documented_in_readme() {
                     "steps": [
                         { "kind": "ask", "id": "c9", "title": "echo hi", "raw_input": { "command": "echo hi" } },
                         { "kind": "text", "text": "Asked." }
+                    ]
+                },
+                {
+                    "match": "Correct the ending",
+                    "steps": [
+                        { "kind": "act", "id": "c3", "tool_kind": "edit", "title": "Edit ending.md", "status": "completed",
+                          "raw_input": { "path": "ending.md" } },
+                        { "kind": "text", "text": "Corrected." }
                     ]
                 },
                 {
@@ -1728,10 +1737,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     let sent = ask_lever(
         &mut person,
-        json!({"op":"send","project":opened["project"],"cwd":book.0,"text":"Read"}),
+        json!({"op":"send","project":opened["project"],"cwd":book.0,"text":"Correct the ending"}),
     );
     let source = sent["thread"].as_str().unwrap();
     turn_events(&mut person, source, 1);
+    let edited = read_until(&mut watcher, |v| v["event"] == "files-edited");
+    record(edited, &mut seen_replies, &mut seen_events);
     let mut fork = example("fork-thread");
     fork["thread"] = json!(source);
     fork["point"]["turn"] = json!(1);

@@ -228,7 +228,7 @@ pub(super) fn prepare(
         }
         return Ok(None);
     };
-    progress.skip(Path::new(".git"), CopyExclusion::GitMetadata);
+    progress.has_own_git = true;
     let reference = format!("refs/heads/{branch}");
     let mut options = RepositoryInitOptions::new();
     options

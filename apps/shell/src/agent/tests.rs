@@ -10303,3 +10303,98 @@ fn a_long_copy_leaves_other_requests_free_and_can_be_cancelled() {
         _ => false,
     });
 }
+
+#[test]
+fn a_cancel_never_reaches_lever_before_the_copy_it_stops() {
+    use crowbar_protocol::lever::{CancelProjectCopy, CopyStart, CreateProjectCopy};
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use serde_json::json;
+    let dir = short_temp_dir("cs-copy-cancel");
+    let socket = dir.join("surface");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (tx, mut rx) = events::channel();
+    let sender = start(socket, tx.carrying());
+    let mut peer = accept_status_request(&listener);
+    send_bootstrap_status(&mut peer);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+    peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+        .unwrap();
+    answer_watches(&mut peer);
+    let create = || {
+        sender.dispatch(AgentCommand::CreateProjectCopy(CreateProjectCopy {
+            project: "one".into(),
+            key: "draft".into(),
+            folder: None,
+            start: CopyStart::Current,
+            branch: None,
+            exclude: Vec::new(),
+        }));
+    };
+    let cancel = || {
+        sender.dispatch(AgentCommand::CancelProjectCopy(CancelProjectCopy {
+            project: "one".into(),
+            key: "draft".into(),
+        }));
+    };
+    let mut finished = || {
+        let mut ended = None;
+        run_with_deadline(&mut rx, &tx, INIT_DEADLINE, |event| {
+            if let AgentEvent::CopyFinished { key, made } = event {
+                assert_eq!(key, "draft");
+                ended = Some(made);
+            }
+            ended.is_some()
+        });
+        ended.unwrap()
+    };
+
+    create();
+    let (mut opening, _) = listener.accept().unwrap();
+    opening.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
+    let version = read_frame(&mut opening).unwrap();
+    cancel();
+    let soon = Timespec::try_from(Duration::from_millis(300)).unwrap();
+    assert_eq!(
+        poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&soon)).unwrap(),
+        0,
+        "the cancel overtook the copy"
+    );
+    opening.write_all(&encode_frame(&version)).unwrap();
+    assert_eq!(opening.read(&mut [0]).unwrap(), 0);
+    assert!(finished().is_err());
+
+    let copy = json!({"id":"c-one","project":"one","key":"draft","start":"current","created_at":1,"files":1,"bytes":1,
+        "exclusions":[],"source":{"path":"/work/book","identity":"a"},"working":{"path":"/copies/c-one","identity":"b"}});
+    let refused = |code: &str| json!({"reply":"error","code":code,"message":code});
+    let asked = |request: serde_json::Value| {
+        let mut peer = catalog_peer(&listener);
+        assert_eq!(read_frame(&mut peer).unwrap(), request);
+        peer
+    };
+    let stop = json!({"op":"cancel-project-copy","project":"one","key":"draft"});
+    let start = json!({"op":"create-project-copy","project":"one","key":"draft","start":"current"});
+    create();
+    let mut making = asked(start.clone());
+    cancel();
+    for answer in [refused("refused"), json!({"reply":"ok"})] {
+        asked(stop.clone()).write_all(&encode_frame(&answer)).unwrap();
+    }
+    making.write_all(&encode_frame(&refused("cancelled"))).unwrap();
+    assert_eq!(finished(), Err("cancelled".into()));
+
+    create();
+    let mut making = asked(start);
+    cancel();
+    let mut stopping = asked(stop);
+    making
+        .write_all(&encode_frame(&json!({"reply":"project-copy","copy":copy})))
+        .unwrap();
+    assert_eq!(finished().unwrap().id, "c-one");
+    stopping.write_all(&encode_frame(&refused("refused"))).unwrap();
+    assert_eq!(
+        poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&soon)).unwrap(),
+        0,
+        "a finished copy was cancelled again"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

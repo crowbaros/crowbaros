@@ -2122,8 +2122,11 @@ today from the deliveries that establish these guarantees.
   and typed contracts in `crowbar-protocol` for the drawer, terminal,
   Lever Settings and bridge. Check caller authority separately from who
   requested the work. A drawer start sends the chosen project ID and
-  primary folder together. A terminal start sends its exact working
-  directory for Lever to match. Keep Model, mode and effort lookups with
+  folder together. A terminal start sends its exact working
+  directory for Lever to match. What applies when the person chose neither
+  the folder itself nor a copy is resolved in Lever, in
+  `Service::resolve_workspace`, for every client. Naming a folder is not
+  that choice. Keep Model, mode and effort lookups with
   the draft or thread's working directory. Discard late answers after
   the destination or harness changes. Commit the verified destination
   and first turn together before launch.

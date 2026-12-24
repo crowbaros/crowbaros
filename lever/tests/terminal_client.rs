@@ -2762,6 +2762,74 @@ fn a_terminal_launch_shows_the_copy_it_made_before_it_sends_and_never_falls_back
 }
 
 #[test]
+fn a_folder_named_in_a_terminal_keeps_the_projects_start_and_a_copy_outlives_the_primary_folder() {
+    let mut lab = Lab::empty();
+    let home = lab.directory.join("home");
+    let [book, art] = ["Book", "Art"].map(|name| home.join(name));
+    for path in [&book, &art] {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("text"), "current").unwrap();
+    }
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models":[{"id":"reader","name":"Reader"}],
+            "default_model":"reader",
+            "modes":true,
+            "turns":[{"steps":[{"kind":"text","text":"{cwd}"}]}]
+        })),
+    );
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    let mut query = |request: Value| {
+        write_framed(&mut person, &request);
+        read_framed(&mut person)
+    };
+    assert_eq!(query(json!({"version":1}))["version"], 1);
+    let project = query(json!({"op":"open-project","path":book}))["project"].clone();
+    let added = query(json!({"op":"add-project-folder","project":project,"path":art}));
+    assert_eq!(added["reply"], "project-saved", "{added}");
+    rusqlite::Connection::open(lab.directory.join("state/lever.sqlite"))
+        .unwrap()
+        .execute("UPDATE projects SET default_workspace='copy'", [])
+        .unwrap();
+    let mut launch = |args: &[&str]| {
+        let line: Vec<_> = ["launch", "Book"].iter().chain(args).copied().collect();
+        let launched = lab.run(&line, "");
+        assert_eq!(launched.status, 0, "{args:?} {launched:?}");
+        let rows = query(json!({"op":"list"}))["threads"].clone();
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| launched.out.contains(row["thread"].as_str().unwrap()));
+        row.unwrap_or_else(|| panic!("{rows}")).clone()
+    };
+    let folder = art.to_str().unwrap();
+    let line = ["--folder", folder, "--key", "art", "Check the art"];
+    let named = launch(&line);
+    assert_eq!(named["copy_source"], json!(art), "{named}");
+    assert_ne!(named["cwd"], json!(art), "{named}");
+    assert_eq!(launch(&line)["thread"], named["thread"]);
+    let chosen = launch(&["--folder", folder, "--copy", "none", "Check the art"]);
+    assert_eq!(chosen["cwd"], json!(art), "{chosen}");
+    assert!(chosen.get("copy_id").is_none(), "{chosen}");
+
+    let made = query(json!({"op":"create-project-copy","project":project,"key":"spare","folder":art}));
+    let id = made["copy"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{made}"))
+        .to_owned();
+    let offered = query(json!({"op":"models","cwd":made["copy"]["working"]["path"]}));
+    assert_eq!(offered["models"][0]["id"], "reader", "{offered}");
+    fs::rename(&book, home.join("Moved")).unwrap();
+    let listed = lab.run(&["copies", "Book"], "");
+    assert!(listed.out.contains(&id), "{listed:?}");
+    let kept = lab.run(&["launch", "Book", "--use-copy", &id, "Go on"], "");
+    assert_eq!(kept.status, 0, "{kept:?}");
+    assert!(kept.err.contains("Separate copy"), "{kept:?}");
+}
+
+#[test]
 fn a_terminal_uses_the_projects_model_and_effort_in_a_subfolder_unless_explicitly_chosen() {
     let mut lab = Lab::empty();
     let book = lab.directory.join("home/Book");

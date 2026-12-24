@@ -1887,7 +1887,11 @@ impl<'a> Recorder<'a> {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         match self.store.files_edited(thread, turn, paths, unix_now()) {
-            Ok(()) => self.overlap_events(thread, turn, log),
+            Ok(new) => {
+                let mut broadcasts = self.overlap_events(thread, turn, log);
+                broadcasts.extend(new.then(|| super::wire::files_edited(thread.to_owned())));
+                broadcasts
+            }
             Err(err) => {
                 store_failed(log, &err);
                 Vec::new()

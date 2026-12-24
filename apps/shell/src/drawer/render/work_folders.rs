@@ -46,6 +46,14 @@ fn section(title: &'static str, p: Palette) -> Div {
     )
 }
 
+fn unchecked(reason: &str, checking: bool) -> String {
+    if checking {
+        "Checking who else works here…".into()
+    } else {
+        format!("Lever can’t tell who else works here. {reason}")
+    }
+}
+
 fn copy_leaves_out(copy: &ProjectCopy) -> String {
     left_out(&copy.left_out().collect::<Vec<_>>())
 }
@@ -208,6 +216,34 @@ impl AgentSurface {
                     .child(error.clone()),
             );
         }
+        if let Some(reason) = &picker.unchecked {
+            let text = unchecked(reason, picker.checking);
+            let again = self.button(
+                "work-folder-check",
+                "Check again",
+                ThreadAction::WorkFolder(FolderAction::Check),
+                connected,
+                p,
+                cx,
+            );
+            list = list.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id("work-folder-unchecked")
+                            .role(Role::Status)
+                            .aria_label(text.clone())
+                            .px(px(8.))
+                            .child(text),
+                    )
+                    .children((!picker.checking).then_some(again)),
+            );
+        }
         let Some(source) = &picker.source else {
             return list.child(
                 div()
@@ -233,7 +269,7 @@ impl AgentSurface {
             let mut choice = Choice::new("work-in-folder", "Work in the folder itself", FolderAction::Folder)
                 .detail(display_folder_path(source, home));
             choice.details.extend(others);
-            choice.chosen = picker.in_folder;
+            choice.chosen = picker.in_folder();
             list = list.child(section("Folder", p).child(self.choice_row(choice, connected, p, window, cx)));
         }
         let git = picker.folder.as_ref().and_then(|folder| folder.git.as_ref());
@@ -405,6 +441,8 @@ impl AgentSurface {
             undecided,
             others,
             others_counted,
+            unchecked: failed_check,
+            checking,
             setup,
         } = controller
             .work_place
@@ -428,12 +466,19 @@ impl AgentSurface {
         let mut whole_place = None;
         let (says, buttons) = match &workspace.place {
             DraftPlace::Folder if *undecided => (
-                "This project starts in a separate copy.".to_owned(),
+                format!("This project starts in a separate copy of {folder}"),
                 vec![
                     button("copy-make", "Make a copy", FolderAction::Create(CopyStart::Current), cx),
                     change(cx),
                 ],
             ),
+            DraftPlace::Folder if failed_check.is_some() => {
+                let text = unchecked(failed_check.as_deref().unwrap_or_default(), *checking);
+                let again =
+                    (!checking && enabled).then(|| button("work-folder-check", "Check again", FolderAction::Check, cx));
+                more = Some((text, again));
+                (format!("Works in {folder}"), vec![change(cx)])
+            }
             DraftPlace::Folder => {
                 more = if short { others_counted } else { others }.clone().map(|others| {
                     (

@@ -86,7 +86,10 @@ impl Service {
         }
     }
 
-    pub(super) fn list_project_copies(&mut self, peer: u64, request: ProjectCopies) -> RequestOutcome {
+    pub(super) fn list_project_copies(&mut self, peer: u64, mut request: ProjectCopies) -> RequestOutcome {
+        if let Ok(found) = self.recorded().launch_project(Some(&request.project), None) {
+            request.project = found.id;
+        }
         if !copies::valid_id(&request.project)
             || request.id.iter().chain(&request.before).any(|id| !copies::valid_id(id))
         {
@@ -111,6 +114,7 @@ impl Service {
         let visit = record
             .launch_project(Some(&request.project), request.folder.as_deref())
             .and_then(|project| {
+                let copy_by_default = project.starts_in_copies();
                 let folder = CopyFolder {
                     path: project.folder.path,
                     identity: project.folder.identity,
@@ -119,7 +123,7 @@ impl Service {
                     setup: record.action_project(&project.id)?.setup_in(&folder),
                     project: project.id,
                     folder,
-                    copy_by_default: project.workspace == "copy",
+                    copy_by_default,
                     at_work: record.threads_writing().map_err(ProjectError::Storage)?,
                 })
             });

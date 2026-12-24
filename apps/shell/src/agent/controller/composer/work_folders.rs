@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState, Composer, DraftPlace, DraftWorkspace};
-use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState};
+use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState, UnsentThreadDraft};
 use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyStart, CreateProjectCopy, ProjectCopies, ProjectCopy,
@@ -9,6 +9,7 @@ use crowbar_protocol::lever::{
 use std::collections::HashMap;
 use std::path::Path;
 
+const OFFLINE: &str = "Lever is offline.";
 const CANCELLED: &str = "You cancelled the copy. Nothing was sent.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +18,8 @@ pub(crate) struct WorkPlace {
     pub(crate) undecided: bool,
     pub(crate) others: Option<String>,
     pub(crate) others_counted: Option<String>,
+    pub(crate) unchecked: Option<String>,
+    pub(crate) checking: bool,
     pub(crate) setup: Vec<String>,
 }
 
@@ -33,8 +36,11 @@ pub(crate) struct FolderPicker {
     pub(crate) roots: Vec<String>,
     pub(crate) source: Option<String>,
     pub(crate) selected: Option<String>,
-    pub(crate) in_folder: bool,
+    works_in: Option<String>,
+    chosen: bool,
     pub(crate) folder: Option<Box<WorkFolder>>,
+    pub(crate) unchecked: Option<String>,
+    pub(crate) checking: bool,
     pub(crate) copies: Vec<ProjectCopyStatus>,
     pub(crate) before: Option<String>,
     pub(crate) all_branches: bool,
@@ -55,15 +61,26 @@ impl FolderPicker {
         matches!(self.owner, Owner::Draft(_))
     }
 
+    pub(crate) fn in_folder(&self) -> bool {
+        if !self.for_draft() {
+            return self.selected.is_none();
+        }
+        let asks_for_copy = || self.folder.as_ref().is_some_and(|folder| folder.copy_by_default);
+        self.works_in.is_some() && self.works_in == self.source && (self.chosen || !asks_for_copy())
+    }
+
     fn new(owner: Owner, project: String, source: Option<String>, selected: Option<String>) -> Self {
         Self {
             owner,
             project,
             roots: Vec::new(),
             source,
-            in_folder: selected.is_none(),
             selected,
+            works_in: None,
+            chosen: false,
             folder: None,
+            unchecked: None,
+            checking: false,
             copies: Vec::new(),
             before: None,
             all_branches: false,
@@ -197,11 +214,19 @@ pub(in crate::agent::controller) struct Desk<'a> {
     pub(in crate::agent::controller) movable: bool,
 }
 
+#[derive(Debug)]
+struct Look {
+    request: CheckWorkFolder,
+    found: Result<Box<WorkFolder>, String>,
+}
+
 #[derive(Debug, Default)]
 pub(in crate::agent::controller) struct WorkFolders {
     pickers: Vec<FolderPicker>,
     asked: Option<Question>,
-    known: Option<Box<WorkFolder>>,
+    waiting: bool,
+    outdated: bool,
+    known: Option<Look>,
     making: HashMap<String, Making>,
     left_out: HashMap<String, Vec<String>>,
 }
@@ -220,14 +245,36 @@ impl WorkFolders {
         self.pickers.retain(|picker| picker.owner != *owner);
     }
 
-    fn known_for(&self, project: &str, folder: &str) -> Option<&WorkFolder> {
+    fn known_for(&self, project: &str, folder: &str) -> Option<&Result<Box<WorkFolder>, String>> {
         self.known
-            .as_deref()
-            .filter(|known| known.project == project && known.folder == folder)
+            .as_ref()
+            .filter(|known| known.request.project == project && known.request.folder.as_deref() == Some(folder))
+            .map(|known| &known.found)
+    }
+
+    fn ask(&mut self, question: Option<Question>, effects: &mut Vec<AgentEffect>) {
+        let Some(question) = question else {
+            (self.asked, self.waiting, self.outdated) = (None, false, false);
+            return;
+        };
+        let same_folder = |asked: &&Question| asked.request == question.request;
+        if let Some(asked) = self.asked.as_ref().filter(same_folder)
+            && (self.waiting || !self.outdated && asked.working == question.working)
+        {
+            return;
+        }
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::CheckWorkFolder(
+            question.request.clone(),
+        )));
+        (self.asked, self.waiting, self.outdated) = (Some(question), true, false);
     }
 }
 
 impl Composer {
+    pub(in crate::agent::controller) fn files_edited(&mut self) {
+        self.folders.outdated = true;
+    }
+
     pub(in crate::agent::controller) fn folder_picker(&self, state: &AgentState) -> Option<&FolderPicker> {
         let key = self.active_key(state);
         self.folders.pickers.iter().find(|picker| picker.shown(state, &key))
@@ -257,11 +304,18 @@ impl Composer {
             folder: project.primary.clone(),
             place: DraftPlace::Folder,
         });
-        let known = self.folders.known_for(&workspace.project, &workspace.folder);
+        let look = self.folders.known_for(&workspace.project, &workspace.folder);
+        let known = look.and_then(|look| look.as_deref().ok());
         Some(WorkPlace {
             undecided: chosen.is_none() && known.is_some_and(|known| known.copy_by_default),
             others: known.and_then(WorkFolder::others),
             others_counted: known.and_then(WorkFolder::others_counted),
+            unchecked: if state.connected() {
+                look.and_then(|look| look.as_ref().err().cloned())
+            } else {
+                Some(OFFLINE.into())
+            },
+            checking: self.folders.waiting,
             setup: known.map_or_default(|known| known.setup.clone()),
             workspace,
         })
@@ -287,6 +341,21 @@ impl Composer {
                 return true;
             }
             FolderAction::Cancel => return self.cancel_copy(shown, desk, effects),
+            FolderAction::Check => {
+                if self.folders.waiting || !desk.state.connected() {
+                    return false;
+                }
+                self.folders.outdated = true;
+                let focus = if let Some(mut picker) = shown {
+                    picker.checking = true;
+                    self.folders.keep(picker);
+                    FocusTarget::Surface
+                } else {
+                    FocusTarget::Composer
+                };
+                effects.push(AgentEffect::Focus(focus));
+                return true;
+            }
             _ if busy || !desk.state.connected() => return false,
             FolderAction::Show | FolderAction::ShowFork => return self.show_folders(desk, effects),
             FolderAction::Retry => {
@@ -320,11 +389,9 @@ impl Composer {
                 }
                 picker.source = Some(folder);
                 picker.folder = None;
+                picker.unchecked = None;
+                picker.checking = false;
                 picker.all_branches = false;
-                let chosen = self.workspace(desk.state);
-                picker.in_folder = chosen.is_some_and(|chosen| {
-                    chosen.place == DraftPlace::Folder && Some(&chosen.folder) == picker.source.as_ref()
-                });
             }
             FolderAction::Folder => match picker.owner {
                 Owner::Fork(_) => {
@@ -378,6 +445,17 @@ impl Composer {
         true
     }
 
+    pub(in crate::agent::controller) fn working_folder(&self, state: &AgentState) -> Option<(String, String)> {
+        let workspace = self.work_place(state)?.workspace;
+        Some((workspace.path().to_owned(), workspace.folder))
+    }
+
+    pub(in crate::agent::controller) fn draft_folder<'a>(&'a self, draft: &'a UnsentThreadDraft) -> Option<&'a str> {
+        let project = draft.project.as_ref()?;
+        let workspace = self.workspaces.get(&draft.id).filter(|w| w.project == project.id);
+        Some(workspace.map_or(&project.primary, DraftWorkspace::path))
+    }
+
     fn show_folders(&mut self, desk: &mut Desk<'_>, effects: &mut Vec<AgentEffect>) -> bool {
         let picker = if let Some(place) = self.work_place(desk.state) {
             let selected = match &place.workspace.place {
@@ -396,11 +474,14 @@ impl Composer {
                 .cloned()
                 .collect();
             let in_folder = place.workspace.place == DraftPlace::Folder && !place.undecided;
+            let works_in = in_folder.then(|| place.workspace.folder.clone());
+            let chosen = self.workspace(desk.state).is_some();
             let id = project.id.clone();
             let key = self.keep_draft_id();
             let mut picker = FolderPicker::new(Owner::Draft(key), id, Some(place.workspace.folder), selected);
             picker.roots = roots;
-            picker.in_folder = in_folder;
+            picker.works_in = works_in;
+            picker.chosen = chosen;
             Some(picker)
         } else {
             desk.state
@@ -557,28 +638,21 @@ impl Composer {
                 .work_place(state)
                 .map(|place| (place.workspace.project, place.workspace.folder)),
         };
-        let Some((project, folder)) = place.filter(|_| showing && state.connected()) else {
-            self.folders.asked = None;
-            return;
-        };
-        let question = Question {
-            request: CheckWorkFolder {
-                project,
-                folder: Some(folder),
-            },
-            working: state
-                .threads()
-                .iter()
-                .filter(|row| row.working)
-                .map(|row| (row.thread.clone(), row.turns))
-                .collect(),
-        };
-        if self.folders.asked.as_ref() != Some(&question) {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::CheckWorkFolder(
-                question.request.clone(),
-            )));
-            self.folders.asked = Some(question);
-        }
+        let question = place
+            .filter(|_| showing && state.connected())
+            .map(|(project, folder)| Question {
+                request: CheckWorkFolder {
+                    project,
+                    folder: Some(folder),
+                },
+                working: state
+                    .threads()
+                    .iter()
+                    .filter(|row| row.working)
+                    .map(|row| (row.thread.clone(), row.turns))
+                    .collect(),
+            });
+        self.folders.ask(question, effects);
     }
 
     pub(in crate::agent::controller) fn hear_folders(
@@ -601,13 +675,17 @@ impl Composer {
                     if picker.project != request.project || picker.source != request.folder {
                         continue;
                     }
-                    match found {
-                        Ok(folder) => picker.folder = Some(folder.clone()),
-                        Err(message) if picker.error.is_none() => picker.error = Some(message.clone()),
-                        Err(_) => {}
+                    if let Ok(folder) = found {
+                        picker.folder = Some(folder.clone());
                     }
+                    picker.unchecked = found.as_ref().err().cloned();
+                    picker.checking = false;
                 }
-                self.folders.known = found.as_ref().ok().cloned();
+                self.folders.waiting = false;
+                self.folders.known = Some(Look {
+                    request: request.clone(),
+                    found: found.clone(),
+                });
             }
             AgentEvent::CopyFinished { key, made } => {
                 if let Ok(copy) = made {
