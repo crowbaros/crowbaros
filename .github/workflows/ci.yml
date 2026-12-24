@@ -364,11 +364,11 @@ jobs:
             versions+=("$version")
           done <<< "$OLDEST_CODEX"$'\n'"$newest_codex"
           sync
-          # The tests mostly wait on Codex, so one runner has room for both releases at once.
           for version in "${versions[@]}"; do
-            CROWBAR_CODEX="$RUNNER_TEMP/codex-$version/bin/codex" \
-              cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 |
-              python3 -u .github/workflows/suite_times.py "Codex $version" > "$RUNNER_TEMP/codex-$version.log" &
+            (
+              export CROWBAR_CODEX="$RUNNER_TEMP/codex-$version/bin/codex"
+              cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 | python3 -u .github/workflows/suite_times.py "Codex $version"
+            ) > "$RUNNER_TEMP/codex-$version.log" &
             running+=("$!")
           done
           failed=()
