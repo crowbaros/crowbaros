@@ -167,6 +167,18 @@ impl SavedAppearance {
             .map(|chosen| chosen.filename.as_str())
     }
 
+    /// Every background this theme has on the desktop, had before the last change or was last shown with.
+    pub fn shown_backgrounds(&self, id: &str) -> Vec<String> {
+        [Some(&self.desktop), self.previous.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|desktop| desktop.theme.id == id)
+            .filter_map(|desktop| Some(&desktop.wallpaper.background.as_ref()?.filename))
+            .chain(self.backgrounds.get(id))
+            .cloned()
+            .collect()
+    }
+
     /// The last background chosen for this theme, if it still lists that file.
     pub fn background_for<'a>(&self, theme: &'a Theme) -> Option<&'a str> {
         let name = if self.is_theme(theme) {

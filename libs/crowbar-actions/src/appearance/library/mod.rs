@@ -31,7 +31,7 @@ use crowbar_theme::{
     extract::Study,
     slugify, validate_slug,
 };
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeSet};
 
 const SAMPLES: usize = 8;
 
@@ -51,6 +51,7 @@ pub struct WorkingTheme {
     pictures: Vec<Picture>,
     selected: usize,
     chosen: bool,
+    names: BTreeSet<String>,
     saved: Option<Theme>,
 }
 
@@ -80,6 +81,7 @@ impl WorkingTheme {
             pictures: Vec::new(),
             selected: 0,
             chosen: false,
+            names: BTreeSet::new(),
             saved: None,
         }
     }
@@ -112,6 +114,14 @@ impl WorkingTheme {
             credits,
             samples,
             ..Self::blank()
+        }
+    }
+
+    /// The colors of a theme without its pictures, to show while [`open_theme`] reads them.
+    pub fn colors_of(theme: &Theme) -> Self {
+        Self {
+            saved: Some(theme.clone()),
+            ..Self::from_palette(theme.name.clone(), theme.appearance, theme.colors.clone(), None)
         }
     }
 
@@ -157,6 +167,52 @@ impl WorkingTheme {
         })
     }
 
+    /// Go back to an earlier state of this theme. What is saved now stays saved, so the next save
+    /// still expects the latest version.
+    pub fn returned_to(&self, earlier: &Self) -> Self {
+        Self {
+            names: self.names.union(&earlier.names).cloned().collect(),
+            saved: self.saved.clone(),
+            ..earlier.clone()
+        }
+    }
+
+    /// The study the palette is derived with, or none while the theme has the palette it came with.
+    pub fn mood(&self) -> Option<Study> {
+        (!self.has_own_palette()).then_some(self.study)
+    }
+
+    /// Derive a new palette with this study from the accent the person sees or sampled, even if the
+    /// study is the one the theme has. Colors set by hand stay.
+    pub fn restudy(&mut self, study: Study) {
+        if self.has_own_palette() || self.plan.link(Role::Accent) == Link::Custom {
+            self.accent = Rgb::from_color(self.colors().accent);
+            self.plan.relink(Role::Accent);
+        }
+        self.start = None;
+        self.study = study;
+    }
+
+    /// Change the accent. A derived palette grows again from it. A theme with a palette of its own
+    /// keeps every color that does not follow the accent.
+    pub fn choose_accent(&mut self, accent: Rgb) {
+        if self.has_own_palette() {
+            self.plan.set(Role::Accent, accent);
+        } else {
+            self.plan.relink(Role::Accent);
+            self.accent = accent;
+        }
+    }
+
+    /// The accent to start from in a picker: the sample a derived palette grew from, or the theme's own.
+    pub fn accent_sample(&self) -> Rgb {
+        if self.has_own_palette() || self.plan.link(Role::Accent) == Link::Custom {
+            Rgb::from_color(self.colors().accent)
+        } else {
+            self.accent
+        }
+    }
+
     pub fn samples(&self) -> &[Rgb] {
         &self.samples
     }
@@ -185,15 +241,15 @@ impl WorkingTheme {
 
     fn base(&self) -> ThemeColors {
         match &self.start {
-            Some(colors)
-                if self.study == Study::Natural
-                    && self.appearance == self.opened_in
-                    && self.accent.rgb() == colors.accent =>
-            {
-                colors.clone()
-            }
+            Some(colors) if self.has_own_palette() => colors.clone(),
             _ => self.study.palette(self.accent.rgb(), self.appearance),
         }
+    }
+
+    fn has_own_palette(&self) -> bool {
+        self.start.as_ref().is_some_and(|colors| {
+            self.study == Study::Natural && self.appearance == self.opened_in && self.accent.rgb() == colors.accent
+        })
     }
 
     fn credits(&self) -> Option<String> {

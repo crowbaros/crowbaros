@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{LibraryTheme, Picture, WorkingTheme, check_name, renamed};
+use super::{LibraryTheme, Picture, WorkingTheme, check_name, pictures::shown_names, renamed};
 use crate::{
     ActionError,
     appearance::{
@@ -8,7 +8,7 @@ use crate::{
         store::finish,
     },
 };
-use crowbar_theme::{Theme, ThemeStore, store::StagedTheme};
+use crowbar_theme::{Theme, ThemeStore, slugify, store::StagedTheme};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
@@ -47,18 +47,26 @@ pub fn open_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingTheme, Act
         return Err(deleted());
     }
     let theme = entry.theme;
-    let pictures = theme
-        .backgrounds
-        .iter()
-        .map(|name| {
-            let path = store.resolve_background_path(&theme, Some(name)).ok_or_else(stale)?;
-            Picture::from_theme(&path, name.clone())
-        })
-        .collect::<Result<_, _>>()?;
+    let thumbnails = paths.thumbnails();
+    let read = |name: &String| {
+        let path = store.resolve_background_path(&theme, Some(name)).ok_or_else(stale)?;
+        Picture::from_theme(&thumbnails, &path, name.clone())
+    };
+    let pictures = std::thread::scope(|scope| {
+        let readers: Vec<_> = theme
+            .backgrounds
+            .iter()
+            .map(|name| scope.spawn(|| read(name)))
+            .collect();
+        readers
+            .into_iter()
+            .map(|reader| reader.join().unwrap_or_else(|_| Err(stale())))
+            .collect::<Result<_, _>>()
+    })?;
     Ok(WorkingTheme {
         pictures,
-        saved: Some(theme.clone()),
-        ..WorkingTheme::from_palette(theme.name, theme.appearance, theme.colors, None)
+        names: theme.backgrounds.iter().cloned().collect(),
+        ..WorkingTheme::colors_of(&theme)
     })
 }
 
@@ -126,6 +134,15 @@ pub(super) fn save_unless(
     let entry = lock
         .save_theme(staged, version.as_deref())
         .map_err(revision::store_error)?;
+    let pictures = pictures
+        .into_iter()
+        .map(
+            |picture| match store.resolve_background_path(&entry.theme, Some(picture.name())) {
+                Some(path) if !known.contains(&picture.name) => picture.kept_at(&path),
+                _ => picture,
+            },
+        )
+        .collect();
     Ok(WorkingTheme {
         name: entry.theme.name.clone(),
         pictures,
@@ -152,7 +169,7 @@ fn prepare(store: &ThemeStore, theme: &WorkingTheme) -> Result<(Theme, Vec<Pictu
             ..saved.clone()
         }
     } else {
-        let mut taken = Vec::new();
+        let mut taken = shown_names(store, &slugify(name));
         for picture in &mut pictures {
             picture.name = store
                 .background_name(Path::new(&picture.name), None, &taken)

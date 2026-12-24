@@ -561,3 +561,151 @@ fn relinked_roles_and_returned_pictures_show_whether_anything_is_left_to_save() 
     assert!(!saved.unchanged());
     assert!(home.open("cove").unchanged());
 }
+
+#[test]
+fn a_new_picture_never_passes_for_the_one_the_desktop_shows() {
+    let home = Home::new();
+    let shown = home.picture("a.bmp", [230, 150, 48], [99, 40, 0]);
+    let other = home.picture("b.bmp", [20, 90, 160], [4, 12, 40]);
+    let changed = || appearance::get(&home.paths).unwrap().theme_changed;
+    let mut cove = named("Cove");
+    home.add(&mut cove, &shown, PictureUse::Study);
+    let mut cove = home.save(&cove);
+    apply(&home, "cove");
+    home.add(&mut cove, &other, PictureUse::Add);
+    cove.remove(0).unwrap();
+    cove = home.save(&cove);
+    image(&shown, [8, 200, 90], [0, 70, 30]);
+    home.add(&mut cove, &shown, PictureUse::Add);
+    let index = cove
+        .pictures()
+        .iter()
+        .position(|picture| picture.name() == "b.bmp")
+        .unwrap();
+    cove.remove(index).unwrap();
+    cove = home.save(&cove);
+    assert_eq!(cove.pictures()[0].name(), "a-2.bmp");
+    assert!(changed());
+    apply(&home, "cove");
+    assert!(!changed());
+
+    apply(&home, "nord");
+    cove = home.open("cove");
+    cove.remove(0).unwrap();
+    cove = home.save(&cove);
+    let again = home.dir.path().join("a-2.bmp");
+    image(&again, [120, 10, 200], [40, 0, 70]);
+    home.add(&mut cove, &again, PictureUse::Add);
+    home.save(&cove);
+    appearance::undo(&home.paths, None).unwrap();
+    assert_eq!(appearance::get(&home.paths).unwrap().theme_id, "cove");
+    assert!(changed());
+}
+
+#[test]
+fn going_back_past_a_save_brings_every_picture_back_and_saves_over_the_latest_version() {
+    let home = Home::new();
+    let file = home.picture("sea.bmp", [230, 150, 48], [99, 40, 0]);
+    let mut theme = named("Bay");
+    home.add(&mut theme, &file, PictureUse::Study);
+    let first = home.save(&theme);
+    let mut second = first.clone();
+    second.remove(0).unwrap();
+    second = home.save(&second);
+    image(&file, [20, 90, 160], [4, 12, 40]);
+    home.add(&mut second, &file, PictureUse::Add);
+    second.name = "Cove".into();
+    second = home.save(&second);
+    assert_ne!(second.pictures()[0].name(), first.pictures()[0].name());
+    let back = second.returned_to(&first);
+    assert!(!back.unchanged());
+    assert_eq!(back.version(), second.version());
+    let saved = home.save(&back);
+    assert_eq!((saved.id(), saved.name.as_str()), (Some("bay"), "Bay"));
+    assert_eq!(home.open("bay").pictures()[0].preview(), first.pictures()[0].preview());
+}
+
+#[test]
+fn a_study_gives_the_same_palette_in_an_open_theme_and_from_the_command() {
+    use crowbar_actions::appearance::library::{ThemeEditArgs, edit};
+
+    let home = Home::new();
+    for (index, study) in Study::ALL.into_iter().enumerate() {
+        for changed in [false, true] {
+            let mut saved = named(&format!("Fjord {index} {changed}"));
+            saved.study = Study::Vivid;
+            let id = home.save(&saved).id().unwrap().to_owned();
+            let mut open = home.open(&id);
+            assert_eq!(open.mood(), None);
+            if changed {
+                open.change_color(set(Role::Accent, 0xcc7722)).unwrap();
+                open.change_color(set(Role::Ansi4, 0x3377cc)).unwrap();
+                home.save(&open);
+            }
+            open = home.open(&id);
+            let mut working = open.clone();
+            working.restudy(study);
+            assert_eq!(working.mood(), Some(study));
+            assert_ne!(working.colors(), open.colors(), "{study:?}");
+            let args: ThemeEditArgs = serde_json::from_value(serde_json::json!({
+                "id": id, "expected_version": open.version(), "study": study
+            }))
+            .unwrap();
+            edit(&home.paths, &args).unwrap();
+            assert_eq!(home.open(&id).colors(), working.colors(), "{study:?}");
+        }
+    }
+}
+
+#[test]
+fn an_accent_recolors_a_derived_palette_and_leaves_the_rest_of_a_finished_one() {
+    let home = Home::new();
+    let accent = Rgb::from_color(0xcc7722);
+    let mut nord = home.open("nord");
+    let before = nord.colors();
+    nord.choose_accent(accent);
+    let after = nord.colors();
+    assert_eq!((nord.mood(), nord.accent_sample()), (None, accent));
+    assert_eq!(after.accent, accent.rgb());
+    for role in [Role::Canvas, Role::Surface, Role::Text, Role::Danger, Role::Ansi4] {
+        assert_eq!(role.rgb(&after), role.rgb(&before), "{role}");
+    }
+    nord.restudy(Study::Muted);
+    assert_eq!(
+        nord.colors().canvas,
+        Study::Muted.palette(accent.rgb(), nord.appearance).canvas
+    );
+    nord.change_color(set(Role::Accent, 0x118855)).unwrap();
+    let green = Rgb::from_color(0x3366aa);
+    nord.choose_accent(green);
+    assert_eq!(nord.link(Role::Accent), Link::Linked);
+    assert_eq!(
+        nord.colors().canvas,
+        Study::Muted.palette(green.rgb(), nord.appearance).canvas
+    );
+}
+
+#[test]
+fn a_wallpaper_gives_its_colors_and_stays_where_it_is() {
+    let home = Home::new();
+    let mut theme = named("Gale");
+    assert_eq!(theme.use_picture_colors().unwrap_err().message, "Add a picture first.");
+    for (name, a, b) in [
+        ("dune.bmp", [230, 150, 48], [99, 40, 0]),
+        ("sea.bmp", [20, 90, 160], [4, 12, 40]),
+    ] {
+        let file = home.picture(name, a, b);
+        home.add(&mut theme, &file, PictureUse::Add);
+    }
+    home.save(&theme);
+    let mut theme = home.open("gale");
+    let before = theme.colors();
+    theme.select(1).unwrap();
+    assert_eq!(theme.pictures()[1].name(), "dune.bmp");
+    theme.use_picture_colors().unwrap();
+    assert_eq!(theme.samples()[0], Rgb::from_rgb(230, 150, 48));
+    assert_eq!(theme.accent_sample(), theme.samples()[0]);
+    assert_ne!(theme.colors(), before);
+    assert_eq!(theme.selected(), Some(1));
+    assert_eq!(theme.pictures().len(), 2);
+}

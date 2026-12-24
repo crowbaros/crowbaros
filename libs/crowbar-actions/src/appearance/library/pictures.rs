@@ -3,10 +3,15 @@
 use super::WorkingTheme;
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, BackgroundPreview, pictures::PictureFile},
+    appearance::{
+        AppearancePaths, BackgroundPreview,
+        pictures::PictureFile,
+        thumbnails::{ThumbnailRequest, ThumbnailSize, Thumbnails},
+    },
 };
 use crowbar_fs::FileTarget;
 use crowbar_theme::{
+    ThemeStore,
     artwork::{self, Recipe},
     color::Rgb,
     extract, images,
@@ -84,7 +89,7 @@ impl Picture {
         }
     }
 
-    pub(super) fn from_theme(path: &Path, name: String) -> Result<Self, ActionError> {
+    pub(super) fn from_theme(thumbnails: &Thumbnails, path: &Path, name: String) -> Result<Self, ActionError> {
         let unreadable = || {
             ActionError::corrupt_state(format!(
                 "The wallpaper {name} cannot be read. Restore or remove its file, then open the theme again."
@@ -95,7 +100,22 @@ impl Picture {
         };
         let file = PictureFile::open(root, Path::new(file)).map_err(|_| unreadable())?;
         let bytes = file.read().map_err(|_| unreadable())?;
-        let (preview, recipe) = BackgroundPreview::background(path, bytes).map_err(|_| unreadable())?;
+        let (preview, recipe) = if artwork::is_recipe(path) {
+            BackgroundPreview::background(path, bytes).map_err(|_| unreadable())?
+        } else {
+            let request = ThumbnailRequest {
+                file: path.to_owned(),
+                size: ThumbnailSize::Standard,
+            };
+            let small = thumbnails.get(&request).map_err(|_| unreadable())?;
+            let preview = BackgroundPreview {
+                width: small.width,
+                height: small.height,
+                rgba: small.rgba,
+                digest: Sha256::digest(&bytes).into(),
+            };
+            (preview, None)
+        };
         Ok(Self {
             source: Source::File { file, recipe },
             name,
@@ -113,6 +133,22 @@ impl Picture {
             preview: Arc::new(preview),
             samples: Vec::new(),
         })
+    }
+
+    /// The same picture, read from now on from the copy in the library.
+    pub(super) fn kept_at(self, path: &Path) -> Self {
+        let recipe = self.recipe();
+        let copy = path
+            .parent()
+            .zip(path.file_name())
+            .and_then(|(root, name)| PictureFile::open(root, Path::new(name)).ok());
+        match copy {
+            Some(file) => Self {
+                source: Source::File { file, recipe },
+                ..self
+            },
+            None => self,
+        }
     }
 
     /// Read a local picture with its dominant colors.
@@ -151,6 +187,21 @@ impl Picture {
         Ok(picture)
     }
 
+    /// Decode the picture again at a size that covers this many pixels. This blocks, so call it on a worker.
+    pub fn sharp(&self, width: u32, height: u32) -> Result<BackgroundPreview, ActionError> {
+        if self.recipe().is_some() {
+            return Ok(self.preview().clone());
+        }
+        let pixels =
+            images::cover(&self.verified_bytes()?, width, height, |_| ()).map_err(ActionError::invalid_input)?;
+        Ok(BackgroundPreview {
+            width: pixels.width(),
+            height: pixels.height(),
+            rgba: pixels.into_raw(),
+            digest: self.preview.digest,
+        })
+    }
+
     fn colors(&self) -> Result<Vec<Rgb>, ActionError> {
         if !self.samples.is_empty() {
             return Ok(self.samples.clone());
@@ -181,6 +232,14 @@ fn sample(pixels: &image::RgbaImage) -> Result<Vec<Rgb>, ActionError> {
 
 fn changed() -> ActionError {
     ActionError::conflict("A picture changed. Choose it again before saving.")
+}
+
+/// Backgrounds this theme had when the desktop showed it. Another picture under one of these names
+/// would pass for the one the desktop has.
+pub(super) fn shown_names(store: &ThemeStore, id: &str) -> Vec<String> {
+    store
+        .display_appearance()
+        .map_or_else(|_| Vec::new(), |saved| saved.shown_backgrounds(id))
 }
 
 fn full() -> ActionError {
@@ -281,6 +340,18 @@ impl WorkingTheme {
         Ok(())
     }
 
+    /// Grow a new palette from the selected picture's colors. The wallpapers stay as they are.
+    pub fn use_picture_colors(&mut self) -> Result<(), ActionError> {
+        let picture = self
+            .selected()
+            .and_then(|index| self.pictures.get(index))
+            .ok_or_else(|| ActionError::invalid_input("Add a picture first."))?;
+        self.samples = picture.colors()?;
+        self.restudy(self.study);
+        self.accent = self.samples[0];
+        Ok(())
+    }
+
     /// Add a prepared picture, such as a generated one, or put it in place of another.
     pub fn add_picture(
         &mut self,
@@ -308,17 +379,14 @@ impl WorkingTheme {
         if replace.is_none() && self.pictures.len() >= PICTURE_LIMIT {
             return Err(full());
         }
-        let known = self.saved.iter().flat_map(|theme| &theme.backgrounds).cloned();
-        let taken: Vec<_> = self
-            .pictures
-            .iter()
-            .map(|other| other.name.clone())
-            .chain(known)
-            .collect();
-        picture.name = paths
-            .theme_store()
+        let store = paths.theme_store();
+        let mut taken = self.id().map_or_else(Vec::new, |id| shown_names(&store, id));
+        taken.extend(self.names.iter().cloned());
+        taken.extend(self.pictures.iter().map(|other| other.name.clone()));
+        picture.name = store
             .background_name(Path::new(&picture.name), self.id(), &taken)
             .map_err(ActionError::invalid_input)?;
+        self.names.insert(picture.name.clone());
         let index = replace.unwrap_or(self.pictures.len());
         if index == self.pictures.len() {
             self.pictures.push(picture);

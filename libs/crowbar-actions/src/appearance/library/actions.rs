@@ -231,10 +231,9 @@ pub fn show(paths: &AppearancePaths, args: &ThemeIdArgs) -> Result<ThemeDetails,
 
 fn derive(theme: &mut WorkingTheme, appearance: Option<Appearance>, study: Option<Study>, accent: Option<Rgb>) {
     if study.is_some() || accent.is_some() {
-        theme.start = None;
+        theme.restudy(study.unwrap_or(theme.study));
     }
     theme.appearance = appearance.unwrap_or(theme.appearance);
-    theme.study = study.unwrap_or(theme.study);
     theme.accent = accent.unwrap_or(theme.accent);
 }
 
