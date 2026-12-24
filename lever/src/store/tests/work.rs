@@ -28,7 +28,7 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
 }
 
 const BEFORE_OVERLAPS: &str = "DROP TABLE work_overlaps; DROP TABLE turn_edits; DROP INDEX sides_by_parent;
-                               ALTER TABLE tasks DROP COLUMN files;";
+                               ALTER TABLE tasks DROP COLUMN files; ALTER TABLE turn_changes DROP COLUMN base;";
 
 #[test]
 fn a_store_from_before_overlaps_keeps_its_work_and_warns_from_then_on() {
@@ -197,8 +197,8 @@ impl Family {
         self.store
             .conn
             .execute(
-                "INSERT INTO turn_changes(turn_id,project,files,file_count,incomplete)
-                 SELECT id,'p',?2,?3,0 FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1",
+                "INSERT INTO turn_changes(turn_id,project,files,file_count,incomplete,base)
+                 SELECT id,'p',?2,?3,0,'/tmp' FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1",
                 rusqlite::params![thread, serde_json::json!(files).to_string(), files.len() as i64],
             )
             .unwrap();
@@ -342,6 +342,11 @@ fn a_child_in_a_subfolder_is_told_the_files_as_its_parent_named_them() {
     family.edits("one", 1, "/work/shared/b.rs", 13);
     family.ends("one", 20);
     family.compares("one", &["app/src/a.rs", "app/notes.md"]);
+    family
+        .store
+        .conn
+        .execute("UPDATE turn_changes SET base='/work'", [])
+        .unwrap();
     let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
     assert_eq!(files["expected"], serde_json::json!(["src/a.rs"]));
     assert_eq!(files["reported"], serde_json::json!(["src/a.rs", "/work/shared/b.rs"]));
@@ -457,5 +462,52 @@ fn deleting_a_thread_tells_who_is_no_longer_warned_about_it() {
         .unwrap();
     assert!(one.0 == "parent" && one.1.overlaps.is_empty());
     assert!(family.warnings("one").is_empty());
+    family.close();
+}
+
+#[test]
+fn a_folder_added_to_the_project_later_changes_no_earlier_turn() {
+    let family = Family::new("overlap-added");
+    family.give("one", &[]);
+    family.give("two", &[]);
+    family.edits("one", 1, "a.md", 13);
+    for child in ["one", "two"] {
+        family.ends(child, 20);
+        family.compares(child, &["a.md"]);
+    }
+    let known = |family: &Family| {
+        let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+        (files, family.store.shared_counts("one", 1, 1).unwrap())
+    };
+    let before = known(&family);
+    assert!(before.1.is_empty(), "{before:?}");
+    family
+        .store
+        .conn
+        .execute(
+            "INSERT INTO project_folders(project,path,identity,main) VALUES ('p','/srv/more','more',0)",
+            [],
+        )
+        .unwrap();
+    assert_eq!(known(&family), before);
+    family.close();
+}
+
+#[test]
+fn what_the_parent_edited_before_the_handover_is_not_counted_against_the_child() {
+    let family = Family::new("overlap-handover");
+    family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+    family.edits("parent", 2, "a.md", 11);
+    family.give("one", &[]);
+    family.edits("one", 1, "a.md", 13);
+    family.ends("one", 14);
+    family.compares("one", &["a.md"]);
+    family
+        .store
+        .finish_turn("parent", 2, &TurnState::Done, None, 15)
+        .unwrap();
+    family.compares("parent", &["a.md"]);
+    assert!(family.warnings("one").is_empty());
+    assert!(family.store.shared_counts("one", 1, 1).unwrap().is_empty());
     family.close();
 }

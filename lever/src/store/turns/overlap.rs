@@ -133,7 +133,8 @@ impl Store {
             .map_err(failed)
     }
 
-    /// The folder that a project's comparisons name files from.
+    /// The folder that a project's comparisons name files from now. One made
+    /// before Lever saved it with each comparison has nothing better.
     fn comparison_base(&self, project: &str) -> rusqlite::Result<PathBuf> {
         let folders = self
             .conn
@@ -243,8 +244,10 @@ impl Store {
             return Ok(Vec::new());
         };
         let others = self.writers(
-            "w.thread_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR w.created_at<=?2)",
-            params![serde_json::json!(related).to_string(), own.end],
+            "w.thread_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR w.created_at<=?2)
+             AND (w.ended_at IS NULL OR w.ended_at>=?3
+                  OR EXISTS (SELECT 1 FROM turn_edits e WHERE e.turn_id=w.id AND e.edited_at>=?3))",
+            params![serde_json::json!(related).to_string(), own.end, own.start],
         )?;
         let mut changed = BTreeSet::new();
         for other in others.iter().filter(|other| own.beside(other)) {
@@ -323,26 +326,26 @@ impl Store {
 
     fn compared(&self, which: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<Compared>> {
         let mut query = self.conn.prepare_cached(&format!(
-            "SELECT {},c.project,c.incomplete,c.files FROM {} JOIN turn_changes c ON c.turn_id=w.id
+            "SELECT {},c.project,c.incomplete,c.files,c.base FROM {} JOIN turn_changes c ON c.turn_id=w.id
              WHERE c.files IS NOT NULL AND w.ended_at IS NOT NULL AND {which}",
             Writer::COLUMNS,
             Writer::FROM
         ))?;
         let mut rows = query.query(params)?;
-        let mut bases = HashMap::<String, PathBuf>::new();
         let mut compared = Vec::new();
         while let Some(row) = rows.next()? {
             let project: String = row.get(10)?;
-            if !bases.contains_key(&project) {
-                bases.insert(project.clone(), self.comparison_base(&project)?);
-            }
+            let base = match row.get::<_, Option<String>>(13)? {
+                Some(base) => base.into(),
+                None => self.comparison_base(&project)?,
+            };
             let files: Vec<ChangedFile> = serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or_default();
             compared.push(Compared {
                 writer: Writer::read(row)?,
                 incomplete: row.get(11)?,
                 files: files
                     .iter()
-                    .filter_map(|file| full_path(&bases[&project], Path::new(&file.path)))
+                    .filter_map(|file| full_path(&base, Path::new(&file.path)))
                     .collect(),
                 project,
             });
@@ -377,41 +380,40 @@ impl Store {
         thread: &str,
         first: u64,
         last: u64,
-    ) -> rusqlite::Result<HashMap<u64, u32>> {
-        let related = self.related_threads(thread)?;
+    ) -> Result<HashMap<u64, u32>, String> {
+        let related = self.related_threads(thread).map_err(failed)?;
         if related.is_empty() {
             return Ok(HashMap::new());
         }
         let range = [first, last].map(|turn| i64::try_from(turn).unwrap_or(i64::MAX));
-        let own = self.compared(
-            "w.thread_id=?1 AND w.turn_number BETWEEN ?2 AND ?3",
-            params![thread, range[0], range[1]],
-        )?;
+        let own = self
+            .compared(
+                "w.thread_id=?1 AND w.turn_number BETWEEN ?2 AND ?3",
+                params![thread, range[0], range[1]],
+            )
+            .map_err(failed)?;
         if own.is_empty() {
             return Ok(HashMap::new());
         }
         let related = serde_json::json!(related).to_string();
         let start = own.iter().map(|own| own.writer.start).min();
         let end = own.iter().filter_map(|own| own.writer.end).max();
-        let others = self.compared(
-            "w.thread_id IN (SELECT value FROM json_each(?1)) AND w.created_at<=?3
+        let others = self
+            .compared(
+                "w.thread_id IN (SELECT value FROM json_each(?1)) AND w.created_at<=?3
              AND max(w.ended_at,coalesce((SELECT max(edited_at) FROM turn_edits WHERE turn_id=w.id),0))>=?2",
-            params![related, start, end],
-        )?;
-        let mut edits = self
-            .conn
-            .prepare_cached("SELECT path FROM turn_edits WHERE turn_id=?1")?;
-        let mut reported =
-            |turn: i64| -> rusqlite::Result<HashSet<String>> { edits.query_map([turn], |row| row.get(0))?.collect() };
+                params![related, start, end],
+            )
+            .map_err(failed)?;
         let mut counts = HashMap::new();
         for own in &own {
-            let mine = reported(own.writer.id)?;
             let mut shared = HashSet::new();
             for other in &others {
                 if other.project != own.project || !own.writer.beside(&other.writer) {
                     continue;
                 }
-                let theirs = reported(other.writer.id)?;
+                let mine = self.edits_beside(&own.writer, &other.writer)?;
+                let theirs = self.edits_beside(&other.writer, &own.writer)?;
                 let common = own.files.intersection(&other.files);
                 shared.extend(common.filter(|file| !mine.contains(*file) || theirs.contains(*file)));
             }

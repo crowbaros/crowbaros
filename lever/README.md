@@ -3545,8 +3545,9 @@ began, all named the same way, and `comparison`, which is `complete`, `partial` 
 - When one harness reported a file, Lever lists it as that thread's. If a
   command in the other thread, or the person, changed the same file, Lever
   can't tell.
-- An edit the parent made before the child began, or after its results came
-  back, is no overlap.
+- An edit the parent made before the child began, or in the turn that got its
+  results, is no overlap. An edit later in the turn that gave the work is one,
+  even if the child has ended.
 - A child made [independent](#promote) is still compared while its assigned turn
   runs, since it works in the same folder.
 - Two names for one file, through a link, count as two files.

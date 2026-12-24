@@ -3148,9 +3148,7 @@ impl Store {
             return Ok(None);
         };
 
-        let shared = self
-            .shared_counts(thread_id, first as u64, last as u64)
-            .map_err(|e| format!("could not compare the thread's changes: {e}"))?;
+        let shared = self.shared_counts(thread_id, first as u64, last as u64)?;
         let mut turn_stmt = self
             .conn
             .prepare(

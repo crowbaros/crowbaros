@@ -117,6 +117,9 @@ fn separate_edits_are_quiet_and_a_shared_file_names_both_children_and_keeps_the_
     assert!(unattributed.contains("ideas.md"), "{results}");
     assert_eq!(evidence[0]["overlaps"][0]["evidence"], "reported", "{results}");
     assert!(results.contains("keep the person’s"), "{results}");
+    let bases = "SELECT group_concat(DISTINCT coalesce(base,'missing')) FROM turn_changes";
+    let named_from: String = two.working.pair.db.query_row(bases, [], |row| row.get(0)).unwrap();
+    assert_eq!(named_from, two.working.pair.project.display().to_string());
     assert_eq!(std::fs::read_to_string(&chapter).unwrap(), "one, two and the person\n");
 }
 

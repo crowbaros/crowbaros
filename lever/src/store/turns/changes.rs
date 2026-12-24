@@ -1,10 +1,10 @@
 use super::{ChangeData, ChangeTarget, Store};
-use crate::project::history::{Comparison, Scope};
+use crate::project::history::{Comparison, Scope, common_base};
 use crate::project::{Folder, ProjectError};
 use crowbar_protocol::lever::ChangeSummary;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const MAX_FOLDERS: usize = 32;
 const MAX_EXCLUDED: usize = 256;
@@ -89,8 +89,12 @@ impl Store {
 
     pub(crate) fn begin_changes(&self, target: &ChangeTarget) -> Result<(), ProjectError> {
         self.conn.execute(
-            "INSERT INTO turn_changes(turn_id,project) VALUES (?1,?2)",
-            params![target.id, target.project],
+            "INSERT INTO turn_changes(turn_id,project,base) VALUES (?1,?2,?3)",
+            params![
+                target.id,
+                target.project,
+                common_base(&target.scope.folders).and_then(Path::to_str)
+            ],
         )?;
         Ok(())
     }
@@ -127,7 +131,8 @@ impl Store {
         }
         let (thread, turn) = self.turn_of(target.id)?;
         summary.with_others = self
-            .shared_counts(&thread, turn, turn)?
+            .shared_counts(&thread, turn, turn)
+            .map_err(ProjectError::Storage)?
             .remove(&turn)
             .unwrap_or_default();
         tx.commit()?;
@@ -145,7 +150,11 @@ impl Store {
         let (thread, turn) = self.turn_of(target.id)?;
         let mut beside = Vec::new();
         for (thread, turn) in self.turns_beside(&thread, turn).map_err(ProjectError::Storage)? {
-            if let Some(with_others) = self.shared_counts(&thread, turn, turn)?.remove(&turn) {
+            if let Some(with_others) = self
+                .shared_counts(&thread, turn, turn)
+                .map_err(ProjectError::Storage)?
+                .remove(&turn)
+            {
                 let summary = query.query_row(params![thread, turn as i64], |row| {
                     Ok(ChangeSummary {
                         files: row.get(0)?,

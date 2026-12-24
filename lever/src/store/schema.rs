@@ -712,6 +712,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CREATE INDEX IF NOT EXISTS overlaps_by_turn ON work_overlaps(turn_id);",
         )
         .map_err(|e| format!("could not prepare turn changes: {e}"))?;
+    ensure_column(&migration, "turn_changes", "base", "TEXT")?;
     ensure_column(
         &migration,
         "projects",
