@@ -3853,10 +3853,11 @@ gets these fields, in reports, handoffs and `task_result`:
   UTF-8 bytes of the unfinished reply, or a preview of the last act when
   there is no reply. It is the child's own text and untrusted.
 
-While the parent works on a turn that gave or reports a task that ended
-without being done, another instance, Model or effort needs the person's
-approval if they chose that task's target. This also applies if Lever has no
-record of who chose. The parent can replace a target it chose itself without
+When a task ends without being done and the person chose its target, giving
+work to another instance, Model or effort needs their approval. So does
+turning that choice into a desktop task. This holds from the turn that gave
+the task through the turn that reports it, and also if Lever has no record of
+who chose. The parent can replace a target it chose itself without
 that approval, within the same access, privacy and cost limits.
 
 The copied transcript, title prompt and handoff include the review
