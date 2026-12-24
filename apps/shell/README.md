@@ -1396,6 +1396,8 @@ exercise the choices and verify which prompts reach the harness.
   **Show all of it** (`brief-whole:<turn>`, `prompt-whole:<id>:<message>`) past 12 lines or 800
   characters. A brief ends with **You can’t recall the brief or files sent to a Model.** A picture
   in either shows as its link. A row stays open or folded while the thread is in front.
+  A search result, a quote's source or another link to a brief opens it whole. When Markdown hides
+  the words that were found, the saved text around them shows right under the brief.
 - A [research task](../../lever/README.md#research) or [review](../../lever/README.md#tasks)
   appears on the parent turn under the group's purpose and ID. **Stop group**
   (`stop-group:<id>`) stops unfinished attached assignments and cancels that

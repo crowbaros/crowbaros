@@ -151,6 +151,39 @@ fn taking_words_from_a_persons_message_keeps_its_literal_bullets_and_hashes(cx: 
 }
 
 #[gpui::test]
+fn words_quoted_from_a_brief_read_as_the_brief_shows_them(cx: &mut TestAppContext) {
+    let first = json!({"turn":1,"message":"Check the **worker** and `retry.py` for ~~old~~ limits.",
+        "state":"done","answer":"Ok.","origin":"review"});
+    let (view, win) = drawer_with(cx, json!([first]));
+    click_drawer_control(&view, win, "brief:1");
+    win.run_until_parked();
+    select_in(&view, win, "assignment-1", "worker and retry.py");
+    let quote = quote_now(&view, win);
+    assert_eq!(quote.extracted.plain, "worker and retry.py");
+    let sent = sent_for(&quote);
+    assert!(sent.ends_with("\n> **worker** and `retry.py`"), "{sent}");
+    let second = json!({"turn":2,"message":sent,"state":"done","answer":"Thanks."});
+    resume(&view, win, json!([first, second]));
+    assert_eq!(
+        segment_text(&view, win, "turn-user-2", 1),
+        "Check the worker and retry.py for old limits."
+    );
+    select_in(&view, win, "assignment-1", "old");
+    let later = quote_now(&view, win);
+    let place = later.place.clone().unwrap();
+    let again = sent_for(&later);
+    resume(
+        &view,
+        win,
+        json!([first, second, {"turn":3,"message":again,"state":"done","answer":"Ok."}]),
+    );
+    assert_eq!(
+        segment_text(&view, win, "turn-user-3", 1),
+        format!("{}old{}", place.shown_before(), place.shown_after())
+    );
+}
+
+#[gpui::test]
 fn repeated_quotes_keep_the_same_punctuation_as_the_first_selection(cx: &mut TestAppContext) {
     for (message, answer, start, words) in [
         ("**first**", "Ok.", "turn-user-1", "**first**"),

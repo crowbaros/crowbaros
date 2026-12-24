@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::controller::BriefPlace;
 
 const NEEDLE: &str = "blue heron";
 const FILLER: &str = "Take the path around the lake, past the old wooden footbridge. ";
@@ -151,6 +152,74 @@ fn markdown_that_hides_the_literal_opens_at_a_labelled_slice_of_the_message(cx: 
 fn a_rendered_lookalike_before_the_literal_does_not_take_its_highlight(cx: &mut TestAppContext) {
     let before = format!("First: blue **heron**\n\n{}\n\nSecond: ", FILLER.repeat(90));
     check_markdown_passage(cx, &before, NEEDLE);
+}
+
+fn visit_brief(cx: &mut TestAppContext, brief: &str, literal: &str) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input(literal);
+    let at = brief.find(literal).unwrap();
+    let start = at.saturating_sub(12);
+    let mut found = hit("old", "one", 1, &brief[start..], literal);
+    found["link"]["point"]["message"] = json!("message");
+    found["link"]["position"] = json!({"offset":at,"text":literal});
+    deliver(&view, win, results(query(&commands).request, &[found]));
+    win.simulate_keystrokes("enter");
+    let (request, link) = open(&commands);
+    assert_eq!(link.point.unwrap().message, ForkMessage::Message);
+    let answer = FILLER.repeat(60);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"history-source","request":request,"passage":{
+            "text":&brief[start..],"offset":start,"bytes":brief.len()},
+            "source":{"thread":"old","cwd":"/studio/Books",
+                "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":"review"},
+                "turns":[{"turn":1,"message":brief,"state":"done","answer":answer}]}}),
+    );
+    let label = "Match in the saved message";
+    if literal == NEEDLE {
+        visible(&view, win, Some("assignment-1"));
+        assert!(!has(win, Role::Label, label));
+    } else {
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(has(win, Role::Label, label));
+        view.read_with(win, |v, _| {
+            let area = v.scroll.active.bounds();
+            let frame = v.quotes.last_frame.borrow();
+            let place = |scope: &str| frame.scope_segments(scope)[0].bounds;
+            let (brief, passage) = (place("assignment-1"), place("search-passage-1"));
+            assert!(area.top() <= brief.top() && brief.bottom() < passage.top());
+            assert!(passage.bottom() < place("md-1").top() && passage.bottom() <= area.bottom());
+        });
+    }
+    view.update_in(win, |v, w, cx| {
+        v.action(ThreadAction::Brief(BriefPlace::Turn(1)), w, cx);
+    });
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        let frame = v.quotes.last_frame.borrow();
+        assert!(frame.scope_segments("assignment-1").is_empty());
+        assert!(!frame.segments.iter().any(|s| s.display_text.contains(NEEDLE)));
+    });
+}
+
+#[gpui::test]
+fn a_match_in_a_brief_opens_the_brief_at_it(cx: &mut TestAppContext) {
+    visit_brief(cx, &format!("Look for the {NEEDLE} by the lake."), NEEDLE);
+    visit_brief(
+        cx,
+        &format!("{}\n\nLook for the {NEEDLE}.", FILLER.repeat(30).trim_end()),
+        NEEDLE,
+    );
+}
+
+#[gpui::test]
+fn a_match_that_markdown_hides_in_a_brief_shows_right_under_it(cx: &mut TestAppContext) {
+    visit_brief(cx, "Look for the **blue heron** by the lake.", "**blue heron**");
 }
 
 fn check_markdown_passage(cx: &mut TestAppContext, before: &str, literal: &str) {

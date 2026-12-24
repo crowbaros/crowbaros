@@ -1833,6 +1833,9 @@ impl AgentController {
         message: Option<crowbar_protocol::lever::ForkMessage>,
         effects: &mut Vec<AgentEffect>,
     ) {
+        if message == Some(crowbar_protocol::lever::ForkMessage::Message) {
+            self.unfolded.open_whole_brief(BriefPlace::Turn(turn));
+        }
         self.in_hand.remember(
             thread,
             ReadingPlace {

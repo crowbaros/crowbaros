@@ -1819,6 +1819,12 @@ impl AgentState {
         self.thread_instance.parent.as_deref()
     }
 
+    pub(crate) fn assignment_of<'a>(&'a self, turn: &'a Turn) -> Option<&'a crowbar_protocol::lever::TaskKind> {
+        turn.assignment
+            .as_ref()
+            .or_else(|| self.task_parent().filter(|_| turn.turn == 1).map(|link| &link.kind))
+    }
+
     pub(crate) fn visible_parent(&self) -> Option<&TaskParent> {
         self.task_parent().filter(|parent| {
             self.list_received == 0 || self.threads.iter().any(|t| t.thread == parent.thread && !t.archived)

@@ -2345,21 +2345,35 @@ pub(crate) fn act_display_status(turn_state: &TurnState, act: &Act) -> ActDispla
 
 const FIRST_LINES: usize = 12;
 const FIRST_CHARS: usize = 800;
+const LONG_WORD: usize = 100;
 
 pub(crate) fn brief_start(raw: &str) -> Option<String> {
     let text = raw.trim();
     let line_end = text.match_indices('\n').nth(FIRST_LINES - 1).map(|(at, _)| at);
     let limit = text.char_indices().nth(FIRST_CHARS).map(|(at, _)| at);
     if let Some(limit) = limit.filter(|limit| line_end.is_none_or(|end| *limit < end)) {
-        let gap = |(at, c): (usize, char)| c.is_whitespace().then_some(at);
-        let end = text[..limit]
+        let gap = text[..limit]
             .char_indices()
             .rev()
-            .find_map(gap)
-            .or_else(|| text[limit..].char_indices().find_map(gap).map(|at| limit + at))?;
+            .take(LONG_WORD)
+            .find(|(_, c)| c.is_whitespace())
+            .map(|(at, _)| at);
+        let end = gap.or_else(|| address_across(text, limit)).unwrap_or(limit);
         return Some(format!("{} …", text[..end].trim_end()));
     }
     line_end.map(|end| format!("{}\n…", text[..end].trim_end()))
+}
+
+fn address_across(text: &str, at: usize) -> Option<usize> {
+    let ends = |c: char| !c.is_ascii_graphic() || matches!(c, '"' | '<' | '>');
+    text.match_indices("://")
+        .map(|(mark, _)| {
+            let scheme = text[..mark].trim_end_matches(|c: char| c.is_ascii_alphanumeric()).len();
+            (scheme, mark)
+        })
+        .take_while(|(scheme, _)| *scheme < at)
+        .find(|(_, mark)| text[*mark..].find(ends).is_none_or(|end| mark + end > at))
+        .map(|(scheme, _)| scheme)
 }
 
 /// Truncates long act detail output to a bounded number of lines and characters.

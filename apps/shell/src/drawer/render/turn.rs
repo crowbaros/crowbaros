@@ -313,6 +313,35 @@ pub(super) fn harness_heading(message: &str) -> Option<&'static str> {
     }
 }
 
+fn saved_passage(turn: u64, view: &TurnView<'_>, belongs: impl Fn(ForkMessage) -> bool) -> Option<(ForkPoint, Div)> {
+    let p = view.palette;
+    let (point, text) = view.sel.unmatched_passage(turn, belongs)?;
+    let label = match point.message {
+        ForkMessage::Reply => "Match in the saved reply",
+        ForkMessage::Message => "Match in the saved message",
+        ForkMessage::Steer(_) => "Match in the saved follow-up",
+    };
+    let block = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .rounded(px(style::RADIUS_M))
+        .bg(rgb(style::block_fill(p)))
+        .p(px(10.))
+        .child(
+            div()
+                .id(("passage", turn))
+                .role(Role::Label)
+                .aria_label(label)
+                .text_size(p.interface.px(style::SMALL))
+                .text_color(rgb(p.muted))
+                .child(label),
+        )
+        .child(text);
+    Some((point, block))
+}
+
 pub(super) fn result_heading(message: &str, p: Palette) -> Div {
     let label = crowbar_protocol::lever::task_result_heading(message);
     let (title, turn) = label
@@ -1994,13 +2023,8 @@ impl AgentSurface {
         };
         let work_scope = WorkScope::of_turn(turn);
         let working = matches!(turn.state, agent::TurnState::Working);
-        let assignment = turn.assignment.as_ref().or_else(|| {
-            controller
-                .state
-                .task_parent()
-                .filter(|_| turn.turn == 1)
-                .map(|link| &link.kind)
-        });
+        let assignment = controller.state.assignment_of(turn);
+        let is_brief = assignment.is_some() && !(turn.from_task || turn.from_harness || turn.from_wait);
         let short_brief = short && assignment.is_some();
         let mut turn_col = div()
             .w_full()
@@ -2037,16 +2061,13 @@ impl AgentSurface {
                     .child(div().flex_none().child(icon("clock", p.muted, 13.)))
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
             );
-        } else if assignment.is_some() {
+        } else if is_brief {
             let scope = format!("assignment-{}", turn.turn);
-            sel.mark_message(
-                &scope,
-                controller.state.thread(),
-                ForkPoint {
-                    turn: turn.turn,
-                    message: ForkMessage::Message,
-                },
-            );
+            let point = ForkPoint {
+                turn: turn.turn,
+                message: ForkMessage::Message,
+            };
+            sel.mark_message(&scope, controller.state.thread(), point);
             let brief = Brief {
                 place: BriefPlace::Turn(turn.turn),
                 label: "Brief",
@@ -2055,7 +2076,10 @@ impl AgentSurface {
                 note: Some("You can’t recall the brief or files sent to a Model."),
                 focus_composer: true,
             };
-            turn_col = turn_col.child(self.brief_row(controller, brief, view, window, cx));
+            let open = controller.open_briefs.contains_key(&brief.place);
+            let row = self.brief_row(controller, brief, view, window, cx);
+            let passage = saved_passage(turn.turn, view, |message| open && message == ForkMessage::Message);
+            turn_col = turn_col.child(reading.message(point, row.children(passage.map(|(_, block)| block.mt(px(8.))))));
         } else {
             let thread_id = controller.state.thread().map(str::to_string);
             let labels: Vec<Option<String>> = turn.images.iter().map(|image| image.label.clone()).collect();
@@ -2362,36 +2386,8 @@ impl AgentSurface {
             turn_col = emit_requests_and_answer_heading(turn_col, cx);
         }
 
-        if let Some((point, text)) = sel.unmatched_passage(turn.turn) {
-            let label = match point.message {
-                ForkMessage::Reply => "Match in the saved reply",
-                ForkMessage::Message => "Match in the saved message",
-                ForkMessage::Steer(_) => "Match in the saved follow-up",
-            };
-            turn_col = turn_col.child(
-                reading.message(
-                    point,
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .rounded(px(style::RADIUS_M))
-                        .bg(rgb(style::block_fill(p)))
-                        .p(px(10.))
-                        .child(
-                            div()
-                                .id(("passage", turn.turn))
-                                .role(Role::Label)
-                                .aria_label(label)
-                                .text_size(p.interface.px(style::SMALL))
-                                .text_color(rgb(p.muted))
-                                .child(label),
-                        )
-                        .child(text),
-                ),
-            );
-        }
+        let passage = saved_passage(turn.turn, view, |message| !is_brief || message != ForkMessage::Message);
+        turn_col = turn_col.children(passage.map(|(point, block)| reading.message(point, block)));
         if turn.next_answer_offset().is_some()
             && controller.state.task_parent().is_some()
             && let Some(thread) = controller.state.thread()

@@ -283,6 +283,10 @@ impl Unfolded {
         }
     }
 
+    pub(super) fn open_whole_brief(&mut self, place: BriefPlace) {
+        self.open_briefs.insert(place, true);
+    }
+
     pub(super) fn toggle_whole_brief(&mut self, place: &BriefPlace) {
         if let Some(whole) = self.open_briefs.get_mut(place) {
             *whole = !*whole;

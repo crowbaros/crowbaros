@@ -6404,24 +6404,46 @@ proptest::proptest! {
     }
 
     #[test]
-    fn the_start_of_a_brief_is_short_whole_words_of_it(
-        raw in "([a-z]{1,12}|\\[a b\\]\\(https://example\\.org/x\\)|é|\n|\n\n| ){0,400}",
+    fn the_start_of_a_brief_is_bounded_and_cuts_no_word_or_link(
+        raw in "([a-z]{1,12}|[a-z]{90,300}|\\[a b\\]\\(https://example\\.org/[a-z/:]{1,300}\\)|[é湖、]{1,60}|\n|\n\n| ){0,400}",
     ) {
         let text = raw.trim();
         let long = text.lines().count() > 12 || text.chars().count() > 800;
-        match brief_start(&raw) {
-            None => proptest::prop_assert!(!long || !text.contains(char::is_whitespace), "{}", text),
-            Some(start) => {
-                proptest::prop_assert!(long);
-                let start = start.strip_suffix('…').unwrap().trim_end();
-                let rest = text.strip_prefix(start).unwrap();
-                proptest::prop_assert!(rest.starts_with(char::is_whitespace));
-                proptest::prop_assert!(start.lines().count() <= 12);
-                let first = text.split_whitespace().next().unwrap();
-                proptest::prop_assert!(start.chars().count() <= 800.max(first.chars().count()));
-            }
+        let start = brief_start(&raw);
+        proptest::prop_assert_eq!(start.is_some(), long);
+        if let Some(start) = start {
+            let start = start.strip_suffix('…').unwrap().trim_end();
+            let rest = text.strip_prefix(start).unwrap();
+            proptest::prop_assert!(start.lines().count() <= 12 && start.chars().count() <= 800);
+            let before = start.rsplit(char::is_whitespace).next().unwrap();
+            let after = rest.split(char::is_whitespace).next().unwrap();
+            let letters = before.chars().count() + after.chars().count();
+            proptest::prop_assert!(after.is_empty() || letters > 100, "{before} {after}");
+            let open = before.rfind("https://").map(|at| &before[at..]);
+            let ended = |link: &str| link.contains(|c: char| c == ')' || !c.is_ascii());
+            proptest::prop_assert!(
+                after.is_empty() || !after.starts_with(|c: char| c.is_ascii()) || open.is_none_or(ended),
+                "{before} {after}"
+            );
         }
     }
+}
+
+#[test]
+fn a_long_brief_with_no_spaces_still_has_a_start() {
+    let lake = "湖のほとりで青鷺を探す。";
+    let start = brief_start(&lake.repeat(300)).unwrap();
+    assert_eq!(start.chars().count(), 802);
+    assert_eq!(
+        brief_start(&format!("要約 {}", lake.repeat(300)))
+            .unwrap()
+            .chars()
+            .count(),
+        802
+    );
+    let before = lake.repeat(60);
+    let linked = format!("{before}https://example.org/{}{lake}", "a".repeat(200));
+    assert_eq!(brief_start(&linked).unwrap(), format!("{before} …"));
 }
 
 #[test]

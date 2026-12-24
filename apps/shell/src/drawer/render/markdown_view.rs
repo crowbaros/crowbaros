@@ -836,7 +836,7 @@ fn thread_source(
 fn quoted_message_words(place: &QuotePlace, sel: &SelectionRenderCtx<'_>) -> Option<String> {
     use crowbar_protocol::lever::ForkMessage;
 
-    if !place.quotes_person() {
+    if !sel.quotes_person(place) {
         return Some(markdown::line(sel.quoted_message(place)?).text);
     }
     let mut pending = vec![place.clone()];
@@ -863,7 +863,7 @@ fn quoted_message_words(place: &QuotePlace, sel: &SelectionRenderCtx<'_>) -> Opt
         for block in &blocks {
             if let BubbleBlock::Thread(earlier) = block
                 && earlier.thread == place.thread
-                && earlier.quotes_person()
+                && sel.quotes_person(earlier)
             {
                 pending.push(*earlier.clone());
             }
@@ -872,13 +872,17 @@ fn quoted_message_words(place: &QuotePlace, sel: &SelectionRenderCtx<'_>) -> Opt
     }
     let mut prior = std::collections::HashMap::new();
     for (link, blocks) in sources.into_values() {
-        let words = source_words(blocks, &prior);
+        let words = source_words(blocks, &prior, sel);
         prior.insert(link, words);
     }
     prior.remove(&place.link()?)
 }
 
-fn source_words(blocks: Vec<BubbleBlock>, prior: &std::collections::HashMap<String, String>) -> String {
+fn source_words(
+    blocks: Vec<BubbleBlock>,
+    prior: &std::collections::HashMap<String, String>,
+    sel: &SelectionRenderCtx<'_>,
+) -> String {
     let mut previous = None;
     let mut words = Vec::new();
     for block in blocks {
@@ -892,7 +896,7 @@ fn source_words(blocks: Vec<BubbleBlock>, prior: &std::collections::HashMap<Stri
             BubbleBlock::Code { text, .. } => words.push(text),
             BubbleBlock::Quote(text) => words.push(match previous.take() {
                 Some(BubbleBlock::Thread(source)) => {
-                    excerpt_line(&source, &text, || {
+                    excerpt_line(&source, &text, sel.quotes_person(&source), || {
                         prior.get(&source.link()?).map(|s| Cow::Borrowed(s.as_str()))
                     })
                     .text
@@ -913,9 +917,9 @@ fn source_words(blocks: Vec<BubbleBlock>, prior: &std::collections::HashMap<Stri
 fn excerpt_line<'a>(
     place: &QuotePlace,
     quoted: &str,
+    personal: bool,
     original: impl FnOnce() -> Option<Cow<'a, str>>,
 ) -> markdown::Line {
-    let personal = place.quotes_person();
     let shown = markdown::quoted_line(quoted, &place.before, personal);
     let starts_line = place.before.is_empty() || place.before.ends_with('\n');
     if !personal && (starts_line || !quoted.starts_with("| ")) {
@@ -952,7 +956,9 @@ fn thread_excerpt(
     p: Palette,
     sel: &SelectionRenderCtx<'_>,
 ) -> AnyElement {
-    let words = excerpt_line(place, quoted, || quoted_message_words(place, sel).map(Cow::Owned));
+    let words = excerpt_line(place, quoted, sel.quotes_person(place), || {
+        quoted_message_words(place, sel).map(Cow::Owned)
+    });
     let before = place.shown_before();
     let after = place.shown_after();
     let line = markdown::Line {
