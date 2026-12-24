@@ -81,6 +81,11 @@ no Claude Code, so run it by hand when you change how Lever sets them:
 CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored real_claude
 ```
 
+The same command checks that a read-only delegate can run
+[long commands and reads](tests/suite/claude_code/long_commands.rs) and leaves
+none running. That test also needs Bubblewrap, socat and ripgrep. Run it when you
+change what ends a read-only Claude Code session.
+
 The [review return checks](tests/in_process/service_in_process/review_returns/README.md)
 show how queued messages, Stop, independent children and restarts affect
 the parent's reply. The Rust checks run in the test suite. The TLA+ model
@@ -3893,6 +3898,13 @@ private temporary storage. Use `$TMPDIR` for builds and tests that write
 files. Keep the result in the answer. Temporary files disappear with the
 process. Git metadata outside the folder, including a linked worktree’s
 external Git directory, personal tools and home caches may be unavailable.
+A command can run for as long as Claude Code’s own time limit allows. Past it,
+Claude Code stops the command, tells the reviewer and the review goes on.
+Lever turns off background commands in these sessions, so none outlives the
+answer. It ends the session if Claude Code reports work other than a tool call
+the reviewer is waiting for, or a change of settings, tools, tool servers or
+mode. The failure says what changed, and Lever’s log names the message. See the
+[long command checks](../docs/development/lever-claude-long-commands-2026-12-24.md).
 Network installs and tests that write into the original will fail.
 The CLI can still save its session in its account. A file-only review of a
 folder that contains the account, such as the home folder, can therefore

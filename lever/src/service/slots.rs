@@ -2139,7 +2139,7 @@ impl Service {
         let mut by_itself = false;
         if let Some(slot) = self.remove_harness_slot(key) {
             let pid = slot.harness.pid();
-            let fault = slot.harness.fault();
+            let fault = slot.harness.fault().map(str::to_owned);
             by_itself = fault.is_none();
             let tail = slot.harness.off_protocol();
             let inst_id = slot.instance_id;
