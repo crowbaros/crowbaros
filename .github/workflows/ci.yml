@@ -44,6 +44,7 @@ jobs:
       rust_packages: ${{ steps.classify.outputs.rust_packages }}
       interface_packages: ${{ steps.classify.outputs.interface_packages }}
       interface_legs: ${{ steps.classify.outputs.interface_legs }}
+      rust_legs: ${{ steps.classify.outputs.rust_legs }}
       saved_appearance: ${{ steps.classify.outputs.saved_appearance }}
       spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}
       compositor: ${{ steps.classify.outputs.compositor }}
@@ -66,6 +67,9 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
+          CI_DEPOT: ${{ vars.CI_DEPOT }}
+          REPO: ${{ github.repository }}
+          PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: python3 .github/workflows/classify.py
 
   workflow:
@@ -219,15 +223,16 @@ jobs:
 
   # Non-GPUI crates; bus tests start dbus-daemon only when CROWBAR_HOST_BUS_TESTS=1.
   rust:
-    name: Rust
+    name: Rust (${{ matrix.suite }})
     needs: changes
-    if: needs.changes.outputs.rust_packages != ''
-    runs-on: ubuntu-24.04
+    if: needs.changes.outputs.rust_legs != '[]'
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.suite == 'Depot cache' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever 1 of 3", "Lever 2 of 3", "Lever 3 of 3", "Codex"]' || '["Crates"]') }}
+        include: ${{ fromJSON(needs.changes.outputs.rust_legs) }}
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
@@ -315,7 +320,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Test that a downloaded harness runs alone
         if: matrix.suite == 'Crates'
@@ -368,7 +373,7 @@ jobs:
           OLDEST_CODEX: 0.177.0 7bf8e24fce34ac461b4b4feb99030831ed083ee39c3a326faadf57b75eefae14
         run: |
           set -o pipefail
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
           asset=$(sed -n 's/^x86_64 = "\(.*\)"$/\1/p' libs/crowbar-actions/recipes/codex.toml)
           newest_codex=$(python3 -I .github/workflows/harnesses.py tested codex)
           while read -r version sha; do
@@ -399,14 +404,14 @@ jobs:
           fi
 
       - name: Prepare the Rust cache
-        if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
+        if: (matrix.suite == 'Crates' || matrix.suite == 'Depot cache') && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         run: |
           python3 .github/workflows/prune_builds.py rust
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
-        if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
+        if: (matrix.suite == 'Crates' || matrix.suite == 'Depot cache') && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -418,15 +423,16 @@ jobs:
 
   # Compile all 11 GPUI crates together so external crate feature hashes stay shared across PR caches.
   shell:
-    name: Interface
+    name: Interface (${{ matrix.suite }})
     needs: changes
     if: needs.changes.outputs.interface_legs != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.suite == 'Depot cache' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(needs.changes.outputs.interface_legs) }}
+        include: ${{ fromJSON(needs.changes.outputs.interface_legs) }}
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
@@ -514,7 +520,7 @@ jobs:
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
       - name: Clear incompatible Interface builds
-        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'
+        if: (matrix.suite == 'Lint' || matrix.suite == 'Depot cache') && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'
         run: cargo clean --workspace --locked
 
       - name: Lint
@@ -608,14 +614,14 @@ jobs:
           python3 libs/crowbar-spelling/tests/fixtures/desktop.py --interface-packages "${packages[@]}"
 
       - name: Prepare the Interface cache
-        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: (matrix.suite == 'Lint' || matrix.suite == 'Depot cache') && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         run: |
           python3 .github/workflows/prune_builds.py interface
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
-        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: (matrix.suite == 'Lint' || matrix.suite == 'Depot cache') && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

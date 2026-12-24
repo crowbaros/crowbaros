@@ -304,6 +304,39 @@ def transitive_dependents(seeds, rev_deps):
     return affected
 
 
+LEVER_SHARES = 3
+DEPOT = "depot-ubuntu-24.04-8"
+GITHUB = "ubuntu-24.04"
+
+
+def on_depot(env):
+    """Whether Depot is switched on and may run this event, which a fork's pull request may not."""
+    if env.get("CI_DEPOT") != "on":
+        return False
+    return env.get("EVENT") != "pull_request" or bool(env.get("REPO")) and env.get("PR_REPO") == env.get("REPO")
+
+
+def with_runners(legs, env):
+    """Each leg with its runner. Depot runs a pull request's legs. On main it only
+    refreshes its own cache, in a leg of its own, and GitHub runs the rest for free."""
+    depot = on_depot(env)
+    pull_request = env.get("EVENT") == "pull_request"
+    runner = DEPOT if depot and pull_request else GITHUB
+    chosen = [{"suite": leg, "runner": runner} for leg in legs]
+    if chosen and depot and not pull_request:
+        chosen.append({"suite": "Depot cache", "runner": DEPOT})
+    return chosen
+
+
+def rust_legs(outputs):
+    """The runners Rust needs."""
+    packages = outputs["rust_packages"].split()
+    if not packages:
+        return []
+    lever = [f"Lever {share} of {LEVER_SHARES}" for share in range(1, LEVER_SHARES + 1)]
+    return ["Crates", *([*lever, "Codex"] if "crowbar-lever" in packages else [])]
+
+
 def interface_legs(outputs, event):
     """The runners Interface needs. Outside a pull request it tests every app."""
     packages = set(outputs["interface_packages"].split())
@@ -531,7 +564,9 @@ def classify(repo_root, env):
 def main():
     repo_root = Path(os.environ.get("CLASSIFY_REPO", str(Path.cwd()))).resolve()
     outputs, logs = classify(repo_root, os.environ)
-    outputs["interface_legs"] = json.dumps(interface_legs(outputs, os.environ.get("EVENT")))
+    rust, interface = rust_legs(outputs), interface_legs(outputs, os.environ.get("EVENT"))
+    outputs["rust_legs"] = json.dumps(with_runners(rust, os.environ))
+    outputs["interface_legs"] = json.dumps(with_runners(interface, os.environ))
     for line in logs:
         print(line)
     lines = [f"{k}={v}" for k, v in outputs.items()]
