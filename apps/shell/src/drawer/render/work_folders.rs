@@ -425,6 +425,7 @@ impl AgentSurface {
         let mut ink = p.muted;
         let mut glyph = icon("folder", p.muted, 14.);
         let mut more = None;
+        let mut whole_place = None;
         let (says, buttons) = match &workspace.place {
             DraftPlace::Folder if *undecided => (
                 "This project starts in a separate copy.".to_owned(),
@@ -466,7 +467,12 @@ impl AgentSurface {
             DraftPlace::Copy(copy) => {
                 glyph = icon("copy", p.muted, 14.);
                 let path = display_folder_path(&copy.working.path, controller.project.browse_home.as_deref());
-                let mut about = format!("{} The copy is in {path}.", copy_leaves_out(copy));
+                let mut about = copy_leaves_out(copy);
+                if short {
+                    whole_place = Some(format!("Works in a separate copy of {folder}, in {path}"));
+                } else {
+                    about = format!("{about} The copy is in {path}.");
+                }
                 if !setup.is_empty() {
                     about = format!(
                         "{about} Setup has not run here. To set it up, run {} from the project’s menu.",
@@ -478,6 +484,7 @@ impl AgentSurface {
             }
         };
         let failed = role == Role::Alert;
+        let whole_place = whole_place.unwrap_or_else(|| says.clone());
         let whole =
             |text: String| move |_: &mut Window, cx: &mut App| cx.new(|_| style::Tip::new(text.clone(), p)).into();
         let row = div()
@@ -491,8 +498,8 @@ impl AgentSurface {
                 div()
                     .id("work-place")
                     .role(role)
-                    .aria_label(says.clone())
-                    .tooltip(whole(says.clone()))
+                    .aria_label(whole_place.clone())
+                    .tooltip(whole(whole_place))
                     .flex_1()
                     .min_w(if failed { p.interface.line(200.) } else { px(0.) })
                     .when(!failed, Styled::truncate)

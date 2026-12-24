@@ -165,6 +165,14 @@ fn a_draft_offers_a_copy_beside_another_writer_and_every_step_works_from_the_key
         Role::Status,
         "Left out 1 item with a sensitive name (.env). The copy is in /state/copies/c-one."
     ));
+    win.simulate_resize(size(px(428.), px(480.)));
+    win.run_until_parked();
+    assert!(has(
+        win,
+        Role::Status,
+        "Works in a separate copy of /work/Books, in /state/copies/c-one"
+    ));
+    assert!(has(win, Role::Status, "Left out 1 item with a sensitive name (.env)."));
 }
 
 #[gpui::test]
