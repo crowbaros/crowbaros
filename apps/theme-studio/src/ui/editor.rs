@@ -828,7 +828,9 @@ impl Studio {
                         cx,
                     )
                     .px(px(8.))
-                    .tooltip(move |w, cx| Tooltip::new(help).build(w, cx)),
+                    .when(self.interactive(), |d| {
+                        d.tooltip(move |w, cx| Tooltip::new(help).build(w, cx))
+                    }),
                 );
             }
         }

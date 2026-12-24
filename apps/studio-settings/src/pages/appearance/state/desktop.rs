@@ -2,7 +2,10 @@
 
 use super::{AppearanceState, Loaded, PREVIEW_ENDED, Picture, PreviewScope};
 use crate::theme::Palette;
-use crowbar_actions::appearance::{AppearancePreferences, LiveEdit};
+use crowbar_actions::{
+    ErrorKind,
+    appearance::{AppearancePreferences, LiveEdit},
+};
 use crowbar_theme::{
     ActiveTheme,
     accessibility::{ContrastMode, DisplayColors, display_colors},
@@ -46,7 +49,10 @@ impl AppearanceState {
             Ok(latest) => latest,
             Err(error) => {
                 self.load_error = true;
-                self.error = Some(error.message);
+                self.error = Some(match error.kind {
+                    ErrorKind::CorruptState => format!("{} Press Super+Ctrl+Shift+R to reset it.", error.message),
+                    _ => error.message,
+                });
                 self.status.clear();
                 return;
             }

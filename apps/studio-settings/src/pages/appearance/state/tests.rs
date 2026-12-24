@@ -548,7 +548,8 @@ fn a_damaged_record_blocks_saving_and_keeps_the_edits_until_it_reads_again() {
     fs::write(&record, b"partial").unwrap();
     account.read(&mut state);
     let damaged = appearance::load_for_edit(&account.paths).unwrap_err();
-    assert_eq!(state.error, Some(damaged.message));
+    let recovery = "Press Super+Ctrl+Shift+R to reset it.";
+    assert_eq!(state.error, Some(format!("{} {recovery}", damaged.message)));
     assert!(!state.readable() && !state.can_save() && state.live_edit().is_none());
     assert_eq!((state.colors(), state.preferences()), (colors, wanted));
     assert!(!choose(&mut state, "nullkeel-dark"));
