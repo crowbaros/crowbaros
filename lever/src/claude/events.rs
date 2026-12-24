@@ -1145,11 +1145,11 @@ impl ClaudeHarness {
         }
     }
 
-    fn new_subagent_prompt(&mut self, started: &Value, tool_use_id: &str, task_id: &str, prompt: &str) -> bool {
+    fn new_subagent_prompt(&mut self, started: &Value, tool_use_id: &str, task_id: &str) -> bool {
         let run = started["run_id"].as_str().unwrap_or(tool_use_id);
         self.prompted_subagents
             .insert(task_id.to_string(), run.to_string())
-            .is_none_or(|earlier| earlier != run && started["description"].as_str().map(str::trim) != Some(prompt))
+            .is_none_or(|earlier| earlier != run)
     }
 
     fn handle_user_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
@@ -1400,7 +1400,7 @@ impl ClaudeHarness {
                 });
 
                 if let Some(prompt_text) = prompt
-                    && self.new_subagent_prompt(value, tool_use_id, &task_id, &prompt_text)
+                    && self.new_subagent_prompt(value, tool_use_id, &task_id)
                 {
                     events.push(HarnessEvent::SubagentMessage {
                         thread_id,

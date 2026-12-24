@@ -1039,9 +1039,13 @@ ACP today:
   starts another run of the subagent (`run_id`, or `tool_use_id` from a
   version that sends none), with each OpenCode call that launches or resumes
   it, and when the ACP `messageId` changes. A prompt that resumes an OpenCode
-  subagent is shown once its call completes, so one that OpenCode refuses is
-  never shown. Pieces with one `messageId`, or none, join until the subagent
-  acts or answers. The main session's `usage_update`
+  subagent is shown once its call completes, which is right after OpenCode
+  gives it to the subagent. So one that OpenCode refuses is never shown, and
+  several open at once show in the order the subagent gets them, not the order
+  of their calls. Pieces with one `messageId`, or none, join until the subagent
+  acts or answers. A message sent to a Claude Code subagent that is still
+  working is not shown: Claude Code sends no `task_started` for it and no
+  other event of the subagent's with its text. The main session's `usage_update`
   refreshes its context counts. A completed `compaction_update` clears those
   counts and the capture baselines. `agent_thought_chunk` becomes a `thought`
   event stored on the turn (and omitted from transcripts and handoff prompts).

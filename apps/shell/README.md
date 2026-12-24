@@ -1392,7 +1392,8 @@ exercise the choices and verify which prompts reach the harness.
   status row without a user message bubble. Messages sent during compaction wait for the turn
   to finish.
   The brief of a delegate folds the same way in the child thread (`brief:<turn>`). The row says
-  **Brief** or **Prompt** and how the text begins. Open, it shows the text as Markdown, with
+  **Brief** or **Prompt** and how the text begins, or only that word when none of the text can be
+  read. Open, it shows the text as Markdown, with
   **Show all of it** (`brief-whole:<turn>`, `prompt-whole:<id>:<message>`) past 12 lines or 800
   characters. A brief ends with **You can’t recall the brief or files sent to a Model.** A picture
   in either shows as its link. A row stays open or folded while the thread is in front.

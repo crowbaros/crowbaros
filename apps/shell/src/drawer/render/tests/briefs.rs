@@ -232,6 +232,17 @@ fn a_brief_is_one_line_until_it_opens_as_markdown_with_its_warning(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_prompts_row_shows_no_hidden_characters_and_only_its_name_when_nothing_is_readable(cx: &mut TestAppContext) {
+    let messages = json!([
+        {"role":"prompt","text":"\u{202e}# Check \u{2066}gnp.exe\u{7}\u{1b}"},
+        {"role":"answer","text":"Done."},
+        {"role":"prompt","text":"\u{202e}\u{7}\n\u{200b}"}]);
+    let mut drawer = Drawer::subagent(cx, 420., 13, helper("done", messages, json!([])));
+    assert_eq!(drawer.expanded("Prompt · Check gnp.exe"), Some(false));
+    assert!(has(drawer.win, Role::Button, "Prompt"));
+}
+
+#[gpui::test]
 fn each_prompt_of_a_subagent_that_was_asked_again_folds_by_itself_in_its_place(cx: &mut TestAppContext) {
     for (width, text) in [(420., 13), (320., 20), (1100., 13)] {
         let messages = json!([{"role":"prompt","text":ASKED},{"role":"answer","text":"The limit holds."},

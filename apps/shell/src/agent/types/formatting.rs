@@ -4,6 +4,8 @@ use std::fmt::Write as _;
 
 use super::{DesktopContext, ModelInfo};
 use crowbar_actions::time_format::{self, TimeFormat};
+use crowbar_ipc::root_helper::unseen;
+use crowbar_protocol::lever::UpdateProject;
 
 /// A provider in the Model picker's rail: its ID, and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,10 +74,15 @@ pub(crate) fn format_finished_time(ended: i64, now: i64, format: TimeFormat) -> 
 }
 
 /// Formats a single-line preview by stripping common Markdown markers and
-/// collapsing whitespace to at most `max_chars` characters.
+/// characters that hide or reorder text, and collapsing whitespace to at
+/// most `max_chars` characters. `None` when nothing readable is left.
 pub(crate) fn single_line_excerpt(raw: &str, max_chars: usize) -> Option<String> {
     raw.lines().find_map(|raw_line| {
-        let mut line = raw_line.trim();
+        let shown: String = raw_line
+            .chars()
+            .filter(|c| c.is_whitespace() || !UpdateProject::unsafe_character(*c))
+            .collect();
+        let mut line = shown.trim();
         if line.is_empty() || line.starts_with("```") {
             return None;
         }
@@ -93,10 +100,9 @@ pub(crate) fn single_line_excerpt(raw: &str, max_chars: usize) -> Option<String>
         }
         let cleaned = line.replace("**", "").replace("__", "").replace('`', "");
         let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-        if collapsed.is_empty()
-            || collapsed
-                .chars()
-                .all(|c| matches!(c, '-' | '*' | '_' | '=' | '#' | '>' | '`'))
+        if collapsed
+            .chars()
+            .all(|c| matches!(c, ' ' | '-' | '*' | '_' | '=' | '#' | '>' | '`') || unseen(c))
         {
             return None;
         }

@@ -3337,14 +3337,23 @@ fn opencode_gives_a_prompt_with_each_launch_of_a_child_and_none_twice() {
 }
 
 #[test]
-fn two_follow_ups_open_at_once_are_two_prompts() {
-    let mut launches = Launches::new();
-    launches.told(launch("call-1", "One", None, "completed"));
-    let two = launch("call-2", "Two", Some("kid"), "completed");
-    let three = launch("call-3", "Three", Some("kid"), "completed");
-    let given = launches.told(two.into_iter().zip(three).flat_map(|(two, three)| [two, three]));
-    assert_eq!(given, [("Two".to_owned(), true), ("Three".to_owned(), true)]);
-    launches.end();
+fn two_follow_ups_open_at_once_are_two_prompts_in_the_order_the_child_gets_them() {
+    for later_one_first in [false, true] {
+        let mut launches = Launches::new();
+        launches.told(launch("call-1", "One", None, "completed"));
+        let mut two = launch("call-2", "Two", Some("kid"), "completed");
+        let mut three = launch("call-3", "Three", Some("kid"), "completed");
+        let mut ends = [two.pop().unwrap(), three.pop().unwrap()];
+        let mut expected = [("Two".to_owned(), true), ("Three".to_owned(), true)];
+        if later_one_first {
+            ends.reverse();
+            expected.reverse();
+        }
+        let open = two.into_iter().zip(three).flat_map(|(two, three)| [two, three]);
+        assert_eq!(launches.told(open), []);
+        assert_eq!(launches.told(ends), expected);
+        launches.end();
+    }
 }
 
 #[test]

@@ -2735,7 +2735,7 @@ fn each_run_of_a_subagent_gives_its_own_prompt_and_one_run_gives_it_once() {
             (started(run("0b-2"), "call-2", Some("Now run the tests")), true),
             (started(run("0c-3"), "call-3", Some("Now run the tests")), true),
             (started(run("0d-4"), "call-4", None), false),
-            (started(run("0e-5"), "call-5", Some("Check worker")), false),
+            (started(run("0e-5"), "call-5", Some("Check worker")), true),
         ]
     };
     for numbered in [true, false] {

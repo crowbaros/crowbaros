@@ -2370,13 +2370,31 @@ pub(crate) fn brief_start(raw: &str) -> Option<String> {
 
 fn address_across(text: &str, at: usize) -> Option<usize> {
     let ends = |c: char| !c.is_ascii_graphic() || matches!(c, '"' | '<' | '>');
+    if text[at..].starts_with(ends) {
+        return None;
+    }
+    let ended = |address: &str| {
+        let mut open = 0_usize;
+        address.chars().any(|c| match c {
+            '(' => {
+                open += 1;
+                false
+            }
+            ')' if open > 0 => {
+                open -= 1;
+                false
+            }
+            c => c == ')' || ends(c),
+        })
+    };
     text.match_indices("://")
         .map(|(mark, _)| {
-            let scheme = text[..mark].trim_end_matches(|c: char| c.is_ascii_alphanumeric()).len();
-            (scheme, mark)
+            let letters = text[..mark].bytes().rev().take(LONG_WORD);
+            let scheme = letters.take_while(|b| b.is_ascii_alphanumeric() || b"+-.".contains(b));
+            (mark - scheme.count(), mark)
         })
         .take_while(|(scheme, _)| *scheme < at)
-        .find(|(_, mark)| text[*mark..].find(ends).is_none_or(|end| mark + end > at))
+        .find(|(_, mark)| !ended(text.get(*mark..at).unwrap_or_default()))
         .map(|(scheme, _)| scheme)
 }
 

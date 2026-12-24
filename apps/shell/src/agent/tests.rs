@@ -6509,6 +6509,69 @@ proptest::proptest! {
     }
 }
 
+proptest::proptest! {
+    #[test]
+    fn a_brief_without_spaces_starts_with_whole_links_and_is_no_shorter_than_it_must_be(
+        parts in proptest::collection::vec(
+            "([湖鷺]{1,60}|\\[湖\\]\\((https|crowbar-thread|web\\+x\\.y)://[a-z./:-]{1,40}(\\([a-z]{1,9}\\))?[a-z]{0,40}\\))",
+            1..80,
+        ),
+    ) {
+        let raw = parts.concat();
+        let start = brief_start(&raw);
+        proptest::prop_assert_eq!(start.is_some(), raw.chars().count() > 800);
+        if let Some(start) = start {
+            let start = start.strip_suffix(" …").unwrap();
+            let mut left = raw.strip_prefix(start).unwrap().len();
+            let mut cut = "";
+            for text in parts.iter().rev() {
+                if left < text.len() {
+                    cut = if left > 0 && text.starts_with('[') { &text[..text.len() - left] } else { "" };
+                    break;
+                }
+                left -= text.len();
+            }
+            proptest::prop_assert!("[湖](".starts_with(cut), "{cut}");
+            proptest::prop_assert!((680..=800).contains(&start.chars().count()), "{start}");
+        }
+    }
+
+    #[test]
+    fn an_excerpt_holds_no_character_that_hides_or_turns_text(
+        raw in "([a-z]{1,9}|[#>*-]|[ \n\t]|[\\x00-\\x1f\u{7f}\u{85}\u{200b}-\u{200f}\u{202a}-\u{202e}\u{2066}-\u{2069}]){0,40}",
+        max in 2..60usize,
+    ) {
+        use crowbar_ipc::root_helper::unseen;
+        use crowbar_protocol::lever::UpdateProject;
+        let excerpt = super::types::single_line_excerpt(&raw, max);
+        if let Some(excerpt) = &excerpt {
+            proptest::prop_assert!(!excerpt.chars().any(UpdateProject::unsafe_character), "{excerpt:?}");
+            proptest::prop_assert!(!excerpt.chars().all(|c| unseen(c) || c == ' '), "{excerpt:?}");
+            proptest::prop_assert!(excerpt.chars().count() <= max);
+        } else {
+            proptest::prop_assert!(!raw.contains(|c: char| c.is_ascii_lowercase()), "{raw:?}");
+        }
+    }
+}
+
+#[test]
+fn a_brief_whose_links_close_early_keeps_the_words_after_them() {
+    let lake = "湖".repeat(1000);
+    for link in [
+        "[a](https://b.org)",
+        "(https://b.org/c_(d))",
+        "[a](crowbar-thread://t-1)",
+    ] {
+        let start = brief_start(&format!("{link}{lake}")).unwrap();
+        assert_eq!(start.chars().count(), 802, "{link}");
+    }
+    let before = "湖".repeat(790);
+    for address in ["crowbar-thread://t-0123456789", "https://b.org/c_(d)_(e)"] {
+        let start = brief_start(&format!("{before}{address}{lake}")).unwrap();
+        assert_eq!(start, format!("{before} …"), "{address}");
+    }
+}
+
 #[test]
 fn a_long_brief_with_no_spaces_still_has_a_start() {
     let lake = "湖のほとりで青鷺を探す。";

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::drawer::render::tests::projects::deliver;
 
 #[gpui::test]
 fn a_sent_thread_quote_reads_copies_and_quotes_the_words_selected_in_the_reply(cx: &mut TestAppContext) {
@@ -181,6 +182,32 @@ fn words_quoted_from_a_brief_read_as_the_brief_shows_them(cx: &mut TestAppContex
         segment_text(&view, win, "turn-user-3", 1),
         format!("{}old{}", place.shown_before(), place.shown_after())
     );
+}
+
+#[gpui::test]
+fn a_quote_of_a_brief_reads_the_same_before_the_brief_is_loaded(cx: &mut TestAppContext) {
+    let first =
+        json!({"turn":1,"message":"Check the **worker** and `retry.py` for limits.","state":"done","answer":"Ok."});
+    let (view, win) = drawer_with(cx, json!([first]));
+    let child = |turns: serde_json::Value| {
+        json!({"reply":"resumed","thread":THREAD,"turns":turns,
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":"review"}})
+    };
+    deliver(&view, win, child(json!([first])));
+    click_drawer_control(&view, win, "brief:1");
+    win.run_until_parked();
+    select_in(&view, win, "assignment-1", "worker and retry.py");
+    let sent = sent_for(&quote_now(&view, win));
+    assert!(sent.ends_with("\n> **worker** and `retry.py`"), "{sent}");
+    let second = json!({"turn":2,"message":sent,"state":"done","answer":"Thanks."});
+    for turns in [json!([first, second]), json!([second])] {
+        deliver(&view, win, child(turns));
+        win.run_until_parked();
+        assert_eq!(
+            segment_text(&view, win, "turn-user-2", 1),
+            "Check the worker and retry.py for limits."
+        );
+    }
 }
 
 #[gpui::test]

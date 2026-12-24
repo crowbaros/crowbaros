@@ -853,14 +853,16 @@ impl<'a> SelectionRenderCtx<'a> {
         let Some(point) = place.point.filter(|point| point.message == ForkMessage::Message) else {
             return false;
         };
-        if self.state.thread() == Some(&place.thread) {
-            let turn = self.state.turns().iter().rev().find(|t| t.turn == point.turn);
-            return turn.is_some_and(|turn| self.state.assignment_of(turn).is_some());
+        let open = self.state.thread() == Some(&place.thread);
+        if open && let Some(turn) = self.state.turns().iter().rev().find(|t| t.turn == point.turn) {
+            return self.state.assignment_of(turn).is_some();
         }
-        point.turn == 1
-            && self
-                .linked_thread(&place.thread)
-                .is_some_and(|row| row.parent.is_some())
+        let parent = if open {
+            self.state.task_parent()
+        } else {
+            self.linked_thread(&place.thread).and_then(|row| row.parent.as_deref())
+        };
+        point.turn == 1 && parent.is_some()
     }
 
     pub(super) fn quoted_message(&self, place: &QuotePlace) -> Option<&str> {
