@@ -3177,7 +3177,9 @@ impl Service {
             );
             return None;
         }
-        let (true, Some(session_id)) = (opens && settled && self.turns.had_subagent(thread_id), session_id) else {
+        let ends_its_own_turns = self.harness_ends_its_own_turns(thread_id);
+        let begins = ends_its_own_turns || self.turns.had_subagent(thread_id);
+        let (true, Some(session_id)) = (opens && settled && begins, session_id) else {
             return self.turn_for_update(thread_id);
         };
         let meta = match self.recorded().meta(thread_id) {
@@ -3198,7 +3200,8 @@ impl Service {
         let now = unix_now();
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
         let held = self.turns.stop_held(thread_id);
-        let Ok(turn) = self.record().harness_turn_opened(thread_id, held, now, log) else {
+        let separate = held || ends_its_own_turns;
+        let Ok(turn) = self.record().harness_turn_opened(thread_id, separate, now, log) else {
             // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
             if held {
                 self.request_kill_for_thread(

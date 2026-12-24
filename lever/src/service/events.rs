@@ -387,6 +387,18 @@ impl Service {
                 turn,
                 outcome,
             } => self.on_prompt_finished(&thread_id, turn, outcome, log),
+            HarnessEvent::OwnTurnBegan { thread_id } => {
+                let mut broadcasts = Vec::new();
+                self.turn_for_session_update(&thread_id, true, &mut broadcasts, log);
+                Effects {
+                    broadcasts,
+                    replies: Vec::new(),
+                }
+            }
+            HarnessEvent::OwnTurnFinished { thread_id, outcome } => match self.turns.harness_turn(&thread_id) {
+                Some(turn) => self.on_prompt_finished(&thread_id, turn, outcome, log),
+                None => Effects::default(),
+            },
             HarnessEvent::HistoryLoaded {
                 thread_id,
                 history,

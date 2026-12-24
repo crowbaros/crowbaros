@@ -1084,7 +1084,7 @@ impl Service {
                 || self
                     .harnesses
                     .harness(&key)
-                    .is_some_and(crate::harness::Harness::has_background_archive);
+                    .is_some_and(|h| h.has_background_archive() || h.has_background_work());
             self.harnesses.note_active(&key, active);
         }
     }
@@ -1895,7 +1895,8 @@ impl Service {
     /// returning `None` while any act, waiting request, subagent, or terminal
     /// read still holds it.
     fn harness_turn_quiet_in(&self, tid: &str, active: &turns::WorkingTurn) -> Option<Duration> {
-        if self.terminal_reads.has_work_for_turn(tid, active.turn)
+        if self.harnesses.ends_its_own_turns(tid)
+            || self.terminal_reads.has_work_for_turn(tid, active.turn)
             || self.captures.has_work_for_turn(tid, active.turn)
             || self.waits.has_work_for_turn(tid, active.turn)
             || self.root_asks.has_work_for_turn(tid, active.turn)

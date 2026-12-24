@@ -814,7 +814,7 @@ impl ClaudeHarness {
             return;
         };
         let parent_id = value.get("parent_tool_use_id").and_then(Value::as_str);
-        if parent_id.is_none() && self.active_turn.is_none() {
+        if parent_id.is_none() && !self.main_session_speaks(&thread_id, events) {
             return;
         }
         if let Some(pid) = parent_id
@@ -923,7 +923,7 @@ impl ClaudeHarness {
             return;
         };
         let parent_id = value.get("parent_tool_use_id").and_then(Value::as_str);
-        if parent_id.is_none() && self.active_turn.is_none() {
+        if parent_id.is_none() && !self.main_session_speaks(&thread_id, events) {
             return;
         }
         if parent_id.is_none() {
@@ -1075,7 +1075,7 @@ impl ClaudeHarness {
 
                     let is_new = self.emitted_tool_ids.insert(call_id.clone());
                     if is_new
-                        && self.active_turn.is_some()
+                        && self.main_session_works()
                         && !self.stop_requested
                         && matches!(
                             crowbar_mcp_tool_name(name),
@@ -1260,7 +1260,20 @@ impl ClaudeHarness {
             {
                 self.interrupt();
             }
-            "init" => self.read_fast_state(&thread_id, value, events),
+            "init" => {
+                if self.active_turn.is_none() && self.options.review.is_none() && !self.is_probe_slot {
+                    self.own_turn = OwnTurn::Starting;
+                }
+                self.read_fast_state(&thread_id, value, events);
+            }
+            "background_tasks_changed" => {
+                if let Some(tasks) = value["tasks"].as_array() {
+                    self.background_work = tasks.iter().any(|task| task["ambient"] != true);
+                }
+            }
+            "api_retry" if value["parent_tool_use_id"].is_null() && self.own_turn == OwnTurn::Starting => {
+                self.main_session_speaks(&thread_id, events);
+            }
             "compact_boundary" if value["parent_tool_use_id"].is_null() => {
                 self.forget_context_request();
                 events.push(HarnessEvent::Compaction {
@@ -1467,6 +1480,9 @@ impl ClaudeHarness {
         };
         match state {
             "started" => {
+                if self.prompt_uuid.as_deref() == Some(cmd_uuid) {
+                    self.prompt_taken = true;
+                }
                 let pending = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid);
                 self.caller
                     .started(cmd_uuid, value["session_id"].as_str(), pending.is_some());
@@ -1545,7 +1561,7 @@ impl ClaudeHarness {
     }
 
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        if self.active_turn.is_some() && value["origin"]["kind"] == "task-notification" {
+        if self.active_turn.is_some() && !self.prompt_taken && value["origin"]["kind"] == "task-notification" {
             return;
         }
         let errors: Vec<String> = value
@@ -1566,9 +1582,16 @@ impl ClaudeHarness {
             return;
         }
 
-        let Some((turn, thread_id)) = self.active_turn.take() else {
-            self.send_cancel_for_pending_steers();
-            return;
+        let own_turn = std::mem::take(&mut self.own_turn);
+        let (turn, thread_id) = match self.active_turn.take() {
+            Some((turn, thread_id)) => (Some(turn), thread_id),
+            None => match self.active_thread_id() {
+                Some(thread_id) if own_turn == OwnTurn::Working => (None, thread_id.to_string()),
+                _ => {
+                    self.send_cancel_for_pending_steers();
+                    return;
+                }
+            },
         };
         self.read_fast_state(&thread_id, value, events);
         if self.switches.take_said_command() {
@@ -1606,11 +1629,17 @@ impl ClaudeHarness {
             TurnOutcome::Done
         };
         if matches!(outcome, TurnOutcome::Done) {
-            if self.options.prompt_suggestions {
+            if let Some(turn) = turn
+                && self.options.prompt_suggestions
+            {
                 self.suggestion_source = self.thread_to_session.get(&thread_id).map(|sid| (turn, sid.clone()));
             }
             self.read_context(&thread_id);
         }
+        let Some(turn) = turn else {
+            events.push(HarnessEvent::OwnTurnFinished { thread_id, outcome });
+            return;
+        };
         if !self.pending_steers.is_empty() {
             self.send_cancel_for_pending_steers();
             self.deferred_turn_finish = Some((turn, thread_id, outcome));
@@ -1621,6 +1650,24 @@ impl ClaudeHarness {
                 outcome,
             });
         }
+    }
+
+    pub(super) fn main_session_works(&self) -> bool {
+        self.active_turn.is_some() || self.own_turn == OwnTurn::Working
+    }
+
+    fn main_session_speaks(&mut self, thread_id: &str, events: &mut Vec<HarnessEvent>) -> bool {
+        if self.active_turn.is_none() && self.own_turn == OwnTurn::Starting {
+            self.own_turn = OwnTurn::Working;
+            self.api_failure = super::failure::ApiFailure::default();
+            self.main_stream_saw_text = false;
+            self.main_stream_saw_thinking = false;
+            self.main_active_thought_id = None;
+            events.push(HarnessEvent::OwnTurnBegan {
+                thread_id: thread_id.to_string(),
+            });
+        }
+        self.main_session_works()
     }
 
     pub(super) fn active_thread_id(&self) -> Option<&str> {
@@ -1640,6 +1687,10 @@ impl ClaudeHarness {
         self.suggestion_source = None;
         self.caller.close();
         self.active_turn = None;
+        self.prompt_uuid = None;
+        self.prompt_taken = false;
+        self.own_turn = OwnTurn::None;
+        self.background_work = false;
         self.deferred_turn_finish = None;
         self.stop_requested = false;
         self.main_stream_saw_text = false;

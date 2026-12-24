@@ -1048,6 +1048,18 @@ ACP today:
   that, the turn works again while it is the thread's newest. A message the
   person sends takes it over: Lever ends it as `done` and begins the person's
   turn, and OpenCode takes the message into the work it is doing.
+- **Claude Code's background work.** A command, subagent or workflow left in
+  the background reports back after the turn ends, and Claude Code goes on
+  with no prompt. It sends `init` at the start of such a run. The run's first
+  output opens a turn with `"origin":"harness"`, whether or not the thread had
+  a subagent. Its own `result` ends the turn, so quiet never does, and each
+  report is a turn of its own. The harness is not idle while such a turn works
+  or while `background_tasks_changed` lists work that is not ambient. A
+  message sent meanwhile takes the turn over. Claude Code can take that
+  message into the run and send one `result` marked `task-notification` for
+  both. Once it has said it `started` the message, that `result` ends the
+  person's turn. Tools kept for the main session on the person's turn, such as
+  `delegate`, are refused in a turn Claude Code begins.
 - **Stop and OpenCode's background work.** OpenCode's `session/cancel` stops
   only a prompt in flight. A subagent that outlives its turn, and a turn the
   harness began, go on when told to stop, so Lever stops the harness after

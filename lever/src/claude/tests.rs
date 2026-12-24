@@ -2394,3 +2394,71 @@ fn a_subagents_pictures_keep_its_name_even_when_they_came_before_it_was_known() 
         );
     }
 }
+
+#[test]
+fn only_a_run_claude_code_starts_itself_opens_a_turn_and_its_result_ends_it() {
+    use super::ClaudeHarness;
+    use crate::harness::{HarnessEvent, HarnessLaunchOptions, TurnOutcome};
+    let options = HarnessLaunchOptions {
+        thread_id: Some("t".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    harness.thread_to_session.insert("t".into(), "s".into());
+    let said = json!({"type":"assistant","session_id":"s","message":{"role":"assistant","content":[
+        {"type":"text","text":"Back."}
+    ]}});
+    let init = json!({"type":"system","subtype":"init","session_id":"s"});
+    let result = json!({"type":"result","subtype":"success","origin":{"kind":"task-notification"}});
+    let mut events = Vec::new();
+
+    harness.handle_message(said.clone(), &mut events);
+    harness.handle_message(result.clone(), &mut events);
+    assert!(events.is_empty(), "{events:?}");
+
+    harness.handle_message(init, &mut events);
+    assert!(events.iter().all(|e| !matches!(e, HarnessEvent::OwnTurnBegan { .. })));
+    events.clear();
+    harness.handle_message(said.clone(), &mut events);
+    assert!(matches!(
+        events.as_slice(),
+        [HarnessEvent::OwnTurnBegan { .. }, HarnessEvent::TextChunk { .. }]
+    ));
+    events.clear();
+    harness.handle_message(result, &mut events);
+    assert!(matches!(
+        events.as_slice(),
+        [HarnessEvent::OwnTurnFinished {
+            outcome: TurnOutcome::Done,
+            ..
+        }]
+    ));
+    events.clear();
+    harness.handle_message(said, &mut events);
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn background_work_holds_the_harness_until_the_last_of_it_ends() {
+    use super::ClaudeHarness;
+    use crate::harness::{Harness, HarnessLaunchOptions};
+    let options = HarnessLaunchOptions {
+        thread_id: Some("t".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    harness.thread_to_session.insert("t".into(), "s".into());
+    for (tasks, holds) in [
+        (json!([{"task_id":"a"},{"task_id":"b"}]), true),
+        (json!([{"task_id":"b"}]), true),
+        (json!([{"task_id":"watch","ambient":true}]), false),
+        (json!([{"task_id":"c"}]), true),
+        (json!([]), false),
+    ] {
+        harness.handle_message(
+            json!({"type":"system","subtype":"background_tasks_changed","tasks":tasks}),
+            &mut Vec::new(),
+        );
+        assert_eq!(harness.has_background_work(), holds, "{tasks}");
+    }
+}

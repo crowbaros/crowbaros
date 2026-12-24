@@ -127,6 +127,14 @@ enum Step {
     },
     #[serde(rename = "sleep_ms")]
     SleepMs { ms: u64 },
+    /// Leaves a background command running that reports back `after_ms` after
+    /// the turn ends and starts a turn of `steps` with no prompt.
+    #[serde(rename = "background")]
+    Background {
+        task_id: String,
+        after_ms: u64,
+        steps: Vec<Step>,
+    },
     #[serde(rename = "emit")]
     Emit { message: Value },
     #[serde(rename = "end_with")]
@@ -409,6 +417,7 @@ struct SharedState {
     session_allow_tools: HashSet<String>,
     control_replies: HashMap<String, Value>,
     steers: VecDeque<SteerMsg>,
+    background: VecDeque<(String, u64, Vec<Step>)>,
     hooks: Value,
     last_task: Option<String>,
     mcp_servers: Value,
@@ -1096,6 +1105,26 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 Value::Array(all) => all.iter().for_each(message),
                 raw => message(raw),
             },
+            Step::Background {
+                task_id,
+                after_ms,
+                steps,
+            } => {
+                lock.lock()
+                    .unwrap()
+                    .background
+                    .push_back((task_id.clone(), *after_ms, steps.clone()));
+                emit(
+                    out,
+                    &json!({"type":"system","subtype":"background_tasks_changed",
+                        "tasks":[{"task_id":task_id,"task_type":"local_bash"}]}),
+                );
+                emit(
+                    out,
+                    &json!({"type":"system","subtype":"task_started","task_id":task_id,
+                        "task_type":"local_bash","is_backgrounded":true}),
+                );
+            }
             Step::EndWith { result } => lock.lock().unwrap().result = Some(result.clone()),
             Step::ExitMidTurn { code } => {
                 #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
@@ -1127,6 +1156,42 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 stream_text(&summary);
             }
         }
+    }
+}
+
+fn report_background_work(ctx: &StubCtx<'_>, init: &Value) {
+    let (lock, cv) = &**ctx.shared;
+    loop {
+        let Some((task_id, after_ms, steps)) = lock.lock().unwrap().background.pop_front() else {
+            return;
+        };
+        thread::sleep(Duration::from_millis(after_ms));
+        let mut guard = lock.lock().unwrap();
+        while guard.turn_running {
+            guard = cv.wait(guard).unwrap();
+        }
+        guard.turn_running = true;
+        guard.interrupted = false;
+        drop(guard);
+        for message in [
+            json!({"type":"system","subtype":"task_notification","task_id":task_id,"status":"completed"}),
+            json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+            init.clone(),
+        ] {
+            emit(ctx.out, &message);
+        }
+        execute_steps(ctx, &steps, None, None);
+        let mut guard = lock.lock().unwrap();
+        guard.turn_running = false;
+        let interrupted = std::mem::take(&mut guard.interrupted);
+        cv.notify_all();
+        drop(guard);
+        emit(
+            ctx.out,
+            &json!({"type":"result","session_id":init["session_id"],"is_error":interrupted,
+                "subtype":if interrupted { "error_during_execution" } else { "success" },
+                "origin":{"kind":"task-notification"}}),
+        );
     }
 }
 
@@ -1347,6 +1412,7 @@ fn main() -> ExitCode {
             session_allow_tools: HashSet::new(),
             control_replies: HashMap::new(),
             steers: VecDeque::new(),
+            background: VecDeque::new(),
             hooks: Value::Null,
             last_task: None,
             mcp_servers,
@@ -1840,6 +1906,7 @@ fn main() -> ExitCode {
                     let result = guard.with_fast_state(result);
                     drop(guard);
                     emit(&out_w, &result);
+                    report_background_work(&ctx, &init);
                 });
             }
             _ => {}

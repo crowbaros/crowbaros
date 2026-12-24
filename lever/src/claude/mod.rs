@@ -318,6 +318,16 @@ enum PendingPermission {
     },
 }
 
+/// A turn Claude Code runs with no prompt from Lever.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum OwnTurn {
+    #[default]
+    None,
+    /// It started a run and has said nothing yet.
+    Starting,
+    Working,
+}
+
 struct PendingSteer {
     steer_id: u64,
     uuid: String,
@@ -373,6 +383,10 @@ pub(crate) struct ClaudeHarness {
     action_permissions: Vec<ActionPermission>,
 
     active_turn: Option<(u64, String)>,
+    prompt_uuid: Option<String>,
+    prompt_taken: bool,
+    own_turn: OwnTurn,
+    background_work: bool,
     suggestion_source: Option<(u64, String)>,
     deferred_turn_finish: Option<(u64, String, TurnOutcome)>,
     stop_requested: bool,
@@ -471,6 +485,10 @@ impl ClaudeHarness {
                 .as_ref()
                 .map_or_default(|m| m.action_permissions.clone()),
             active_turn: None,
+            prompt_uuid: None,
+            prompt_taken: false,
+            own_turn: OwnTurn::None,
+            background_work: false,
             suggestion_source: None,
             deferred_turn_finish: None,
             stop_requested: false,
@@ -703,6 +721,7 @@ impl Harness for ClaudeHarness {
             supports_embedded_context: false,
             supports_resource_links: false,
             holds_prompt_during_subagent_request: false,
+            ends_its_own_turns: true,
         }
     }
 
@@ -720,7 +739,7 @@ impl Harness for ClaudeHarness {
         evidence: Option<&'a str>,
         arguments: &Value,
     ) -> Option<&'a str> {
-        if self.stop_requested || self.active_turn.as_ref()?.1 != thread {
+        if self.stop_requested || !self.main_session_works() || self.active_thread_id() != Some(thread) {
             return None;
         }
         self.caller.request_session(evidence?, arguments)
@@ -750,6 +769,10 @@ impl Harness for ClaudeHarness {
 
     fn review_call_current(&self, session: &str, evidence: &str) -> bool {
         self.active_turn.is_some() && !self.stop_requested && self.caller.current(session, evidence)
+    }
+
+    fn has_background_work(&self) -> bool {
+        self.background_work
     }
 
     fn is_subagent_session(&self, session_id: &str) -> bool {
@@ -938,10 +961,13 @@ impl Harness for ClaudeHarness {
         self.forget_context_request();
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));
+        self.own_turn = OwnTurn::None;
+        self.prompt_taken = false;
         let switched = self.typed_switch(thread_id, session_id, text);
         let text = switched.unwrap_or(text);
         let msg_uuid = new_uuid_v4();
         self.caller.begin(&msg_uuid);
+        self.prompt_uuid = Some(msg_uuid.clone());
         let line = user_message_line(
             session_id,
             &msg_uuid,

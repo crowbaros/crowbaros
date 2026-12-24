@@ -364,6 +364,11 @@ impl HarnessSlots {
         }
     }
 
+    pub(super) fn ends_its_own_turns(&self, thread_id: &str) -> bool {
+        self.harness(&HarnessKey::Thread(thread_id.to_string()))
+            .is_some_and(|h| h.capabilities().ends_its_own_turns)
+    }
+
     /// Starts the idle clock of a harness nothing needs, where it does not
     /// run yet, and stops it for one something does.
     pub(super) fn note_active(&mut self, key: &HarnessKey, active: bool) {
@@ -1552,6 +1557,10 @@ impl Service {
             .is_some_and(|h| h.capabilities().holds_prompt_during_subagent_request)
     }
 
+    pub(super) fn harness_ends_its_own_turns(&self, thread_id: &str) -> bool {
+        self.harnesses.ends_its_own_turns(thread_id)
+    }
+
     pub(super) fn subagent_request_holds_prompt(&self, thread_id: &str) -> bool {
         self.holds_prompt_during_subagent_request(thread_id) && self.recorded().subagent_request_waits(thread_id)
     }
@@ -1583,7 +1592,8 @@ impl Service {
     pub(super) fn slot_idle_remaining(&self, key: &HarnessKey) -> Option<Duration> {
         let slot = self.harnesses.slots.get(key)?;
         let since = slot.idle_since?;
-        if self.slot_has_active_work(key) || slot.harness.has_background_archive() {
+        if self.slot_has_active_work(key) || slot.harness.has_background_archive() || slot.harness.has_background_work()
+        {
             return None;
         }
         Some(self.slot_idle_timeout(key).saturating_sub(since.elapsed()))

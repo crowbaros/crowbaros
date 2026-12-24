@@ -933,6 +933,7 @@ impl Harness for AcpHarness {
             supports_embedded_context: self.initialized && self.caps.embedded_context,
             supports_resource_links: self.initialized,
             holds_prompt_during_subagent_request: self.dialect.holds_prompt_during_subagent_request(),
+            ends_its_own_turns: false,
         }
     }
 
