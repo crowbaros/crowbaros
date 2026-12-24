@@ -21,7 +21,8 @@ it starts, each test and each second try included:
 - It can read the system's programs, libraries and certificates, the release,
   Lever's own folder and the test programs. Nothing else of the machine is
   there: no person's home, nothing beside or above those folders, none of the
-  machine's sockets and none of the job's environment.
+  machine's sockets, not its name and none of the job's environment. It can
+  see where on the machine those folders are.
 - It cannot answer for Lever's tests. They report the tools a delegate was
   offered on a connection they open before the harness starts.
 

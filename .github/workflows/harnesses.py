@@ -12,6 +12,7 @@ accepts this one: it writes the file again unless a test failed. `tested`
 prints the accepted version and its hash.
 """
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import tomllib
 import urllib.request
@@ -52,6 +54,7 @@ TOLD = '/told'
 PRIVATE = re.compile(r'(?<![\w.>\]])/[\w.]')
 TEST_SECONDS = 180
 SHOWN = 800
+MOST_TOLD = 16 * 1024 * 1024
 TESTS_SECONDS = 25 * 60
 
 
@@ -200,22 +203,32 @@ def alone(release, command, reads, made):
     shown = [(release, RELEASE), (made / 'told', TOLD),
              (made / 'hosts', '/etc/hosts'), (made / 'passwd', '/etc/passwd'),
              *((path, path) for path in (*SYSTEM, *reads))]
-    return ['bwrap', '--unshare-all', '--die-with-parent', '--new-session', '--dev', '/dev', '--proc', '/proc',
-            '--tmpfs', '/tmp', '--tmpfs', HOME, *(part for pair in shown for part in ('--ro-bind-try', *pair)),
+    return ['bwrap', '--unshare-all', '--hostname', 'harness', '--die-with-parent', '--new-session',
+            '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', HOME, *(part for pair in shown for part in ('--ro-bind-try', *pair)),
             '--remount-ro', '/', '--chdir', HOME, '--', *command]
+
+
+def hear(listener, heard):
+    """Keeps what the first to connect says, up to MOST_TOLD."""
+    with listener.accept()[0] as first, first.makefile('rb') as said:
+        heard.append(said.read(MOST_TOLD).decode(errors='replace'))
 
 
 def run(release, command, reads=(), given='', **extra):
     """How a command ended alone, with what it printed, and what it said to
     TOLD. Only the first connection counts. The command makes that before it
-    starts the harness, which cannot reach it then. Nothing reads until the
-    command has ended, so what the system holds for a socket is the most."""
-    with tempfile.TemporaryDirectory() as name, socket.socket(socket.AF_UNIX) as listener:
+    starts the harness, which cannot reach it then. Once it has ended, an empty
+    connection stands for one that it never made."""
+    heard = []
+    with tempfile.TemporaryDirectory() as name, socket.socket(socket.AF_UNIX) as listener, \
+            socket.socket(socket.AF_UNIX) as nobody:
         made = Path(name)
         (made / 'hosts').write_text('127.0.0.1 localhost\n')
         (made / 'passwd').write_text(f'harness:x:{os.getuid()}:{os.getgid()}::{HOME}:/bin/sh\n')
         listener.bind(str(made / 'told'))
         listener.listen()
+        hearing = threading.Thread(target=hear, args=(listener, heard))
+        hearing.start()
         try:
             done = subprocess.run(alone(release, command, reads, made), input=given, text=True, errors='replace',
                                   env={'HOME': HOME, 'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
@@ -224,13 +237,13 @@ def run(release, command, reads=(), given='', **extra):
         except subprocess.TimeoutExpired as late:
             printed = (late.stdout or b'').decode(errors='replace')
             raise Refused(f'It did not end in {TEST_SECONDS} seconds.\n{printed[-2000:]}'.strip()) from late
-        listener.setblocking(False)
-        try:
-            first = listener.accept()[0]
-        except BlockingIOError:
-            return done, ''
-        with first, first.makefile('rb') as said:
-            return done, said.read().decode()
+        finally:
+            nobody.setblocking(False)
+            with contextlib.suppress(BlockingIOError):
+                nobody.connect(str(made / 'told'))
+            nobody.close()
+            hearing.join()
+    return done, heard[0]
 
 
 def output(release, command, reads=(), given=''):

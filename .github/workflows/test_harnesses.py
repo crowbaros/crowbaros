@@ -669,6 +669,8 @@ class Alone(unittest.TestCase):
                 '''), checkout, Path.home(), harnesses.pwd.getpwuid(os.getuid()).pw_name, str(len(sockets)),
                                                                     *sockets, *settings], (checkout / 'lever',))
         self.assertEqual(said, '')
+        name, _ = harnesses.output(self.folder, ['/usr/bin/uname', '-n'])
+        self.assertEqual(name, 'harness\n')
 
     def test_only_the_command_that_starts_a_harness_can_answer_for_it(self):
         harness = textwrap.dedent('''
@@ -687,8 +689,26 @@ class Alone(unittest.TestCase):
             told = socket.socket(socket.AF_UNIX)
             told.connect('/told')
             subprocess.run([sys.executable, '-c', sys.argv[1]], check=True)
-            told.sendall(b'x' * 150000)'''), harness])
-        self.assertEqual((said, told), ('', 'x' * 150000))
+            told.sendall(b'x' * 1500000)'''), harness])
+        self.assertEqual((said, told), ('', 'x' * 1500000))
+
+    def test_whatever_is_said_to_the_script_the_command_ends_as_it_did(self):
+        say = '''
+            import os, socket, sys
+            for _ in range(int(sys.argv[1])):
+                told = socket.socket(socket.AF_UNIX)
+                told.connect('/told')
+                told.sendall(bytes.fromhex(sys.argv[2]))
+                os.set_inheritable(told.detach(), True)
+            print('ended')'''
+        for connections, sent, expected in [(0, '', ''), (1, 'ff41', '\ufffdA'), (100, '41', 'A')]:
+            with self.subTest(connections=connections, sent=sent):
+                done, told = harnesses.run(self.folder, ['/usr/bin/python3', '-c', textwrap.dedent(say),
+                                                         str(connections), sent])
+                self.assertEqual((done.returncode, done.stdout, told), (0, 'ended\n', expected))
+        with patch.object(harnesses, 'MOST_TOLD', 3):
+            done, told = harnesses.run(self.folder, ['/usr/bin/python3', '-c', textwrap.dedent(say), '1', '41' * 9])
+        self.assertEqual((done.returncode, told), (0, 'AAA'))
 
     def test_what_a_command_started_ends_with_it(self):
         with patch.object(harnesses, 'TEST_SECONDS', 1), tempfile.NamedTemporaryFile() as mark:
