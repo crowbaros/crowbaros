@@ -86,15 +86,15 @@ For the current desktop symbols see the [interface icon catalog](../../libs/crow
 
 | Installed assets | Files | Logical bytes |
 | --- | ---: | ---: |
-| [Nullkeel](nullkeel.md#offline-assets-and-terms) manifests, four PNGs and three shared shell wallpapers | 13 | 9,163,571 |
-| [High Contrast](nullkeel.md#high-contrast) manifests and two solid PNGs | 4 | 1,819 |
+| [Nullkeel](nullkeel.md#offline-assets-and-terms) manifests, four PNGs and three shared shell wallpapers | 13 | 9,169,623 |
+| [High Contrast](nullkeel.md#high-contrast) manifests and two solid PNGs | 4 | 16,377 |
 | Seven original families and `themes.LICENSE` | 43 | 9,104,509 |
 | Eight community families and their notices | 34 | 3,285,792 |
 | [Manrope and IBM Plex Mono](../../libs/crowbar-ui/fonts/) plus both OFL notices | 6 | 436,774 |
 | [Shell mark](../../apps/shell/assets/README.md) and [Files icon](https://github.com/crowbaros/crowbaros/blob/5f8f522c51e047b070613e940ed3ff2c6a7ca373/apps/files/packaging/com.crowbaros.Files.svg) | 2 | 1,398 |
-| **Total** | **102** | **21,993,863** |
+| **Total** | **102** | **22,014,473** |
 
-The installation adds **3,293,088 bytes** to the 18,700,775-byte set
+The installation adds **3,313,698 bytes** to the 18,700,775-byte set
 with Nullkeel, seven original families and four standalone community
 manifests. The eight bundles, High Contrast and 8,750 bytes of font notices
 replace 3,263 bytes of standalone manifests. These figures count files staged
