@@ -27,6 +27,28 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
     tasks[0].id.clone()
 }
 
+const BEFORE_OVERLAPS: &str = "DROP TABLE work_overlaps; DROP TABLE turn_edits; DROP INDEX sides_by_parent;
+                               ALTER TABLE tasks DROP COLUMN files;";
+
+#[test]
+fn a_store_from_before_overlaps_keeps_its_work_and_warns_from_then_on() {
+    let family = Family::new("overlap-upgrade");
+    family.give("one", &[]);
+    let path = family.store.path().to_owned();
+    family.store.close().unwrap();
+    let earlier = Connection::open(&path).unwrap();
+    earlier.execute_batch(BEFORE_OVERLAPS).unwrap();
+    earlier
+        .execute("UPDATE meta SET value='62' WHERE key='schema_version'", [])
+        .unwrap();
+    drop(earlier);
+    let family = Family {
+        store: Store::open(&path, 20).unwrap(),
+    };
+    assert!(family.warnings("one").is_empty());
+    family.close();
+}
+
 #[test]
 fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
     let store = store_in_temp("work-upgrade");
@@ -47,6 +69,7 @@ fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
              ALTER TABLE task_groups DROP COLUMN saved;",
         )
         .unwrap();
+    earlier.execute_batch(BEFORE_OVERLAPS).unwrap();
     earlier
         .execute("UPDATE meta SET value=?1 WHERE key='schema_version'", ["61"])
         .unwrap();
@@ -416,5 +439,23 @@ fn a_file_a_working_child_edited_before_the_other_began_is_still_shared() {
     assert_eq!(family.warnings("two"), ["a.md may also be changed by “Work with one”."]);
     family.edits("two", 1, "a.md", 14);
     assert_eq!(family.warnings("one"), ["a.md also edited by “Work with two”."]);
+    family.close();
+}
+
+#[test]
+fn deleting_a_thread_tells_who_is_no_longer_warned_about_it() {
+    let family = Family::new("overlap-deleted");
+    family.give("one", &[]);
+    family.give("two", &[]);
+    family.edits("one", 1, "a.md", 13);
+    family.edits("two", 1, "a.md", 14);
+    family.ends("two", 15);
+    let told = family.store.delete_thread("two", 16).unwrap();
+    let one = told
+        .iter()
+        .find(|(_, task)| task.child.as_ref().is_some_and(|child| child.thread == "one"))
+        .unwrap();
+    assert!(one.0 == "parent" && one.1.overlaps.is_empty());
+    assert!(family.warnings("one").is_empty());
     family.close();
 }

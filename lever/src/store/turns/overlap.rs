@@ -14,6 +14,17 @@ use std::path::{Path, PathBuf};
 const MAX_EDITS: i64 = 512;
 const MAX_LISTED: usize = 64;
 
+const RELATED: &str = "WITH parents(id) AS (
+        SELECT ?1 UNION SELECT parent FROM thread_sides WHERE child=?1
+        UNION SELECT g.parent_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id
+              WHERE t.child_thread=?1 AND g.kind='work')
+    SELECT id FROM (
+        SELECT id FROM parents
+        UNION SELECT s.child FROM parents p CROSS JOIN thread_sides s ON s.parent=p.id
+        UNION SELECT t.child_thread FROM parents p CROSS JOIN task_groups g ON g.parent_thread=p.id
+              CROSS JOIN tasks t ON t.group_id=g.id WHERE g.kind='work' AND t.child_thread IS NOT NULL)
+    WHERE id<>?1";
+
 fn failed(e: rusqlite::Error) -> String {
     format!("could not check which threads change the same files: {e}")
 }
@@ -109,18 +120,7 @@ impl Store {
     /// thread.
     fn related_threads(&self, thread: &str) -> rusqlite::Result<Vec<String>> {
         self.conn
-            .prepare_cached(
-                "WITH parents(id) AS (
-                     SELECT ?1 UNION SELECT parent FROM thread_sides WHERE child=?1
-                     UNION SELECT g.parent_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                           WHERE t.child_thread=?1 AND g.kind='work')
-                 SELECT id FROM (
-                     SELECT id FROM parents
-                     UNION SELECT s.child FROM parents p JOIN thread_sides s ON s.parent=p.id
-                     UNION SELECT t.child_thread FROM parents p JOIN task_groups g ON g.parent_thread=p.id
-                           JOIN tasks t ON t.group_id=g.id WHERE g.kind='work' AND t.child_thread IS NOT NULL)
-                 WHERE id<>?1",
-            )?
+            .prepare_cached(RELATED)?
             .query_map([thread], |row| row.get(0))?
             .collect()
     }
@@ -460,5 +460,30 @@ impl Store {
             }
             Ok(true)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finding_related_threads_never_reads_every_task_or_side() {
+        let dir = std::env::temp_dir().join(format!("crowbar-related-{}", crate::sys::random_hex(6)));
+        std::fs::create_dir(&dir).unwrap();
+        let store = Store::open(&dir.join("lever.db"), 1).unwrap();
+        let mut plan = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {RELATED}")).unwrap();
+        let steps: Vec<String> = plan
+            .query_map(["t"], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for step in &steps {
+            let reads = step.starts_with("SCAN s ") || step.starts_with("SCAN t ") || step.starts_with("SCAN g ");
+            assert!(!reads && !step.contains("child_thread>?"), "{steps:#?}");
+        }
+        drop(plan);
+        store.close().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

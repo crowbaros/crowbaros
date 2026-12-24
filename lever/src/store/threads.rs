@@ -2956,7 +2956,9 @@ impl Store {
             let assignments: String = self.conn.query_row(
                 "SELECT json_group_array(id) FROM (
                     SELECT t.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                    WHERE g.delivery<>'held' AND (t.child_thread=?1 OR
+                    WHERE EXISTS (SELECT 1 FROM work_overlaps w JOIN turns p ON p.id=w.turn_id
+                            WHERE w.task=t.id AND p.thread_id=?1)
+                        OR g.delivery<>'held' AND (t.child_thread=?1 OR
                         (t.position=0 AND EXISTS(SELECT 1 FROM task_messages m WHERE m.group_id=g.id
                             AND ?1 IN (m.sender,m.recipient,m.origin))))
                     ORDER BY t.child_turn

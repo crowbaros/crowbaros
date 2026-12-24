@@ -325,7 +325,7 @@ impl Service {
                 "This session cannot receive task results.",
             ));
         }
-        let result = match self.lookup_task_result(thread, page) {
+        let mut result = match self.lookup_task_result(thread, page) {
             Ok(result) => result,
             Err(outcome) => return review_reply(outcome),
         };
@@ -335,6 +335,11 @@ impl Service {
         };
         if !available {
             return review_reply(bad_request("This task’s child is unavailable."));
+        }
+        if result.task.kind == crowbar_protocol::lever::TaskKind::Work
+            && let Some(child) = &result.task.child
+        {
+            result.files = self.recorded().work_files(&child.thread, child.turn).ok();
         }
         if page.offset != 0 {
             let Some(answer) = &result.answer else {

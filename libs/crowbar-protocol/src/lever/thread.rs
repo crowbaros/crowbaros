@@ -347,10 +347,11 @@ impl WorkOverlap {
             .title
             .as_ref()
             .map_or_else(|| "the parent".to_owned(), |title| format!("“{}”", on_one_line(title)));
+        let it = if self.count > 1 { "them" } else { "it" };
         match self.evidence {
             OverlapEvidence::Reported => format!("{files} also edited by {other}."),
             OverlapEvidence::Unattributed => {
-                format!("{files} changed while {other} worked too. Lever can’t tell who changed it.")
+                format!("{files} changed while {other} worked too. Lever can’t tell who changed {it}.")
             }
             OverlapEvidence::Expected => format!("{files} may also be changed by {other}."),
         }
