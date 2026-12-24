@@ -204,13 +204,28 @@ impl NoteDrafts {
         })
     }
 
+    pub(super) fn changed_elsewhere(&mut self, id: &str, now: Option<&ProjectNote>) -> bool {
+        let form = self.form_at().filter(|&at| self.0[at].edit.corrects(id));
+        if let Some(at) = form {
+            let unsaved = &mut self.0[at];
+            unsaved.sent = None;
+            unsaved.edit.was = now.cloned();
+            unsaved.edit.conflict = true;
+        }
+        form.is_some()
+    }
+
     pub(super) fn saved(&mut self, project: &str, note: &ProjectNote, listed: bool) -> Option<Settled> {
         let at = self.0.iter().position(|unsaved| {
             unsaved.project == project
                 && unsaved.sent.as_ref().is_some_and(|sent| {
                     sent.kind == note.kind && sent.text == note.text && (!listed || sent.source == note.source)
                 })
-                && !(unsaved.place == Place::Forgotten && unsaved.edit.corrects(&note.id))
+                && unsaved
+                    .edit
+                    .was
+                    .as_ref()
+                    .is_none_or(|was| (was.id == note.id) != (unsaved.place == Place::Forgotten))
         })?;
         let unsaved = &mut self.0[at];
         let sent = unsaved.sent.take()?;
@@ -334,7 +349,7 @@ mod tests {
         Write,
         Edit(usize),
         Forget(usize),
-        Type,
+        Type(Option<usize>),
         Save,
         Cancel,
         Undo,
@@ -355,7 +370,7 @@ mod tests {
             2 => Just(Step::Write),
             3 => (0..4_usize).prop_map(Step::Edit),
             2 => (0..4_usize).prop_map(Step::Forget),
-            8 => Just(Step::Type),
+            8 => prop::option::weighted(0.3, 0..4_usize).prop_map(Step::Type),
             5 => Just(Step::Save),
             2 => Just(Step::Cancel),
             3 => Just(Step::Undo),
@@ -380,7 +395,7 @@ mod tests {
         panel: Option<NotesPanel>,
         drafts: NoteDrafts,
         lever: Vec<ProjectNote>,
-        ever: Vec<String>,
+        ever: Vec<(String, String)>,
         sent: VecDeque<Sent>,
         words: Vec<(String, Option<String>)>,
         written: usize,
@@ -395,7 +410,7 @@ mod tests {
         }
 
         fn note(&mut self, id: String, draft: &NoteDraft, revision: u64) -> ProjectNote {
-            self.ever.push(draft.text.clone());
+            self.ever.push((id.clone(), draft.text.clone()));
             ProjectNote {
                 id,
                 kind: draft.kind,
@@ -412,9 +427,37 @@ mod tests {
         fn queue(&mut self, effects: Vec<AgentEffect>) {
             for effect in effects {
                 if let AgentEffect::SendLeverCommand(AgentCommand::Notes(command)) = effect {
+                    if let NotesCommand::Keep(request) = &command {
+                        self.belongs(request);
+                    }
                     self.sent.push_back(Sent::Note(command));
                 }
             }
+        }
+
+        fn was(&self, id: &str, text: &str) -> bool {
+            self.ever.iter().any(|(note, said)| note == id && said == text)
+        }
+
+        fn belongs(&mut self, request: &KeepNote) {
+            let word = self.words.iter().position(|(word, _)| *word == request.draft.text);
+            match (word, &request.note) {
+                (Some(at), None) => self.words[at].1 = None,
+                (Some(at), Some(id)) => {
+                    let (word, corrects) = &self.words[at];
+                    let its_own = corrects.as_ref().is_none_or(|corrects| corrects == id);
+                    assert!(its_own || self.was(id, word), "{word} replaces {id}");
+                }
+                (None, _) => {}
+            }
+        }
+
+        fn refuse(&mut self) {
+            let mut effects = Vec::new();
+            if let Some(panel) = self.panel.as_mut().filter(|panel| panel.waits()) {
+                panel.refused("No.".into(), &mut effects);
+            }
+            self.queue(effects);
         }
 
         fn act(&mut self, action: NoteAction) {
@@ -444,8 +487,12 @@ mod tests {
             self.panel = None;
         }
 
-        fn typed(&mut self, old: &str, corrects: Option<String>) -> String {
-            let text = self.text();
+        fn typed(&mut self, old: &str, corrects: Option<String>, repeats: Option<usize>) -> String {
+            let repeated = repeats.and_then(|at| Some(self.lever.get(at)?.text.clone()));
+            let text = repeated
+                .filter(|text| self.words.iter().all(|(word, _)| word != text))
+                .filter(|text| self.drafts.0.iter().all(|unsaved| unsaved.edit.draft.text != *text))
+                .unwrap_or_else(|| self.text());
             self.words.retain(|(word, _)| word != old);
             self.words.push((text.clone(), corrects));
             text
@@ -530,13 +577,15 @@ mod tests {
                                 let now = at.map(|at| self.lever[at].clone());
                                 return self.hear(changed(id, now));
                             };
-                            for (word, corrects) in &self.words {
-                                let its_own = corrects.as_ref().is_none_or(|corrects| corrects == id);
-                                assert!(*word != request.draft.text || its_own, "{word}");
+                            let same = self.lever.iter().find(|note| note.draft() == request.draft).cloned();
+                            if same.as_ref().is_some_and(|same| same.id != *id) {
+                                return self.refuse();
                             }
-                            let note = self.note(id.clone(), &request.draft, self.lever[at].revision + 1);
-                            self.lever[at] = note.clone();
-                            note
+                            same.unwrap_or_else(|| {
+                                let note = self.note(id.clone(), &request.draft, self.lever[at].revision + 1);
+                                self.lever[at] = note.clone();
+                                note
+                            })
                         }
                     };
                     self.hear(NotesEvent::Kept {
@@ -575,9 +624,9 @@ mod tests {
                         self.act(NoteAction::Forget(id));
                     }
                 }
-                Step::Type => {
+                Step::Type(repeats) => {
                     if let Some(edit) = self.drafts.form().cloned() {
-                        let text = self.typed(&edit.draft.text, edit.was.map(|was| was.id));
+                        let text = self.typed(&edit.draft.text, edit.was.map(|was| was.id), repeats);
                         self.act(NoteAction::Typed(NoteDraft { text, ..edit.draft }));
                     }
                 }
@@ -592,7 +641,7 @@ mod tests {
                         self.link().unwrap()
                     });
                     let old = self.drafts.revised(&link).cloned().unwrap_or_default();
-                    let text = self.typed(&old.text, None);
+                    let text = self.typed(&old.text, None, None);
                     let draft = NoteDraft { text, ..old };
                     self.drafts.typed_in_card(BOOK, link, &NoteDraft::default(), draft);
                 }
@@ -622,11 +671,7 @@ mod tests {
                 Step::Fail => {
                     if let Some(Sent::Note(_)) = self.sent.front() {
                         self.sent.pop_front();
-                        let mut effects = Vec::new();
-                        if let Some(panel) = self.panel.as_mut().filter(|panel| panel.waits()) {
-                            panel.refused("No.".into(), &mut effects);
-                        }
-                        self.queue(effects);
+                        self.refuse();
                     }
                 }
                 Step::Disconnect => {
@@ -675,9 +720,13 @@ mod tests {
                 let undo = world.drafts.0.iter().filter(|unsaved| unsaved.place == Place::Discarded).count();
                 let undone = matches!(step, Step::Undo | Step::Reply | Step::Disconnect);
                 world.take(step);
-                for (word, _) in &world.words {
+                for (word, corrects) in &world.words {
                     let held = world.drafts.0.iter().any(|unsaved| unsaved.edit.draft.text == *word);
-                    prop_assert!(held || world.ever.contains(word), "{word} is lost");
+                    let saved = corrects.as_ref().map_or_else(
+                        || world.ever.iter().any(|(_, said)| said == word),
+                        |id| world.was(id, word),
+                    );
+                    prop_assert!(held || saved, "{word} is lost");
                 }
                 let discarded = world.drafts.0.iter().filter(|unsaved| unsaved.place == Place::Discarded).count();
                 prop_assert!(undone || discarded >= undo);

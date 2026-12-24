@@ -11,6 +11,7 @@ const MAX_FOUND_BYTES: usize = 64 * 1024;
 const NO_PROJECT: &str = "This thread has no project, so it has no notes.";
 const UNREAD: &str = "Could not read the project's notes.";
 const REMOVED: &str = "Bring this project back before adding or correcting its notes.";
+const NO_NEW_NOTES: &str = "The person removed this project, so it takes no new notes.";
 const NO_SUCH_FILE: &str = "There is no such file in this project. Give another source or leave it out.";
 
 #[derive(Serialize)]
@@ -127,6 +128,9 @@ impl Recorded<'_> {
         project: &str,
         draft: NoteDraft,
     ) -> Result<(NoteDraft, bool), NoteError> {
+        if self.store.notes_project(project)?.removed {
+            return Err(NoteError::Refused(NO_NEW_NOTES));
+        }
         if passage(draft.source.as_deref()).is_some_and(|thread| self.agent_history_access(caller, thread).is_none()) {
             return Err(NoteError::Refused(
                 "That source is not a message in this project you can read. Give another or leave it out.",
@@ -174,7 +178,8 @@ impl Recorder<'_> {
         project: &str,
         draft: NoteDraft,
     ) -> Result<ProjectNote, NoteError> {
-        self.store.add_note(project, check(draft)?, true, unix_now())
+        let project = open(self.store.notes_project(project)?)?;
+        self.store.add_note(&project, check(draft)?, true, unix_now())
     }
 
     pub(in crate::service) fn forget_note(&self, request: &ForgetNote) -> Result<String, NoteError> {

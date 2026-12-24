@@ -500,6 +500,42 @@ fn a_project_put_away_keeps_its_notes_for_the_person() {
 }
 
 #[test]
+fn a_removed_project_takes_no_note_from_the_agent_until_it_is_back() {
+    let mut h = History::start();
+    h.same_project();
+    let kept = h.keeps("p-one", draft("reference", "The style guide."));
+    let waiting = h.suggest(draft("fact", "The printer needs A4."));
+    let removed = h.person(json!({"op":"remove-project","project":"p-one"}));
+    assert_ne!(removed["reply"], "error", "{removed}");
+    for changed in [None, Some(draft("decision", "Print on A5."))] {
+        let (reply, events) = h.decide(&waiting["request"], "once", changed);
+        assert_eq!(reply["code"], "invalid-answer", "{reply}");
+        assert_eq!(
+            reply["message"],
+            "Bring this project back before adding or correcting its notes."
+        );
+        assert!(events.is_empty(), "{events:?}");
+    }
+    for text in ["Print on A5.", "The style guide."] {
+        let refused = h.suggest_from(4, draft("reference", text)).unwrap_err();
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(
+            refused["text"],
+            "The person removed this project, so it takes no new notes."
+        );
+    }
+    assert_eq!(h.notes("p-one"), std::slice::from_ref(&kept));
+    assert_eq!(h.finds(json!({}))["matches"], 1);
+
+    h.change("UPDATE projects SET visibility='visible' WHERE id='p-one'");
+    let (reply, _) = h.decide(&waiting["request"], "once", None);
+    assert_eq!(reply["reply"], "note-kept", "{reply}");
+    h.told();
+    assert_eq!(h.notes("p-one").len(), 2);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn a_suggested_source_is_real_and_short_enough_to_read() {
     let mut h = History::start();
     h.same_project();

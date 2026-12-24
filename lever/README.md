@@ -2430,7 +2430,9 @@ no turn or Model call for one.
   read, such as a Side. Moving a thread moves no notes.
 - **Archiving or removing a project** keeps its notes. In the terminal the
   project's ID still reads and forgets them. Bring the project back to see
-  them in the drawer, and to add or correct one.
+  them in the drawer, and to add or correct one. Until then the threads of
+  a removed project can look its notes up, but the Agent can't suggest one,
+  and a suggestion that already waits can't be kept.
 - **Forgetting** deletes the note from Lever's database as deleting a
   thread deletes its text. Lever keeps no search index or other copy, so
   no later lookup or list can return it. It does not reach the thread the

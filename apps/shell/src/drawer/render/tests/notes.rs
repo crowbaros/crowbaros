@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::sync::mpsc::Receiver;
 
 const REPLY: &str = "Use SQLite for the drafts.";
+const SAME: &str = "Another note in this project already says this. Forget one of them or change this one.";
 
 struct Drawer<'a> {
     view: Entity<AgentSurface>,
@@ -132,9 +133,14 @@ impl<'a> Drawer<'a> {
             self.kept.insert(0, note.clone());
             return json!({"reply":"note-kept","project":"book","note":note});
         };
+        let mut others = self.kept.iter().filter(|note| note.id != *id);
+        let same = others.any(|note| note.draft() == request.draft);
         let note = self.kept.iter_mut().find(|note| note.id == *id);
         match note {
             Some(note) if Some(note.revision) == request.expected_revision => {
+                if same {
+                    return json!({"reply":"error","code":"refused","message":SAME});
+                }
                 note.kind = request.draft.kind;
                 note.text.clone_from(&request.draft.text);
                 note.source.clone_from(&request.draft.source);
@@ -434,6 +440,52 @@ fn a_late_answer_about_one_note_never_lets_an_edit_replace_another(cx: &mut Test
     drawer.settle();
     assert_eq!(drawer.rows(), ["Print on A4.", "Thick paper.", "The printer is slow."]);
     assert!(!drawer.sees(Role::Status, "Note forgotten."));
+}
+
+#[gpui::test]
+fn a_correction_that_repeats_another_note_stays_with_its_own_note(cx: &mut TestAppContext) {
+    for typed_on in [false, true] {
+        let mut drawer = Drawer::open(cx, three(), WIDE, Value::Null);
+        drawer.notes();
+        drawer.keys("enter");
+        drawer.click("note-kind:question");
+        drawer.click("note-text");
+        drawer.keys("ctrl-a");
+        drawer.types("Which paper?");
+        drawer.win.simulate_keystrokes("ctrl-enter");
+        if typed_on {
+            drawer.win.simulate_input(" The thick one.");
+        }
+        drawer.settle();
+        assert!(matches!(drawer.sent.last(), Some(NotesCommand::Find(_))));
+        assert!(drawer.sees(Role::Alert, SAME), "{typed_on}");
+        assert!(drawer.sees(Role::Button, "Save changes"));
+        assert_eq!(drawer.texts(), ["Print on A4.", "Which paper?", "The printer is slow."]);
+        if !typed_on {
+            drawer.types(" The thick one.");
+        }
+        assert_eq!(drawer.typed().text, "Which paper? The thick one.");
+        drawer.keys("ctrl-enter");
+        let now = ["Which paper? The thick one.", "Which paper?", "The printer is slow."];
+        assert_eq!(drawer.texts(), now);
+        assert_eq!(drawer.rows(), now);
+    }
+
+    let mut drawer = Drawer::open(cx, three(), WIDE, Value::Null);
+    drawer.notes();
+    drawer.keys("enter");
+    drawer.click("note-kind:question");
+    drawer.click("note-text");
+    drawer.keys("ctrl-a");
+    drawer.types("Which paper?");
+    drawer.kept.remove(0);
+    drawer.win.simulate_keystrokes("ctrl-enter");
+    drawer.win.simulate_input(" The thick one.");
+    drawer.settle();
+    assert_eq!(drawer.typed().text, "Which paper? The thick one.");
+    drawer.click("note-save");
+    let now = ["Which paper? The thick one.", "Which paper?", "The printer is slow."];
+    assert_eq!(drawer.texts(), now);
 }
 
 #[gpui::test]

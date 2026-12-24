@@ -290,10 +290,7 @@ impl NotesPanel {
                 self.ask(effects);
             }
             NotesEvent::Changed { project, note, now } if project == self.project => {
-                let saving = self.saving();
-                if let Some(edit) = drafts.form_mut().filter(|edit| saving && edit.corrects(&note)) {
-                    edit.was = now;
-                    edit.conflict = true;
+                if self.saving() && drafts.changed_elsewhere(&note, now.as_ref()) {
                     self.pending = None;
                 } else {
                     self.pending.take_if(|pending| *pending == Pending::Forget);
