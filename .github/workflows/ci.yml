@@ -369,9 +369,7 @@ jobs:
       - name: Prepare the Rust cache
         if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         run: |
-          cargo clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings
-          cargo clippy --locked -p crowbar-lever -- -D warnings
-          cargo test --locked --all-features -p crowbar-lever --no-run
+          python3 .github/workflows/prune_builds.py rust
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
@@ -578,10 +576,7 @@ jobs:
       - name: Prepare the Interface cache
         if: matrix.suite == 'Apps' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         run: |
-          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
-          args=()
-          for p in "${packages[@]}"; do args+=(-p "$p"); done
-          cargo test --locked --all-features "${args[@]}" --bin crowbaros-viewer --no-run
+          python3 .github/workflows/prune_builds.py interface
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
