@@ -2203,10 +2203,12 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
 #[test]
 fn a_session_taken_over_from_a_terminal_starts_again_only_to_get_the_persons_instructions() {
     let applies = "global/instructions/style.md";
+    let elsewhere = "harness/another/instructions/style.md";
     for (saved, opened_first) in [
         (Some(applies), true),
         (Some(applies), false),
-        (Some("harness/another/instructions/style.md"), true),
+        (Some(elsewhere), true),
+        (Some(elsewhere), false),
         (None, true),
     ] {
         let dir = TempDir::new();

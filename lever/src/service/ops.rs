@@ -1335,7 +1335,10 @@ impl Service {
             self.note_session_efforts(thread_id, log);
         }
         if self.opened_without_instructions(thread_id) {
-            self.retire_session_for_move(thread_id, None, false);
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.forget_session(thread_id);
+            }
+            self.catalog.forget_session_folder(thread_id);
         }
 
         let resumed_outcome = self.resume_from_store(thread_id);

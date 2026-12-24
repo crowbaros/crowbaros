@@ -434,6 +434,7 @@ fn run(options: Options) -> Result<(), String> {
     let mut delete_failed_once: std::collections::HashSet<String> = std::collections::HashSet::new();
     let instruction_files = configured_instruction_files();
     let mut known_folders: HashMap<String, Option<String>> = HashMap::new();
+    let mut closed_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for line in reader.lines() {
         let Ok(line) = line else {
@@ -564,6 +565,7 @@ fn run(options: Options) -> Result<(), String> {
                         .clone()
                         .unwrap_or_else(|| format!("{}{n}", script.session_prefix));
                     let cwd_str = new_req.cwd.to_string_lossy().into_owned();
+                    closed_sessions.remove(&sid);
                     session_cwds.lock().unwrap().insert(sid.clone(), cwd_str.clone());
                     if !new_req.mcp_servers.is_empty() {
                         session_mcps
@@ -669,6 +671,7 @@ fn run(options: Options) -> Result<(), String> {
                 Ok(close_req) => {
                     session_models.lock().unwrap().remove(close_req.session_id.0.as_ref());
                     session_efforts.lock().unwrap().remove(close_req.session_id.0.as_ref());
+                    closed_sessions.insert(close_req.session_id.0.as_ref().to_string());
                     writer.send_result(id, CloseSessionResponse::new());
                 }
                 Err(e) => writer.send_error(id, AcpError::invalid_params().data(json!(e.to_string()))),
@@ -1096,6 +1099,10 @@ fn run(options: Options) -> Result<(), String> {
                     continue;
                 }
             };
+            if closed_sessions.contains(prompt_req.session_id.0.as_ref()) {
+                writer.send_error(id, AcpError::invalid_params().data(json!("session not found")));
+                continue;
+            }
             let text = prompt_text(&prompt_req);
             let turn_script = picker.lock().unwrap().pick(&text);
             let cancel = Arc::new(CancelFlag::new());

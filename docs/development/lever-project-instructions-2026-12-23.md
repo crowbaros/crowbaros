@@ -33,6 +33,12 @@ file saved before the thread was opened. Its Model got the text once with the
 first message, not again with the second, and the new text after a change and
 a restart.
 
+When the file applied only to another harness, Lever opened such a session
+again in the same process. OpenCode 2.4.5 and 2.6.7 may drop a session that is
+opened again right after it is closed, so Lever does not close it in between.
+The first message and the two after it then went through in 12 of 12 runs on
+each version, and the Model could use Lever's tools in every turn.
+
 In another OpenCode run, a thread worked in a subfolder of a project and the
 person then made that subfolder a project of its own. With text in the old
 project, the new one, both or neither, the Model's system prompt held the new
