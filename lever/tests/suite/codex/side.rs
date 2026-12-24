@@ -855,3 +855,51 @@ fn a_side_from_a_selection_is_titled_by_its_question_or_the_quoted_words() {
         assert_eq!(listed, title, "{text}");
     }
 }
+
+#[test]
+fn a_question_side_could_not_answer_is_sent_again_in_side_alone() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    let child = ask(&mut drawer, &parent, 1, "no network");
+    let events = turn_events(&mut drawer, &child, 1);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["failure"]["cause"], "unreachable", "{events:?}");
+    assert_eq!(failed["retry"], json!({}));
+    let again = json!({"op":"send","thread":child,"text":"","retry":{"turn":1}});
+    let sent = call(&mut drawer, again.clone());
+    assert_eq!((&sent["reply"], &sent["turn"]), (&json!("sent"), &json!(2)), "{sent}");
+    assert_eq!(call(&mut drawer, again)["code"], "refused");
+    turn_events(&mut drawer, &child, 2);
+    let saved = resume(&mut drawer, &child);
+    assert_eq!(saved["turns"][1]["message"], "no network");
+    assert_eq!(saved["mode"], "unrestricted");
+    assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn what_waits_behind_a_question_side_could_not_answer_follows_the_retried_one() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    let child = ask(&mut drawer, &parent, 1, "answer the second time");
+    crate::common::wait_within(std::time::Duration::from_secs(5), "Side to answer", || {
+        resume(&mut drawer, &child)["turns"][0]["answer"] == "waiting"
+    });
+    let next = json!({"op":"send","thread":child,"text":"lose the network"});
+    assert_eq!(call(&mut drawer, next)["reply"], "queued");
+    crate::common::wait_within(std::time::Duration::from_secs(5), "the turn to fail", || {
+        resume(&mut drawer, &child)["turns"][0]["state"] == "failed"
+    });
+    let failed = resume(&mut drawer, &child)["turns"].clone();
+    assert_eq!(failed.as_array().unwrap().len(), 1, "{failed}");
+    assert_eq!(failed[0]["failure"]["cause"], "unreachable", "{failed}");
+    assert_eq!(failed[0]["queued"][0]["state"], "queued", "{failed}");
+    let again = json!({"op":"send","thread":child,"text":"","retry":{"turn":1,"repeat":true}});
+    assert_eq!(call(&mut drawer, again)["turn"], 2);
+    crate::common::wait_within(std::time::Duration::from_secs(5), "the queued message to go", || {
+        resume(&mut drawer, &child)["turns"][2]["message"] == "lose the network"
+    });
+    let saved = resume(&mut drawer, &child);
+    assert_eq!(saved["turns"][1]["answer"], "Here again", "{saved}");
+    assert_eq!(saved["mode"], "unrestricted");
+    assert_eq!(resume(&mut drawer, &parent)["turns"].as_array().unwrap().len(), 1);
+}

@@ -8,6 +8,7 @@ use crate::agent::{
         SubagentState, ThreadSummary, Turn, TurnState, WaitWire, unix_now,
     },
 };
+use crowbar_protocol::lever::{FailureCause, RetryOffer, TurnFailure};
 
 use crowbar_protocol::lever::SwitchInfo;
 
@@ -229,6 +230,8 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
@@ -568,12 +571,19 @@ pub(super) fn trouble_thread() -> ResumedThread {
         1,
         "Find out why the nightly backup has not run since Tuesday.",
         "",
-        TurnState::Failed(
-            "The Model stopped answering: the provider returned 529 (overloaded). Send the message again to retry."
-                .into(),
-        ),
+        TurnState::Failed("ECONNREFUSED: Unable to connect. Is the computer able to access the url?".into()),
         (4000, 3970),
     );
+    first.failure = Some(TurnFailure {
+        cause: FailureCause::Unreachable,
+        instance: Some("opencode".into()),
+        harness: "OpenCode".into(),
+        offers_sign_in: false,
+    });
+    first.retry = Some(RetryOffer {
+        ask: Some("This turn ran “sv status backup”. Retry may repeat that work.".into()),
+        leaves_out_shares: false,
+    });
     first.acts = vec![act(
         "a1",
         "command",
@@ -1201,6 +1211,47 @@ pub(super) fn on(mut thread: ThreadSummary, instance: &str, harness: &str, model
     thread.harness_name = Some(harness.into());
     thread.model = Some(model.into());
     thread
+}
+
+pub(super) fn holds_messages(turn: &mut Turn) {
+    turn.acts.clear();
+    turn.retry = Some(RetryOffer {
+        ask: None,
+        leaves_out_shares: true,
+    });
+    turn.queued = vec![Queued {
+        id: "q1".into(),
+        text: "Then tell me how much room the backups take.".into(),
+        state: "queued".into(),
+        images: Vec::new(),
+        documents: Vec::new(),
+        delegate: None,
+    }];
+    let mut result = timeline_thread().turns.remove(0).tasks.remove(0);
+    result.return_pending = true;
+    turn.tasks = vec![result];
+}
+
+pub(super) fn needs_sign_in(turn: &mut Turn) {
+    turn.acts.clear();
+    turn.state = TurnState::Failed("Not logged in · Please run /login".into());
+    turn.failure = Some(TurnFailure {
+        cause: FailureCause::NotSignedIn,
+        instance: Some("claude-code".into()),
+        harness: "Claude Code".into(),
+        offers_sign_in: true,
+    });
+    turn.retry = Some(RetryOffer::default());
+}
+
+pub(super) fn signed_out() -> AgentEvent {
+    let mut event = instances();
+    if let AgentEvent::Instances(snapshot) = &mut event {
+        for instance in snapshot.instances.iter_mut().filter(|instance| instance.config.enabled) {
+            instance.state = crowbar_protocol::lever::InstanceState::NotSignedIn;
+        }
+    }
+    event
 }
 
 /// The harness instances Lever has: OpenCode, a Claude Code, and a second

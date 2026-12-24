@@ -983,7 +983,7 @@ impl Service {
             self.forget_offers(&instance_id, scope, log);
         }
         if let Err(err) = self.ensure_harness(probe_key.clone(), &instance_id, log) {
-            return error_outcome(ErrorCode::HarnessError, &err);
+            return error_outcome(ErrorCode::HarnessError, &err.message);
         }
         self.clear_idle_since(&probe_key);
         self.request_probe(
@@ -1116,7 +1116,7 @@ impl Service {
         }
         let probe_key = HarnessKey::Probe(instance_id.clone());
         if let Err(err) = self.ensure_harness(probe_key.clone(), &instance_id, log) {
-            return error_outcome(ErrorCode::HarnessError, &err);
+            return error_outcome(ErrorCode::HarnessError, &err.message);
         }
         self.clear_idle_since(&probe_key);
         self.request_probe(
@@ -1836,7 +1836,7 @@ impl Service {
 
         let probe_key = HarnessKey::Probe(target_id.clone());
         if let Err(err) = self.ensure_harness(probe_key.clone(), &target_id, log) {
-            return error_outcome(ErrorCode::HarnessError, &err);
+            return error_outcome(ErrorCode::HarnessError, &err.message);
         }
         self.clear_idle_since(&probe_key);
         let change = ModelChange {

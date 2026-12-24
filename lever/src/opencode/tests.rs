@@ -9,7 +9,7 @@ use crate::mcp::McpServerSpec;
 use crate::sys;
 use agent_client_protocol_schema::v1::{SessionConfigOption, ToolKind};
 use crowbar_fs::dir_watcher::Target;
-use crowbar_protocol::lever::HarnessKind;
+use crowbar_protocol::lever::{FailureCause, HarnessKind};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -2623,6 +2623,26 @@ fn only_unpopulated_pending_shell_starts_from_opencode_have_a_limit() {
         wire[field] = value;
         let start = serde_json::from_value(wire).unwrap();
         assert!(oc.empty_call_limit(&start).is_none(), "{field}");
+    }
+}
+
+#[test]
+fn a_failed_prompt_has_a_cause_only_where_opencode_names_one() {
+    let oc = OpenCodeAcpDialect::default();
+    let named =
+        |name: &str| json!({"code":-32603,"message":"Internal error: x","data":{"service":"session","errorName":name}});
+    for (error, cause) in [
+        (named("provider.transport"), Some(FailureCause::Unreachable)),
+        (named("provider.quota"), Some(FailureCause::UsageLimit)),
+        (named("provider.internal"), None),
+        (named("provider.invalid-request"), None),
+        (
+            json!({"code":-32000,"message":"Authentication required: provider authentication required","data":{}}),
+            Some(FailureCause::NotSignedIn),
+        ),
+        (json!({"code":-32603,"message":"ECONNREFUSED 401 Unauthorized"}), None),
+    ] {
+        assert_eq!(oc.failure_cause(&error), cause, "{error}");
     }
 }
 

@@ -878,6 +878,22 @@ pub(super) fn scene(name: &str) -> Scene {
             }],
             then: Vec::new(),
         },
+        "first-run-signed-out" => Scene {
+            events: vec![
+                AgentEvent::Connected {
+                    status: status(false),
+                    resumed: None,
+                    preserved_thread: None,
+                    resume_error: None,
+                },
+                signed_out(),
+            ],
+            then: Vec::new(),
+        },
+        "signed-out" => Scene {
+            events: vec![connected(None), home(), threads("done"), signed_out()],
+            then: vec![action(ThreadAction::New), Then::Draft("Find the largest folders")],
+        },
         "first-run-no-harness" => Scene {
             events: vec![AgentEvent::Connected {
                 status: StatusInfo {
@@ -1834,14 +1850,23 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(subagents_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
-        "failed" => Scene {
+        "failed" | "failed-ask" | "failed-queued" | "failed-sign-in" => Scene {
             events: {
                 let mut thread = trouble_thread();
                 thread.turns.truncate(1);
                 thread.working = false;
+                if name == "failed-sign-in" {
+                    needs_sign_in(&mut thread.turns[0]);
+                } else if name == "failed-queued" {
+                    holds_messages(&mut thread.turns[0]);
+                }
                 with(thread)
             },
-            then: Vec::new(),
+            then: if name == "failed-ask" {
+                vec![action(ThreadAction::AskRetry(1))]
+            } else {
+                Vec::new()
+            },
         },
         "offline" => Scene {
             events: {

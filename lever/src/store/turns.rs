@@ -14,7 +14,7 @@ use crate::project::SavedFingerprint;
 use crate::sys;
 use crowbar_protocol::lever::{
     ActState, CompactionState, QueuedState, RequestState, SubagentState, ThreadChoice, ThreadRequest, TurnDelegate,
-    TurnOrigin, TurnState,
+    TurnFailure, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -54,6 +54,7 @@ pub struct TurnAttachments<'a> {
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
     pub delegate: Option<&'a str>,
+    pub origin: Option<&'a TurnOrigin>,
 }
 
 pub(crate) struct NewSteer<'a> {
@@ -208,7 +209,7 @@ impl Store {
         if let Some(mode) = mode {
             self.choose_turn_mode(thread_id, mode)?;
         }
-        let turn = self.create_turn(thread_id, message, None, None, now)?;
+        let turn = self.create_turn(thread_id, message, None, attachments.origin.cloned(), now)?;
         if attachments.sent_by.is_some() || attachments.queued_id.is_some() {
             self.conn
                 .execute(
@@ -401,6 +402,32 @@ impl Store {
                 params![shares, thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not save turn shares: {e}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn set_turn_failure(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+        failure: &TurnFailure,
+    ) -> Result<(), String> {
+        let failure = serde_json::to_string(failure).map_err(|e| format!("could not write the turn's failure: {e}"))?;
+        self.conn
+            .execute(
+                "UPDATE turns SET failure = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                params![failure, thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not save the turn's failure: {e}"))?;
+        Ok(())
+    }
+
+    pub(crate) fn mark_turn_incomplete(&self, thread_id: &str, turn_number: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET incomplete = 1 WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not mark the turn's record incomplete: {e}"))?;
         Ok(())
     }
 

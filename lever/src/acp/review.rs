@@ -80,7 +80,7 @@ fn failed_for(thread: &str, turn: u64, reason: &str) -> HarnessEvent {
     HarnessEvent::SessionFailed {
         thread_id: thread.to_owned(),
         turn,
-        message: reason.into(),
+        failure: reason.into(),
         no_models: false,
     }
 }

@@ -323,7 +323,7 @@ fn what_waits_behind_a_turn_that_fails_goes_next() {
     script["turns"].as_array_mut().unwrap().insert(
         0,
         json!({ "match": "fail", "steps": [{ "kind": "text", "text": "Trying. " }, { "kind": "pause_ms", "ms": 500 }],
-                "error": { "code": -32000, "message": "boom" } }),
+                "error": { "code": -32603, "message": "boom" } }),
     );
     let script = write_script(&dir.0, &script);
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);

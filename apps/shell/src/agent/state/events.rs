@@ -124,6 +124,8 @@ impl AgentState {
             changes: None,
             cut_message: None,
             cut_answer: None,
+            failure: None,
+            retry: None,
             from_task: false,
             assignment: None,
             steered: Vec::new(),
@@ -1593,13 +1595,21 @@ impl AgentState {
                 self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
                 true
             }
-            AgentEvent::Failed { thread, turn, message } => {
+            AgentEvent::Failed {
+                thread,
+                turn,
+                message,
+                failure,
+                retry,
+            } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
                 self.sending.message = None;
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.state = TurnState::Failed(calm_turn_error(&message));
+                    existing.failure = failure;
+                    existing.retry = retry;
                     existing.ended.get_or_insert_with(unix_now);
                 }
                 if self.active_turn == Some(turn) {
@@ -1608,13 +1618,20 @@ impl AgentState {
                 self.thread_mark = self.mark_after_turn_ends(drawer_up, false);
                 true
             }
-            AgentEvent::Interrupted { thread, turn } => {
+            AgentEvent::Interrupted {
+                thread,
+                turn,
+                failure,
+                retry,
+            } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
                 self.sending.message = None;
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
                     existing.state = TurnState::Interrupted;
+                    existing.failure = failure;
+                    existing.retry = retry;
                     existing.ended.get_or_insert_with(unix_now);
                 }
                 if self.active_turn == Some(turn) {
@@ -1846,6 +1863,12 @@ impl AgentState {
                     ErrorCode::NoThread => {
                         self.clear_thread();
                         self.working_before_disconnect = None;
+                        self.error = None;
+                    }
+                    ErrorCode::MayRepeat => {
+                        if let Some(offer) = self.turns.last_mut().and_then(|newest| newest.retry.as_mut()) {
+                            offer.ask = Some(message);
+                        }
                         self.error = None;
                     }
                     ErrorCode::NoQueued => self.error = Some("That message no longer waits.".into()),

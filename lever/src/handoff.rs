@@ -802,6 +802,8 @@ mod tests {
             videos: Vec::new(),
             state: TurnState::Done,
             error: None,
+            failure: None,
+            incomplete: false,
             mode: Some("ask-first".to_string()),
             origin: None,
             started: 1000 + turn as i64,

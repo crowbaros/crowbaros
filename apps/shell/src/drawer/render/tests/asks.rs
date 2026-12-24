@@ -252,7 +252,10 @@ fn empty_shell_starts_have_one_live_status_and_leave_no_commands_in_history(cx: 
                         "act":"real","kind":"command","title":"printf HARBOR","detail":"HARBOR","state":"done","at":at
                     });
                 }
-                "failed" => turn["error"] = json!("Could not prepare the command."),
+                "failed" => {
+                    turn["error"] = json!("Could not prepare the command.");
+                    turn["retry"] = json!({});
+                }
                 "answer" => turn["answer"] = json!("Here is the answer."),
                 _ => {}
             }
@@ -287,7 +290,7 @@ fn empty_shell_starts_have_one_live_status_and_leave_no_commands_in_history(cx: 
             assert_eq!(has("stop"), working);
             assert_eq!(has("answer:ask:once"), phase == "request");
             assert_eq!(has("burst:real"), phase == "command");
-            assert_eq!(has("send-again:1"), phase == "failed");
+            assert_eq!(has("retry:1"), phase == "failed");
             if phase == "request" {
                 assert!(labels.iter().any(|l| l.contains("printf HARBOR")));
             }

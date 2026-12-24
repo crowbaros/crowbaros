@@ -49,6 +49,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent modes [--harness ID]     list access choices for this folder
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent tasks THREAD             show delegated work for a thread
+       crowbar-agent retry THREAD             send an unanswered message again
        crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
        crowbar-agent recover THREAD --task TASK
                                               resume one unsent assignment
@@ -184,6 +185,9 @@ pub(crate) enum Command {
     },
     Models {
         instance: Option<String>,
+    },
+    Retry {
+        thread: String,
     },
     Tasks {
         thread: String,
@@ -762,6 +766,14 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             } else {
                 Command::Models { instance }
             });
+        }
+        if first == "retry" {
+            return match &args[1..] {
+                [thread] if !thread.trim().is_empty() && !thread.starts_with('-') => {
+                    Ok(Command::Retry { thread: thread.clone() })
+                }
+                _ => Err("retry needs exactly one thread ID".into()),
+            };
         }
         if first == "recover" {
             let usage = "Use recover THREAD with --task TASK, --remaining GROUP, --send-again TASK or --return GROUP.";

@@ -2203,11 +2203,11 @@ def _unreachable_and_no_model(stub):
     )
     time.sleep(0.3)
     s.capture('37-drawer-model-unreachable')
-    unreachable_msg = unreachable['state']['turns'][0]['state'].get('message', '')
+    failure = unreachable['state']['turns'][0].get('failure') or {}
     s.check(
         'with no Model reachable, the drawer reports why the message could not be answered',
-        'Could not reach the Model right now' in unreachable_msg,
-        unreachable_msg,
+        failure.get('cause') == 'unreachable',
+        json.dumps(unreachable['state']['turns'][0]['state']),
     )
     s.run(f'rm -f {stub.home}/.config/opencode/opencode.json')
     stub.refresh_lever_models()

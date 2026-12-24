@@ -5,7 +5,7 @@ use super::format::{ModeSelector, extract_effort, extract_model_catalog, extract
 use super::history::HistoryBuilder;
 use super::{AcpHarness, PendingRpc};
 use crate::format::redact_ids;
-use crate::harness::{EffortTarget, FULL_ACCESS, HarnessEvent, ModelCatalog, TurnOutcome};
+use crate::harness::{EffortTarget, FULL_ACCESS, Failure, HarnessEvent, ModelCatalog, TurnOutcome};
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CloseSessionRequest, Error as AcpError, ErrorCode, InitializeResponse, ListSessionsRequest,
@@ -181,7 +181,7 @@ impl AcpHarness {
                 turn,
                 prompt_calls,
                 ..
-            } => self.on_prompt_result(thread_id, turn, result, prompt_calls.cancel_reason, events),
+            } => self.on_prompt_result(thread_id, turn, result, prompt_calls, events),
         }
     }
 
@@ -198,6 +198,7 @@ impl AcpHarness {
             None => "The harness reported an error.".to_string(),
         };
         let no_models = self.dialect.is_no_models_error(err_val, &raw_msg);
+        let cause = self.dialect.failure_cause(err_val);
 
         match pending {
             PendingRpc::DeleteSession { thread_id, .. } => {
@@ -238,7 +239,7 @@ impl AcpHarness {
                     events.push(HarnessEvent::SessionFailed {
                         thread_id,
                         turn,
-                        message,
+                        failure: Failure::new(message, cause),
                         no_models,
                     });
                 }
@@ -328,7 +329,7 @@ impl AcpHarness {
                 events.push(HarnessEvent::PromptFinished {
                     thread_id,
                     turn,
-                    outcome: TurnOutcome::Failed(message),
+                    outcome: TurnOutcome::Failed(Failure::new(message, cause)),
                 });
             }
             PendingRpc::Steer { thread_id, steer } => {
@@ -512,7 +513,7 @@ impl AcpHarness {
                     events.push(HarnessEvent::SessionFailed {
                         thread_id,
                         turn,
-                        message: "The harness gave this thread a session that another thread is using.".to_string(),
+                        failure: "The harness gave this thread a session that another thread is using.".into(),
                         no_models: false,
                     });
                 }
@@ -520,7 +521,7 @@ impl AcpHarness {
             _ => events.push(HarnessEvent::SessionFailed {
                 thread_id,
                 turn,
-                message: "The harness could not start a thread.".to_string(),
+                failure: "The harness could not start a thread.".into(),
                 no_models: false,
             }),
         }
@@ -940,23 +941,21 @@ impl AcpHarness {
         thread_id: String,
         turn: u64,
         result: Value,
-        cancel_reason: Option<String>,
+        calls: super::PromptCalls,
         events: &mut Vec<HarnessEvent>,
     ) {
         match serde_json::from_value::<PromptResponse>(result) {
             Ok(resp) => {
                 let outcome = match resp.stop_reason {
-                    StopReason::EndTurn => TurnOutcome::Done,
-                    StopReason::Cancelled => match cancel_reason {
+                    StopReason::EndTurn => calls.notice.map_or(TurnOutcome::Done, TurnOutcome::Failed),
+                    StopReason::Cancelled => match calls.cancel_reason {
                         Some(message) => TurnOutcome::Failed(message),
                         None => TurnOutcome::Stopped,
                     },
-                    StopReason::Refusal => TurnOutcome::Failed("The harness refused to continue.".to_string()),
-                    StopReason::MaxTokens => TurnOutcome::Failed("The turn reached its token limit.".to_string()),
-                    StopReason::MaxTurnRequests => {
-                        TurnOutcome::Failed("The turn reached its request limit.".to_string())
-                    }
-                    _ => TurnOutcome::Failed("The turn ended unexpectedly.".to_string()),
+                    StopReason::Refusal => TurnOutcome::Failed("The harness refused to continue.".into()),
+                    StopReason::MaxTokens => TurnOutcome::Failed("The turn reached its token limit.".into()),
+                    StopReason::MaxTurnRequests => TurnOutcome::Failed("The turn reached its request limit.".into()),
+                    _ => TurnOutcome::Failed("The turn ended unexpectedly.".into()),
                 };
                 events.push(HarnessEvent::PromptFinished {
                     thread_id,
@@ -967,7 +966,7 @@ impl AcpHarness {
             Err(_) => events.push(HarnessEvent::PromptFinished {
                 thread_id,
                 turn,
-                outcome: TurnOutcome::Failed("The harness returned an invalid turn response.".to_string()),
+                outcome: TurnOutcome::Failed("The harness returned an invalid turn response.".into()),
             }),
         }
     }

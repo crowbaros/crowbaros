@@ -2,6 +2,7 @@ mod access;
 mod discovery;
 mod events;
 mod extras;
+mod failure;
 mod fork;
 mod requests;
 mod review;
@@ -152,6 +153,7 @@ struct Protocol {
     turn_id: Option<String>,
     completed_turn: Option<(u64, String)>,
     stopping: bool,
+    offline: failure::Offline,
     requests: HashMap<u64, Request>,
     children: HashMap<String, String>,
     streamed: HashSet<(String, String)>,
@@ -159,7 +161,39 @@ struct Protocol {
     completed: HashSet<(String, String)>,
     history: SessionHistory,
     cursors: HashSet<String>,
-    child_turns: HashMap<String, String>,
+    child_turns: HashMap<String, HelperTurn>,
+    unclaimed_turns: HashMap<String, HelperTurn>,
+    ended_helpers: HashSet<String>,
+}
+
+struct HelperTurn {
+    id: String,
+    parent_turn: Option<u64>,
+    stopping: bool,
+    offline: failure::Offline,
+    ended: Option<HelperEnd>,
+}
+
+type HelperEnd = (&'static str, Option<String>);
+
+fn helper_end(outcome: crate::harness::TurnOutcome) -> HelperEnd {
+    match outcome {
+        crate::harness::TurnOutcome::Done => ("done", None),
+        crate::harness::TurnOutcome::Stopped => ("stopped", None),
+        crate::harness::TurnOutcome::Failed(failure) => ("failed", Some(failure.message)),
+    }
+}
+
+impl HelperTurn {
+    fn new(id: &str, parent_turn: Option<u64>) -> Self {
+        Self {
+            id: id.into(),
+            parent_turn,
+            stopping: false,
+            offline: failure::Offline::default(),
+            ended: None,
+        }
+    }
 }
 
 struct BackgroundArchive {
@@ -496,13 +530,13 @@ impl Protocol {
                 Event::SessionFailed {
                     thread_id,
                     turn,
-                    message,
+                    failure: message.into(),
                     no_models: false,
                 }
             }
             Some(Work::History) => Event::HistoryLoadFailed { thread_id, message },
             Some(Work::Send { .. }) | None => {
-                self.finish(TurnOutcome::Failed(message));
+                self.finish(TurnOutcome::Failed(message.into()));
                 return;
             }
         };
@@ -1072,6 +1106,8 @@ impl Harness for Codex {
         self.protocol.forked = false;
         self.protocol.children.clear();
         self.protocol.child_turns.clear();
+        self.protocol.unclaimed_turns.clear();
+        self.protocol.ended_helpers.clear();
         self.protocol.withdraw(None);
         self.protocol.work = None;
         self.protocol.launch = None;
@@ -1124,6 +1160,8 @@ impl Harness for Codex {
         p.turn_id = None;
         p.extras.last_usage_turn = None;
         p.stopping = false;
+        p.offline = failure::Offline::default();
+        p.unclaimed_turns.clear();
         p.streamed.clear();
         p.completed.clear();
         p.items.clear();
@@ -1183,12 +1221,9 @@ impl Harness for Codex {
         );
     }
     fn cancel_session(&mut self, sid: &str) {
-        if let Some(id) = self.protocol.child_turns.get(sid) {
-            self.call(
-                "turn/interrupt",
-                json!({"threadId":sid, "turnId":id}),
-                Pending::Interrupt,
-            );
+        if let Some(helper) = self.protocol.child_turns.get_mut(sid) {
+            helper.stopping = true;
+            self.interrupt_helper(sid);
         } else if self.thread_for_session(sid).is_some() {
             self.protocol.stopping = true;
             self.interrupt();
