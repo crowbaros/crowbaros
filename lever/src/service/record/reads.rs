@@ -17,14 +17,14 @@ impl Recorded<'_> {
         self.store.thread_place(thread).ok().flatten()
     }
 
-    fn ordinary_thread(&self, thread: &str) -> bool {
+    pub(super) fn ordinary_thread(&self, thread: &str) -> bool {
         self.agent_history_access(thread, thread).is_some()
             && self
                 .side_origin(thread)
                 .is_ok_and(|side| side.is_none_or(|side| side.independent))
     }
 
-    pub(in crate::service) fn may_ask_for_threads(&self, thread: &str, turn: u64) -> bool {
+    pub(in crate::service) fn may_ask_the_person(&self, thread: &str, turn: u64) -> bool {
         self.turns
             .working_turn(thread)
             .is_some_and(|active| active.turn == turn && active.from_person && active.stop_asked.is_none())

@@ -99,3 +99,15 @@ pub(crate) fn read(descriptor: RawFd, into: &mut [u8]) -> Result<usize> {
         }
     }
 }
+
+/// The date of `at`, in seconds since 1970, where the person is.
+pub(crate) fn local_date(at: i64) -> String {
+    // SAFETY: a zeroed `tm` is a valid one, and both pointers are to values
+    // that live through the call.
+    let day = unsafe {
+        let mut day: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&raw const at, &raw mut day);
+        day
+    };
+    format!("{:04}-{:02}-{:02}", day.tm_year + 1900, day.tm_mon + 1, day.tm_mday)
+}

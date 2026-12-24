@@ -18,7 +18,7 @@
 //! and Escape pass through to whoever holds it, and Left and Right too while
 //! the list has a rail (`rail_open`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -211,6 +211,10 @@ pub(crate) struct Composer {
     pub(crate) trap_tab: bool,
     /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
     is_thread_input: bool,
+    within: Option<ScrollHandle>,
+    revealed: Cell<Option<(usize, usize, Pixels)>>,
+    opened: Cell<bool>,
+    label: &'static str,
     pastes: paste::Pastes,
     comment_session: Rc<()>,
     comment_paste_failed: bool,
@@ -238,6 +242,10 @@ impl Composer {
             rail_open: false,
             trap_tab: false,
             is_thread_input: false,
+            within: None,
+            revealed: Cell::default(),
+            opened: Cell::default(),
+            label: "Quote comment",
             pastes: paste::Pastes::default(),
             comment_session: Rc::default(),
             comment_paste_failed: false,
@@ -258,6 +266,21 @@ impl Composer {
         let mut input = Self::new(placeholder, max_len, cx);
         input.focus_handle = input.focus_handle.tab_stop(true);
         input.is_thread_input = true;
+        input.label = "Message or custom answer";
+        input
+    }
+
+    pub(crate) fn for_note(
+        label: &'static str,
+        placeholder: &str,
+        max_len: usize,
+        within: ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::new(placeholder, max_len, cx);
+        input.focus_handle = input.focus_handle.tab_stop(true);
+        input.label = label;
+        input.within = Some(within);
         input
     }
 
@@ -278,6 +301,37 @@ impl Composer {
         self.writing
             .enable(&self.state, |_| Some(Prose::Markdown), IgnoredWords::default(), cx);
         self.after_edit(cx);
+    }
+
+    pub(crate) fn begin_note(&mut self, text: String, cx: &mut Context<Self>) {
+        self.begin_comment(text, cx);
+        self.opened.set(true);
+    }
+
+    pub(crate) fn is_composing(&self) -> bool {
+        self.state.is_composing()
+    }
+
+    fn reveal_caret(&self, rows: usize, caret: Bounds<Pixels>, window: &Window) {
+        let Some(scroll) = &self.within else { return };
+        if !self.focus_handle.is_focused(window) {
+            self.revealed.set(None);
+            return;
+        }
+        let clip = scroll.bounds();
+        let now = Some((self.state.cursor_offset(), rows, clip.size.height));
+        if self.revealed.replace(now) == now || self.opened.replace(false) {
+            return;
+        }
+        let margin = px(8.);
+        let up = (clip.top() + margin - caret.top()).max(px(0.));
+        let down = (caret.bottom() + margin - clip.bottom()).max(px(0.));
+        let old = scroll.offset().y;
+        let y = (old + if up > px(0.) { up } else { -down }).clamp(-scroll.max_offset().y.max(down - old), px(0.));
+        if y != old {
+            scroll.set_offset(point(px(0.), y));
+            window.request_animation_frame();
+        }
     }
 
     pub(crate) fn take_comment(&mut self, cx: &mut Context<Self>) -> String {
@@ -578,6 +632,10 @@ impl Composer {
     }
 
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
+        self.insert_newline(cx);
+    }
+
+    pub(crate) fn insert_newline(&mut self, cx: &mut Context<Self>) {
         if !self.state.is_composing()
             && !crate::agent::slash::is_drawer_command(self.state.text())
             && let Some(edit) = markdown_edit::shift_enter_edit(self.state.text(), self.state.selected_range())
@@ -803,7 +861,9 @@ impl Composer {
     }
 
     fn line_limit(&self, window: &Window) -> usize {
-        if self.is_thread_input {
+        if self.within.is_some() {
+            usize::MAX
+        } else if self.is_thread_input {
             (window.viewport_size().height / self.palette.grow(110.)).clamp(2., MAX_LINES as f32) as usize
         } else {
             MAX_LINES
@@ -1145,6 +1205,8 @@ impl Element for ComposerElement {
         let caret_top = line_height * caret_row as f32;
         let height = bounds.size.height;
         let max_scroll = (line_height * rows as f32 - height).max(px(0.));
+        let place = point(bounds.left() + caret_x, bounds.top() + caret_top);
+        input.reveal_caret(rows, Bounds::new(place, size(px(2.), line_height)), window);
         let scroll_y = if input.manual_scroll {
             input.scroll_y.clamp(px(0.), max_scroll)
         } else {
@@ -1319,11 +1381,7 @@ impl Render for Composer {
         div()
             .id("writing-field")
             .role(Role::MultilineTextInput)
-            .aria_label(if self.is_thread_input {
-                "Message or custom answer"
-            } else {
-                "Quote comment"
-            })
+            .aria_label(self.label)
             .aria_value(self.state.text().to_owned())
             .min_h_0()
             .flex_grow(1.)

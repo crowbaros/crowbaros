@@ -1513,6 +1513,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     | "set-project-start"
                     | "list-projects"
                     | "update-project"
+                    | "project-notes"
+                    | "keep-note"
+                    | "forget-note"
                     | "run-project-script"
                     | "cancel-project-script"
                     | "move-to-project"
@@ -3344,6 +3347,190 @@ fn private_terminal_answers_do_not_echo_or_enter_the_next_message() {
         keys.write_all(&[4]).unwrap();
         assert!(child.wait().unwrap().success());
     }
+}
+
+fn served_note(revision: u64, text: &str) -> Value {
+    json!({"note":"n-1","kind":"fact","text":text,"source":"plans/paper.md","from_agent":true,
+        "created":1_790_000_000,"updated":1_790_200_000,"revision":revision})
+}
+
+#[test]
+fn notes_are_printed_as_markdown_and_never_overwritten_from_a_terminal() {
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let find = json!({"op":"project-notes","project":"Book"});
+    let found = json!({"reply":"project-notes","project":"p-book","name":"Book","total":1,
+        "notes":[served_note(2, "Print on A4.\u{1b}[2J\n\n- both sides")]});
+    let edited = json!({"op":"keep-note","project":"p-book","note":"n-1","expected_revision":2,
+        "draft":{"kind":"decision","text":"Print on A4.\u{1b}[2J\n\n- both sides"}});
+    let changed = json!({"reply":"note-changed","project":"p-book","note":"n-1","now":served_note(3, "Print on A4.")});
+    type Case<'a> = (&'a [&'a str], Vec<(Value, Value)>, bool, &'a str);
+    let edit = [
+        "notes",
+        "Book",
+        "edit",
+        "n-1",
+        "--kind",
+        "decision",
+        "--no-source",
+        "--expect",
+    ];
+    let edit = |revision| edit.into_iter().chain([revision]).collect::<Vec<_>>();
+    let (stale, current) = (edit("1"), edit("2"));
+    let rewritten = "The note changed since you read it. Nothing was saved. It now says:\n\n## Fact";
+    let cases: [Case<'_>; 7] = [
+        (
+            &["notes", "Book"],
+            vec![(find.clone(), found.clone())],
+            true,
+            "# Notes for Book\n\n## Fact · 2026-09-2",
+        ),
+        (
+            &["notes", "Book", "--search", "A4", "--kind", "fact"],
+            vec![(
+                json!({"op":"project-notes","project":"Book","search":"A4","kind":"fact"}),
+                json!({"reply":"project-notes","project":"p-book","name":"Book","notes":[],"total":3}),
+            )],
+            true,
+            "None of the 3 notes matches.",
+        ),
+        (
+            &["notes", "Book", "--search", "A4"],
+            vec![(
+                json!({"op":"project-notes","project":"Book","search":"A4"}),
+                json!({"reply":"project-notes","project":"p-book","name":"Book","notes":[],"total":1}),
+            )],
+            true,
+            "The only note does not match.",
+        ),
+        (&stale, vec![(find.clone(), found.clone())], false, rewritten),
+        (&current, vec![(find, found), (edited, changed)], false, rewritten),
+        (
+            &["notes", "Book", "add", "fact", "Fold twice."],
+            vec![(
+                json!({"op":"keep-note","project":"Book","draft":{"kind":"fact","text":"Fold twice."}}),
+                json!({"reply":"error","code":"refused","message":"This project has 500 notes."}),
+            )],
+            false,
+            "This project has 500 notes.",
+        ),
+        (
+            &["notes", "Book", "forget", "n-1", "--expect", "2"],
+            vec![(
+                json!({"op":"forget-note","project":"Book","note":"n-1","expected_revision":2}),
+                json!({"reply":"note-forgotten","project":"p-book","note":"n-1"}),
+            )],
+            true,
+            "Forgotten.",
+        ),
+    ];
+    for (args, exchange, succeeds, says) in cases {
+        let child = lab.agent(args).spawn().unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(read_framed(&mut stream), json!({"version":1}));
+        write_framed(&mut stream, &json!({"version":1}));
+        for (mut asked, reply) in exchange {
+            if asked["note"].is_string() && args.contains(&"--no-source") {
+                asked["draft"]["source"] = json!("");
+            }
+            assert_eq!(read_framed(&mut stream), asked, "{args:?}");
+            write_framed(&mut stream, &reply);
+        }
+        let ran = child.wait_with_output().unwrap();
+        let text = String::from_utf8([ran.stdout, ran.stderr].concat()).unwrap();
+        assert_eq!(ran.status.success(), succeeds, "{args:?} {text}");
+        assert!(text.contains(says), "{args:?} {text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        if args.len() == 2 {
+            for part in [
+                "- both sides",
+                "`n-1` · revision 2 · suggested by the Agent · corrected ",
+                "Source: plans/paper.md",
+            ] {
+                assert!(text.contains(part), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_terminal_shows_all_of_the_agents_note_before_the_person_keeps_it() {
+    let long: String = (1..=90)
+        .map(|n| format!("{n:02} {}\n", "wide ".repeat(8).trim_end()))
+        .collect();
+    let long = long.trim_end();
+    let source = format!("https://example.org/{}", "a".repeat(280));
+    let lab = Lab::empty();
+    let socket = lab.directory.join("runtime/crowbar-lever");
+    fs::create_dir_all(&socket).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(socket.join("person")).unwrap();
+    let (mut keys, screen) = terminal();
+    let mut child = lab
+        .agent(&["--resume", "t-1"])
+        .stdin(screen.try_clone().unwrap())
+        .stderr(screen)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    read_framed(&mut stream);
+    write_framed(&mut stream, &json!({"version":1}));
+    read_framed(&mut stream);
+    write_framed(
+        &mut stream,
+        &json!({"reply":"resumed","thread":"t-1","working":true,"turns":[
+            {"turn":1,"state":"working","message":"Remember it","answer":"","requests":[
+                {"request":"r-1","kind":"keep_note","title":"Keep this note?","state":"waiting",
+                 "note":{"kind":"fact","text":long,"source":source}}]}
+        ]}),
+    );
+    let mut shown = Vec::new();
+    let prompt = "Keep it [yes/no]: ";
+    screen_until(&mut keys, &mut shown, prompt);
+    let text = String::from_utf8_lossy(&shown).into_owned();
+    let lines: Vec<_> = text.lines().map(str::trim_end).collect();
+    let printed: Vec<_> = lines.iter().filter_map(|line| line.strip_prefix("  | ")).collect();
+    assert_eq!(printed.join("\n"), long);
+    for part in [
+        "Keep this note for later threads",
+        "Kind: fact",
+        &format!("Source: {source}"),
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    shown.clear();
+    keys.write_all(b"text Print on A5.\n").unwrap();
+    screen_until(&mut keys, &mut shown, prompt);
+    keys.write_all(b"YES\n").unwrap();
+    let kept = json!({"op":"answer","thread":"t-1","request":"r-1","answer":"once"});
+    assert_eq!(read_framed(&mut stream), kept);
+    shown.clear();
+    write_framed(
+        &mut stream,
+        &json!({"reply":"error","code":"invalid-answer","message":"This project is full.","request":"r-1"}),
+    );
+    screen_until(&mut keys, &mut shown, prompt);
+    keys.write_all(b"yes\n").unwrap();
+    assert_eq!(read_framed(&mut stream), kept);
+    write_framed(
+        &mut stream,
+        &json!({"reply":"note-kept","project":"p-book","note":served_note(1, "Print on A4.")}),
+    );
+    write_framed(
+        &mut stream,
+        &json!({"event":"request","thread":"t-1","turn":1,"request":"r-1","kind":"keep_note",
+            "title":"Keep this note?","state":"answered","answer":"once"}),
+    );
+    write_framed(&mut stream, &json!({"event":"done","thread":"t-1","turn":1}));
+    shown.clear();
+    screen_until(&mut keys, &mut shown, "> ");
+    assert!(String::from_utf8_lossy(&shown).contains("Project note · Kept"));
+    keys.write_all(&[4]).unwrap();
+    assert!(child.wait().unwrap().success());
 }
 
 fn thread_request(id: &str, search: &str) -> Value {

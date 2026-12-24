@@ -58,6 +58,7 @@ mod generated_image;
 mod lightbox;
 mod link_notice;
 mod markdown_view;
+mod notes;
 mod picker;
 mod quotes;
 mod reviews;
@@ -605,8 +606,7 @@ impl Render for AgentSurface {
                 && controller.fork_folders.is_none()
                 && (!subagent_narrow
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
-            let was_visible =
-                focus.secret.is_some() || focus.threads.is_some() || !previous.decision_choices.is_empty();
+            let was_visible = focus.has_form() || !previous.decision_choices.is_empty();
             if let Some(secret) = ask.private_request().filter(|_| visible && self.reachable) {
                 if focus.secret.is_none() {
                     focus.secret = super::secret::SecretForm::new(secret, p.to_ui_palette(), cx);
@@ -623,6 +623,24 @@ impl Render for AgentSurface {
                     request,
                     &offers.list,
                     p.to_ui_palette(),
+                    cx,
+                ));
+            }
+            if focus.note.is_none()
+                && visible
+                && let Some(draft) = ask.note_request()
+            {
+                let revised = self
+                    .model
+                    .read(cx)
+                    .agent
+                    .project()
+                    .note_drafts
+                    .revised(&ask.link)
+                    .cloned();
+                focus.note = Some(super::notes::NoteForm::suggested(
+                    p,
+                    revised.as_ref().unwrap_or(draft),
                     cx,
                 ));
             }
@@ -1099,7 +1117,7 @@ impl Render for AgentSurface {
             !tucked || !attachments::has_material(&controller)
         };
         let show_thread = !reviewing && !tucked;
-        let lists_threads = ask.is_some_and(|ask| ask.thread_request().is_some());
+        let lists_threads = ask.is_some_and(|ask| ask.needs_height());
         let notice = error.map(|err| {
             div().flex_none().w_full().pb(px(4.)).child(
                 div()
@@ -1429,7 +1447,7 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
-                if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) {
+                if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) || this.dismiss_note(w, cx) {
                     return;
                 }
                 if this.navigation().thread_menu.is_some() {
@@ -1478,6 +1496,7 @@ impl Render for AgentSurface {
                     || (key == "escape" && this.cancel_column_drag(cx))
                     || this.private_key(event, w, cx)
                     || this.thread_choice_key(event, w, cx)
+                    || this.suggested_note_key(event, w, cx)
                 {
                     cx.stop_propagation();
                     return;
@@ -1652,6 +1671,7 @@ impl Render for AgentSurface {
                     let mut taken = true;
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
+                        (ProjectStep::Notes, _) => taken = this.notes_key(event, w, cx),
                         (ProjectStep::Sources, "up" | "down") => {
                             let query = this.project_search.read(cx).text();
                             let items = this.project_rows(query, w, cx);

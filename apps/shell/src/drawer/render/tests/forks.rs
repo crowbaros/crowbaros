@@ -1757,7 +1757,13 @@ fn person_message_footer_shows_time_and_runs_copy_link_and_edit_in_fork(cx: &mut
         .collect();
     assert_eq!(
         menu_labels,
-        vec!["Branch from here", "Edit in fork", "Copy message", "Copy link"]
+        vec![
+            "Branch from here",
+            "Edit in fork",
+            "Copy message",
+            "Copy link",
+            "Keep as note…"
+        ]
     );
     win.simulate_keystrokes("escape");
     win.run_until_parked();

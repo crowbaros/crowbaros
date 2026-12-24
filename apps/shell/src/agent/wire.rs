@@ -12,8 +12,9 @@ use crowbar_protocol::lever::{
 use std::os::unix::net::UnixStream;
 
 use super::types::{
-    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, HistoryDelivery, Note, Queued, Request, RequestState,
-    ResumedThread, ShareRequest, StatusInfo, Steer, Subagent, SubagentState, Thought, Turn, TurnState, calm_turn_error,
+    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, HistoryDelivery, Note, NoteReply, NotesEvent, Queued,
+    Request, RequestState, ResumedThread, ShareRequest, StatusInfo, Steer, Subagent, SubagentState, Thought, Turn,
+    TurnState, calm_turn_error,
 };
 
 /// Protocol version spoken on Lever's surface socket.
@@ -124,6 +125,10 @@ pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
         moves: resumed.moves,
         turns: resumed.turns.into_iter().map(turn_from_wire).collect(),
     }
+}
+
+fn note_answered(request: Option<String>, reply: NoteReply) -> Option<AgentEvent> {
+    request.map(|request| AgentEvent::Notes(NotesEvent::Answered(request, reply)))
 }
 
 /// The one translation of Lever's messages: what each reply or event is to
@@ -289,6 +294,21 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         }),
         WireReply::Projects { projects, home, hidden } => Some(AgentEvent::Projects(hidden, projects, home)),
         WireReply::ProjectSaved { project } => Some(AgentEvent::ProjectSaved(project)),
+        WireReply::ProjectNotes(found) => Some(AgentEvent::Notes(NotesEvent::Found(found))),
+        WireReply::NoteKept {
+            note,
+            existing,
+            request,
+            ..
+        } => note_answered(
+            request,
+            NoteReply::Kept {
+                note: Box::new(note),
+                existing,
+            },
+        ),
+        WireReply::NoteChanged { now, request, .. } => note_answered(request, NoteReply::Changed(now.map(Box::new))),
+        WireReply::NoteForgotten { request, .. } => note_answered(request, NoteReply::Forgotten),
         WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
         WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
         WireReply::Ok => None,
@@ -377,6 +397,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         WireEvent::ProjectScript(run) => Some(AgentEvent::ProjectScript(run)),
         WireEvent::CapabilityStatus(_) => None,
         WireEvent::Projects { projects, hidden } => Some(AgentEvent::Projects(hidden, projects, None)),
+        WireEvent::NotesChanged { project } => Some(AgentEvent::Notes(NotesEvent::Stale(project))),
         WireEvent::ThreadChanges {
             threads,
             removed,
@@ -714,6 +735,7 @@ fn request_from_wire(r: RequestWire) -> Request {
         questions: r.questions,
         secret: r.secret,
         choice: r.choice,
+        note: r.note,
         state,
         answer: r.answer,
         sending: None,

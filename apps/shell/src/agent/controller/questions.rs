@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::types::AgentCommand;
 use super::*;
-use crowbar_protocol::lever::{RequestLink, TAKE_BACK, THREAD_CHOICE};
+use crowbar_protocol::lever::{NoteDraft, RequestLink, TAKE_BACK, THREAD_CHOICE};
 
 impl AgentController {
     pub(super) fn answer_request(&mut self, request: String, answer: String, effects: &mut Vec<AgentEffect>) {
@@ -49,15 +49,42 @@ impl AgentController {
         {
             return;
         }
-        let answer = if chosen.is_some() { "once" } else { "no" };
+        self.answer_fields(
+            request,
+            chosen.map(|id| BTreeMap::from([(THREAD_CHOICE.to_owned(), id)])),
+            effects,
+        );
+    }
+
+    pub(super) fn answer_note(
+        &mut self,
+        request: String,
+        note: Option<&NoteDraft>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> Option<RequestLink> {
+        let ask = self.pending_ask()?;
+        if !self.state.configured() || ask.collapsed || ask.link.request != request {
+            return None;
+        }
+        self.answer_fields(request, note.map(NoteDraft::fields), effects);
+        Some(ask.link)
+    }
+
+    fn answer_fields(
+        &mut self,
+        request: String,
+        fields: Option<BTreeMap<String, String>>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let answer = if fields.is_some() { "once" } else { "no" };
         let Some(thread) = self.state.begin_thread_answer(&request, answer) else {
             return;
         };
-        effects.push(AgentEffect::SendLeverCommand(match chosen {
-            Some(id) => AgentCommand::AnswerQuestion {
+        effects.push(AgentEffect::SendLeverCommand(match fields {
+            Some(responses) => AgentCommand::AnswerQuestion {
                 thread,
                 request,
-                responses: BTreeMap::from([(THREAD_CHOICE.to_owned(), id)]),
+                responses,
             },
             None => AgentCommand::Answer {
                 thread,

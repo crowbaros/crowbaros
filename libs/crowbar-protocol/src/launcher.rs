@@ -157,31 +157,7 @@ pub const MAX_LAUNCH_ARG_BYTES: usize = 4096;
 
 /// Returns the host a person will open, without credentials or a port.
 pub fn web_url_host(url: &str) -> Option<&str> {
-    if url.len() > MAX_LAUNCH_ARG_BYTES
-        || url.contains('\\')
-        || url.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return None;
-    }
-    if url.split('%').skip(1).any(|escape| {
-        !escape
-            .as_bytes()
-            .first_chunk::<2>()
-            .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
-    }) {
-        return None;
-    }
-    let (_, rest) = url.split_once("://")?;
-    let suffix = rest.find(['/', '?', '#']).map_or("", |at| &rest[at..]);
-    let authority = &url[..url.len() - suffix.len()];
-    let parsed = crate::lever::check_base_url(authority).ok()?;
-    let last = parsed.host.rsplit('.').next()?;
-    if let Some(digits) = last.strip_prefix("0x").or_else(|| last.strip_prefix("0X"))
-        && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    Some(parsed.host)
+    (url.len() <= MAX_LAUNCH_ARG_BYTES).then(|| crate::lever::web_host(url))?
 }
 
 /// How long the launcher service lets an app take to start before it

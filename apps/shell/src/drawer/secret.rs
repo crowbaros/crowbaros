@@ -25,9 +25,8 @@ impl SecretForm {
         self.link_failed = false;
         self.last_focus.set(None);
         self.opening = Some(web_link::open(
-            launcher,
-            url,
-            |this| {
+            move || launcher.open_url(url),
+            |this, _| {
                 if let Some(form) = this.private_form_mut() {
                     form.link_failed = true;
                     form.last_focus.set(None);

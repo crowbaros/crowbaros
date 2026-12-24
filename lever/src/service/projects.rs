@@ -1,4 +1,5 @@
 mod moves;
+mod notes;
 
 use super::Service;
 use super::instances::{CancelledCopy, ProjectCheck};

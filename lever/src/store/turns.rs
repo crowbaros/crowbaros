@@ -1716,6 +1716,7 @@ impl Store {
             questions: sanitized_questions,
             secret: None,
             choice: None,
+            note: None,
             state: RequestState::Waiting,
             answer: None,
         })
@@ -1812,6 +1813,7 @@ impl Store {
                                 ..ThreadRequest::default()
                             })
                         }),
+                        note: None,
                         questions: questions
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),

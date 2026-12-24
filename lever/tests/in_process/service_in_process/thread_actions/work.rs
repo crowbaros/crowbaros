@@ -1,3 +1,5 @@
+mod notes;
+
 use super::*;
 
 mod overlaps;
@@ -32,6 +34,19 @@ fn parent(mode: &str) -> Pair {
     offer_models(&mut pair);
     pair.harness.take_calls();
     pair
+}
+
+fn offer_high(pair: &Pair, session: &str) {
+    pair.harness.set_session_effort(
+        session,
+        EffortSelector {
+            current: "high".into(),
+            options: vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+        },
+    );
 }
 
 fn tool(pair: &Pair, session: &str, name: &str, arguments: Value) -> Value {
@@ -101,16 +116,7 @@ impl Working {
     fn open(&mut self, turn: u64, mode: &str) -> Option<String> {
         let child = self.child.clone();
         let pair = &mut self.pair;
-        pair.harness.set_session_effort(
-            "child",
-            EffortSelector {
-                current: "high".into(),
-                options: vec![EffortOption {
-                    id: "high".into(),
-                    name: "High".into(),
-                }],
-            },
-        );
+        offer_high(pair, "child");
         drive_init_and_session(&mut pair.service, &pair.harness, &mut pair.log, &child, "child", mode);
         self.prompt(turn)
     }

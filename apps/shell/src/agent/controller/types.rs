@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 mod drafts;
 mod navigation;
+mod notes;
 
 pub(crate) use drafts::{DraftArchive, RecheckDraft, Submission};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
+pub(crate) use notes::NoteAction;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -244,6 +246,7 @@ pub(crate) enum ThreadAction {
     RecentProjects,
     RemoveProject(String),
     UpdateProject(Box<crowbar_protocol::lever::UpdateProject>),
+    Note(NoteAction),
     FindDestination {
         new_thread: bool,
     },
@@ -1038,6 +1041,19 @@ impl PendingAskSnapshot {
         }
     }
 
+    pub(crate) fn note_request(&self) -> Option<&crowbar_protocol::lever::NoteDraft> {
+        match &self.kind {
+            PendingAskKind::Request {
+                request, sending: None, ..
+            } if request.suggests_note() && !self.collapsed => request.note.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn needs_height(&self) -> bool {
+        self.thread_request().is_some() || self.note_request().is_some()
+    }
+
     pub(crate) fn same_request(&self, other: &Self) -> bool {
         self.link == other.link && self.kind == other.kind
     }
@@ -1136,6 +1152,10 @@ pub(crate) enum AgentIntent {
         chosen: Option<String>,
     },
     TakeBackThread(String),
+    AnswerNote {
+        request: String,
+        note: Option<crowbar_protocol::lever::NoteDraft>,
+    },
     AnswerRequest {
         request: String,
         answer: String,

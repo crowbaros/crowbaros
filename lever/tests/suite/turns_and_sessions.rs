@@ -927,6 +927,9 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "list",
                 "list-projects",
                 "update-project",
+                "project-notes",
+                "keep-note",
+                "forget-note",
                 "make-project",
                 "models",
                 "move-to-project",
@@ -1003,6 +1006,10 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "project-list",
                 "project-script",
                 "project-updated",
+                "project-notes",
+                "note-kept",
+                "note-changed",
+                "note-forgotten",
                 "project-made",
                 "project-saved",
                 "queued",
@@ -1046,6 +1053,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "turn-changes",
                 "models",
                 "note",
+                "notes-changed",
                 "prompt-suggestion",
                 "project-script",
                 "queued",
@@ -1678,6 +1686,30 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(listed["projects"][0]["scripts"][0]["name"], "Build PDF");
     record(saved, &mut seen_replies, &mut seen_events);
     record(listed, &mut seen_replies, &mut seen_events);
+    let mut watcher = handshake(&lever.surface);
+    ask_lever(&mut watcher, json!({"op":"projects","watch":true}));
+    let mut note = |op: &str, edits: &[(&str, Value)]| {
+        let mut request = example(op);
+        request["project"] = opened["project"].clone();
+        for (field, value) in edits {
+            request[*field] = value.clone();
+        }
+        let reply = ask_lever(&mut person, request);
+        record(reply, &mut seen_replies, &mut seen_events)
+    };
+    let kept = note("keep-note", &[]);
+    let found = note("project-notes", &[]);
+    assert_eq!(found["notes"], json!([kept["note"]]), "{found}");
+    let id = ("note", kept["note"]["note"].clone());
+    assert_eq!(
+        note("forget-note", std::slice::from_ref(&id))["reply"],
+        "note-forgotten"
+    );
+    let gone = note("keep-note", &[id, ("expected_revision", json!(1))]);
+    assert_eq!(gone["now"], Value::Null, "{gone}");
+    assert_eq!(note("keep-note", &[("from_agent", json!(true))])["reply"], "note-kept");
+    let changed = read_until(&mut watcher, |v| v["event"] == "notes-changed");
+    record(changed, &mut seen_replies, &mut seen_events);
     let (starting, completed) = crate::claude_code::project_actions::exercise_script_examples(
         example("run-project-script"),
         example("cancel-project-script"),

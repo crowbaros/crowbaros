@@ -2624,10 +2624,13 @@ impl Service {
                 .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
         if !self.request_from_thread() {
             for request in record.turns.iter_mut().flat_map(|turn| &mut turn.requests) {
-                if request.kind == crate::mcp::TOOL_REQUEST_THREAD
-                    && let Some(waiting) = self.recorded().waiting_request(&request.id)
+                if matches!(
+                    request.kind.as_str(),
+                    crate::mcp::TOOL_REQUEST_THREAD | crate::mcp::TOOL_KEEP_NOTE
+                ) && let Some(waiting) = self.recorded().waiting_request(&request.id)
                 {
                     request.choice.clone_from(&waiting.record.choice);
+                    request.note.clone_from(&waiting.record.note);
                 }
                 if crate::mcp::private_tool_detail(&request.kind, &request.title)
                     && let Some(waiting) = self.recorded().waiting_request(&request.id)
@@ -4494,6 +4497,8 @@ impl Service {
         } else {
             Default::default()
         };
+        let given_by_person = matches!(origin, SendOrigin::Review(TurnOrigin::Work))
+            && self.recorded().person_gave_work(&target.thread_id);
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
@@ -4501,6 +4506,7 @@ impl Service {
                 turn,
                 message: request.text.clone(),
                 from_person: origin.is_person_message(),
+                given_by_person,
                 recovery: target.recovery,
                 delivery: match origin {
                     SendOrigin::Action { permit, peer } => Some(Box::new(ThreadDelivery {

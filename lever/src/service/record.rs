@@ -2,6 +2,7 @@
 //! ends the store has yet to take, and the turns at work, written together
 //! so that each thing recorded is written the same way wherever it happens.
 
+mod notes;
 mod reads;
 
 use super::HarnessKey;
@@ -3339,6 +3340,7 @@ impl<'a> Recorder<'a> {
                 let mut record = waiting.record;
                 record.secret = None;
                 record.choice.take_if(|choice| choice.chosen.is_none());
+                record.note = None;
                 if crate::mcp::private_tool_detail(&record.kind, &record.title) {
                     record.detail = None;
                 }

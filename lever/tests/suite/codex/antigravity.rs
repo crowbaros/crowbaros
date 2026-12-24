@@ -673,7 +673,7 @@ fn only_the_main_antigravity_agent_can_delegate_and_it_gets_the_report() {
             );
         }
     }
-    for tool in ["make_project", "request_thread"] {
+    for tool in ["make_project", "request_thread", "keep_note"] {
         let refused = caller.call(tool, Some("other-agent"), &json!({"name":"Book","reason":"Compare"}));
         assert_eq!(refused["ok"], false, "{tool}");
         assert!(refused["text"].as_str().unwrap().contains("Only the main"), "{refused}");
@@ -681,10 +681,13 @@ fn only_the_main_antigravity_agent_can_delegate_and_it_gets_the_report() {
     for token in ["", "earlier-token"] {
         let mut request = caller.request("review_targets", Some(MAIN), &json!({}));
         request["session"] = token.into();
-        for tool in MAIN_ONLY
-            .into_iter()
-            .chain(["list_waits", "make_project", "request_thread"])
-        {
+        for tool in MAIN_ONLY.into_iter().chain([
+            "list_waits",
+            "make_project",
+            "request_thread",
+            "keep_note",
+            "find_notes",
+        ]) {
             request["tool"] = tool.into();
             let refused = call(&mut caller.bridge, request.clone());
             assert_eq!(refused["text"], "The tool session has ended.", "{tool} {token}");

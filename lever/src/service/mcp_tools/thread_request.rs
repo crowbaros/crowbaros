@@ -39,7 +39,7 @@ impl Service {
         let Some((session, turn, None)) = self.request_caller(thread, call) else {
             return refusal(RESTRICTED);
         };
-        if !self.recorded().may_ask_for_threads(thread, turn) {
+        if !self.recorded().may_ask_the_person(thread, turn) {
             return refusal(RESTRICTED);
         }
         let session = session.to_owned();
@@ -126,7 +126,7 @@ impl Service {
             };
         };
         if self.recorded().history_turn(thread, &held.session, false) != Some((held.turn, None))
-            || !self.recorded().may_ask_for_threads(thread, held.turn)
+            || !self.recorded().may_ask_the_person(thread, held.turn)
         {
             return RequestOutcome {
                 broadcasts: self.finish_thread_request(peer, request, Err((RequestState::Withdrawn, RESTRICTED)), log),

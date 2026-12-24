@@ -2616,6 +2616,184 @@ fn claude_lets_only_the_parent_ask_for_a_thread_and_reads_the_one_the_person_cho
 }
 
 #[test]
+fn claude_suggests_a_note_from_its_parent_alone_and_a_fresh_thread_finds_it_with_full_access() {
+    let dir = TempDir::new();
+    let step = |id: &str, tool: &str, arguments: Value| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments});
+    let keep = |id: &str| step(id, "keep_note", json!({"kind":"decision","text":"Use SQLite."}));
+    let find = |id: &str| step(id, "find_notes", json!({"search":"sqlite"}));
+    let work = dir.0.join("work");
+    std::fs::create_dir(&work).unwrap();
+    let (lever, mut peer) = configured_parent(
+        &dir.0,
+        json!({"version":"2.1.345","rules":[
+            {"contains":"Remember the format","steps":[
+                {"step":"subagent","task_id":"worker","tool_use_id":"worker-step","description":"Check","prompt":"Help","steps":[
+                    keep("worker-keep"),find("worker-find"),{"step":"text","text":"Native reply"}
+                ]},
+                keep("main-keep"),{"step":"text","text":"Kept"}
+            ]},
+            {"contains":"Which format","steps":[find("fresh-find"),{"step":"text","text":"Found"}]}
+        ]}),
+    );
+    let mut person = handshake(&lever.person);
+    let opened = call(&mut person, json!({"op":"open-project","path":work}));
+    let project = opened["project"].clone();
+    let mut send = |text: &str| {
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","project":project,"cwd":work,"instance":"claude-code","mode":"full-access","text":text}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        sent["thread"].as_str().unwrap().to_owned()
+    };
+    let first = send("Remember the format");
+    let mut watcher = handshake(&lever.surface);
+    resume(&mut watcher, &first);
+    let waiting = |v: &Value| v["event"] == "request" && v["state"] == "waiting";
+    let request = {
+        let record = call(&mut person, json!({"op":"resume","thread":first}));
+        let known = record["turns"][0]["requests"][0].clone();
+        if known.is_null() {
+            read_until(&mut watcher, waiting)
+        } else {
+            known
+        }
+    };
+    assert_eq!(request["kind"], "keep_note", "{request}");
+    assert!(request["subagent"].is_null(), "{request}");
+    let source = format!("crowbar-thread://{first}#turn-1");
+    assert_eq!(
+        request["note"],
+        json!({"kind":"decision","text":"Use SQLite.","source":source})
+    );
+    let kept = call(
+        &mut person,
+        json!({"op":"answer","thread":first,"request":request["request"],"answer":"once"}),
+    );
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    let done = |thread: &str, person: &mut UnixStream| {
+        common::wait_until("the turn to end", || {
+            call(person, json!({"op":"resume","thread":thread}))["turns"][0]["state"] == "done"
+        });
+    };
+    done(&first, &mut person);
+    let fresh = send("Which format");
+    done(&fresh, &mut person);
+    let entries = live_log_entries(&dir.0.join("log"));
+    let calls: Vec<_> = entries
+        .iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["worker-keep", false],
+            ["worker-find", true],
+            ["main-keep", true],
+            ["fresh-find", true]
+        ])
+    );
+    assert!(entries.iter().any(|v| v["event"] == "spawn"));
+    assert!(!json!(entries).to_string().contains("SQLite"));
+    let notes = call(&mut person, json!({"op":"project-notes","project":project}));
+    let forgotten = call(
+        &mut person,
+        json!({"op":"forget-note","project":project,"note":notes["notes"][0]["note"],"expected_revision":1}),
+    );
+    assert_eq!(forgotten["reply"], "note-forgotten", "{forgotten}");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let mut tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").unwrap();
+    let tables: Vec<String> = tables
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(tables.contains(&"acts".to_owned()));
+    for table in tables {
+        let mut rows = db.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let columns = rows.column_count();
+        let mut rows = rows.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for column in 0..columns {
+                let value = format!("{:?}", row.get_ref(column).unwrap().as_str());
+                assert!(!value.contains("SQLite"), "{table}: {value}");
+            }
+        }
+    }
+}
+
+#[test]
+fn claude_doing_work_for_a_parent_suggests_a_note_from_its_main_agent_alone() {
+    let dir = TempDir::new();
+    let step = |id: &str, tool: &str, arguments: Value| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments});
+    let keep = |id: &str| {
+        step(
+            id,
+            "keep_note",
+            json!({"kind":"fact","text":"The count starts at one."}),
+        )
+    };
+    let find = |id: &str| step(id, "find_notes", json!({}));
+    let mut work = delegation("give");
+    work["arguments"]["work"] = json!({});
+    work["arguments"]["assignments"][0]["brief"] = json!("Fix the count");
+    let (lever, mut peer) = configured_parent(
+        &dir.0,
+        json!({"version":"2.1.345","rules":[
+            {"contains":"Fix the count","steps":[
+                {"step":"subagent","task_id":"worker","tool_use_id":"worker-step","description":"Check","prompt":"Help","steps":[
+                    keep("worker-keep"),find("worker-find"),{"step":"text","text":"Native reply"}
+                ]},
+                find("child-find"),keep("child-keep"),{"step":"text","text":"Fixed"}
+            ]},
+            {"contains":"Give the work","steps":[work,{"step":"text","text":"Given"}]}
+        ]}),
+    );
+    let book = dir.0.join("work");
+    std::fs::create_dir(&book).unwrap();
+    let mut person = handshake(&lever.person);
+    let project = call(&mut person, json!({"op":"open-project","path":book}))["project"].clone();
+    let parent = start_review_parent(&mut peer, &book);
+    send_to(&mut peer, Some(&parent), None, "Give the work", &book);
+    let mut tasks = Value::Null;
+    common::wait_until("the child to wait for the person", || {
+        tasks = call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0].clone();
+        tasks["waiting"] == true
+    });
+    let child = tasks["child"]["thread"].clone();
+    let record = call(&mut person, json!({"op":"resume","thread":child}));
+    let requests = record["turns"][0]["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 1, "{record}");
+    assert_eq!(requests[0]["kind"], "keep_note");
+    assert!(requests[0]["subagent"].is_null(), "{record}");
+    let kept = call(
+        &mut person,
+        json!({"op":"answer","thread":child,"request":requests[0]["request"],"answer":"once"}),
+    );
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    common::wait_until("the work to end", || {
+        call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"] == "done"
+    });
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp" && v["id"] != "give")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["worker-keep", false],
+            ["worker-find", true],
+            ["child-find", true],
+            ["child-keep", true]
+        ])
+    );
+    let notes = call(&mut person, json!({"op":"project-notes","project":project}));
+    assert_eq!(notes["notes"].as_array().unwrap().len(), 1, "{notes}");
+}
+
+#[test]
 fn claude_launches_from_an_observed_main_call_and_rejects_the_native_helpers_call() {
     let dir = TempDir::new();
     let launch = |id: &str| {

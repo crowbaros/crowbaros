@@ -613,6 +613,7 @@ pub(crate) enum MenuItem {
     CancelRemoval,
     ProjectActions,
     ProjectSettings,
+    ProjectNotes,
     PinProject,
     RenameProject,
     ProjectIcon,
@@ -625,6 +626,7 @@ pub(crate) enum MenuItem {
     EditMessage,
     CopyMessage,
     CopyMessageLink,
+    KeepNote,
     OpenLink,
     CopyLink,
     New,
@@ -654,6 +656,8 @@ impl MenuItem {
             MenuItem::ConfirmRemoval => "confirm-removal",
             MenuItem::ProjectActions => "project-actions",
             MenuItem::ProjectSettings => "project-settings",
+            MenuItem::ProjectNotes => "project-notes",
+            MenuItem::KeepNote => "keep-note",
             MenuItem::PinProject => "pin-project",
             MenuItem::RenameProject => "rename-project",
             MenuItem::ProjectIcon => "project-icon",
@@ -727,6 +731,7 @@ pub(crate) fn project_menu(
                 ready,
             ),
             entry(MenuItem::ProjectActions, "Actions…", connected && ready),
+            entry(MenuItem::ProjectNotes, "Notes…", connected && ready),
         ],
         vec![
             entry(
@@ -857,13 +862,31 @@ pub(crate) fn fork_entry(thread: &ThreadSummary, connected: bool) -> MenuEntry {
     entry(MenuItem::Fork, "Fork", connected && enabled)
 }
 
-pub(crate) fn message_menu(enabled: bool, edit: bool, copy: bool, link: bool, is_reply: bool) -> Vec<Vec<MenuEntry>> {
+pub(crate) struct MessageItems {
+    pub(crate) enabled: bool,
+    pub(crate) edit: bool,
+    pub(crate) copy: bool,
+    pub(crate) link: bool,
+    pub(crate) is_reply: bool,
+    pub(crate) note: Option<bool>,
+}
+
+pub(crate) fn message_menu(items: MessageItems) -> Vec<Vec<MenuEntry>> {
+    let MessageItems {
+        enabled,
+        edit,
+        copy,
+        link,
+        is_reply,
+        note,
+    } = items;
     let mut primary = vec![entry(MenuItem::Branch, "Branch from here", enabled)];
     if !is_reply {
         primary.push(entry(MenuItem::EditMessage, "Edit in fork", enabled && edit));
         primary.push(entry(MenuItem::CopyMessage, "Copy message", copy));
     }
     primary.push(entry(MenuItem::CopyMessageLink, "Copy link", link));
+    primary.extend(note.map(|enabled| entry(MenuItem::KeepNote, "Keep as note…", enabled)));
     vec![primary]
 }
 

@@ -11,6 +11,7 @@ mod archive;
 mod clone;
 mod moves;
 mod new_folder;
+mod notes;
 
 use new_folder::FieldNote;
 
@@ -230,7 +231,7 @@ fn project_items(
         pick: Pick::Action(action),
     };
     match &proj.panel {
-        ProjectPanel::Closed | ProjectPanel::Clone(_) => Vec::new(),
+        ProjectPanel::Closed | ProjectPanel::Clone(_) | ProjectPanel::Notes(_) => Vec::new(),
         ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } | ProjectPanel::Launch { .. } => {
             let destination = |project: Option<&ProjectSummary>| {
                 if matches!(proj.panel, ProjectPanel::Launch { .. }) {
@@ -801,6 +802,11 @@ impl AgentSurface {
             (ProjectStep::Sources, ProjectPanel::Inspect(id)) => proj
                 .recoverable(id)
                 .map_or_else(|| "Project".into(), |p| p.name.clone()),
+            (_, ProjectPanel::Notes(kept)) => {
+                let name = proj.get(&kept.project).map_or("this project", |p| p.name.as_str());
+                notes::title(&proj.note_drafts, name)
+            }
+            (ProjectStep::Notes, _) => "Notes".into(),
             (ProjectStep::Sources, panel) => actions::title(panel, &self.model.read(cx).scripts)
                 .unwrap_or_else(|| moves::title(panel).unwrap_or("Projects").into()),
             (ProjectStep::Name, _) => "New project".into(),
@@ -818,7 +824,8 @@ impl AgentSurface {
             (ProjectStep::Folder, _) if proj.choosing_parent => "Choose parent folder".into(),
             (ProjectStep::Folder, _) => "Open folder".into(),
         };
-        let back = step != ProjectStep::Sources
+        let back = !matches!(step, ProjectStep::Sources | ProjectStep::Notes)
+            || proj.note_drafts.form().is_some()
             || (inspecting && proj.from_projects)
             || matches!(
                 proj.panel,
@@ -896,7 +903,7 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, w, cx| {
-                if !this.thread_menu_open() {
+                if !this.thread_menu_open() && !this.editing_note(cx) {
                     this.action(ThreadAction::CancelMakeProject, w, cx);
                 }
             }))
@@ -1212,6 +1219,11 @@ impl AgentSurface {
                     .child(rows)
                     .when(!pointer_moved, |card| card.child(self.wait_for_project_pointer(cx)));
             }
+            ProjectStep::Notes => {
+                if let ProjectPanel::Notes(kept) = &proj.panel {
+                    card = card.children(notes::panel(self, controller, kept, p, window, cx));
+                }
+            }
             ProjectStep::Clone => {
                 if let ProjectPanel::Clone(stage) = &proj.panel {
                     let (body, actions) = self.clone_panel(controller, stage, p, window, cx);
@@ -1481,6 +1493,7 @@ impl AgentSurface {
                     .relative()
                     .max_h(p.interface.line(108.))
                     .overflow_y_scroll()
+                    .when(step == ProjectStep::Notes, gpui::Styled::flex_none)
                     .px(px(12.))
                     .pb(px(12.))
                     .child(failure_card(err, p))
@@ -1517,6 +1530,9 @@ impl AgentSurface {
                 ProjectPanel::Clone(CloneStep::Cloned(_)) if proj.clone_available(state) => &["Enter open", "Esc back"],
                 _ => &["Esc back"],
             },
+            ProjectStep::Notes => proj
+                .notes()
+                .map_or(&["Esc close"], |kept| notes::shortcuts(kept, &proj.note_drafts)),
             ProjectStep::Name => &["Tab next", "Enter confirm", "Esc back"],
             ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
         };

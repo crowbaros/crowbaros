@@ -3,7 +3,9 @@ use super::{
     AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectPanel, QuoteTarget, RootOp, ThreadAction, Undo,
     Visit, draft_key,
 };
-use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, RequestState, ThreadSource};
+use crate::agent::types::{
+    AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, NoteReply, NotesEvent, RequestState, ThreadSource,
+};
 
 impl AgentController {
     pub(crate) fn suggestion(&self) -> Option<&str> {
@@ -640,6 +642,9 @@ impl AgentController {
                     self.project.open(super::ProjectPanel::Add, &mut effects);
                 }
                 self.project.received_projects = true;
+                if let Some(notes) = self.project.notes_mut() {
+                    notes.ask(&mut effects);
+                }
                 let visiting = match &mut self.in_hand.before_visit {
                     Some(Visit::Search { unsaved_input, .. }) => unsaved_input.as_deref_mut(),
                     _ => None,
@@ -666,6 +671,27 @@ impl AgentController {
                     self.project.error = Some(message);
                 }
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return effects;
+            }
+            AgentEvent::Notes(event) => {
+                self.project.hear_notes(event, &mut self.state, &mut effects);
+                return effects;
+            }
+            AgentEvent::Error {
+                request: Some(request),
+                message,
+                ..
+            } if self.project.note_drafts.waits_for(&request) => {
+                let refused = NotesEvent::Answered(request, NoteReply::Refused(message));
+                self.project.hear_notes(refused, &mut self.state, &mut effects);
+                return effects;
+            }
+            AgentEvent::Error {
+                request: None, message, ..
+            } if self.project.notes().is_some_and(|notes| notes.reading) => {
+                if let Some(notes) = self.project.notes_mut() {
+                    notes.unread(message, &mut effects);
+                }
                 return effects;
             }
             AgentEvent::ProjectSaved(project) => {
@@ -1107,6 +1133,9 @@ impl AgentController {
             self.shares.close_share_menu();
         }
         self.sync_pending_question(&mut effects);
+        if !self.state.recovering_work() {
+            self.project.note_drafts.settle(&self.state);
+        }
 
         if self.drawer_up {
             self.reconcile_ui(&mut effects);
@@ -1222,6 +1251,7 @@ impl AgentController {
                     | AgentIntent::AnswerSecret { .. }
                     | AgentIntent::OpenSecretUrl(_)
                     | AgentIntent::AnswerThread { .. }
+                    | AgentIntent::AnswerNote { .. }
                     | AgentIntent::AnswerRequest { .. }
                     | AgentIntent::AnswerShare { .. }
                     | AgentIntent::QuestionAdvance { .. }
@@ -1595,6 +1625,11 @@ impl AgentController {
                 self.answer_thread(request, chosen, &mut effects);
             }
             AgentIntent::TakeBackThread(request) => self.take_back_thread(request, &mut effects),
+            AgentIntent::AnswerNote { request, note } => {
+                if let Some(link) = self.answer_note(request, note.as_ref(), &mut effects) {
+                    self.project.note_drafts.answered(&link, note.as_ref());
+                }
+            }
             AgentIntent::AnswerRequest { request, answer } => {
                 self.answer_request(request, answer, &mut effects);
                 self.sync_pending_question(&mut effects);
@@ -2064,6 +2099,7 @@ impl AgentController {
         self.forget_quote_window(thread);
         self.composer.forget_quote(thread);
         self.asks.forget_thread(thread);
+        self.project.note_drafts.thread_ended(thread);
         if deleted {
             self.in_hand.forget_place(thread);
             self.composer.drafts.remove(thread);

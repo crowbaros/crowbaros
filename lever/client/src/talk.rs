@@ -13,7 +13,7 @@ use crate::thread_choice::{Picked, ThreadPicker};
 use crowbar_protocol::lever::{
     CONTINUE_MESSAGE, ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion,
     RequestState, RequestWire, SendDelegate, SendRetry, ServerMessage, SubagentState, Switches, THREAD_CHOICE,
-    TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, ThreadMoveWire, TurnFailure, TurnOrigin, TurnState, TurnWire,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
@@ -31,6 +31,9 @@ enum Asking {
         request: String,
         picker: ThreadPicker,
     },
+    Note {
+        request: String,
+    },
     Questions {
         request: String,
         questions: Vec<RequestQuestion>,
@@ -43,7 +46,8 @@ enum Asking {
 impl Asking {
     fn request_id(&self) -> &str {
         match self {
-            Asking::Choice { request, .. }
+            Asking::Note { request }
+            | Asking::Choice { request, .. }
             | Asking::Thread { request, .. }
             | Asking::Questions { request, .. }
             | Asking::Private { request, .. } => request,
@@ -388,6 +392,11 @@ struct WatchStart {
     waiting: Vec<(u64, RequestWire)>,
 }
 
+fn ask_note() {
+    eprint!("Keep it [yes/no]: ");
+    let _ = stderr().flush();
+}
+
 fn event_thread(event: &Event) -> Option<&str> {
     match event {
         Event::Archived { thread, .. }
@@ -424,6 +433,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Projects { .. }
         | Event::ThreadChanges { .. }
         | Event::ProjectScript(_)
+        | Event::NotesChanged { .. }
         | Event::Threads { .. }
         | Event::Models(_)
         | Event::FreeModels { .. }
@@ -530,6 +540,9 @@ fn watch(
                     request: req_id,
                     picker: ThreadPicker::open(lever, thread, request.choice.as_deref())?,
                 });
+            } else if request.kind == TOOL_KEEP_NOTE {
+                ask_note();
+                asking = Some(Asking::Note { request: req_id });
             } else if request.kind == "question" && !request.questions.is_empty() {
                 asking = Some(Asking::Questions {
                     request: req_id,
@@ -667,6 +680,23 @@ fn watch(
                         }
                         None => asking = Some(Asking::Thread { request, picker }),
                     },
+                    Some(Asking::Note { request }) => {
+                        let answer = match line.trim().to_ascii_lowercase().as_str() {
+                            "yes" => "once",
+                            "no" => "no",
+                            _ => {
+                                ask_note();
+                                asking = Some(Asking::Note { request });
+                                continue;
+                            }
+                        };
+                        lever.send(&ClientRequest::Answer {
+                            thread: thread.to_string(),
+                            request,
+                            answer: answer.into(),
+                            responses: None,
+                        })?;
+                    }
                     Some(Asking::Questions {
                         request,
                         questions,

@@ -2637,7 +2637,7 @@ impl AgentSurface {
         let short = available < p.grow(560.);
         let tight = ask.is_some_and(|ask| !ask.collapsed && asks::is_tight(ask, available, p));
         let compact = tight || short_display(window, p);
-        let lists_threads = ask.is_some_and(|ask| ask.thread_request().is_some());
+        let lists_threads = ask.is_some_and(|ask| ask.needs_height());
         let limit_input = (short && ask.is_some_and(|a| !a.collapsed))
             || (lists_threads && available < p.grow(860.))
             || (controller.share_menu.is_some() && !self.picker_open && available < p.grow(640.))

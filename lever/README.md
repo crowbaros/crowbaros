@@ -1684,6 +1684,11 @@ ACP today:
   card is the permission, so the tool itself needs no other approval in any
   mode.
 
+  `find_notes(search?, kind?, cursor?)` looks up the
+  [project's notes](#project-notes) and `keep_note(kind, text, source?)`
+  suggests one. The card is the permission for a note in every mode, Full
+  access too.
+
   `wait_thread(thread_id, timeout_ms?)` waits in the caller's turn for an
   independent thread. A main session or its native subagent may use it.
   Ask first allows it by default. Checking the caller's own thread
@@ -2507,6 +2512,82 @@ thread you mean.
 `read_thread` gives one refusal for every ID it cannot read, whether or not
 the thread exists. It adds that the main session can ask with
 `request_thread`.
+
+#### Project notes
+
+A project keeps the decisions, facts, questions and references you want
+later threads to find. You write, correct and forget them in the drawer or
+with [`crowbar-agent notes`](client/README.md). No harness, sign-in or
+network is needed. The Agent looks notes up with `find_notes` when they
+would help. Lever puts no note, count or reminder into a prompt and starts
+no turn or Model call for one.
+
+- **A note** has a kind, its text in plain text or Markdown, an optional
+  source, the times it was kept and last changed, and whether the Agent
+  suggested it. The text holds up to 4 KiB and the source up to 2 KiB. A
+  project keeps up to 500 notes. When it is full, Lever says to forget one
+  first. The same kind, text and source are kept once. Lever leaves out
+  characters that draw nothing or reorder what is around them, so a saved
+  note holds only what you can see. The joiners inside emoji and in
+  scripts that need them stay.
+- **A source** is a link to a message in the same project, an `http` or
+  `https` address, or a file's path from the primary folder. A path inside
+  an additional folder stays absolute. Lever refuses a message that is
+  missing, archived, in another project or in an attached Side, a reply
+  that was never written, a path outside the project and a project folder
+  itself.
+- **Who can look.** `find_notes` answers for the calling thread's own
+  project, to the callers that can use [`list_threads`](#who-can-read-a-thread)
+  and to a child doing [work that changes files](#work). The child gets the
+  notes alone. It sees where each came from but can't list or read those
+  threads, so it gives its parent the link. An attached Side can look notes
+  up, unless it keeps the read-only access it had before Side could work. It
+  can't suggest one. A review, research, a desktop task and a thread without
+  a project get nothing. Notes of another project are never found, named or
+  counted.
+- **What it returns.** Each match has its `kind`, `text`, `date` and
+  `source`, newest first, with `corrected` when it changed on a later day.
+  Dates are in UTC. A search matches notes that have every word, in any
+  case, in their text, web address or file path. A page holds up to 64 KiB.
+  Pass `next_cursor` for more.
+- **A suggestion is yours to keep.** `keep_note` shows you all of the text
+  and source. In the drawer you can change them, and you can keep the note
+  once every line has been in view. The terminal prints both and takes yes
+  or no. A suggested source has up to 300 characters and is real: a message
+  the Agent can read, a web address, or a file that is in the project now.
+  Lever holds the
+  suggestion in memory and saves only that it asked and how you answered.
+  The thread's record says that `find_notes` and `keep_note` ran, without
+  what they were given or returned. Lever refuses a suggestion with
+  characters you could not see.
+  A suggestion without a source links to the message the turn answers.
+  Only the main session of a turn you started can suggest one, or the main
+  session of a child doing work that such a turn gave it. A child given work
+  by a wait or another automatic turn can't, and neither can a native helper.
+  A child's source is a message in its own thread, a web address or a file.
+  Its card is in the child's thread, and the parent shows that the child
+  waits for you, as with its other requests. A suggestion waits
+  up to 200 seconds. After that, or when the turn, the connection or Lever
+  ends, nothing is kept.
+- **When a source goes away.** If its thread is archived, deleted or moved
+  to another project, the note stays and says only that its source is no
+  longer available. For the Agent the same goes for a thread it cannot
+  read, such as a Side or a child. Moving a thread moves no notes. A child
+  whose parent has moved to another project gets no notes any more.
+- **Archiving or removing a project** keeps its notes. In the terminal the
+  project's ID still reads and forgets them. Bring the project back to see
+  them in the drawer, and to add or correct one. Until then the threads of
+  a removed project can look its notes up, but the Agent can't suggest one,
+  and a suggestion that already waits can't be kept.
+- **Forgetting** deletes the note from Lever's database as deleting a
+  thread deletes its text. Lever keeps no search index or other copy, so
+  no later lookup or list can return it. It does not reach the thread the
+  note came from or a conversation that already read or suggested it.
+- **Undo** in the drawer keeps the note again with its kind, text, source and
+  who suggested it. It gets a new ID and date. A source that was already
+  unavailable is left out, and the drawer says so. If Lever refuses the note,
+  the drawer says why and keeps it as an unsaved note you can change. It holds
+  a forgotten note for Undo until the shell restarts.
 
 You can also bring over one passage. Open the source, copy the passage
 and paste it into the destination's message box. Check the wording before
@@ -3488,6 +3569,8 @@ one assignment. The folder needs no Git repository or registered project.
   requests from a terminal in the thread. The harness's own helpers run inside
   the child's session and access. The parent's shares and root allowances
   stay with the parent. The child asks for its own.
+- **Project notes.** The child can look up its [project's notes](#project-notes)
+  and, when the person started the turn that gave the work, suggest one.
 - **The same folder.** Lever locks nothing and undoes nothing. The brief tells
   the child to read a file again before editing it and to keep changes it did
   not make. The parent checks the result before relying on it. Lever
@@ -3508,8 +3591,9 @@ one assignment. The folder needs no Git repository or registered project.
 - **Independence.** After [promotion](#promote) the thread keeps the access it
   has, and the parent's no longer limits it. If Lever couldn't compare the two
   harnesses any more, it asks first from then on. A thread that began as a child
-  still can't give work to other threads, message or stop them, change its
-  project or run the project's actions.
+  still can't give work to other threads, message, stop or read them, change
+  its project or run the project's actions. In a turn the person starts there
+  it can suggest a project note, also before it is independent.
 
 ##### Overlapping edits
 
@@ -5273,6 +5357,70 @@ recorded branch before listing the destination, accepting trust or
 running an action. Saving trust runs nothing. See
 [setup during launch](#setup-during-launch) for the review and retry steps.
 
+#### `project-notes`, `keep-note` and `forget-note`
+
+Only the person can use these, on either client socket. `project` is an
+ID or an exact, unique name. See [Project notes](#project-notes) for what a
+note holds and the limits.
+
+```json
+{"op":"project-notes","project":"p-book","search":"sqlite","kind":"decision"}
+```
+
+`search`, up to 512 bytes, and `kind` are optional. The reply has every
+match, newest first, repeats what was asked and gives the project's
+`total`:
+
+```json
+{"reply":"project-notes","project":"p-book","name":"Book","search":"sqlite","kind":"decision","notes":[{"note":"n-01a2b3c4d5e6","kind":"decision","text":"Use SQLite for the drafts.","source":"crowbar-thread://t-01a2b3c4d5e6#turn-1-reply","created":1790000000,"updated":1790000000,"revision":1}],"total":1}
+```
+
+`source_unavailable` is `true` when the source's thread is gone from the
+project. `from_agent` is `true` when the Agent suggested the note.
+
+```json
+{"op":"keep-note","project":"p-book","draft":{"kind":"decision","text":"Use SQLite for the drafts."}}
+```
+
+To correct a note, add its ID as `note` and its `revision` as
+`expected_revision`. The draft replaces the kind, text and source. Lever
+refuses one that says exactly what another note says. `"from_agent":true`
+marks a new note as one the Agent suggested. The drawer sends it to take back
+a `forget-note` and to keep a suggestion that no longer waits.
+
+```json
+{"reply":"note-kept","project":"p-book","note":{"note":"n-01a2b3c4d5e6","kind":"decision","text":"Use SQLite for the drafts.","created":1790000000,"updated":1790000000,"revision":1}}
+```
+
+The reply has `"existing":true` when the project already kept the same note.
+Lever then keeps no second one. `keep-note` and `forget-note` also take a
+`request` of your choice, and every reply to them, a refusal too, repeats it.
+
+```json
+{"op":"forget-note","project":"p-book","note":"n-01a2b3c4d5e6","expected_revision":1}
+```
+
+```json
+{"reply":"note-forgotten","project":"p-book","note":"n-01a2b3c4d5e6"}
+```
+
+A correction, or forgetting, that names an older revision
+changes nothing, even when the draft says what the note says now. The reply
+then has the note as it stands in `now`, or `null` once it is forgotten:
+
+```json
+{"reply":"note-changed","project":"p-book","note":"n-01a2b3c4d5e6","now":null}
+```
+
+After each change the connections that sent `projects` with `watch` get:
+
+```json
+{"event":"notes-changed","project":"p-book"}
+```
+
+Errors: `refused` with what to change, `invalid-request`, `unauthorized`,
+`storage-error`.
+
 #### `run-project-script` and `cancel-project-script`
 
 To run **Build PDF**, check the saved command and folder with
@@ -6718,7 +6866,16 @@ waiting:
 {"op":"answer","thread":"t-01a2b3c4d5e6","request":"r-01a2b3c4d5e6","answer":"once","responses":{"thread":"t-51c79fa368ab"}}
 ```
 
-After it is answered, `take-back` ends the access it gave:
+A `keep_note` request takes `no`, `once` to keep the note as suggested, or
+`once` with the `kind`, the `text` and, if it has one, the `source` as you
+want them kept. The reply to a kept one is `note-kept` with the `request`. A
+note Lever cannot keep gets `invalid-answer` and the request keeps waiting:
+
+```json
+{"op":"answer","thread":"t-01a2b3c4d5e6","request":"r-01a2b3c4d5e6","answer":"once","responses":{"kind":"decision","text":"Use SQLite for the drafts."}}
+```
+
+After a thread request is answered, `take-back` ends the access it gave:
 
 ```json
 {"op":"answer","thread":"t-01a2b3c4d5e6","request":"r-01a2b3c4d5e6","answer":"take-back"}
@@ -7046,9 +7203,10 @@ which the examples below leave out:
   `preview`). A `request_thread` request has a `choice` with the Agent's
   `search` words while it waits, then the `chosen` thread (`thread_id`,
   `title`, `project`) and `readable` while the Agent can read it. Another
-  event follows when that ends. `state` is `waiting`,
-  `answered` (with `answer`), or `withdrawn`. A `request_secret` or
-  `request_thread` request that waited too long is `withdrawn` with the
+  event follows when that ends. A `keep_note` request has the suggested
+  `note` (`kind`, `text`, `source`) while it waits. `state` is `waiting`,
+  `answered` (with `answer`), or `withdrawn`. A `request_secret`,
+  `request_thread` or `keep_note` request that waited too long is `withdrawn` with the
   `answer` `timed_out`:
 
   ```json
@@ -7234,6 +7392,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `lever.sqlite` keep the IDs, choices and folder identities. A thread's
   `copy_id` links it to its working copy. A keyed `launch_requests` row
   holds the copy ID during preparation and the thread ID after launch.
+  `project_notes` keeps each project's [notes](#project-notes).
 - `lever.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): Lever's database holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`

@@ -8,8 +8,9 @@ use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply,
     RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK,
-    TOOL_REQUEST_THREAD, TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure,
-    TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint, steer_offset,
+    TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire,
+    TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint,
+    steer_offset,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -630,6 +631,10 @@ pub(crate) fn show_request(
         show_thread_request(&tag, request, thread, asking);
         return Ok(());
     }
+    if request.kind == TOOL_KEEP_NOTE {
+        show_note_request(&tag, request, thread, asking);
+        return Ok(());
+    }
     let detail = request.detail.as_deref().map_or_default(plain);
     match &request.state {
         RequestState::Waiting => {
@@ -733,6 +738,27 @@ pub(crate) fn show_request(
         RequestState::Withdrawn | RequestState::Other(_) => eprintln!("{tag} withdrawn"),
     }
     Ok(())
+}
+
+fn show_note_request(tag: &str, request: &RequestWire, thread: &str, asking: bool) {
+    if request.state != RequestState::Waiting {
+        eprintln!("{tag} Project note · {}", request.note_receipt());
+        return;
+    }
+    eprintln!("{tag} Keep this note for later threads in the project?");
+    if let Some(draft) = &request.note {
+        eprintln!("  Kind: {}", draft.kind.as_str());
+        for line in plain(&draft.text).lines() {
+            eprintln!("  | {line}");
+        }
+        eprintln!("  Source: {}", draft.source.as_deref().map_or("none".into(), plain));
+    }
+    if !asking {
+        eprintln!(
+            "  Answer in the drawer or run crowbar-agent --resume {} in a terminal.",
+            plain(thread)
+        );
+    }
 }
 
 fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: bool) {

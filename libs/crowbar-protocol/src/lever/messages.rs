@@ -426,6 +426,9 @@ pub enum ClientRequest {
     },
     ListProjects(super::ListProjects),
     UpdateProject(super::UpdateProject),
+    ProjectNotes(super::FindNotes),
+    KeepNote(super::KeepNote),
+    ForgetNote(super::ForgetNote),
     RemoveProject {
         project: String,
     },
@@ -864,6 +867,33 @@ pub enum Reply {
         project: String,
         revision: String,
     },
+    ProjectNotes(super::FoundNotes),
+    NoteKept {
+        project: String,
+        note: super::ProjectNote,
+        /// The project already kept this same note.
+        #[serde(default, skip_serializing_if = "is_false")]
+        existing: bool,
+        /// The `request` of the `keep-note`, or the Agent's request that was
+        /// answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+    },
+    NoteForgotten {
+        project: String,
+        note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+    },
+    /// The note changed since the client read it. Nothing was saved. `now`
+    /// is the note as it stands, or `None` once it is forgotten.
+    NoteChanged {
+        project: String,
+        note: String,
+        now: Option<super::ProjectNote>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+    },
     ProjectCopy {
         copy: Box<ProjectCopy>,
     },
@@ -1094,6 +1124,10 @@ pub enum Event {
         waiting: Vec<String>,
     },
     ProjectScript(Box<super::ProjectScriptRun>),
+    /// A note of `project` was kept, corrected or forgotten.
+    NotesChanged {
+        project: String,
+    },
     Projects {
         projects: Vec<ProjectSummary>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

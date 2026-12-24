@@ -517,6 +517,19 @@ impl ThreadPlace {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NoteError {
+    Refused(&'static str),
+    Changed(Option<Box<crowbar_protocol::lever::ProjectNote>>),
+    Storage(String),
+}
+
+pub(crate) struct NotesProject {
+    pub id: String,
+    pub name: String,
+    pub removed: bool,
+}
+
 pub(crate) struct WaitedTurn {
     pub title: String,
     pub turn: Option<u64>,
@@ -1082,6 +1095,7 @@ pub struct RequestRecord {
     pub questions: Vec<RequestQuestion>,
     pub secret: Option<crowbar_protocol::lever::SecretRequest>,
     pub choice: Option<crowbar_protocol::lever::ThreadRequest>,
+    pub note: Option<crowbar_protocol::lever::NoteDraft>,
     /// `waiting`, `answered`, or `withdrawn`.
     pub state: RequestState,
     pub answer: Option<String>,

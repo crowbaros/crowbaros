@@ -4,6 +4,7 @@ mod discussion;
 mod forks;
 mod generated_images;
 mod launches;
+mod notes;
 mod projects;
 mod promotion;
 mod repeat;
@@ -3637,6 +3638,8 @@ fn private_tool_details_are_visible_for_confirmation_but_absent_from_the_record(
         "Run crowbar_generate_image",
         "Worker mcp__crowbar__generate_image",
         "Run generate_image",
+        "crowbar_keep_note",
+        "Worker mcp__crowbar__find_notes",
     ] {
         for new in [true, false] {
             let name = new.then_some(title);

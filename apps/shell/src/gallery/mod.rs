@@ -53,6 +53,7 @@ use crate::{
 mod bar;
 mod dock;
 mod fixtures;
+mod notes;
 mod record;
 mod scenes;
 mod videos;
@@ -76,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 125] = [
+pub(crate) const SCENES: [&str; 130] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -119,6 +120,8 @@ pub(crate) const SCENES: [&str; 125] = [
     "request-thread",
     "request-thread-chosen",
     "request-thread-read",
+    "request-note",
+    "request-note-long",
     "share",
     "share-menu",
     "share-clipboard-menu",
@@ -192,6 +195,9 @@ pub(crate) const SCENES: [&str; 125] = [
     "action-notice",
     "project-clone",
     "project-clone-parent",
+    "notes",
+    "notes-empty",
+    "note-changed",
     "delete",
     "closing",
     "closing-many",
@@ -1222,8 +1228,15 @@ mod tests {
                         assert!(label.contains("rest of this session"));
                     }
                 }
+                "request-note" | "request-note-long" => {
+                    let ask = controller.render_snapshot().pending_ask;
+                    assert!(ask.is_some_and(|ask| ask.note_request().is_some()), "{name}");
+                }
                 "action-notice" => assert!(controller.state().list_view(), "{name}"),
-                "project"
+                "notes"
+                | "notes-empty"
+                | "note-changed"
+                | "project"
                 | "project-name"
                 | "project-folder"
                 | "project-clone"

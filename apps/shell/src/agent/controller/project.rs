@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: MIT
-use super::types::{AgentEffect, FocusTarget};
+use super::types::{AgentEffect, FocusTarget, NoteAction};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing, SavedAction};
+use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing, NotesEvent, SavedAction};
 use crowbar_actions::git::{CloneField, ClonedRepository};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::launcher::GitCloneArgs;
-use crowbar_protocol::lever::{DirectoryIdentity, MoveToProject, ProjectSummary, RecoverProjectFolder};
+use crowbar_protocol::lever::{DirectoryIdentity, MoveToProject, ProjectSummary, RecoverProjectFolder, message_link};
 use std::sync::Arc;
 
 mod clone;
 mod moves;
+mod note_drafts;
+mod notes;
+
+pub(crate) use note_drafts::{NoteDrafts, NoteEdit};
+pub(crate) use notes::NotesPanel;
 
 pub(super) const DESTINATION_CHANGED: &str = "The project folder changed. Choose a destination with Ctrl+Shift+P.";
 
@@ -60,6 +65,7 @@ pub(crate) enum ProjectPanel {
         preview: Option<Box<crowbar_protocol::lever::ProjectArchivePreview>>,
     },
     Clone(CloneStep),
+    Notes(Box<NotesPanel>),
     Inspect(String),
     Action {
         action: Arc<SavedAction>,
@@ -84,6 +90,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) archive_request: Option<(String, String)>,
     pub(crate) waiting_archives: Vec<(String, String)>,
     pub(crate) archive_sequence: u64,
+    pub(crate) note_drafts: NoteDrafts,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
     pub(crate) name: String,
@@ -114,7 +121,92 @@ pub(super) fn same_destination(saved: Option<&ProjectSummary>, current: Option<&
     }
 }
 
+pub(crate) fn notes_project<'a>(state: &'a AgentState, project: &ProjectFormState) -> Option<&'a str> {
+    let ordinary = !state.in_side() && state.open_thread_summary().is_some_and(|row| !row.archived);
+    state
+        .open_thread_project()
+        .filter(|id| ordinary && project.get(id).is_some())
+}
+
 impl ProjectFormState {
+    pub(crate) fn notes(&self) -> Option<&NotesPanel> {
+        match &self.panel {
+            ProjectPanel::Notes(notes) => Some(notes),
+            _ => None,
+        }
+    }
+
+    pub(super) fn notes_mut(&mut self) -> Option<&mut NotesPanel> {
+        match &mut self.panel {
+            ProjectPanel::Notes(notes) => Some(notes),
+            _ => None,
+        }
+    }
+
+    fn open_notes(&mut self, project: &str, edit: Option<NoteEdit>, effects: &mut Vec<AgentEffect>) {
+        let notes = NotesPanel::open(project, effects);
+        self.open(ProjectPanel::Notes(Box::new(notes)), effects);
+        match edit {
+            Some(edit) => self.note_drafts.begin(project, edit),
+            None => {
+                self.note_drafts.resume(project);
+            }
+        }
+    }
+
+    pub(super) fn hear_notes(&mut self, event: NotesEvent, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
+        let drafts = &mut self.note_drafts;
+        let says = match (&mut self.panel, event) {
+            (ProjectPanel::Notes(notes), event) => notes.hear(event, drafts, effects),
+            (_, NotesEvent::Answered(request, reply)) => drafts.answer(&request, reply).and_then(|(_, says)| says),
+            _ => None,
+        };
+        if let Some(why) = says {
+            state.show_error(why);
+        }
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
+    pub(super) fn note_action(
+        &mut self,
+        action: NoteAction,
+        state: &AgentState,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
+        let (text, source) = match action {
+            NoteAction::Open(project) => {
+                let listed = self.get(&project).is_some();
+                if listed {
+                    self.open_notes(&project, None, effects);
+                }
+                return listed;
+            }
+            NoteAction::Revise(link, draft) => return self.note_drafts.revise(state, link, draft),
+            NoteAction::KeepText { text, source } => (text, source),
+            NoteAction::KeepMessage { thread, point } => {
+                let text = notes::message_text(state, point).filter(|_| state.thread() == Some(&thread));
+                (text.unwrap_or_default().to_owned(), message_link(&thread, point))
+            }
+            action => {
+                let ProjectPanel::Notes(notes) = &mut self.panel else {
+                    return false;
+                };
+                let turned = notes.act(action, &mut self.note_drafts, state.connected(), effects);
+                if matches!(turned, notes::Turned::Left) {
+                    self.close();
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                }
+                return !matches!(turned, notes::Turned::Refused);
+            }
+        };
+        let project = notes_project(state, self).filter(|_| !text.trim().is_empty());
+        let Some(project) = project.map(str::to_owned) else {
+            return false;
+        };
+        self.open_notes(&project, Some(notes::passage(&text, source)), effects);
+        true
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<&ProjectSummary> {
         self.saved.iter().find(|p| p.id == id)
     }
@@ -268,7 +360,9 @@ impl ProjectFormState {
     pub(crate) fn close(&mut self) -> bool {
         self.cancel_clone();
         let was_open = self.is_open();
+        self.note_drafts.put_away();
         *self = Self {
+            note_drafts: std::mem::take(&mut self.note_drafts),
             saved: std::mem::take(&mut self.saved),
             hidden: std::mem::take(&mut self.hidden),
             received_projects: self.received_projects,
@@ -572,6 +666,8 @@ impl ProjectFormState {
     }
 
     pub(super) fn disconnected(&mut self) -> bool {
+        let lost = self.note_drafts.disconnected();
+        let noted = self.notes_mut().is_some_and(|notes| notes.disconnected(lost));
         let reviewing = if let ProjectPanel::ReviewArchive { request, preview, .. } = &mut self.panel {
             request.clear();
             *preview = None;
@@ -600,7 +696,7 @@ impl ProjectFormState {
         self.browse_failed |= self.browse_loading;
         self.browse_loading = false;
         self.browse_again = false;
-        pending
+        pending || noted
     }
 }
 

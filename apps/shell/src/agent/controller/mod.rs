@@ -46,6 +46,7 @@ pub(crate) use forks::ForkFolders;
 pub(crate) use launch::LaunchNotice;
 use organization::Undo;
 pub(crate) use project::{CloneStep, ProjectFormState, ProjectPanel, display_folder_path, validate_project_form};
+pub(crate) use project::{NoteDrafts, NoteEdit, NotesPanel, notes_project};
 #[cfg(test)]
 pub(crate) use project::{browse_start_path, join_project_place};
 use shares::Shares;
@@ -54,6 +55,7 @@ use slash_menu::SlashMenu;
 pub(crate) use slash_menu::list_for_key;
 pub(crate) use snapshot::AgentRenderSnapshot;
 use threads_in_hand::{ThreadsInHand, Visit};
+pub(crate) use types::NoteAction;
 pub(crate) use types::*;
 use unfolded::Unfolded;
 pub(crate) use unfolded::{ChangeRead, OpenChanges};

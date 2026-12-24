@@ -319,6 +319,9 @@ impl Service {
             request,
             ClientRequest::ListProjects(_)
                 | ClientRequest::UpdateProject(_)
+                | ClientRequest::ProjectNotes(_)
+                | ClientRequest::KeepNote(_)
+                | ClientRequest::ForgetNote(_)
                 | ClientRequest::RemoveProject { .. }
                 | ClientRequest::FinishThread { .. }
                 | ClientRequest::AnswerClosing { .. }
@@ -571,6 +574,9 @@ impl Service {
                 request,
             } => self.restore_project(&project, &archive, request),
             ClientRequest::UpdateProject(change) => self.update_project(peer_id, is_person, change),
+            ClientRequest::ProjectNotes(query) => self.person_notes(query, log),
+            ClientRequest::KeepNote(request) => self.keep_note(request, log),
+            ClientRequest::ForgetNote(request) => self.forget_note(request, log),
             ClientRequest::RunProjectScript(request) => self.run_project_script(peer_id, is_person, request),
             ClientRequest::CancelProjectScript(request) => self.cancel_project_script(&request.run_id),
             ClientRequest::Projects { watch } => self.handle_projects(peer_id, watch),

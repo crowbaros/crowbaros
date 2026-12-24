@@ -1,6 +1,7 @@
 mod archive;
 mod chosen;
 mod moves;
+mod notes;
 mod search;
 
 use super::*;

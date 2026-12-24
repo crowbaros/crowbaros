@@ -367,6 +367,7 @@ pub(crate) enum AgentEvent {
     CloneChecked(u64, Result<ClonePlan, crowbar_actions::git::CloneRefusal>),
     CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::git::CloneRefusal>),
     ProjectSaved(Option<String>),
+    Notes(NotesEvent),
     ProjectMade {
         thread: String,
         cwd: String,
@@ -620,6 +621,7 @@ pub(crate) enum AgentCommand {
     },
     RestoreThread(String),
     UpdateProject(crowbar_protocol::lever::UpdateProject),
+    Notes(NotesCommand),
     RememberThread(ThreadSource),
     Select {
         thread: Option<String>,
@@ -854,4 +856,39 @@ impl AgentEvent {
             _ => None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NotesCommand {
+    Find(crowbar_protocol::lever::FindNotes),
+    Keep(crowbar_protocol::lever::KeepNote),
+    Forget(crowbar_protocol::lever::ForgetNote),
+}
+
+impl From<NotesCommand> for crowbar_protocol::lever::ClientRequest {
+    fn from(command: NotesCommand) -> Self {
+        match command {
+            NotesCommand::Find(query) => Self::ProjectNotes(query),
+            NotesCommand::Keep(request) => Self::KeepNote(request),
+            NotesCommand::Forget(request) => Self::ForgetNote(request),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NotesEvent {
+    Found(crowbar_protocol::lever::FoundNotes),
+    Answered(String, NoteReply),
+    Stale(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoteReply {
+    Kept {
+        note: Box<crowbar_protocol::lever::ProjectNote>,
+        existing: bool,
+    },
+    Changed(Option<Box<crowbar_protocol::lever::ProjectNote>>),
+    Forgotten,
+    Refused(String),
 }

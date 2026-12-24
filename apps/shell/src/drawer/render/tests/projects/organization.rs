@@ -374,7 +374,7 @@ fn a_project_name_stays_editable_across_a_window_switch(cx: &mut TestAppContext)
         w.focus(&view.read(cx).input.focus_handle(cx), cx);
     });
     deliver(&view, win, projects());
-    win.simulate_keystrokes("ctrl-l shift-f10 down down down enter");
+    win.simulate_keystrokes("ctrl-l shift-f10 down down down down enter");
     win.simulate_input("New");
     assert!(control_bounds(&view, win, "project-rename").is_some());
     other.update(win, |_, w, _| w.activate_window()).unwrap();
@@ -498,7 +498,7 @@ fn heading_actions_keep_the_invoking_control_and_separate_the_project_name_from_
     ] {
         assert!(has(win, Role::MenuItem, item), "{item}");
     }
-    win.simulate_keystrokes("down down down down right");
+    win.simulate_keystrokes("down down down down down right");
     assert!(has(win, Role::Menu, "Project icon"));
     for icon in ["Folder", "Pencil", "Image", "Terminal", "File"] {
         assert!(has(win, Role::MenuItem, icon));
@@ -676,7 +676,7 @@ fn opening_the_icon_menu_by_pointer_leaves_one_active_item_in_the_project_menu(c
     assert_eq!(row(win), Some(Some(0)));
     hover_drawer_control(&view, win, "thread-menu:project-icon");
     assert!(has(win, Role::Menu, "Project icon"));
-    assert_eq!(row(win), Some(Some(4)));
+    assert_eq!(row(win), Some(Some(5)));
     win.simulate_keystrokes("left");
     assert!(!has(win, Role::Menu, "Project icon"));
     win.simulate_keystrokes("enter");

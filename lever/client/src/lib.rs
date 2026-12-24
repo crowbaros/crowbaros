@@ -10,6 +10,7 @@ mod connection;
 mod ended;
 mod home;
 mod links;
+mod notes;
 mod onboarding;
 mod render;
 #[expect(
@@ -130,6 +131,7 @@ pub fn run() -> ExitCode {
         Command::Lifecycle { op, thread } => commands::lifecycle(&mut lever, op, thread),
         Command::List => commands::list(&mut lever),
         Command::Projects => commands::projects(&mut lever),
+        Command::Notes(request) => notes::execute(&mut lever, request),
         Command::Launch(request) => commands::launch(&mut lever, request.clone()),
         Command::Stop { thread } => commands::stop(&mut lever, thread, None),
         Command::StopGroup { thread, group } => commands::stop(&mut lever, thread, Some(group)),

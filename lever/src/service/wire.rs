@@ -169,6 +169,13 @@ pub(super) fn store_failed(log: &mut Log, err: &str) {
     let _ = log.write(Event::Error, &format!("storage: {err}"));
 }
 
+pub(super) fn notes_changed(project: String) -> Broadcast {
+    Broadcast {
+        thread_id: PROJECTS_SUBSCRIPTION.to_string(),
+        message: wire::Event::NotesChanged { project }.into(),
+    }
+}
+
 pub(super) fn ok_reply() -> ReplyFrame {
     wire::Reply::Ok.into()
 }
@@ -832,6 +839,7 @@ fn request_wire(r: &RequestRecord) -> RequestWire {
         questions: r.questions.clone(),
         secret: r.secret.clone(),
         choice: r.choice.clone().map(Box::new),
+        note: r.note.clone().map(Box::new),
         state: r.state.clone(),
         answer: r.answer.clone(),
     }

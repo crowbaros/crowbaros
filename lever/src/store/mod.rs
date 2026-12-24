@@ -16,6 +16,8 @@ mod threads;
 mod turns;
 mod waits;
 
+pub(crate) use threads::NoteFilter;
+
 #[cfg(test)]
 mod tests;
 

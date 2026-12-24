@@ -74,6 +74,7 @@ fn request(state: RequestState) -> RequestRecord {
         questions: Vec::new(),
         secret: None,
         choice: None,
+        note: None,
         state,
         answer: None,
     }
