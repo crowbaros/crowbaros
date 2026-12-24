@@ -1768,6 +1768,8 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "base64 0.23.1",
+ "calloop",
+ "calloop-wayland-source",
  "crowbar-ipc",
  "crowbar-protocol",
  "crowbar-spelling",

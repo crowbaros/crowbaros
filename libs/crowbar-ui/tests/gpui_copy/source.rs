@@ -492,3 +492,12 @@ fn app_trees_share_the_wayland_connection_and_only_leave_with_a_rendered_frame()
     assert!(rendered.trim_end().ends_with("before_present();"));
     assert!(rendered.contains("return false;"));
 }
+
+/// `patches/gpui-pre-0.3.15-protocol-error.patch`: the event loop dispatches through the function
+/// `protocol_error.rs` tests. GPUI's own dispatch leaves the program running with no connection.
+#[test]
+fn the_wayland_event_loop_ends_with_a_protocol_error() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    assert!(client.contains("super::dispatch::dispatch_pending(&conn, queue, &mut client)"));
+    assert!(!client.contains("queue.dispatch_pending("));
+}
