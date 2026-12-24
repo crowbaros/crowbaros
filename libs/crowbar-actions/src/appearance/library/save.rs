@@ -1,14 +1,31 @@
 // SPDX-License-Identifier: MIT
 
-use super::{LibraryTheme, Picture, ThemeDeletion, WorkingTheme, check_name, renamed};
+use super::{LibraryTheme, Picture, WorkingTheme, check_name, renamed};
 use crate::{
     ActionError,
     appearance::{
-        AppearanceChange, AppearancePaths, SaveResult, WallpaperChange, change::apply, revision, store::finish,
+        AppReport, AppearanceChange, AppearancePaths, SaveResult, WallpaperChange, change::apply, revision,
+        store::finish,
     },
 };
 use crowbar_theme::{Theme, ThemeStore, store::StagedTheme};
+use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
+
+/// What `theme delete` did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeDeletion {
+    pub id: String,
+    /// A shipped or installed theme is hidden and can be restored.
+    pub hidden: bool,
+    /// The theme the desktop moved to, if it showed the deleted one.
+    pub desktop_theme: Option<String>,
+    /// The application settings that moved with the desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applications: Option<AppReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
 
 fn missing() -> ActionError {
     ActionError::invalid_input("Theme not found.")

@@ -13,15 +13,15 @@ mod save;
 mod tests;
 
 pub use actions::{
-    GenerateArgs, ThemeCreateArgs, ThemeDeletion, ThemeDetails, ThemeEditArgs, ThemeIdArgs, ThemeReceipt,
-    ThemeVersionArgs, create, delete, edit, reset, restore, show,
+    GenerateArgs, ThemeCreateArgs, ThemeDetails, ThemeEditArgs, ThemeIdArgs, ThemeReceipt, ThemeVersionArgs, create,
+    delete, edit, reset, restore, show,
 };
 pub use artwork::{ArtworkGeneration, ArtworkOffer, ArtworkResult, ThemeArtworkArgs, artwork_offer, generate_picture};
 pub use colors::{ColorChange, ContrastReport, FailingPair, RoleColor, RoleColors};
 pub use crowbar_theme::store::{LibraryTheme, ThemeOrigin};
 pub use imports::{ImportFormat, ImportReport, ImportSource, Imported, import_omarchy, import_palette};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
-pub use save::{delete_theme, open_theme, reset_theme, restore_theme, save_and_apply, save_theme};
+pub use save::{ThemeDeletion, delete_theme, open_theme, reset_theme, restore_theme, save_and_apply, save_theme};
 
 use crate::ActionError;
 use crowbar_theme::{

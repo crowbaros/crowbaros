@@ -2,11 +2,12 @@
 
 use super::{
     ColorChange, ContrastReport, ImportReport, ImportSource, Imported, Picture, PictureUse, RoleColor, RoleColors,
-    WallpaperStudy, WorkingTheme, credit, delete_theme, open_theme, reset_theme, restore_theme, save::save_unless,
+    ThemeDeletion, WallpaperStudy, WorkingTheme, credit, delete_theme, open_theme, reset_theme, restore_theme,
+    save::save_unless,
 };
 use crate::{
     ActionError,
-    appearance::{AppReport, AppearancePaths, ThemeEntry, ThemeMarks, pictures::read_background, revision},
+    appearance::{AppearancePaths, ThemeEntry, ThemeMarks, pictures::read_background, revision},
 };
 use crowbar_theme::{
     Appearance, Theme,
@@ -184,21 +185,6 @@ pub struct ThemeDetails {
     pub contrast: ContrastReport,
     /// By background filename. The other backgrounds are pictures.
     pub recipes: BTreeMap<String, Recipe>,
-}
-
-/// What `theme delete` did.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThemeDeletion {
-    pub id: String,
-    /// A shipped or installed theme is hidden and can be restored.
-    pub hidden: bool,
-    /// The theme the desktop moved to, if it showed the deleted one.
-    pub desktop_theme: Option<String>,
-    /// The application settings that moved with the desktop.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub applications: Option<AppReport>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
 }
 
 fn as_saved(theme: &Theme) -> WorkingTheme {
