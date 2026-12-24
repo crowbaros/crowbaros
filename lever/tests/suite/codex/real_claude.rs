@@ -1,7 +1,7 @@
 //! Lever's delegates on the real Claude Code, with a scripted Model on
 //! loopback. The tests of its switches are in `switches/real_client.rs`.
 
-use super::real_client::{Model, PATIENCE, heard, ready_when, start_script};
+use super::real_client::{Model, PATIENCE, heard, only_loopback, ready_when, start_script};
 use super::real_opencode::{project, watching};
 use super::*;
 use crate::common::wait_within;
@@ -14,8 +14,8 @@ fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
     let account = dir.join("account");
     fs::create_dir(&account).unwrap();
     let instance = json!({"id":"real","kind":"claude-code","name":"Real","enabled":true,"program":program,
-        "config_dir":account,"env":{"ANTHROPIC_API_KEY":"sk-ant-example","DISABLE_AUTOUPDATER":"1",
-            "ANTHROPIC_BASE_URL":format!("http://127.0.0.1:{port}"),"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}});
+        "config_dir":account,"env":only_loopback(json!({"ANTHROPIC_API_KEY":"sk-ant-example","DISABLE_AUTOUPDATER":"1",
+            "ANTHROPIC_BASE_URL":format!("http://127.0.0.1:{port}"),"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}))});
     (model, instance)
 }
 
@@ -31,14 +31,8 @@ fn ready(peer: &mut UnixStream, cwd: &Path) -> String {
     model.unwrap_or_else(|| panic!("{models}")).to_owned()
 }
 
-fn note_offered(delegate: &str, tools: &Value) {
-    if let Some(path) = std::env::var_os("CROWBAR_OFFERED") {
-        let mut notes = fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
-        writeln!(notes, "{}", json!({"delegate":delegate,"tools":tools})).unwrap();
-    }
-}
-
 fn a_review(tools: &str, calls: &Value) -> Vec<Value> {
+    let told = std::env::var_os("CROWBAR_TOLD").map(|path| UnixStream::connect(path).unwrap());
     let dir = TempDir::new();
     let work = project(&dir.0);
     let (_model, instance) = real_claude(&dir.0, calls);
@@ -62,6 +56,9 @@ fn a_review(tools: &str, calls: &Value) -> Vec<Value> {
         "The draft\n",
         "{heard:?}"
     );
+    if let Some(mut told) = told {
+        write!(told, "{}", heard.last().unwrap()).unwrap();
+    }
     heard
 }
 
@@ -80,7 +77,6 @@ fn real_claude_reviews_with_tools_that_only_read() {
     for refused in &heard[1..3] {
         assert!(refused.to_string().contains("No such tool available"), "{heard:?}");
     }
-    note_offered("limited to reading", &heard[3]);
 }
 
 #[test]
@@ -103,7 +99,6 @@ fn real_claude_reviews_with_commands_that_cannot_write_or_connect() {
     assert!(heard[1].to_string().contains("Read-only file system"), "{heard:?}");
     assert!(listener.accept().is_err(), "{heard:?}");
     assert!(heard[3].to_string().contains("No such tool available"), "{heard:?}");
-    note_offered("limited to reading, with commands", &heard[4]);
 }
 
 #[test]

@@ -75,14 +75,23 @@ requires_openai_auth = false
         ),
     )
     .unwrap();
-    let mut env = json!({"NO_PROXY":"127.0.0.1","no_proxy":"127.0.0.1"});
-    for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-        env[name] = json!("http://127.0.0.1:9");
-        env[name.to_lowercase()] = env[name].clone();
-    }
     let instance = json!({"id":"real","kind":"codex","name":"Real","enabled":true,
-        "program":program,"config_dir":home,"env":env});
+        "program":program,"config_dir":home,"env":only_loopback(json!({}))});
     (server, instance)
+}
+
+pub(super) fn only_loopback(mut env: Value) -> Value {
+    let closed = "http://127.0.0.1:9";
+    for (name, address) in [
+        ("HTTP_PROXY", closed),
+        ("HTTPS_PROXY", closed),
+        ("ALL_PROXY", closed),
+        ("NO_PROXY", "127.0.0.1"),
+    ] {
+        env[name] = json!(address);
+        env[name.to_lowercase()] = json!(address);
+    }
+    env
 }
 
 fn ready(peer: &mut UnixStream, cwd: &Path) {
@@ -383,6 +392,7 @@ impl Outside {
     fn new(name: &str) -> Self {
         let folder = std::env::var("CROWBAR_OUTSIDE").unwrap_or_else(|_| env!("CARGO_TARGET_TMPDIR").to_owned());
         let path = Path::new(&folder).join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }

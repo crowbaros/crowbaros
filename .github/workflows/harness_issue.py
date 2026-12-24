@@ -2,12 +2,12 @@
 
 Usage: harness_issue.py RESULTS RUN
 
-RESULTS holds a folder `harness-NAME` with `result.json` from each job, and
-RUN is the address of the run. The open issue this script made is found by
-the mark its body starts with. It is made when something fails and updated
-while something does. A comment is added only when what fails has changed, or
-once when nothing does. A person closes it. Everything in a result may have
-been written by a downloaded program, so it is only ever shown as text.
+RESULTS holds `NAME.json` from each job, and RUN is the address of the run.
+The open issue this script made is found by the mark its body starts with. It
+is made when something fails and updated while something does. A comment is
+added only when what fails has changed, or once when nothing does. A person
+closes it. Everything in a result may have been written by a downloaded
+program, so it is only ever shown as text.
 """
 import hashlib
 import json
@@ -49,24 +49,24 @@ def version(text):
 def read(folder, harness):
     """The release a job tested, the last one tested, and what failed. What a
     comparison found comes first, because it names the cause."""
-    path = folder / f'harness-{harness}' / 'result.json'
+    path = folder / f'{harness}.json'
     try:
         if path.stat().st_size > 1024 * 1024:
             raise ValueError
         result = json.loads(path.read_text())
-        failures = [(words(failure['ability'], 100), failure['detail'], list(map(str, failure.get('changes', []))))
+        failures = [(words(failure['ability'], 100), failure['detail'], str(failure['changed']))
                     for failure in result['failures']]
         return (version(result['version']), version(result['tested']),
                 sorted(failures, key=lambda failure: not failure[2]))
     except (OSError, ValueError, LookupError, TypeError, AttributeError):
-        return version(''), version(''), [('Finishing the test', 'The job ended before it gave a result.', [])]
+        return version(''), version(''), [('Finishing the test', 'The job ended before it gave a result.', '')]
 
 
 def failing(results):
     """What fails, whichever release it fails on. What a failed test said
     differs from run to run, so only what a comparison found is part of it."""
-    found = sorted((harness, ability, changes) for harness, (_, _, failures) in results.items()
-                   for ability, _, changes in failures)
+    found = sorted((harness, ability, changed) for harness, (_, _, failures) in results.items()
+                   for ability, _, changed in failures)
     return hashlib.sha256(json.dumps(found).encode()).hexdigest()[:16] if found else 'nothing'
 
 
@@ -75,8 +75,8 @@ def sections(results, details):
         if not failures:
             continue
         yield f'### {NAMES[harness]} {latest}\n\nThe last tested release is {tested}.\n'
-        for place, (ability, detail, changes) in enumerate(failures[:MOST_FAILURES]):
-            shown = place < MOST_DETAILS and (details or changes)
+        for place, (ability, detail, changed) in enumerate(failures[:MOST_FAILURES]):
+            shown = place < MOST_DETAILS and (details or changed)
             yield f'- `{ability}`' + (f'\n\n{fenced(detail)}\n' if shown else '')
         if len(failures) > MOST_FAILURES:
             yield f'- {len(failures) - MOST_FAILURES} more in the run.'
@@ -126,7 +126,8 @@ def main():
     if now == 'nothing':
         if before and before[1] == now:
             return
-        body = FAILING.sub(f'<!-- failing: {now} -->', issue['body'], count=1)
+        rest = FAILING.sub('', issue['body'].removeprefix(MARK), count=1).strip()
+        body = f'{MARK}\n<!-- failing: {now} -->\n{rest}'
         comment = f'Every test passed in [the last run]({run}). Close this issue if nothing is left to do.'
     else:
         comment = '\n'.join([f'What fails has changed. [The last run]({run}) failed:\n', *sections(results, False)])

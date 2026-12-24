@@ -12,11 +12,21 @@ and no live Model. It never runs on a pull request, is not part of
 
 A release runs only if its archive has the hash its vendor publishes: the
 checksum file in the release for Codex and OpenCode, and the vendor's own
-manifest for Claude Code and Antigravity. It then runs with a throwaway home,
-in Bubblewrap: it has no network but loopback, where a script stands in for the
-Model, sees no other process, and can write only to that home and a temporary
-folder. It can still read the rest of the machine it runs on. What it started
-ends with it.
+manifest for Claude Code and Antigravity. It runs in Bubblewrap, and each time
+it starts, each test and each second try included:
+
+- Its home and its temporary folder are new and empty, and are gone when it
+  ends. So is every process it started.
+- It has no network but loopback, where a script stands in for the Model.
+- It can read the system's programs, libraries and certificates, the release,
+  Lever's own folder and the test programs. Nothing else of the machine is
+  there: no person's home, nothing beside or above those folders, none of the
+  machine's sockets and none of the job's environment.
+- It cannot answer for Lever's tests. They report the tools a delegate was
+  offered on a connection they open before the harness starts.
+
+What it prints is shown in the job's log only after the runner is told to act
+on nothing in it.
 
 | Harness | Tests through Lever | Compared with the last tested release |
 | --- | --- | --- |
@@ -42,8 +52,9 @@ together have 25 minutes. Past that, the result names the ones that did not run.
 The issue names the release, the ability that failed and what was said. What a
 comparison found comes first, since it often explains the failed tests. The
 issue gets a comment only when another test fails or a comparison finds
-something else, and one when everything passes again. A person closes it. The workflow cannot place the issue on the
-project board, so whoever takes it does that.
+something else, and one when everything passes again. A person closes it. The
+workflow cannot place the issue on the project board, so whoever takes it does
+that.
 
 To run the same test on a Linux PC with an x86-64 processor, Rust,
 bubblewrap, socat, ripgrep and zstd, prepare GPUI once and name the harness:
@@ -62,9 +73,11 @@ python3 -I .github/workflows/harnesses.py codex --record
 
 This tests the latest release again. If every test passes, it writes the
 version, its hash and what was compared to
-[`harness_releases.json`](../../.github/workflows/harness_releases.json). Read
-the difference before you commit it. For Codex, the pull request's own CI then
-tests that release, because `ci.yml` reads the newest one from this file.
+[`harness_releases.json`](../../.github/workflows/harness_releases.json). It
+writes nothing when a text to record holds an absolute path or your login. Read
+the difference before you commit it: the repository is public. For Codex, the
+pull request's own CI then tests that release, because `ci.yml` reads the
+newest one from this file.
 
 - A new Codex feature is off for a delegate limited to reading unless `KEPT`
   in [`review.rs`](../../lever/src/codex/review.rs) names it. Ordinary threads

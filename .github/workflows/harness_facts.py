@@ -1,16 +1,19 @@
 """Read from a harness's own program what Lever depends on, with no account.
 
-Usage: harness_facts.py HARNESS PROGRAM [--record] < FACTS
+Usage: CROWBAR_TOLD=SOCKET harness_facts.py HARNESS PROGRAM [--record] < FACTS
 
-Prints JSON: for each ability, a list of everything there is of a kind, or an
-object with what Lever reads and the type it has. FACTS is the same from the
-last tested release. Without `--record`, only what it names in an object is
-read again. Run it with `python3 -I` and no network.
+Sends JSON to SOCKET, which it opens before PROGRAM starts: for each ability,
+a list of everything there is of a kind, or an object with what Lever reads
+and the type it has. FACTS is the same from the last tested release. Without
+`--record`, only what it names in an object is read again. Run it with
+`python3 -I` and no network.
 """
 import base64
 import json
+import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -82,16 +85,17 @@ class Protocol:
     def reads(self, name, sent):
         return name in self.read.quoted if sent else name in self.read
 
-    def shape(self, schema):
+    def shape(self, schema, within=()):
         """The kinds of value, with each object, list and named value the same
         whatever its type is called."""
         if not isinstance(schema, dict):
             return {'any'}
         if '$ref' in schema:
-            return self.shape(self.types.get(schema['$ref'].rsplit('/', 1)[1], {}))
+            name = schema['$ref'].rsplit('/', 1)[1]
+            return set() if name in within else self.shape(self.types.get(name, {}), (*within, name))
         for group in ('allOf', 'anyOf', 'oneOf'):
             if group in schema:
-                return set().union(*map(self.shape, schema[group]))
+                return set().union(*(self.shape(part, within) for part in schema[group]))
         kinds = schema.get('type', 'object' if 'properties' in schema else 'any')
         return set(kinds if isinstance(kinds, list) else [kinds])
 
@@ -202,7 +206,9 @@ def loaded_session(lines):
     found, since, deadline = loaded(), time.monotonic(), time.monotonic() + 60
     while not found['Plugins a session loads'] or time.monotonic() < since + 3:
         if time.monotonic() > deadline:
-            raise SystemExit('OpenCode did not finish loading a session.')
+            if found['Plugins a session loads']:
+                raise SystemExit('OpenCode still changed a new session after 60 seconds.')
+            raise SystemExit('OpenCode listed no plugin in 60 seconds. It still loads them or it has none.')
         time.sleep(0.5)
         if (now := loaded()) != found:
             found, since = now, time.monotonic()
@@ -376,4 +382,6 @@ def antigravity(program, recorded, record):
 if __name__ == '__main__':
     harness, path, *options = sys.argv[1:]
     read = {'codex': codex, 'opencode': opencode, 'claude': claude, 'antigravity': antigravity}[harness]
-    json.dump(read(path, json.load(sys.stdin), options == ['--record']), sys.stdout)
+    with socket.socket(socket.AF_UNIX) as told:
+        told.connect(os.environ['CROWBAR_TOLD'])
+        told.sendall(json.dumps(read(path, json.load(sys.stdin), options == ['--record'])).encode())
