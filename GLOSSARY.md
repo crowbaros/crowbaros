@@ -162,6 +162,9 @@ How a task ended, with the child's answer or the reason it could not finish, and
 **Task group**:
 Tasks a parent gives out together for one purpose, such as several independent reviews of the same change.
 
+**Notice**:
+What Lever tells a parent in the middle of its turn when a task it gave has ended. It names the task and its outcome, and carries no answer. It comes from Lever, not the person.
+
 **Role**:
 Instructions for one kind of work, such as reviewing a change. Different harnesses and Models can take the same role.
 

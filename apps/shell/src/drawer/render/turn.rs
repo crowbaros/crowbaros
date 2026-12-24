@@ -163,6 +163,34 @@ pub(super) fn compaction_row(state: &CompactionState, p: Palette) -> Div {
         .child(div().min_w_0().text_ellipsis().child(label))
 }
 
+pub(super) fn told_row(
+    scope: &str,
+    note: &agent::types::Note,
+    p: Palette,
+    sel: &SelectionRenderCtx<'_>,
+) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(scope.to_owned()))
+        .debug_selector(|| "told-agent".into())
+        .role(Role::Label)
+        .aria_label(note.text.clone())
+        .w_full()
+        .py(px(2.))
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.line(18.))
+        .text_color(rgb(p.muted))
+        .child(div().flex_none().pt(px(2.)).child(icon("reply", p.muted, 14.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(sel.selectable_plain(&format!("{scope}-text"), note.text.clone(), "")),
+        )
+}
+
 pub(super) fn live_compaction_row(
     frame: &Rc<std::cell::RefCell<ControlFrame>>,
     id: String,
@@ -1802,7 +1830,8 @@ impl AgentSurface {
             | agent::TimelineItem::Subagent(_)
             | agent::TimelineItem::TaskGroup(_)
             | agent::TimelineItem::Prose(_)
-            | agent::TimelineItem::Steer(_) => return None,
+            | agent::TimelineItem::Steer(_)
+            | agent::TimelineItem::Told(_) => return None,
         })
     }
 
@@ -2185,7 +2214,7 @@ impl AgentSurface {
                     .child(self.reveal_thread_button(ct, window, cx)),
             );
         }
-        for (note_ix, note) in turn.notes.iter().enumerate() {
+        for (note_ix, note) in turn.notes.iter().filter(|note| note.told.is_none()).enumerate() {
             turn_col = turn_col.child(
                 div()
                     .w_full()
@@ -2379,6 +2408,9 @@ impl AgentSurface {
                 }
                 agent::TimelineItem::Steer(steer) => {
                     steer_row(&format!("turn-steer-{}-{item_ix}", turn.turn), steer, window, cx).into_any_element()
+                }
+                agent::TimelineItem::Told(note) => {
+                    told_row(&format!("turn-told-{}-{item_ix}", turn.turn), note, p, sel).into_any_element()
                 }
                 work => match self.work_item(controller, work_scope, work, view, window, cx) {
                     Some(row) => row,

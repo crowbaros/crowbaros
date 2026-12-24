@@ -2,11 +2,11 @@ use super::super::decode::MainCaller;
 use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewRequester, ReviewTargetsQuery};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
-use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
+use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
 use crowbar_protocol::lever::{
-    DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskKind, TaskState,
+    DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskKind, TaskReport, TaskState,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -38,6 +38,12 @@ struct Submission {
     research: Option<crate::store::Research>,
     desktop: Option<Desktop>,
     work: Option<crate::store::Work>,
+    #[serde(default = "each_result")]
+    report: TaskReport,
+}
+
+fn each_result() -> TaskReport {
+    TaskReport::Each
 }
 
 #[derive(serde::Deserialize)]
@@ -69,8 +75,15 @@ pub(super) enum ReviewTool {
 pub(super) enum ReviewAsk {
     No,
     DelegationPolicy,
-    Work(String),
-    Substitution { requested: String, proposed: String },
+    Work {
+        detail: String,
+        replaces: Vec<String>,
+    },
+    Substitution {
+        requested: String,
+        proposed: String,
+        replaces: Vec<String>,
+    },
 }
 
 fn proposed_targets(assignments: &[ReviewAssignment]) -> String {
@@ -170,8 +183,9 @@ impl Service {
         &mut self,
         thread: &str,
         call: &McpCall<'_>,
-        confirmed: Option<u64>,
+        approval: Option<Approval>,
     ) -> Result<(Box<MainCaller>, ReviewTool), RequestOutcome> {
+        let confirmed = approval.as_ref().map(|approval| approval.turn);
         let Some(caller) = self.claim_main_call(thread, call, confirmed) else {
             return Err(self.not_main(thread, STALE_REVIEW));
         };
@@ -243,17 +257,25 @@ impl Service {
                     research,
                     desktop,
                     work,
+                    report,
                 } = serde_json::from_value(args).map_err(|_| {
                     bad_request(
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
                     )
                 })?;
+                if matches!(report, TaskReport::Other(_)) {
+                    return Err(bad_request(
+                        "Choose each or group for report, or omit it to hear each result.",
+                    ));
+                }
                 let mut request = ReviewGroup {
+                    report,
                     thread: thread.into(),
                     turn,
                     key,
                     purpose,
                     assignments,
+                    replaces: approval.map_or_default(|approval| approval.replaces),
                     assignment: match (desktop, research, work) {
                         (Some(_), None, None) => AssignmentKind::Desktop,
                         (None, Some(options), None) => AssignmentKind::Research(options),
@@ -322,15 +344,17 @@ impl Service {
     }
 
     pub(in super::super) fn checked_task_result(
-        &self,
+        &mut self,
         caller: &MainCaller,
         thread: &str,
         page: &TaskResultPage,
         folder: Option<&ReviewFolder>,
+        log: &mut Log,
     ) -> RequestOutcome {
         let Some(active) = self.turns.working_turn(thread).filter(|_| caller.valid(self, thread)) else {
             return review_reply(stale_review_caller());
         };
+        let turn = active.turn;
         let evidence = TaskEvidence::Result(&page.task);
         if !folder.is_some_and(|folder| {
             self.verify_task_recipient(thread, active, &caller.session, folder, evidence)
@@ -367,6 +391,20 @@ impl Service {
                 ));
             }
         }
+        let comparing = result
+            .task
+            .child
+            .as_ref()
+            .is_some_and(|child| self.recorded().comparing_turn(&child.thread, child.turn));
+        let arrives = result.task.ended.is_some() && !comparing;
+        if let Err(err) = self.record().result_read(thread, &page.task, turn, arrives) {
+            crate::service::wire::store_failed(log, &err);
+            return review_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
+        }
+        match self.lookup_task_result(thread, page) {
+            Ok(now) => result.task.return_pending = now.task.return_pending,
+            Err(outcome) => return review_reply(outcome),
+        }
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,
@@ -384,11 +422,19 @@ impl Service {
         }
         let (mode, detail) = self.work_detail(thread, request);
         match ask {
-            ReviewAsk::Substitution { requested, proposed } => {
-                ReviewAsk::Work(format!("Requested: {requested}\nProposed: {proposed}\n\n{detail}"))
-            }
+            ReviewAsk::Substitution {
+                requested,
+                proposed,
+                replaces,
+            } => ReviewAsk::Work {
+                detail: format!("Requested: {requested}\nProposed: {proposed}\n\n{detail}"),
+                replaces,
+            },
             ReviewAsk::No if super::caller::acts_freely(&mode) => ReviewAsk::No,
-            _ => ReviewAsk::Work(detail),
+            _ => ReviewAsk::Work {
+                detail,
+                replaces: Vec::new(),
+            },
         }
     }
 
@@ -399,6 +445,7 @@ impl Service {
                     return ReviewAsk::Substitution {
                         requested: requested.label(),
                         proposed: proposed_desktop(&request.assignments),
+                        replaces: Vec::new(),
                     };
                 }
                 let exact_match = request.assignments.len() == 1
@@ -419,6 +466,7 @@ impl Service {
                     return ReviewAsk::Substitution {
                         requested: requested.label(),
                         proposed,
+                        replaces: Vec::new(),
                     };
                 }
             }
@@ -426,23 +474,27 @@ impl Service {
                 Ok(chosen) => {
                     let desktop = matches!(request.assignment, AssignmentKind::Desktop);
                     let kept = request.assignments.iter().all(|a| {
-                        chosen.iter().any(|(target, kind)| {
+                        chosen.iter().any(|(_, target, kind)| {
                             target.matches_assignment(&a.instance, &a.model, &a.effort)
                                 && (!desktop || *kind == TaskKind::Desktop)
                         })
                     });
                     if !chosen.is_empty() && !kept {
+                        let mut requested = Vec::new();
+                        let mut replaces = Vec::new();
+                        for (task, mut target, _) in chosen {
+                            if let Some(instance) = self.instance_config(&target.instance) {
+                                target.name.clone_from(&instance.name);
+                            }
+                            let label = target.label();
+                            if !requested.contains(&label) {
+                                requested.push(label);
+                            }
+                            replaces.push(task);
+                        }
                         return ReviewAsk::Substitution {
-                            requested: chosen
-                                .into_iter()
-                                .map(|(mut target, _)| {
-                                    if let Some(instance) = self.instance_config(&target.instance) {
-                                        target.name.clone_from(&instance.name);
-                                    }
-                                    target.label()
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", "),
+                            requested: requested.join(", "),
+                            replaces,
                             proposed: if desktop {
                                 proposed_desktop(&request.assignments)
                             } else {

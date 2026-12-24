@@ -190,6 +190,7 @@ fn full_turn() -> Turn {
         notes: vec![Note {
             id: "n-1".into(),
             text: "A note.".into(),
+            told: None,
         }],
         requests: vec![
             request("r-1", RequestState::Waiting),

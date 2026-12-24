@@ -703,7 +703,11 @@ fn act_from_wire(a: ActWire, cut_bytes: Option<u64>) -> Act {
 }
 
 fn note_from_wire(n: NoteWire) -> Note {
-    Note { id: n.id, text: n.text }
+    Note {
+        id: n.id,
+        text: n.text,
+        told: n.told,
+    }
 }
 
 fn thought_from_wire(t: ThoughtWire, cut_bytes: Option<u64>) -> Thought {

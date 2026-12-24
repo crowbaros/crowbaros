@@ -19,6 +19,10 @@ fn multi_model_catalog(models: &[(&str, &str)], default: &str) -> ModelCatalog {
     }
 }
 
+fn reviewer_catalog() -> ModelCatalog {
+    multi_model_catalog(&[("gpt-5.4", "GPT 5.4"), ("gpt-5.4-mini", "GPT 5.4 Mini")], "gpt-5.4")
+}
+
 pub(super) fn add_reviewer(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cwd: &str) {
     let add_reviewer = svc
         .handle_request(
@@ -46,10 +50,7 @@ pub(super) fn add_reviewer(svc: &mut Service, handle: &FakeHarnessHandle, log: &
         HarnessEvent::Initialized,
         HarnessEvent::ModelsProbed {
             cwd: cwd.to_string(),
-            result: Ok(multi_model_catalog(
-                &[("gpt-5.4", "GPT 5.4"), ("gpt-5.4-mini", "GPT 5.4 Mini")],
-                "gpt-5.4",
-            )),
+            result: Ok(reviewer_catalog()),
         },
         HarnessEvent::EffortsProbed {
             target: EffortTarget::new(cwd, "gpt-5.4"),
@@ -1420,6 +1421,61 @@ impl Parent {
         (detail, receipt)
     }
 
+    fn card(&mut self, key: &str, assignments: Value) -> (String, Value) {
+        let call = delegate_call(&self.auth, key, assignments);
+        let asked = self.svc.handle_request(2, false, true, &call, &mut self.log);
+        assert!(asked.reply.is_none(), "{key}: {:?}", asked.reply);
+        let mut events = asked.broadcasts.iter().map(|event| &event.message);
+        let card = events.find(|event| event["event"] == "request").unwrap();
+        (card["title"].as_str().unwrap().to_owned(), card["request"].clone())
+    }
+
+    fn answers(&mut self, request: &Value, answer: &str) -> Value {
+        let answered = self.ask(&json!({"op":"answer","thread":self.thread,"request":request,"answer":answer}));
+        assert_eq!(answered["reply"], "ok", "{answered}");
+        project_reply(&mut self.svc, &mut self.log, 2)
+    }
+
+    fn ends(&mut self, turn: u64) {
+        let thread = self.thread.clone();
+        finish_turn(&mut self.svc, &self.handle, &mut self.log, &thread, turn);
+    }
+
+    fn child_works(&mut self, receipt: &Value) {
+        let child = receipt["child"].as_str().unwrap();
+        let effort = EffortSelector {
+            current: "high".into(),
+            options: vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }],
+        };
+        let session = format!("session-{child}");
+        self.handle.set_session_mode(&session, "read-only+never");
+        self.handle.set_session_effort(&session, effort);
+        drive_harness_start(&mut self.svc, &mut self.log, child);
+        self.handle.push_events([
+            HarnessEvent::Initialized,
+            HarnessEvent::SessionReady {
+                thread_id: child.into(),
+                session_id: session,
+                afresh: false,
+                catalog: Some(reviewer_catalog()),
+                current_model: Some("gpt-5.4".into()),
+            },
+        ]);
+        drive_turn_prompt(&mut self.svc, &self.handle, &mut self.log, child, 1);
+    }
+
+    fn child_exits(&mut self, receipt: &Value) {
+        self.handle.mark_exited(receipt["child"].as_str().unwrap());
+        self.svc.on_harness_readable(&mut self.log);
+        self.svc.on_wake(&mut self.log);
+        let held = "SELECT count(*) FROM task_groups WHERE delivery='held'";
+        let held: i64 = self.db.query_row(held, [], |row| row.get(0)).unwrap();
+        assert_eq!(held, 1);
+    }
+
     fn must_ask_for_desktop(&mut self) {
         for model in ["gpt-5.4", "gpt-5.4-mini"] {
             let key = format!("desktop {model}");
@@ -1571,4 +1627,49 @@ fn a_chosen_target_that_failed_is_kept_on_the_turns_before_its_report() {
     parent.begins(3, None);
     parent.must_ask("other", target("gpt-5.4-mini"), "no");
     parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn an_approval_replaces_a_chosen_target_only_if_its_card_said_so_and_its_work_was_saved() {
+    for what in ["started", "refused", "not saved", "a card about something else"] {
+        let dir = TempDir::new();
+        let mut parent = Parent::new(&dir);
+        parent.begins(2, Some("gpt-5.4"));
+        let first = parent.gives("first", target("gpt-5.4"));
+        parent.child_works(&first);
+        parent.ends(2);
+        parent.begins(3, None);
+        let unrelated = what == "a card about something else";
+        if unrelated {
+            let ask = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+            assert_eq!(parent.ask(&ask)["reply"], "ok");
+        } else {
+            parent.child_exits(&first);
+        }
+        if what == "not saved" {
+            let refuse = "CREATE TRIGGER no_task BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT,'full'); END";
+            parent.db.execute_batch(refuse).unwrap();
+        }
+        let model = if what == "refused" { "missing" } else { "gpt-5.4-mini" };
+        let (title, request) = parent.card("other", target(model));
+        if unrelated {
+            assert_eq!(title, "delegate");
+            parent.child_exits(&first);
+        } else {
+            assert_eq!(title, "Replace requested delegate", "{what}");
+        }
+        let given = parent.answers(&request, "once");
+        assert_eq!(given["ok"], unrelated || what == "started", "{what}: {given}");
+        if what == "not saved" {
+            parent.db.execute_batch("DROP TRIGGER no_task").unwrap();
+        }
+        parent.ends(3);
+        parent.begins(4, None);
+        if what == "started" {
+            parent.gives("next", target("gpt-5.4-mini"));
+        } else {
+            parent.must_ask("next", target("gpt-5.4-mini"), "no");
+        }
+        parent.svc.shutdown(&mut parent.log).unwrap();
+    }
 }

@@ -1,5 +1,6 @@
 mod discussion;
 mod handoff;
+mod notices;
 mod recovery;
 mod starts;
 
@@ -10,7 +11,7 @@ fn give(key: &str, briefs: &[&str]) -> Value {
         .iter()
         .map(|brief| bridge_assignment(key, brief)["arguments"]["assignments"][0].clone())
         .collect();
-    json!({"name":"delegate","arguments":{"key":key,"assignments":assignments}})
+    json!({"name":"delegate","arguments":{"key":key,"report":"group","assignments":assignments}})
 }
 
 fn group(peer: &mut UnixStream, path: &Path, parent: &str, briefs: &[&str]) -> (u64, Value) {

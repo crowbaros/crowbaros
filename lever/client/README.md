@@ -246,7 +246,10 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   Harness and project limits still apply. The terminal gives one review
   per command. Up to three attached reviewers can work for the parent at once.
   The Agent can [give a group](../README.md#reviews-through-the-crowbar-bridge)
-  in one request and get one return with results in request order.
+  in one request and hear of [each result or of the whole
+  group](../README.md#when-results-return). `tasks` says which while the group
+  works. When Lever tells a working Agent that a task ended, the turn shows
+  `[update] Lever told the Agent: …` where it happened.
   The parent can continue. The reviewer gets the brief
   in a fresh read-only session in the parent's folder, with no parent
   messages or desktop context. See the [verified harnesses](../../docs/development/lever-plan.md#what-works-today).

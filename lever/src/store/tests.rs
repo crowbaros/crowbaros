@@ -10,6 +10,7 @@ mod promotion;
 mod repeat;
 mod resume;
 mod retries;
+mod returns;
 mod sides;
 mod thread_reads;
 mod videos;
@@ -3502,6 +3503,7 @@ fn check_interrupted_group_recovery(version: u32) {
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = ReviewGroup {
+        report: crowbar_protocol::lever::TaskReport::Each,
         assignment: AssignmentKind::Review,
         thread: "parent".into(),
         turn: 1,
@@ -3520,6 +3522,7 @@ fn check_interrupted_group_recovery(version: u32) {
                 stop_when: None,
             })
             .collect(),
+        replaces: Vec::new(),
     };
     let launch = |name: &str| ReviewPlan::Launch {
         tools: crowbar_protocol::lever::ReviewTools::FilesOnly,
@@ -3545,6 +3548,7 @@ fn check_interrupted_group_recovery(version: u32) {
             .unwrap(),
         "ad980d66a91b28409e50973a286356310b02d571bcf3b26fac4ce4b390a97bbb"
     );
+    store.conn.execute("UPDATE task_groups SET report='group'", []).unwrap();
     store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();
     assert!(store.finish_task("three", 1, 13).unwrap().unwrap().ready.is_none());
     store.close().unwrap();

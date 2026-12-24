@@ -8,7 +8,7 @@ use crate::agent::{
         SubagentState, ThreadSummary, Turn, TurnState, WaitWire, unix_now,
     },
 };
-use crowbar_protocol::lever::{FailureCause, RetryOffer, TurnFailure};
+use crowbar_protocol::lever::{FailureCause, NotePlace, RetryOffer, TaskReport, TurnFailure};
 
 use crowbar_protocol::lever::SwitchInfo;
 
@@ -605,6 +605,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
     second.notes = vec![Note {
         id: "n1".into(),
         text: "The harness could not load this thread's session, so the Agent has none of the earlier turns.".into(),
+        told: None,
     }];
     second.acts = vec![act(
         "a2",
@@ -977,6 +978,14 @@ pub(super) fn timeline_thread() -> ResumedThread {
             )
         },
     ];
+    first.notes = vec![Note {
+        id: "n-told".into(),
+        text: "Lever told the Agent: “Review retry backoff” finished. 1 other task is still running.".into(),
+        told: Some(NotePlace {
+            at: t1_end_at as u64,
+            order: 1,
+        }),
+    }];
     first.tasks = vec![
         TaskSummary {
             discussion: None,
@@ -986,6 +995,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             waiting: false,
             group_stopped: false,
             return_pending: false,
+            report: TaskReport::Each,
             independent: false,
             id: "rev-done".into(),
             kind: TaskKind::Review,
@@ -1021,6 +1031,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             waiting: false,
             group_stopped: false,
             return_pending: false,
+            report: TaskReport::Each,
             independent: false,
             id: "rev-wait".into(),
             kind: TaskKind::Review,

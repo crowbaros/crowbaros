@@ -3121,8 +3121,11 @@ can have an `error` and no child.
 The terminal lists [Stop group](#stop-group) once per group that can
 still stop. Use the `group` ID with the parent thread. An independent task
 still working on a report for the parent carries `"return_pending":true`.
-Once the report is ready and waiting for the parent, each task carries
-that field.
+So does each result that is saved and has yet to [reach the
+parent](#when-results-return). `"report":"each"` marks a group that wakes
+its parent for each result. Without it the group reports together. While a
+group of several works, both clients say **Reports each result** or
+**Reports when all finish**.
 After a group Stop, each carries `"group_stopped":true`. Both fields
 default to false. A completed answer keeps its own outcome and link.
 
@@ -3263,7 +3266,7 @@ release a held report, through the person or surface socket.
 | **Resume** | `crowbar-agent recover THREAD --task TASK` | Send the saved assignment whose prompt never left Lever. |
 | **Resume 2 unsent** | `crowbar-agent recover THREAD --remaining GROUP` | Resume all eligible unsent assignments together. The count varies. |
 | **Send again…** | `crowbar-agent recover THREAD --send-again TASK` | Repeat one prompt that may have reached the Model. Check for effects or charges first. Confirm in the drawer or type `yes` in the terminal. |
-| **Report and close group** or **Return saved results** | `crowbar-agent recover THREAD --return GROUP` | When all work has ended, send the available results and partial progress to the parent once. This closes the group to further recovery. |
+| **Report and close group** or **Return saved results** | `crowbar-agent recover THREAD --return GROUP` | When all work has ended, send the results and partial progress the parent has yet to get, once. This closes the group to further recovery. |
 
 Each summary in a held group includes `recovery` with a common `revision`
 and a `state`. Only `unsent` can resume in a batch. A saved observation
@@ -3272,7 +3275,13 @@ dispatch makes an eligible task `uncertain`. A repeat needs a fresh
 individual decision after every interruption. While asking for confirmation,
 the terminal follows the parent with [resume](#resume). If the group stops
 or the choice changes, both clients dismiss the warning. Other members
-show `held`.
+show `held`, or `returning` when the group reports each result and theirs
+still comes by itself. A result that has [arrived](#when-results-return)
+shows `claimed` or `read`. If the turn that reported it was interrupted, it
+shows `return-interrupted`, also while the rest of the group works. When a
+move to another folder puts a finished result on hold while others work,
+only that result shows `held`. Both clients say where the reports stand once for the
+whole group when its tasks agree, and beside each task when they differ.
 A completed answer stays on its assigned turn. If a helper or a later turn
 started by the harness was interrupted, the assignment stays on hold.
 A helper marked interrupted can keep it on hold even if the reviewer
@@ -3384,11 +3393,13 @@ history. If the child was deleted before Lever saved this flag, an
 interruption still counts as uncertain. A failed or stopped task alone
 cannot tell Lever that a repeat went unsent.
 
-The report stays on hold while any interruption remains unresolved.
+In a group that reports together, the report stays on hold while any
+interruption remains unresolved. In one that reports each result, only the
+interrupted task's own report waits.
 After the last continuation, the group is `resumed` and follows the usual
 [return order](#review). A released report is `returning` until claimed.
-For a `claimed` or `return-interrupted` report, `turn` identifies the
-parent turn to inspect. Lever never replays a claimed report. A parent
+For a `claimed` or `return-interrupted` report, or a result the parent
+`read` itself, `turn` identifies the parent turn to inspect. Lever never replays a claimed report. A parent
 Stop leaves a held group `suppressed`, even after a restart or later
 message.
 
@@ -3910,8 +3921,9 @@ across its review and research groups. An attached child with a running or
 queued follow-up counts once.
 A reviewer cannot request another review or list review targets.
 
-Once the outcome is saved, Lever starts one turn on the parent to sum up
-the review. The person's queued messages go first. Requests, native
+Once the outcome is saved, Lever [tells the parent](#when-results-return).
+A parent that waits gets one turn to sum up the review. The person's queued
+messages go first. Requests, native
 subagents, captures and unsaved endings must finish too. A parent turn that
 [waits for a retry](#sending-a-message-again) goes before it. Reviews and
 waits take turns when both are ready. If the parent's
@@ -3950,10 +3962,40 @@ gets these fields, in reports, handoffs and `task_result`:
 
 When a task ends without being done and the person chose its target, giving
 work to another instance, Model or effort needs their approval. So does
-turning that choice into a desktop task. This holds from the turn that gave
-the task through the turn that reports it, and also if Lever has no record of
-who chose. The parent can replace a target it chose itself without
-that approval, within the same access, privacy and cost limits.
+turning that choice into a desktop task. Work the parent asked to stop counts
+as not done, also before it has stopped, and so does work whose turn ended
+without being done before Lever has settled the task. The choice stands until
+both have happened:
+
+1. A report brought the outcome, the parent read it with `task_result`, or
+   the parent stopped the group.
+2. The person began a later turn with a message of their own. A message Lever
+   sent, such as the answer to an act as root or a task's results, doesn't
+   count. Nor does one from another thread or from a command a thread ran, also
+   when the person sends it again. Turns from before Lever recorded who wrote
+   them don't count either, so Lever can ask once more there.
+
+If the person stops the group, the choice needs no later turn. It ends once
+they have written since the work was given, or since Lever last told the parent
+about the group. That can be in the turn already running.
+
+A notice, a task message or a handoff alone doesn't end it, because the parent
+can learn that work ended in more ways than Lever could list. The choice also
+stands while its group has something to report and in the turn that brings the
+report. Once it has ended, reading a result again doesn't bring it back. All
+of this holds too if Lever has no record of who chose. If Lever can't check, it
+asks.
+
+The person can approve another target on a card that names the one they chose.
+Once Lever has recorded the approved work, the choice no longer stands in the
+turns after that, unless its group still has something to report. If that work
+is refused or can't be saved, the choice stands as before. Approving any other
+card doesn't end it.
+
+A message that names its own [delegation target](#send) decides for its turn,
+and an approval in that turn settles no earlier choice.
+The parent can replace a target it chose itself without approval, within the
+same access, privacy and cost limits.
 
 The copied transcript, title prompt and handoff include the review
 heading and the parent's answer. They omit the return prompt.
@@ -4085,6 +4127,66 @@ The child keeps its folder, harness, Model, effort
 and access even after a failed check. It receives
 no Crowbar tools, parent messages, desktop context or shares. Lever gives
 it a title without a Model call and leaves the person's last pick alone.
+
+#### When results return
+
+A parent hears of a task once it has ended and Lever has saved the outcome.
+How depends on what the parent is doing.
+
+| The parent | What it gets |
+| --- | --- |
+| Works in a turn whose harness takes a message | A short notice in that turn, once the current step allows it |
+| Works, and the harness takes no message in a turn | The report, when the turn ends |
+| Waits, and the group reports `each` result | A turn with every result that is saved by then |
+| Waits, and the whole `group` reports together | One turn, when every task has ended |
+
+`each` is what every delegate gets unless the parent asks for `group` when it
+gives the work. The council skill asks for `group`. Groups given before
+Lever had the choice report together. The choice is about what wakes a
+waiting parent. A working parent gets a notice for each task either way.
+
+**A notice** names the tasks that ended, their outcome and how many others
+still run. It tells the parent to read what it needs with `task_result` and
+never carries an answer. An outcome is `finished`, `failed`, `was stopped` or
+`was interrupted`, with Lever's own explanation of a failure. The labels
+the parent gave its tasks are quoted as data. The person's messages go
+first: a notice waits while one of theirs is on its way or queued, and while
+a request waits. It grants no access, answers no request, begins no turn and
+is not recorded as the person's message. Both clients show it in the turn as
+[Lever's note](#events). It goes the same way as a
+[steered message](#the-harness), so it does not end the step under way.
+
+**Each result arrives once.** A result has arrived when the parent read it
+with `task_result` or a report brought it. A report leaves out what the
+parent already read. When nothing is left, the group closes without a turn,
+also after a restart. While Lever still compares the folder after a child
+changed files, a reading doesn't count, so the finished comparison still
+arrives. Nor does reading an interrupted task: once the person closes its
+group, the report still brings it, so the parent learns what they decided.
+The record decides, in the same transaction as the notice, the reading or the
+report turn:
+
+| What happened to a notice | What follows |
+| --- | --- |
+| The harness took it | No second notice. A report still brings the answer if the parent has not read it. |
+| The harness refused it, or may not have got it | No other notice in that turn. The report brings the answer, or a later turn gets the notice. |
+| Lever stopped before it was recorded | The parent's next turn gets the notice. |
+
+A result that cannot reach the parent where it is now, as when the thread
+moved to another folder, gets no notice there and holds back no other.
+
+**Interrupted work** waits for the person, who can
+[resume it or return what it saved](#recover-tasks). It wakes no parent. A
+working parent gets the notice, and the reports of other tasks in a group
+that reports each result go on and say that the person decides. Those tasks
+keep **Return pending** until their results arrive. A result on hold is not
+pending, even when the next one to end will bring it along.
+
+A restart holds what has not arrived. Lever starts no turn for it, and the
+next turn the person starts gets the notice. [Stop](#stop) and
+[Stop group](#stop-group) cancel what has not arrived.
+[Codex and Claude Code as the parent](../docs/development/lever-result-notices-2026-12-24.md)
+show how each one takes a notice.
 
 #### Moving a parent
 
@@ -4291,12 +4393,14 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    any launch. A failed launch ends only its own task. Reordering the
    assignments changes the request and needs a new key.
 
-   Finish the turn when ready. Once all the outcomes are saved, Lever
-   returns one report in request order. Stopped and unavailable
-   reviewers keep their places. Each successful answer has its own
-   4,096-byte limit. A failure leaves the other reviewers working. The
-   report [says what is known about it](#review) and whether the person chose
-   its target. There is no need to poll.
+   Keep working or finish the turn to wait. Lever tells the parent
+   [as each task ends](#when-results-return), so there is no need to poll.
+   Omit `report`, or pass `"report":"each"`, to be woken by each result.
+   Pass `"report":"group"` to be woken once, with every result in request
+   order. Stopped and unavailable reviewers keep their places in that report.
+   Each successful answer has its own 4,096-byte limit. A failure leaves the
+   other reviewers working. The report [says what is known about it](#review)
+   and whether the person chose its target.
 3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
    Each page contains up to 4,096 bytes of the assigned answer and marks
    it with `"untrusted_evidence":true`. The answer stays available if an
@@ -4311,6 +4415,7 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    task ownership, folder identity and effective access on each call.
    It refuses a missing or archived child and offsets inside a character
    or past the answer. Reading starts no turn and leaves Stop in effect.
+   Once the parent has read a finished task's result, no report repeats it.
 4. To stop one assignment, call `cancel_task` with `{"task":"task-a"}`.
    Its outcome still returns. To stop the whole group, pass
    `{"group":"group-a"}` with the group ID from the receipt. This also
@@ -7498,6 +7603,12 @@ which the examples below leave out:
   ```json
   {"event":"note","thread":"t-01a2b3c4d5e6","turn":1,"note":"note-01a2b3c4d5e6","text":"Cache warm"}
   ```
+
+  A note with `told` is one Lever also gave the Agent in that turn, as when
+  [a task it gave has ended](#when-results-return). `at` says how many bytes of
+  the answer had come, and `order` shares the thread-wide sequence, as in
+  `"told":{"at":120,"order":9}`. Its `text` reads
+  `Lever told the Agent: “Checking tests” finished. 1 other task is still running.`
 
 - **`request`** — a request that waits for the person, and each change to
   it. `kind` is the kind of the act it asks about (including `"question"` for

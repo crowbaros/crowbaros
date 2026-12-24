@@ -11,15 +11,15 @@ use std::sync::mpsc::Receiver;
 
 const RAN: &str = "This turn ran “make install”. Retry may repeat that work.";
 
-struct Drawer<'a> {
+pub(super) struct Drawer<'a> {
     model: Entity<Model>,
     view: Entity<super::super::AgentSurface>,
-    win: &'a mut VisualTestContext,
+    pub(super) win: &'a mut VisualTestContext,
     commands: Receiver<AgentCommand>,
 }
 
 impl<'a> Drawer<'a> {
-    fn open(cx: &'a mut TestAppContext, width: f32) -> Self {
+    pub(super) fn open(cx: &'a mut TestAppContext, width: f32) -> Self {
         cx.update(crate::ui::bind_keys);
         cx.update(crate::composer::bind);
         let model = review_drawer(cx);
@@ -40,7 +40,7 @@ impl<'a> Drawer<'a> {
         }
     }
 
-    fn hear(&mut self, event: &Value) {
+    pub(super) fn hear(&mut self, event: &Value) {
         let event = parse_agent_event(event).unwrap();
         self.model.update(self.win, |m, _| {
             let _ = m.agent.handle_event(event);
@@ -53,7 +53,7 @@ impl<'a> Drawer<'a> {
         self.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[turn]}));
     }
 
-    fn labels(&mut self) -> Vec<String> {
+    pub(super) fn labels(&mut self) -> Vec<String> {
         let tree = crowbar_ui::capture_window_tree(self.win).unwrap();
         tree.nodes
             .iter()
@@ -61,7 +61,7 @@ impl<'a> Drawer<'a> {
             .collect()
     }
 
-    fn shows(&mut self, label: &str) -> bool {
+    pub(super) fn shows(&mut self, label: &str) -> bool {
         self.labels().iter().any(|shown| shown == label)
     }
 

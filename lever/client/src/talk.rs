@@ -1167,7 +1167,7 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
                         show_request(&mut answer, request, thread, false, sub_title)?;
                     }
                 }
-                for note in &turn.notes {
+                for note in turn.notes.iter().filter(|note| note.told.is_none()) {
                     show_note(&mut answer, note)?;
                 }
                 write_answer(&mut answer, turn)?;
@@ -1743,6 +1743,29 @@ mod tests {
             format!("␛First (t-1)\n> {steering}\nSee Next (t-3)\n")
         );
         assert_eq!(turn, original);
+    }
+
+    #[test]
+    fn what_lever_told_the_agent_leaves_the_answer_and_the_steers_whole() {
+        let mut turn = stub_turn(3, TurnState::Done);
+        turn.answer = "One.Two.Three.".into();
+        let told = |id: &str, at: u64, order: u64| serde_json::json!({"note":id,"text":"Lever told the Agent: “Check” finished.","told":{"at":at,"order":order}});
+        for note in [
+            serde_json::json!({"note":"first","text":"Cache warm"}),
+            told("second", 4, 2),
+            told("third", 8, 5),
+        ] {
+            turn.notes.push(serde_json::from_value(note).unwrap());
+        }
+        turn.steered
+            .push(serde_json::from_value(serde_json::json!({"text": "More", "at": 4, "order": 3})).unwrap());
+        let mut answer = Answer::new();
+        write_answer(&mut answer, &turn).unwrap();
+        answer.end().unwrap();
+        assert_eq!(
+            String::from_utf8(answer.transcript).unwrap(),
+            "One.\n> More\nTwo.Three.\n"
+        );
     }
 
     #[test]

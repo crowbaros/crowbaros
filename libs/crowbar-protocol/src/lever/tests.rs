@@ -2490,7 +2490,7 @@ fn held_assignment() -> TaskSummary {
 #[test]
 fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_uncertain_prompt() {
     use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
-    use RecoveryState::{Claimed, Held, Resumed, ReturnInterrupted, Returning, Suppressed, Uncertain, Unsent};
+    use RecoveryState::{Claimed, Held, Read, Resumed, ReturnInterrupted, Returning, Suppressed, Uncertain, Unsent};
     for status in [
         Unsent,
         Uncertain,
@@ -2499,6 +2499,7 @@ fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_unce
         Returning,
         Claimed { turn: 4 },
         ReturnInterrupted { turn: 4 },
+        Read { turn: 4 },
         Suppressed,
     ] {
         for state in [
@@ -2593,6 +2594,151 @@ fn only_a_new_revision_on_the_same_interrupted_child_can_advance_an_assigned_tur
     sibling.recovery.as_mut().unwrap().revision = 3;
     let action = RecoveryAction::ResumeRemaining {};
     assert!(action.request("parent", &[before, sibling]).is_none());
+}
+
+#[test]
+fn an_interrupted_task_keeps_its_choices_while_the_others_in_its_group_return() {
+    use RecoveryState::{Claimed, Read, Returning};
+    let interrupted = held_assignment();
+    let resume = RecoveryAction::for_task(&interrupted).unwrap();
+    let close = RecoveryAction::ReturnResults {};
+    let mut other = interrupted.clone();
+    other.id = "other".into();
+    other.report = TaskReport::Each;
+    for (state, ended, returning) in [
+        (Returning, false, true),
+        (Returning, true, true),
+        (Claimed { turn: 4 }, true, false),
+        (Read { turn: 4 }, true, false),
+    ] {
+        other.state = if ended { TaskState::Done } else { TaskState::Working };
+        other.ended = ended.then_some(3);
+        other.return_pending = ended && returning;
+        other.recovery = Some(TaskRecovery { revision: 2, state });
+        for group in [
+            [interrupted.clone(), other.clone()],
+            [other.clone(), interrupted.clone()],
+        ] {
+            let request = resume.request("parent", &group).unwrap();
+            assert!(!request.invalidated_by("parent", &other), "{state:?}");
+            assert_eq!(close.request("parent", &group).is_some(), ended, "{state:?}");
+        }
+        let alone = std::slice::from_ref(&other);
+        assert!(close.request("parent", alone).is_none(), "{state:?}");
+    }
+    let request = resume.request("parent", std::slice::from_ref(&interrupted)).unwrap();
+    let mut held = other.clone();
+    held.recovery = Some(TaskRecovery {
+        revision: 2,
+        state: RecoveryState::Held,
+    });
+    assert!(other.supersedes(&held) && !held.supersedes(&other));
+    let mut released = interrupted.clone();
+    released.recovery.as_mut().unwrap().revision = 3;
+    assert!(request.invalidated_by("parent", &released));
+}
+
+#[test]
+fn a_group_says_one_thing_about_its_reports_only_when_its_tasks_agree() {
+    use RecoveryState::{Claimed, Held, Read, Returning, Uncertain, Unsent};
+    let group = |states: [Option<RecoveryState>; 2]| {
+        states.map(|state| TaskSummary {
+            recovery: state.map(|state| TaskRecovery { revision: 2, state }),
+            ..held_assignment()
+        })
+    };
+    let read = Read { turn: 3 };
+    for (states, whole, own) in [
+        ([Some(Held), Some(Unsent)], Some(Held), [None, Some(Unsent)]),
+        ([Some(read), Some(read)], Some(read), [None, None]),
+        ([Some(Held), Some(Returning)], None, [Some(Held), Some(Returning)]),
+        (
+            [Some(Claimed { turn: 3 }), Some(Uncertain)],
+            None,
+            [Some(Claimed { turn: 3 }), Some(Uncertain)],
+        ),
+        ([Some(read), None], None, [Some(read), None]),
+        ([None, Some(read)], None, [None, Some(read)]),
+    ] {
+        let tasks = group(states);
+        assert_eq!(TaskSummary::group_recovery(&tasks), whole, "{states:?}");
+        assert_eq!(tasks.each_ref().map(|task| task.own_recovery(whole)), own, "{states:?}");
+        let working = tasks.map(|task| TaskSummary {
+            state: TaskState::Working,
+            ..task
+        });
+        let own = own.map(|state| state.filter(|state| ![Held, Returning].contains(state)));
+        assert_eq!(working.map(|task| task.own_recovery(whole)), own, "{states:?}");
+    }
+}
+
+#[test]
+fn a_client_hears_that_a_report_was_interrupted_or_went_on_hold_in_a_group_nobody_recovered() {
+    let mut plain = held_assignment();
+    plain.state = TaskState::Done;
+    plain.recovery = None;
+    let mut held = plain.clone();
+    held.recovery = Some(TaskRecovery {
+        revision: 0,
+        state: RecoveryState::Held,
+    });
+    let mut interrupted = plain.clone();
+    interrupted.recovery = Some(TaskRecovery {
+        revision: 0,
+        state: RecoveryState::ReturnInterrupted { turn: 4 },
+    });
+    assert!(held.supersedes(&plain) && plain.supersedes(&held));
+    assert!(interrupted.supersedes(&plain) && !plain.supersedes(&interrupted));
+    assert!(interrupted.supersedes(&held) && !held.supersedes(&interrupted));
+    assert!(!interrupted.supersedes(&interrupted));
+}
+
+#[test]
+fn a_result_only_moves_on_to_the_turn_that_got_it_while_the_group_stays_as_it_was() {
+    use RecoveryState::{Claimed, Held, Read, Resumed, ReturnInterrupted, Returning, Uncertain, Unsent};
+    let waiting = [
+        None,
+        Some(Unsent),
+        Some(Uncertain),
+        Some(Held),
+        Some(Resumed),
+        Some(Returning),
+    ];
+    let arrived = |turn| [Claimed { turn }, Read { turn }].map(Some);
+    let interrupted = |turn| [ReturnInterrupted { turn }].map(Some);
+    let steps: [&[Option<RecoveryState>]; 5] = [&waiting, &arrived(4), &interrupted(4), &arrived(5), &interrupted(5)];
+    for state in [
+        TaskState::Done,
+        TaskState::Failed,
+        TaskState::Stopped,
+        TaskState::Interrupted,
+    ] {
+        let task = |recovery: Option<RecoveryState>| TaskSummary {
+            state: state.clone(),
+            recovery: recovery.map(|state| TaskRecovery { revision: 0, state }),
+            ..held_assignment()
+        };
+        let pending = |recovery| TaskSummary {
+            return_pending: true,
+            ..task(recovery)
+        };
+        for (i, earlier) in steps.iter().enumerate() {
+            for (j, later) in steps.iter().enumerate().skip(1) {
+                for (old, new) in earlier.iter().flat_map(|old| later.iter().map(move |new| (*old, *new))) {
+                    assert_eq!(task(new).supersedes(&task(old)), j > i, "{new:?} over {old:?}");
+                    if i == 0 {
+                        assert!(task(new).supersedes(&pending(old)), "{new:?} over {old:?}");
+                    }
+                }
+            }
+            for old in earlier.iter().filter(|_| i > 0) {
+                for new in waiting {
+                    assert!(!task(new).supersedes(&task(*old)), "{new:?} over {old:?}");
+                    assert!(!pending(new).supersedes(&task(*old)), "{new:?} over {old:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

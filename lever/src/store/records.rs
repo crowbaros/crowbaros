@@ -2,10 +2,10 @@
 
 use crate::attachments::PictureFile;
 use crowbar_protocol::lever::{
-    ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState,
-    RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
-    SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate,
-    TurnOrigin, TurnState, WorkOverlap, WorkRequest,
+    ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, NotePlace, PendingMoveWire,
+    QueuedState, RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit,
+    ShareRequestWire, SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskReport, TaskSummary,
+    ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState, WorkOverlap, WorkRequest,
 };
 
 #[derive(serde::Serialize, PartialEq, Eq)]
@@ -157,12 +157,14 @@ pub(crate) struct Work {
 }
 
 pub(crate) struct ReviewGroup {
+    pub report: TaskReport,
     pub assignment: AssignmentKind,
     pub thread: String,
     pub turn: u64,
     pub key: String,
     pub purpose: Option<String>,
     pub assignments: Vec<ReviewAssignment>,
+    pub replaces: Vec<String>,
 }
 
 impl From<ResearchRequest> for ReviewGroup {
@@ -325,6 +327,7 @@ impl ReviewGroup {
 impl From<ReviewRequest> for ReviewGroup {
     fn from(request: ReviewRequest) -> Self {
         Self {
+            report: TaskReport::Each,
             assignment: AssignmentKind::Review,
             thread: request.thread,
             turn: request.turn,
@@ -340,6 +343,7 @@ impl From<ReviewRequest> for ReviewGroup {
                 done_when: request.done_when,
                 stop_when: request.stop_when,
             }],
+            replaces: Vec::new(),
         }
     }
 }
@@ -365,6 +369,19 @@ pub(crate) enum ReviewPlan {
         session_id: Option<String>,
     },
     Refused(&'static str),
+}
+
+pub(crate) struct UntoldTask {
+    pub task: TaskSummary,
+    pub cwd: String,
+}
+
+pub(crate) struct NewNotice<'a> {
+    pub thread: &'a str,
+    pub turn: u64,
+    pub tasks: &'a [(String, Option<u64>)],
+    pub said: &'a str,
+    pub note: &'a str,
 }
 
 pub(crate) struct FinishedTask {
@@ -404,6 +421,7 @@ pub(crate) struct RecoveryTurn {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct ReviewReturn {
+    pub tasks: Vec<String>,
     pub recovered: bool,
     pub parent: String,
     pub turn: u64,
@@ -1254,6 +1272,7 @@ pub struct ActPatch<'a> {
 pub struct NoteRecord {
     pub id: String,
     pub text: String,
+    pub told: Option<NotePlace>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

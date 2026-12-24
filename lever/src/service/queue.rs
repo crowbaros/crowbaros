@@ -657,6 +657,7 @@ impl Service {
     }
 
     pub(super) fn settle_unanswered_steers(&mut self, tid: &str, log: &mut Log) -> Effects {
+        self.turns.forget_notices(tid);
         let mut untaken = Effects::default();
         let mut remaining_steers = Vec::new();
         for mut pending in self.turns.take_pending_steers() {

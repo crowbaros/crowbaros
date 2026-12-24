@@ -112,6 +112,8 @@ fn rechecking_a_review_refreshes_the_verified_catalog_and_sends_the_prompt_once(
         .reply
         .unwrap_or_else(|| project_reply(&mut svc, &mut log, 4));
     assert_eq!(sent["turn"], 2, "{sent}");
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    assert_eq!(latest_author(&db, child), (2, true));
     drive_harness_start(&mut svc, &mut log, child);
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);

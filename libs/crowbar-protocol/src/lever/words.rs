@@ -170,6 +170,24 @@ wire_word! {
 }
 
 wire_word! {
+    /// Which results wake a parent that waits for the tasks it gave together.
+    #[derive(Default)]
+    TaskReport {
+        /// Each result, as its task ends.
+        Each => "each",
+        /// One report, once every task has ended.
+        #[default]
+        Group => "group",
+    }
+}
+
+impl TaskReport {
+    pub fn is_group(&self) -> bool {
+        *self == Self::Group
+    }
+}
+
+wire_word! {
     /// Where a turn is: the `state` of a turn in a `resumed` reply.
     TurnState {
         Working => "working",

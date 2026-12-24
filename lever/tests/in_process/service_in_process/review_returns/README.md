@@ -11,20 +11,32 @@ stateDiagram-v2
     state "Saved for you to read" as held
     state "No automatic reply" as suppressed
     state "One reply started" as delivered
+    state "Nothing left to report" as closed
     [*] --> collecting
     collecting --> ready: Last assignment ends
     ready --> ready: Your turn or queued message goes first
     ready --> delivered: Same parent available
+    ready --> closed: Every answer read
+    collecting --> collecting: One result reported, others still running
     collecting --> held: Restart or lost harness
     ready --> held: Restart or changed destination
     held --> held: Resume some interrupted assignments
     held --> collecting: Resume the last interrupted assignments
     held --> ready: Return results when all work has ended
+    held --> held: One result reported, an interrupted one waits for you
+    held --> closed: Every answer read
     collecting --> suppressed: Stop
     ready --> suppressed: Stop
     held --> suppressed: Stop
     delivered --> delivered: Restart keeps the original turn
 ```
+
+The diagram shows a group. A group that reports each result also starts a
+reply for the results that ended while others still run, and each task keeps
+the turn that got its result. [The notice checks](notices.rs) replay every
+order of up to five endings, harness answers, readings and turn ends for two
+tasks. In each one a result reaches the parent exactly once, by reading or by
+a report, and never again as a notice.
 
 ## Run the checks
 
@@ -47,8 +59,8 @@ independent children.
 
 ## Explore other orders
 
-[Returns.tla](Returns.tla) models one group with two assigned turns, a
-busy parent, an optional queued correction, a possible destination change,
+[Returns.tla](Returns.tla) models one group that reports together, with two
+assigned turns, a busy parent that reads nothing, an optional queued correction, a possible destination change,
 and repeated Stop and restart. It includes manual records that never
 start a reply. Claiming the reply and saving its turn form one step, as
 in [the SQLite transaction](../../../../src/store/threads/reviews.rs).

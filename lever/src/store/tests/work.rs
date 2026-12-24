@@ -108,15 +108,15 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         ends("direct", &TurnState::Failed);
         let standing = |turn| -> Vec<_> {
             let choices = store.standing_choices("parent", turn).unwrap();
-            choices.into_iter().map(|(target, _)| target).collect()
+            choices.into_iter().map(|(_, target, _)| target).collect()
         };
         assert_eq!(standing(1), [target("two")]);
         assert_eq!(standing(2), [target("two")], "it has yet to be reported");
         store
             .conn
-            .execute("UPDATE task_groups SET delivery='held'", [])
+            .execute("UPDATE task_groups SET delivery='held',on_hold=1", [])
             .unwrap();
-        assert_eq!((standing(1).len(), standing(2).len()), (1, 0));
+        assert_eq!((standing(1).len(), standing(2).len()), (1, 1));
         assert_eq!(give("again", "two", false), Some(true));
         ends("again", &TurnState::Done);
         store.conn.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();
@@ -347,7 +347,9 @@ fn an_edit_the_parent_made_before_the_child_began_or_after_it_reported_is_no_ove
     family.give("one", &[]);
     family.edits("one", 1, "/tmp/a.rs", 13);
     family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
-    let ready = family.store.finish_task("one", 1, 14).unwrap().unwrap().ready.unwrap();
+    let ended = family.store.finish_task("one", 1, 14).unwrap().unwrap();
+    let mut ready = ended.ready.unwrap();
+    ready.tasks.push(ended.assignment.1.id);
     family.store.begin_result_turn(&ready, "Results", 14).unwrap();
     assert!(family.edits("parent", 2, "/tmp/a.rs", 14).is_empty());
     assert!(family.warnings("one").is_empty());
@@ -485,7 +487,9 @@ fn what_the_parent_changes_after_the_results_is_its_own() {
     family.give("one", &[]);
     family.edits("one", 1, "a.md", 13);
     family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
-    let ready = family.store.finish_task("one", 1, 14).unwrap().unwrap().ready.unwrap();
+    let ended = family.store.finish_task("one", 1, 14).unwrap().unwrap();
+    let mut ready = ended.ready.unwrap();
+    ready.tasks.push(ended.assignment.1.id);
     family.compares("one", &["a.md", "b.md"]);
     let turn = family.store.begin_result_turn(&ready, "Results", 14).unwrap();
     family.edits("parent", turn, "a.md", 14);

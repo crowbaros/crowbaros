@@ -68,7 +68,8 @@ def exercise(stub, parent):
     target = dict(instance='fixture', model='fixture', effort='high')
     reviews = [dict(target, brief='Private review', purpose='Check the ending'),
                dict(target, brief='wait', purpose='Check the title')]
-    side.fixture_file(stub, 'council', json.dumps(dict(key='check', purpose='Review the draft', assignments=reviews)))
+    side.fixture_file(stub, 'council', json.dumps(dict(key='check', purpose='Review the draft', report='group',
+                                                       assignments=reviews)))
     side.send(stub, 'Run the council', parent)
     pair = session.wait('one review has answered and the other is working',
                         lambda: (items := tasks()) and sorted(t['state'] for t in items) == ['done', 'working'] and items)

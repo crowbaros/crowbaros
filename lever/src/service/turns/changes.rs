@@ -76,6 +76,8 @@ struct Capture {
 pub(super) struct History {
     active: HashMap<String, Capture>,
     workers: Arc<()>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) held_for_test: bool,
 }
 
 pub(super) struct Finished {
@@ -181,6 +183,10 @@ impl History {
     }
 
     pub(super) fn advance(&mut self) -> Vec<Finished> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.held_for_test {
+            return Vec::new();
+        }
         let now = Instant::now();
         let mut finished = Vec::new();
         self.active.retain(|thread, capture| {

@@ -320,7 +320,8 @@ fn parses_every_lever_surface_message() {
             turn: 1,
             note: Note {
                 id: "note-a".into(),
-                text: "New session".into()
+                text: "New session".into(),
+                told: None,
             }
         })
     );
@@ -462,6 +463,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             note: Note {
                 id: "note-1".into(),
                 text: "Warm cache".into(),
+                told: None,
             },
         },
         true,
@@ -8949,6 +8951,19 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
     ));
     assert_eq!(timeline[7], TimelineItem::Prose("Final answer."));
 
+    turn.notes = vec![Note {
+        id: "told".into(),
+        text: "Lever told the Agent: “Check b.rs” finished.".into(),
+        told: Some(crowbar_protocol::lever::NotePlace {
+            at: at_p2 as u64,
+            order: 9,
+        }),
+    }];
+    let told = turn.timeline();
+    assert_eq!(told.len(), 9);
+    assert_eq!(told[3], TimelineItem::Told(&turn.notes[0]));
+    assert!(matches!(told[5], TimelineItem::Steer(s) if s.text == "Also check b.rs"));
+
     turn.compactions.clear();
     let with_legacy = turn.timeline();
     assert!(
@@ -9251,6 +9266,7 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             waiting: false,
             group_stopped: false,
             return_pending: false,
+            report: Default::default(),
             independent: false,
             kind: TaskKind::Review,
             id: "task-mid".into(),
@@ -9514,6 +9530,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 waiting: false,
                                 group_stopped: false,
                                 return_pending: false,
+                                report: Default::default(),
                                 independent: false,
                                 kind: TaskKind::Review,
                                 id: "tk1".into(),
@@ -9604,6 +9621,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                     prose_words.push_str(p);
                                 }
                                 TimelineItem::Steer(_) => seen_steers += 1,
+                                TimelineItem::Told(note) => panic!("no notice was given: {note:?}"),
                             }
                         }
 

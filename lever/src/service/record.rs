@@ -10,9 +10,9 @@ use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::{ImageRecord, OwnAct};
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
-    Broadcast, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, queued_event, request_event,
-    store_failed, subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved, thread_updated,
-    unix_now, video_event,
+    Broadcast, PeerReply, ThreadChange, act_event, act_output_event, compaction_event, note_wire, queued_event,
+    request_event, store_failed, subagent_act_event, subagent_text_event, text_event, thought_event, thread_moved,
+    thread_updated, unix_now, video_event,
 };
 use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{ReviewSession, SessionHistory};
@@ -22,11 +22,11 @@ use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
     ActPatch, ActPlace, ActRecord, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope,
-    GroupStop, LeftAct, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
+    GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
     PendingMoveUpdate, PostResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ReviewFolder, ReviewGroup,
     ReviewPlan, ReviewResult, ReviewReturn, Said, SameSessionTarget, SideLink, Speaker, Store, SubagentActPatch,
     SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord,
-    ThreadSummary, TitleBy, TurnRecord, VideoSource, ViewedFiles, WaitRecord,
+    ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -34,9 +34,9 @@ use crowbar_protocol::lever::{
     ProjectCopies, ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use crowbar_protocol::lever::{
-    CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, NoteWire, ParentActivity,
-    PendingRequest, QueuedState, RequestLink, RequestState, ReviewMembers, ReviewReceipt, SubagentState, TaskChild,
-    TaskHistory, TaskSummary, TurnFailure, TurnOrigin, TurnState,
+    CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
+    QueuedState, RequestLink, RequestState, ReviewMembers, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
+    TaskReport, TaskSummary, TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1024,6 +1024,22 @@ impl<'a> Recorded<'a> {
         self.store.review_results(target)
     }
 
+    pub(super) fn untold_tasks(&self, parent: &str) -> Result<Vec<UntoldTask>, String> {
+        self.store.untold_tasks(parent)
+    }
+
+    pub(super) fn group_tasks(&self, parent: &str, group: &str) -> Result<Vec<TaskSummary>, String> {
+        self.store.group_tasks(parent, group)
+    }
+
+    pub(super) fn results_read(&self, group: &str) -> Result<bool, String> {
+        self.store.results_read(group)
+    }
+
+    pub(super) fn tasks_still_running(&self, parent: &str, group: Option<&str>) -> Result<usize, String> {
+        self.store.tasks_still_running(parent, group)
+    }
+
     pub(super) fn return_waits_for_work(&self, parent: &str) -> bool {
         self.turns.has_live_session_work(parent) || self.journal.task_waits_for_writes(parent)
     }
@@ -1475,7 +1491,17 @@ impl<'a> Recorded<'a> {
         &self,
         thread: &str,
         turn: u64,
-    ) -> Result<Vec<(crowbar_protocol::lever::TurnDelegate, crowbar_protocol::lever::TaskKind)>, String> {
+    ) -> Result<
+        Vec<(
+            String,
+            crowbar_protocol::lever::TurnDelegate,
+            crowbar_protocol::lever::TaskKind,
+        )>,
+        String,
+    > {
+        if self.journal.stop_pending(None) || self.journal.has_unsaved_turn_endings() {
+            return Err("how some work ended is not saved yet".into());
+        }
         self.store.standing_choices(thread, turn)
     }
 
@@ -2100,11 +2126,48 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn hold_review(&mut self, target: &ReviewReturn) -> Result<(), String> {
-        self.store.hold_review(target)
+        self.store.hold_review(target)?;
+        self.journal.group_changed(&target.parent, &target.group);
+        Ok(())
+    }
+
+    pub(super) fn close_heard_group(&mut self, target: &ReviewReturn) -> Result<(), String> {
+        self.store.close_heard_group(&target.group)
     }
 
     pub(super) fn result_turn_begun(&mut self, target: &ReviewReturn, message: &str, now: i64) -> Result<u64, String> {
-        self.store.begin_result_turn(target, message, now)
+        let turn = self.store.begin_result_turn(target, message, now)?;
+        self.journal.group_changed(&target.parent, &target.group);
+        Ok(turn)
+    }
+
+    pub(super) fn heard_of(&mut self, parent: &str, turn: u64, work: &[&str]) -> Result<(), String> {
+        self.store.heard_of(parent, turn, work)
+    }
+
+    pub(super) fn result_read(&mut self, parent: &str, task: &str, turn: u64, arrives: bool) -> Result<(), String> {
+        if let Some(group) = self.store.result_read(parent, task, turn, arrives)? {
+            self.journal.group_changed(parent, &group);
+        }
+        Ok(())
+    }
+
+    pub(super) fn notice_taken(&mut self, notice: &NewNotice<'_>, log: &mut Log) -> Vec<Broadcast> {
+        match self.store.record_notice(notice, unix_now()) {
+            Ok(note) => vec![Broadcast {
+                thread_id: notice.thread.to_owned(),
+                message: WireEvent::Note {
+                    thread: notice.thread.to_owned(),
+                    turn: notice.turn,
+                    note: note_wire(&note),
+                }
+                .into(),
+            }],
+            Err(err) => {
+                self.lost_part(notice.thread, notice.turn, &err, log);
+                Vec::new()
+            }
+        }
     }
 
     pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {
@@ -2119,10 +2182,14 @@ impl<'a> Recorder<'a> {
             }
             match self.store.finish_task(&thread, turn, unix_now()) {
                 Ok(Some(finished)) => {
+                    let mut assignment = finished.assignment;
+                    self.turns.look_for_notices(&assignment.0);
                     if let Some(ready) = finished.ready {
                         self.journal.keep_return(ready, false);
                     }
-                    let assignment = finished.assignment;
+                    if assignment.1.report != TaskReport::Group {
+                        assignment.1.return_pending = false;
+                    }
                     self.turns.remember_parent(&thread, Some(&assignment));
                     events.push(task_event(assignment.0, assignment.1));
                 }
@@ -2418,6 +2485,7 @@ impl<'a> Recorder<'a> {
         self.turns.remember_side(thread_id, None);
         self.turns.forget_subagent_thread(thread_id);
         self.turns.forget_deliveries(thread_id);
+        self.turns.forget_notices(thread_id);
         self.turns.lift_held_stop(thread_id);
         self.turns.drain_done(thread_id);
         self.turns.drop_text_redactors_of(thread_id);
@@ -3118,10 +3186,7 @@ impl<'a> Recorder<'a> {
             message: WireEvent::Note {
                 thread: thread_id.to_string(),
                 turn,
-                note: NoteWire {
-                    id: note.id,
-                    text: note.text,
-                },
+                note: note_wire(&note),
             }
             .into(),
         }]

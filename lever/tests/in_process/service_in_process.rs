@@ -105,6 +105,15 @@ fn build_with_config(
     (svc, handle, log, db_path)
 }
 
+fn latest_author(db: &rusqlite::Connection, thread: &str) -> (u64, bool) {
+    db.query_row(
+        "SELECT turn_number,from_person FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1",
+        [thread],
+        |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?)),
+    )
+    .unwrap()
+}
+
 fn drive_harness_start(svc: &mut Service, log: &mut Log, thread_id: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while !svc

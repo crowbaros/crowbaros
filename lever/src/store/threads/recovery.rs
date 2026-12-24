@@ -1,3 +1,4 @@
+use super::returns::Arrival;
 use super::{RecoveryPlan, RecoveryTurn, ReviewFolder, ReviewReturn, Store, TASK_COLUMNS, TaskSummary, task_summary};
 use crate::harness::REVIEW_ACCESS;
 use crowbar_protocol::lever::{
@@ -5,30 +6,40 @@ use crowbar_protocol::lever::{
 };
 use rusqlite::{OptionalExtension, params};
 
-pub(super) fn summary(row: &rusqlite::Row<'_>, independent: bool) -> rusqlite::Result<Option<TaskRecovery>> {
+pub(super) fn summary(
+    row: &rusqlite::Row<'_>,
+    independent: bool,
+    arrival: Arrival,
+) -> rusqlite::Result<Option<TaskRecovery>> {
     let revision = row.get::<_, i64>("recovery_version")? as u64;
-    let state = match row.get::<_, String>("delivery")?.as_str() {
-        "held" if !independent && row.get::<_, bool>("eligible_for_recovery")? => {
+    let delivery: String = row.get("delivery")?;
+    let closed = matches!(delivery.as_str(), "delivered" | "manual");
+    let turn = row
+        .get::<_, Option<i64>>("arrival_turn")?
+        .filter(|_| closed || arrival == Arrival::Arrived)
+        .map(|turn| turn as u64);
+    let state = match (delivery.as_str(), turn) {
+        (_, Some(turn)) if row.get("arrival_interrupted")? => RecoveryState::ReturnInterrupted { turn },
+        ("suppressed", _) if revision > 0 => RecoveryState::Suppressed,
+        (_, Some(turn)) if revision > 0 => {
+            if row.get("only_read")? {
+                RecoveryState::Read { turn }
+            } else {
+                RecoveryState::Claimed { turn }
+            }
+        }
+        ("held", _) if !independent && row.get("eligible_for_recovery")? => {
             if row.get::<_, Option<bool>>("prompt_may_have_been_sent")? == Some(false) {
                 RecoveryState::Unsent
             } else {
                 RecoveryState::Uncertain
             }
         }
-        "held" => RecoveryState::Held,
-        "suppressed" if revision > 0 => RecoveryState::Suppressed,
-        "collecting" if revision > 0 => RecoveryState::Resumed,
-        "ready" if revision > 0 => RecoveryState::Returning,
-        "delivered" => {
-            let turn = row.get::<_, i64>("return_turn")? as u64;
-            if row.get::<_, Option<String>>("return_state")?.as_deref() == Some("interrupted") {
-                RecoveryState::ReturnInterrupted { turn }
-            } else if revision > 0 {
-                RecoveryState::Claimed { turn }
-            } else {
-                return Ok(None);
-            }
-        }
+        ("held", _) if matches!(arrival, Arrival::Next | Arrival::Later) => RecoveryState::Returning,
+        ("held", _) => RecoveryState::Held,
+        ("collecting", _) if arrival == Arrival::OnHold => RecoveryState::Held,
+        ("collecting", _) if revision > 0 => RecoveryState::Resumed,
+        ("ready", _) if revision > 0 => RecoveryState::Returning,
         _ => return Ok(None),
     };
     Ok(Some(TaskRecovery { revision, state }))
@@ -51,7 +62,8 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS} FROM changed_recoveries r
              CROSS JOIN task_groups g ON g.id=r.id JOIN tasks t ON t.group_id=g.id
-             WHERE NOT g.stopped ORDER BY g.seq,t.position"
+             WHERE NOT g.stopped OR t.id IN (SELECT task FROM task_arrivals
+                 WHERE task=t.id AND arrival='arrived' AND turn_interrupted) ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?;
         let changes = query
@@ -109,6 +121,7 @@ impl Store {
                 ],
                 |row| {
                     Ok(ReviewReturn {
+                        tasks: Vec::new(),
                         recovered: true,
                         parent: request.thread.clone(),
                         group: request.group.clone(),
@@ -193,7 +206,7 @@ impl Store {
             let updated = self
                 .conn
                 .execute(
-                    "UPDATE task_groups SET delivery=CASE
+                    "UPDATE task_groups SET on_hold=CASE WHEN ?3=0 THEN 0 ELSE on_hold END,delivery=CASE
                         WHEN ?3=0 THEN 'ready'
                         WHEN ?3<(SELECT count(*) FROM tasks WHERE group_id=?1 AND state='interrupted') THEN 'held'
                         ELSE 'collecting' END
@@ -223,6 +236,7 @@ impl Store {
                     .execute(
                         "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL,
                         starts=1,start_failure=NULL,last_start_failed=0,
+                        return_turn=NULL,read_turn=NULL,notice_turn=NULL,replaced_turn=NULL,
                         progress_turn=CASE WHEN ?5='send-again' THEN (
                             SELECT p.turn_number FROM interrupted_progress p WHERE p.task=tasks.id
                               AND (p.answer<>'' OR p.act_title IS NOT NULL)

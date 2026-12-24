@@ -145,8 +145,10 @@ can pass one check without passing the other. The person can also
   unfinished attached assignments and cancel that group's automatic
   return. Completed answers remain readable. Other groups and independent
   threads keep working.
-- **Read the answer.** When the group settles, Lever can start one parent
-  turn with the outcomes in request order. Each answer contributes up to
+- **Read the answer.** Lever tells a working parent [as each task
+  ends](../../lever/README.md#when-results-return) and never reports an answer
+  it has read. A waiting parent gets a turn for each result, or one turn with
+  the outcomes in request order if it asked for the whole group. Each answer contributes up to
   4,096 bytes of untrusted evidence. The person can open the assigned
   turn for more. The parent can [read the rest][L43] by passing
   `next_task_result` to `task_result`.
@@ -212,7 +214,7 @@ goal is complete.
 | --- | --- | --- |
 | [1. Threads working together](lever-issues.md#1-threads-working-together) | L01–L10 are complete. A parent can reuse a child or move while children work. The [system skill][L44] links to separate guides. [Research and reviews][L45] return with distinct instructions. | Q1–13, Q19, Q21–22, Q26, Q28 |
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. The parent can [read the full assigned answer][L43]. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
-| [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. [Assignment conditions][L47] survive a move and restart. Research groups can [exchange messages][L17]. The person or parent can [stop a group][L13]. The person can [recover interrupted work][L14]. Dependencies and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
+| [3. Coordinating work](lever-issues.md#3-coordinating-work) | A parent hears of [each result](../../lever/README.md#when-results-return) or of the whole group. [Assignment conditions][L47] survive a move and restart. Research groups can [exchange messages][L17]. The person or parent can [stop a group][L13]. The person can [recover interrupted work][L14]. Dependencies and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. A parent can [check capacity][L46] before delegating. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
 | [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows and get a [completion rule for visible work][L50]. [L48] is complete with [checks of action discovery in a large catalog](lever-action-discovery-2026-12-15.md). Desktop assignments, visits and live previews remain. | Q14–15, Q19, Q40–41 |
@@ -293,7 +295,7 @@ Keep these numbers stable when updating status.
 | **Q10** | Allow automatic selection among eligible instances and Models. Default **Allow delegation** on for enabled instances. Honor an explicit instance, Model and effort. | **Partial** · Discovery respects the settings. A council asks for missing choices. More adapters need separate proof for starting and taking work. [B1] [B2] [L01] [L02] [L03] [L04] [L05] |
 | **Q11** | Start fresh with the brief, applicable instructions, skills and project context. Let collaborators start fresh, take selected material or inherit permitted history. Keep independent reviews fresh. | **Partial** · Reviews and research accept a brief with optional conditions. Research accepts selected text. Collaborators can receive earlier eligible conversation on request. Shares stay with their owner. [B6] [L07] [L17] [L47] |
 | **Q12** | Inherit applicable standing limits and let the parent narrow them. Never inherit a share or root allowance. Withhold work unless the actual limits can be verified. | **Partial** · A reviewer must be read-only even under a Full access parent. Work gets the parent’s access and stops when the parent has less. Confirm the instance and folder again on launch and follow-up. [A3] [B6] [L01] [L02] [L03] |
-| **Q13** | Let a parent continue and receive individual results as they arrive, or wait for selected work. Show which it chose. Lever wakes the parent without polling. | **Partial** · Both clients show a parent working or waiting for research. The council returns one ordered report when all reviewers settle and the parent is free. The person’s queued messages go first. [C1] [C2] [C3] [L07] [L16] |
+| **Q13** | Let a parent continue and receive individual results as they arrive, or wait for selected work. Show which it chose. Lever wakes the parent without polling. | **Partial** · A working parent gets [a notice as each task ends](../../lever/README.md#when-results-return). A waiting one is woken by each result, or once for the whole group if it asked for that. Both clients show the choice and a parent waiting for research. The council asks for one ordered report. The person’s messages go first. Waiting for selected work remains. [C1] [C2] [C3] [L07] [L16] |
 
 ### Q14 to Q21. What the operating system contributes
 

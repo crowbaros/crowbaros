@@ -63,7 +63,7 @@ def resume_unsent(stub, parent):
             return group
 
     reviews = [dict(TARGET, brief=part, purpose='Read ' + part) for part in PARTS]
-    request = dict(key='draft', purpose='Review the draft', assignments=reviews)
+    request = dict(key='draft', purpose='Review the draft', report='group', assignments=reviews)
     side.fixture_file(stub, 'council', json.dumps(request))
     side.fixture_file(stub, 'hold-review', '')
     side.send(stub, 'Run the council', parent)
