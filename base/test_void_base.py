@@ -994,7 +994,7 @@ class Desktop(BuildFixture):
         self.assertEqual(image.binaries()['crowbar-launcher'].name, 'crowbar-launcher')
         image_sh = image_install_scripts()
         links = re.search(r'for helper in ([^;]+); do\n    ln -sfn crowbar-helpers ', image_sh)
-        self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper', 'boot-kernel'])
+        self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper', 'boot-kernel', 'log-limit'])
         self.assertIn('exec /usr/local/bin/crowbar-launcher\n', (rootfs.HERE / 'desktop/launcher-run').read_text())
 
     def test_the_lab_installer_receives_whole_packages_and_no_desktop_binaries(self):
@@ -2156,7 +2156,7 @@ class RootHelperChecks(unittest.TestCase):
         self.assertIn('--root-helper-socket /run/crowbar-trusted/root-helper/compositor --root-helper-uid 0', compositor_run)
 
         image_sh = image_install_scripts()
-        self.assertIn('for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel; do', image_sh)
+        self.assertIn('for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel log-limit; do', image_sh)
 
         sudoers = (rootfs.HERE / 'desktop/sudoers').read_text()
         self.assertIn('%wheel ALL=(ALL:ALL) ALL', sudoers)
