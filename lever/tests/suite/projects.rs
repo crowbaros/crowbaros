@@ -1736,7 +1736,7 @@ fn failed_delete_and_rejected_model_preserve_pending_session_reset() {
         "rejected set-model flushed pending reset early: {rpcs:?}"
     );
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "DELETE ON threads");
     write_frame(&mut client, &json!({ "op": "delete", "thread": tid })).unwrap();
     let del_err = read_until(&mut client, |f| f.get("reply").is_some());

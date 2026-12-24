@@ -3019,7 +3019,7 @@ fn renaming_a_harness_updates_the_watchers_of_its_threads() {
     let settings_path = dir.0.join("cfg/crowbaros/lever.json");
     let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
     let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch(
         "INSERT INTO threads (id,title,cwd,harness_instance,created_at,updated_at) VALUES
         ('local','Local','/tmp','claude-code',1,2),

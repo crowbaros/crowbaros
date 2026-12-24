@@ -189,7 +189,7 @@ fn unknown_update_is_kept_as_json_and_shown_plainly_and_post_turn_updates_are_re
     assert_eq!(turn["acts"][0]["state"], "done");
     assert_eq!(turn["acts"][0]["detail"], "finished after turn");
 
-    let conn = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let conn = rusqlite::Connection::open(lever.database()).unwrap();
     let mut stmt = conn
         .prepare("SELECT raw_json, plain_text, after_turn FROM notes WHERE thread_id = ?1 ORDER BY seq ASC")
         .unwrap();
@@ -568,7 +568,7 @@ fn stale_recorded_turn_is_interrupted_and_broadcast_on_idle_stop() {
     let thread_id = sent["thread"].as_str().unwrap().to_string();
     while read_frame(&mut peer).unwrap()["event"] != "done" {}
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
         "UPDATE turns SET state = 'working', ended_at = NULL WHERE thread_id = ?1 AND turn_number = 1",
         [&thread_id],
@@ -702,7 +702,7 @@ fn stale_recorded_turn_is_interrupted_when_harness_settings_stop_an_idle_slot() 
             .unwrap()
     );
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
         "UPDATE turns SET state = 'working', ended_at = NULL WHERE thread_id = ?1 AND turn_number = 1",
         [&thread_id],
@@ -2127,7 +2127,7 @@ fn a_peer_that_reads_none_of_a_threads_events_is_closed_and_the_thread_goes_on()
         "the stalled peer was sent everything: {got} bytes"
     );
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let (state, saved): (String, i64) = db
         .query_row("SELECT state, length(answer) FROM turns", [], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -2161,7 +2161,7 @@ fn a_turn_the_database_did_not_take_fails_and_its_end_is_saved_when_the_database
     let (thread, turn) = send(&mut peer, None, "Say two things");
     read_until(&mut peer, |frame| frame["event"] == "text");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch("ALTER TABLE turns RENAME TO turns_away").unwrap();
 
@@ -2210,7 +2210,7 @@ fn a_turn_working_when_lever_is_told_to_stop_is_interrupted_in_the_record_it_lea
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let (state, ended): (String, Option<i64>) = db
         .query_row("SELECT state, ended_at FROM turns", [], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -2405,7 +2405,7 @@ fn a_harness_that_ends_while_the_database_takes_no_writes_still_interrupts_its_t
     let (thread, turn) = send(&mut peer, None, "Now crash");
     read_until(&mut peer, |frame| frame["event"] == "text");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE OF state ON turns");
     let end = turn_events(&mut peer, &thread, turn).pop().unwrap();
     assert_eq!(end["event"], "interrupted", "who is watching is told all the same");
@@ -2430,7 +2430,7 @@ fn a_message_the_database_takes_only_part_of_begins_no_turn() {
     let (thread, turn) = send(&mut peer, None, "First");
     turn_events(&mut peer, &thread, turn);
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE OF updated_at ON threads");
     for request in [
         json!({ "op": "send", "thread": thread, "text": "Second" }),
@@ -2635,7 +2635,7 @@ fn a_session_the_record_did_not_take_is_not_used() {
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
     end_thread_harness(&mut peer, &a);
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE OF harness_session_id ON threads");
     let (b, turn) = send(&mut peer, None, "B unsaved");
     let end = turn_events(&mut peer, &b, turn).pop().unwrap();
@@ -2672,7 +2672,7 @@ fn a_turn_whose_end_waits_to_be_saved_has_ended_for_whoever_asks() {
     let (thread, turn) = send(&mut peer, None, "Wait");
     read_until(&mut peer, |frame| frame["event"] == "text");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE OF state ON turns");
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread, "turn": turn })).unwrap();
     assert_eq!(turn_events(&mut peer, &thread, turn).pop().unwrap()["event"], "stopped");
@@ -3372,7 +3372,7 @@ fn a_thread_whose_own_session_was_not_saved_once_loads_it_again() {
     assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
     end_thread_harness(&mut peer, &a);
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE OF harness_session_id ON threads");
     let (_, turn) = send(&mut peer, Some(&a), "A two");
     let end = turn_events(&mut peer, &a, turn).pop().unwrap();
@@ -3389,7 +3389,7 @@ fn a_thread_whose_own_session_was_not_saved_once_loads_it_again() {
 }
 
 fn seed_task_history(lever: &RunningLever) {
-    let mut db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let mut db = rusqlite::Connection::open(lever.database()).unwrap();
     let tx = db.transaction().unwrap();
     tx.execute_batch(
         "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
@@ -3489,7 +3489,7 @@ fn task_links_survive_paging_and_reconnect_with_bounded_excerpt_only() {
 fn one_thread_change_sends_one_summary_to_each_watcher_and_deletion_sends_only_the_id() {
     let dir = TempDir::new();
     let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch(
         "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<500)
          INSERT INTO threads (id,title,cwd,created_at,updated_at,archived)
@@ -3536,7 +3536,7 @@ fn list_after_a_missed_change() -> Value {
     let dir = TempDir::new();
     let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
     seed_task_history(&lever);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let mut watchers = [handshake(&lever.person), handshake(&lever.surface)];
     for peer in &mut watchers {
         assert_eq!(ask_lever(peer, json!({"op":"list","watch":true}))["reply"], "list");
@@ -3595,7 +3595,7 @@ fn a_replacement_list_reports_only_work_that_finished_while_each_peer_watched() 
         }),
     );
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let watch = || {
         let mut peer = handshake(&lever.surface);
         assert_eq!(ask_lever(&mut peer, json!({"op":"list","watch":true}))["reply"], "list");

@@ -362,7 +362,7 @@ fn wrong_choices_and_failed_recording_publish_no_partial_copy() {
     ] {
         assert_eq!(ask_lever(&mut peer, bad)["code"], "invalid-request");
     }
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "INSERT ON project_copies");
     assert_eq!(ask_lever(&mut peer, request.clone())["code"], "storage-error");
     assert!(listed(&mut peer, &project).is_empty());
@@ -810,7 +810,7 @@ fn a_project_opened_again_after_a_restart_keeps_its_identity_and_takes_its_first
 }
 
 #[test]
-fn an_older_store_is_set_aside_and_no_work_folder_beside_it_is_touched() {
+fn databases_of_other_versions_and_the_work_beside_them_are_never_touched() {
     let dir = TempDir::new();
     let source = dir.0.join("Book");
     fs::create_dir(&source).unwrap();
@@ -827,72 +827,76 @@ fn an_older_store_is_set_aside_and_no_work_folder_beside_it_is_touched() {
     let copy = create(&mut peer, &ask(&project));
     let (thread, turn) = send(&mut peer, None, "Read the draft");
     turn_events(&mut peer, &thread, turn);
-    let work = [
+    let mut left = vec![
         working(&copy).join("text"),
         working(&copy).join("new page"),
         lever.state.join("attachments").join(&thread).join("page.png"),
         lever.state.join("review-homes").join(&thread).join("session"),
         threads.join(&thread).join("profile"),
     ];
-    for path in &work {
+    for path in &left {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "not saved anywhere else").unwrap();
     }
     lever.kill_and_wait();
-    let state = lever.state.clone();
-    let kept = state.join("lever-v66.sqlite");
-    rusqlite::Connection::open(state.join("lever.sqlite"))
+    let database = lever.database();
+    let current = database.file_name().unwrap().to_str().unwrap();
+    let version: u32 = current
+        .strip_prefix("lever-v")
+        .and_then(|rest| rest.strip_suffix(".sqlite"))
         .unwrap()
-        .execute("UPDATE meta SET value='66' WHERE key='schema_version'", [])
+        .parse()
         .unwrap();
-    let untouched = || {
-        for path in &work {
-            assert_eq!(
-                fs::read(path).unwrap(),
-                b"not saved anywhere else",
-                "{}",
-                path.display()
-            );
+    for kind in ["", "-wal", "-shm"] {
+        let saved = lever.state.join(format!("{current}{kind}"));
+        assert!(fs::metadata(&saved).unwrap().len() > 0, "{kind}");
+        for name in [
+            "lever.sqlite".to_owned(),
+            format!("lever-v{}.sqlite", version - 1),
+            format!("lever-v{}.sqlite", version + 1),
+        ] {
+            let other = lever.state.join(format!("{name}{kind}"));
+            fs::copy(&saved, &other).unwrap();
+            fs::set_permissions(&other, fs::Permissions::from_mode(0o640)).unwrap();
+            left.push(other);
         }
-        let db = rusqlite::Connection::open(&kept).unwrap();
-        let saved: (String, String) = db
-            .query_row("SELECT t.id,c.id FROM threads t, project_copies c", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+        fs::remove_file(saved).unwrap();
+    }
+    let look = || {
+        left.iter()
+            .map(|path| {
+                let found = fs::metadata(path).unwrap();
+                let same = (found.ino(), found.mode(), found.mtime(), found.mtime_nsec());
+                (path, same, fs::read(path).unwrap())
             })
-            .unwrap();
-        assert_eq!(json!([saved.0, saved.1]), json!([thread, copy["id"]]));
+            .collect::<Vec<_>>()
     };
+    let before = look();
 
     let mut lever = start();
     let mut peer = handshake(&lever.person);
     assert_eq!(ask_lever(&mut peer, json!({"op":"list"}))["threads"], json!([]));
     assert_eq!(ask_lever(&mut peer, json!({"op":"projects"}))["projects"], json!([]));
-    let told = |log: &str| {
-        log.lines()
-            .filter(|line| line.contains(" store: ") && line.contains(kept.to_str().unwrap()))
-            .count()
-    };
-    assert_eq!(told(&lever.log_text()), 1, "{}", lever.log_text());
-    untouched();
-
     let again = open(&mut peer, &source);
-    assert_ne!(again, project);
-    assert!(listed(&mut peer, &again).is_empty());
     let later = create(&mut peer, &ask(&again));
     assert_ne!(working(&later), working(&copy));
-    let (passing, turn) = send(&mut peer, None, "Read it again");
+    let (kept, turn) = send(&mut peer, None, "Read it again");
+    turn_events(&mut peer, &kept, turn);
+    let (passing, turn) = send(&mut peer, None, "Read it once");
     turn_events(&mut peer, &passing, turn);
     let deleted = ask_lever(&mut peer, json!({"op":"delete","thread":passing}));
     assert_eq!(deleted["reply"], "deleted", "{deleted}");
-    untouched();
     lever.signal(libc::SIGTERM);
     assert!(lever.wait().success());
+    assert!(look() == before);
 
     let lever = start();
     let mut peer = handshake(&lever.person);
+    let threads = ask_lever(&mut peer, json!({"op":"list"}))["threads"].clone();
+    assert_eq!(threads.as_array().unwrap().len(), 1, "{threads}");
+    assert_eq!(threads[0]["thread"], kept);
     assert_eq!(listed(&mut peer, &again)[0]["copy"], later);
-    assert_eq!(told(&lever.log_text()), 1);
-    untouched();
+    assert!(look() == before);
 }
 
 #[test]

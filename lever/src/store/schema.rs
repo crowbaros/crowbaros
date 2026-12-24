@@ -1,192 +1,15 @@
-//! SQLite schema definition, how a store made by another Lever is met, and startup crash recovery.
+//! SQLite schema definition and startup crash recovery.
 
-use super::sidecar;
 use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK};
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
-use std::fs::File;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use std::path::Path;
 
-/// The version of the schema this Lever writes, and the only one it reads.
-/// A database with a newer version is not opened, and one with an older
-/// version is set aside.
 pub(super) const SCHEMA_VERSION: u32 = 67;
 
-const LOCK_WAIT: Duration = Duration::from_secs(5);
-const LOCK_RETRY: Duration = Duration::from_millis(20);
-
-pub(super) enum Found {
-    Empty,
-    Current,
-    Older(Option<u32>),
-}
-
-fn open_to_inspect(path: &Path) -> rusqlite::Result<Connection> {
-    let open = |access| {
-        let conn = Connection::open_with_flags(path, access)?;
-        conn.busy_timeout(LOCK_WAIT)?;
-        is_empty(&conn)?;
-        Ok(conn)
-    };
-    match open(OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Err(e) if has_unfinished_write(&e) => {
-            open(OpenFlags::SQLITE_OPEN_READ_WRITE)?.close().map_err(|(_, e)| e)?;
-            open(OpenFlags::SQLITE_OPEN_READ_ONLY)
-        }
-        opened => opened,
-    }
-}
-
-fn has_unfinished_write(error: &rusqlite::Error) -> bool {
-    error
-        .sqlite_error()
-        .is_some_and(|e| e.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
-}
-
-pub(super) fn inspect(path: &Path) -> Result<Found, String> {
-    let unreadable =
-        |e: rusqlite::Error| format!("could not read the schema version of database {}: {e}", path.display());
-    let conn = open_to_inspect(path).map_err(unreadable)?;
-    if is_empty(&conn).map_err(unreadable)? {
-        return Ok(Found::Empty);
-    }
-    let has_meta = conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )
-        .map_err(unreadable)?;
-    if !has_meta {
-        return Ok(Found::Older(None));
-    }
-    let text = match conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
-        r.get::<_, String>(0)
-    }) {
-        Ok(text) => text,
-        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(Found::Older(None)),
-        Err(e) => return Err(unreadable(e)),
-    };
-    match text.parse::<u32>() {
-        Ok(SCHEMA_VERSION) => Ok(Found::Current),
-        Ok(stored) if stored < SCHEMA_VERSION => Ok(Found::Older(Some(stored))),
-        Ok(stored) => Err(format!(
-            "database {} has schema version {stored}, newer than this Lever's {SCHEMA_VERSION}; it was written by a newer Lever",
-            path.display()
-        )),
-        Err(_) => Err(format!(
-            "database {} has a schema version this Lever cannot read: {text:?}",
-            path.display()
-        )),
-    }
-}
-
-fn is_empty(conn: &Connection) -> rusqlite::Result<bool> {
-    conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| r.get(0))
-}
-
-pub(super) fn set_aside(path: &Path, version: Option<u32>) -> Result<PathBuf, String> {
-    let failed = |e: &dyn std::fmt::Display| {
-        format!(
-            "could not set aside database {}, which an older Lever wrote: {e}",
-            path.display()
-        )
-    };
-    let _held = hold_finished(path).map_err(|e| failed(&e))?;
-    crate::sys::chmod(path, 0o600).map_err(|e| failed(&e))?;
-
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let kept = version.map_or_else(|| format!("{stem}-unversioned"), |v| format!("{stem}-v{v}"));
-    let mut number = 1;
-    loop {
-        let name = if number == 1 {
-            format!("{kept}.sqlite")
-        } else {
-            format!("{kept}-{number}.sqlite")
-        };
-        let target = path.with_file_name(name);
-        if is_there(&sidecar(&target, "-wal")).map_err(|e| failed(&e))?
-            || is_there(&sidecar(&target, "-journal")).map_err(|e| failed(&e))?
-        {
-            number += 1;
-            continue;
-        }
-        match crowbar_fs::placement::rename_noreplace(path, &target) {
-            Ok(()) => {
-                let _ = crowbar_fs::sync_parent_dir(&target);
-                return Ok(target);
-            }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
-            Err(e) => return Err(failed(&e)),
-        }
-    }
-}
-
-fn hold_finished(path: &Path) -> Result<File, String> {
-    let text = |e: std::io::Error| e.to_string();
-    let written = path.canonicalize().map_err(text)?;
-    let give_up = Instant::now() + LOCK_WAIT;
-    loop {
-        finish_writes(path, give_up)?;
-        let held = hold_alone(path, give_up).map_err(text)?;
-        if !is_there(&sidecar(&written, "-wal")).map_err(text)?
-            && !is_there(&sidecar(&written, "-journal")).map_err(text)?
-        {
-            return Ok(held);
-        }
-        drop(held);
-        if Instant::now() >= give_up {
-            return Err("another program left a write to it unfinished".into());
-        }
-        std::thread::sleep(LOCK_RETRY);
-    }
-}
-
-fn finish_writes(path: &Path, give_up: Instant) -> Result<(), String> {
-    let text = |e: rusqlite::Error| e.to_string();
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(text)?;
-    conn.busy_timeout(give_up.saturating_duration_since(Instant::now()))
-        .map_err(text)?;
-    for mode in ["truncate", "delete"] {
-        let journal: String = conn
-            .query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))
-            .map_err(text)?;
-        if journal != mode {
-            return Err("its write-ahead log could not be finished".into());
-        }
-    }
-    conn.close().map_err(|(_, e)| text(e))
-}
-
-fn hold_alone(path: &Path, give_up: Instant) -> std::io::Result<File> {
-    let file = File::open(path)?;
-    loop {
-        match crate::sys::hold_alone(&file) {
-            Ok(()) => return Ok(file),
-            Err(e) if e.kind() != ErrorKind::WouldBlock => return Err(e),
-            Err(_) if Instant::now() >= give_up => return Err(std::io::Error::other("another program has it open")),
-            Err(_) => std::thread::sleep(LOCK_RETRY),
-        }
-    }
-}
-
-fn is_there(path: &Path) -> std::io::Result<bool> {
-    match path.symlink_metadata() {
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
-fn create(conn: &Connection) -> rusqlite::Result<()> {
+fn create_if_empty(conn: &Connection) -> rusqlite::Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    if is_empty(&tx)? {
+    if tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| r.get(0))? {
         tx.execute_batch(SCHEMA)?;
-        tx.execute(
-            "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)",
-            params![SCHEMA_VERSION.to_string()],
-        )?;
     }
     tx.commit()
 }
@@ -200,7 +23,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          PRAGMA busy_timeout = 5000;",
     )
     .map_err(failed)?;
-    create(conn).map_err(failed)?;
+    create_if_empty(conn).map_err(failed)?;
 
     recover_tasks(conn, now)?;
     conn.execute_batch(

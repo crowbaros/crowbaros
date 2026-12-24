@@ -26,7 +26,7 @@ fn a_thread_in_a_copy_it_does_not_own_cannot_continue_there_and_keeps_others_out
     let child = fork(&mut peer, &source, "revise");
     let copy = prepared(&mut peer, &project);
     lever.kill_and_wait();
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let setup = || -> Option<String> {
         db.query_row("SELECT setup FROM project_copies", [], |r| r.get(0))
             .unwrap()

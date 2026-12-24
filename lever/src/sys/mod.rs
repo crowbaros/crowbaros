@@ -22,7 +22,7 @@ pub use fds::{
     LockError, chmod, current_uid, fchmod, lock_exclusive, peer_uid, poll, random_hex, remove_stale_socket,
     set_nonblocking,
 };
-pub(crate) use fds::{WakePipe, WakeSender, civil_from_days, days_from_civil, hold_alone, normalize_lexical};
+pub(crate) use fds::{WakePipe, WakeSender, civil_from_days, days_from_civil, normalize_lexical};
 pub(crate) use process::pid_is_dead;
 #[cfg(test)]
 use process::{

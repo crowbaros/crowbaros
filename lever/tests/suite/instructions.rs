@@ -681,8 +681,9 @@ fn side_and_forks_follow_the_person_while_a_review_follows_its_brief() {
     );
     assert_eq!(seen["capabilities"]["skills"], json!([]));
     lab.peer = None;
-    lab.lever.take().unwrap().kill_and_wait();
-    rusqlite::Connection::open(lab.dir.0.join("state/lever.sqlite"))
+    let mut lever = lab.lever.take().unwrap();
+    lever.kill_and_wait();
+    rusqlite::Connection::open(lever.database())
         .unwrap()
         .execute("UPDATE thread_sides SET read_only=1", [])
         .unwrap();

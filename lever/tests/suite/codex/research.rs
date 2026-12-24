@@ -109,7 +109,7 @@ fn research_rejects_unknown_targets_and_incompatible_access_before_launch() {
     let mut independent = review(&parent, "review", "What was counted?");
     independent["context"] = json!("Extra text");
     assert_eq!(call(&mut peer, independent)["code"], "invalid-request");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute("UPDATE threads SET mode='configured' WHERE id=?1", [&parent])
         .unwrap();
     let refusal = call(&mut peer, research(&parent, "blocked"));
@@ -650,7 +650,7 @@ fn only_an_idle_matching_child_of_this_parent_can_take_more_research() {
         invalid["reuse_child"] = malformed;
         assert_eq!(call(&mut peer, invalid)["code"], "invalid-request");
     }
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     for (field, value) in [
         ("archived", "1"),
         ("waits_stopped", "1"),
@@ -857,7 +857,7 @@ fn a_child_keeps_its_receipt_and_can_be_reassigned_once_the_parents_access_is_co
     let child = first["child"].as_str().unwrap();
     let original = review_ended(&mut peer, &first);
     turn_events(&mut peer, &parent, 2);
-    let db = lever.state.join("lever.sqlite");
+    let db = lever.database();
     lever.kill_and_wait();
     rusqlite::Connection::open(&db)
         .unwrap()

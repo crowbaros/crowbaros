@@ -5729,9 +5729,8 @@ destination chosen when it was launched. Wait for the action to finish
 or stop it before sending the first message. Lever sends no first
 message until it confirms the action's control group is empty. When
 Lever starts, it ends any action an earlier Lever left running on one
-of its threads. It does not end one when it [sets that thread's database
-aside](#which-databases-lever-opens) at the same start. An existing
-conversation's allowances are never borrowed. Include `copy_path` to work in a managed copy of
+of its threads. It does not end one whose thread is in [another version's
+database](#which-databases-lever-opens). An existing conversation's allowances are never borrowed. Include `copy_path` to work in a managed copy of
 the action's folder. A missing, replaced or unrelated copy stops the
 request. Lever never retries in the original folder.
 
@@ -7817,12 +7816,12 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 
 - `copies/<copy-id>` holds each [project copy](#create-project-copy-project-copies-cancel-project-copy).
   The `projects`, `project_folders` and `project_copies` tables in
-  `lever.sqlite` keep the IDs, choices and folder identities. A thread's
+  the database keep the IDs, choices and folder identities. A thread's
   `copy_id` links it to its working copy. A keyed `launch_requests` row
   holds the copy ID during preparation and the thread ID after launch.
   `project_notes` keeps each project's [notes](#project-notes).
-- `lever.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
-  plus `0600` sidecar `-wal`/`-shm` files): Lever's database holding `threads`
+- `lever-v<version>.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
+  plus `0600` sidecar `-wal`/`-shm` files): [Lever's database](#which-databases-lever-opens), holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
   (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`,
   `compactions`, `requests`,
@@ -7834,9 +7833,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   and identity), the `waits` that
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
-  person's answer), and the starting mode. Its `meta` table keeps the schema's
-  version. [Which databases Lever opens](#which-databases-lever-opens) says
-  what Lever does with each version.
+  person's answer), and the starting mode.
   `draft_sends` keeps only the drawer's first-send key and the resulting
   thread ID or `NULL`. The receipt survives thread deletion so that a
   delayed send cannot recreate the thread. Unsent drafts stay with the shell.
@@ -7859,8 +7856,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `videos/` with one still for each [video in a reply](#videos-in-a-reply).
   Archiving keeps the folder and deleting the thread removes it. A fork copies none of it.
 - `lever.log` (mode `0600`, rotated at 4 MiB to `lever.log.1`): UTC-timestamped
-  lines for `start`, `restart`, `store` (an older database set aside),
-  `listening`, `connection`, `harness`, `waits`, `stop`, and `error`. Nothing a peer sent, a thread said, or a harness answered is
+  lines for `start`, `restart`, `listening`, `connection`, `harness`, `stop`,
+  and `error`. Nothing a peer sent, a thread said, or a harness answered is
   ever written to `lever.log`.
 - `running` (mode `0600`): holds Lever's PID while running and is removed on a
   clean stop. If present at the next start, Lever logs a `restart` entry naming
@@ -7868,23 +7865,19 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 
 ### Which databases Lever opens
 
-Lever reads one schema version, its own, and converts no other:
+The database's name holds the version of its schema, as in `lever-v1.sqlite`.
+Lever opens the one with its own version. It makes that one when it is missing
+or empty. If SQLite cannot read it, Lever does not start and leaves the file's
+contents as they are.
 
-| `lever.sqlite` | What Lever does |
-|---|---|
-| Missing or empty | Makes a new database |
-| Its own version | Opens it and leaves the schema as it is |
-| An older version, or tables with no version | Sets it aside and starts an empty one |
-| A newer version, or one it cannot read | Does not start, and leaves it as it is |
+Lever never looks for a database with another name. One of an earlier or later
+version, and a `lever.sqlite`, stay as they are, and a Lever of that version
+opens its own again. The person can delete one, with its `-wal`
+and `-shm` files, once they need no Lever of that version.
 
-A database set aside stays in the state folder with every row and mode `0600`,
-as `lever-v<version>.sqlite` or `lever-unversioned.sqlite`. When that name is
-taken, `-2`, `-3` and so on go before `.sqlite`. A `store` line in `lever.log`
-says where it is. Lever never opens or removes it.
-
-The folders beside the database and each thread's own files stay too, with any
-work in them that is saved nowhere else. The new database starts with none of
-those threads, projects or copies.
+The first start with a new schema version therefore lists no earlier threads,
+projects, copies or waits. The folders beside the database and each thread's own
+files stay, with any work in them that is saved nowhere else.
 
 A harness keeps its own sessions, so some conversations come back within
 seconds. Lever adds each session it [finds in a harness](#the-harness) as a new
@@ -7899,19 +7892,6 @@ thread, with a new ID and the harness's own title:
 Such a thread has the access new threads start with, or for Codex none until the
 person chooses it, whatever it had before. It has no project until the person
 opens its folder as one.
-
-Lever sets the database aside only when no other program has it open, even one
-that neither reads nor writes. Such a program would go on to use the new
-database's log with the old file and could overwrite both. Lever waits a few
-seconds for it to close the database. If it ends in the middle of a write, Lever
-first keeps what it committed and undoes the rest. If it does not close the
-database in time, or the database cannot be set aside for another reason, Lever
-does not start. The database keeps its name and every row, and the next start
-tries again.
-
-If Lever is stopped while it sets a database aside or makes a new one, the next
-start undoes a write that was cut short and carries on. Every row is then under
-the old name or the new one.
 
 ### Pictures the Agent looks at
 
