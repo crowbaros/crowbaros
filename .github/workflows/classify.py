@@ -318,9 +318,9 @@ def on_depot(env):
 
 
 def with_runners(legs, env):
-    """Each leg with its runner. Some tests in Apps need a newer kernel than Depot's Linux 6.12."""
+    """Each leg with its runner. Depot costs money, so it takes only the two that would finish last."""
     depot = on_depot(env)
-    return [{"suite": leg, "runner": DEPOT if depot and leg != "Apps" else GITHUB} for leg in legs]
+    return [{"suite": leg, "runner": DEPOT if depot and leg in ("Shell", "Viewer") else GITHUB} for leg in legs]
 
 
 def rust_legs(outputs):

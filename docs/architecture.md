@@ -3703,11 +3703,11 @@ every crate and saves the build cache. `Interface` starts only the legs a change
 | `Shell`, `Viewer` | The tests of that one app |
 | `Desktop` | The saved appearance and spelling checks |
 
-`Interface`'s legs run on [Depot](https://depot.dev) for a pull request from this
-repository while the repository variable `CI_DEPOT` is `on`. Every other run and
-every other job uses GitHub's runners. `Apps` stays there because some of its
-tests need a newer kernel than Depot's Linux 6.12, as some of Rust's do, and
-`Base boots` because Depot has no KVM. Depot's legs build without a cache.
+`Shell` and `Viewer` run on [Depot](https://depot.dev), without a cache, for a
+pull request from this repository while the repository variable `CI_DEPOT` is
+`on`. Every other run and every other job uses GitHub's runners, which are free.
+Some tests of `Apps` and `Rust` could not move: they need a newer kernel than
+Depot's Linux 6.12. Nor could `Base boots`, since Depot has no KVM.
 
 If Depot stops taking jobs, its legs wait in the queue and `CI passed` waits with
 them. Set `CI_DEPOT` to `off`, cancel the run and choose *Re-run all jobs*.

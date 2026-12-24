@@ -875,7 +875,7 @@ class Changes(unittest.TestCase):
                         ours = (switch, event, repo, source) == ('on', 'pull_request', *['crowbaros/crowbaros'] * 2)
                         with self.subTest(**env):
                             self.assertEqual(classify.with_runners(legs, env), [
-                                {'suite': leg, 'runner': classify.DEPOT if ours and leg != 'Apps' else classify.GITHUB}
+                                {'suite': leg, 'runner': classify.DEPOT if ours and leg in ('Shell', 'Viewer') else classify.GITHUB}
                                 for leg in legs])
 
     def test_only_interface_can_run_on_depot(self):
