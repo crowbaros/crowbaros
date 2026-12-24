@@ -30,7 +30,7 @@ pub mod time_format;
 pub mod tree_check;
 mod typography;
 
-pub use color_picker::{AccentGuide, ColorPick, ColorPicker};
+pub use color_picker::{ColorPick, ColorPicker};
 #[cfg(feature = "gpui-component")]
 pub use component_input::component_input;
 pub use components::{

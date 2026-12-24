@@ -137,7 +137,9 @@ refuses a theme that changed since. A new theme arrives as one folder with one
 rename. An edit replaces only `theme.json`, after its new pictures and before it
 removes the ones it no longer lists, and leaves other files in the folder alone.
 A name or an ID that any theme uses, even a hidden one, is refused for a new
-theme.
+theme. An edit may keep a name, author or background filename that a new theme
+could not have. `ThemeStore::background_name` names an added picture so that it
+never meets a file in that folder, even one the same edit drops.
 
 `reset_theme` removes an edit. `delete_theme` removes a personal theme, and
 hides a shipped or installed one after removing its edit. `restore_theme` shows
@@ -145,6 +147,10 @@ it again. None of these changes the desktop except deleting the theme it shows:
 the desktop then moves to embedded Nullkeel in the same tone, which one Undo
 reverses. If the original of an edited theme disappears, the edit is an ordinary
 personal theme.
+
+A theme in the person's folder lists only the backgrounds that resolve, because an
+original can rename or lose its pictures beneath an edit. An edit left with none of
+them lists those of its original.
 
 If `library.json` cannot be read, nothing is hidden, favorites are unavailable
 and nothing replaces the file. Until it exists, favorites come from the older
@@ -169,7 +175,8 @@ person with a single link. Paths cannot traverse symbolic links.
 | `wallpaper-<sha256>.rgba` | Header and pixels of a picture the record names |
 | `foot.sha256`, `ghostty.sha256` | [Receipts](#application-settings) of the terminal palettes |
 | `active.unreadable.json` | A record that a [recovery](#recovery) replaced, also `-2` and `-3` |
-| `earlier-version/` | What an earlier version saved |
+| `earlier-version/` | What an earlier version saved, and pictures beside a record that could not be read |
+| `wallpaper-<sha256>.rgba.1` and the like | A file that `earlier-version/` could not take |
 
 A desktop is a copy of the theme's ID, name, tone and colors, its wallpaper and the
 person's preferences. Changing or removing a theme's folder leaves it as it is.
@@ -191,7 +198,9 @@ converts the last one in memory and changes no file. A choice that was locked ac
 themes or made for the applied theme becomes the desktop-wide one, a personal accent
 becomes part of the saved colors, and Studio Mode and the high contrast switch
 become Nullkeel Mono and a High Contrast theme, with the person's own theme one Undo
-away.
+away. The colors and the neutral folders that Studio Mode drew stay until a theme is
+applied. They differ from Nullkeel Mono's own, which has no hues for status and
+terminal text.
 
 The first save moves those files to `earlier-version/` before it publishes. Nothing
 reads that folder or removes it. It can be deleted. A save that is interrupted leaves
@@ -310,7 +319,8 @@ revision stays the same.
 ## Recovery
 
 A record that is missing from an existing folder, damaged or from another
-version, or whose picture is missing, blocks ordinary edits. A display that cannot
+version, whose revision is 2^53 or more, or whose picture is missing, blocks
+ordinary edits. A display that cannot
 read it shows embedded Nullkeel Dark. A strict query such as
 `crowbar appearance get` reports an error.
 
@@ -319,7 +329,9 @@ works whatever state the files are in. It publishes embedded Nullkeel Dark with
 built-in Signal Feather and the default preferences, keeps the person's reduced
 motion choice, and needs no catalog lookup. A record that could be read becomes the
 desktop to Undo to. One that could not is renamed `active.unreadable.json`, up to
-three of them, and the pictures beside it move to `earlier-version/`. If no revision
+three of them, and the pictures beside it move to `earlier-version/`, or get a
+number added to their names if they cannot. A reset of a desktop that a reset left
+keeps the Undo of the first one. If no revision
 is left to continue from, the next one is the time in seconds, because running
 programs ignore a revision older than the one they show.
 

@@ -8,7 +8,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
-/// A copy of the theme as it was applied, which later edits to its folder leave alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ThemeSnapshot {
     pub(super) id: String,
@@ -28,7 +27,6 @@ impl From<&Theme> for ThemeSnapshot {
     }
 }
 
-/// Everything that one Undo takes back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Desktop {
     pub(super) theme: ThemeSnapshot,

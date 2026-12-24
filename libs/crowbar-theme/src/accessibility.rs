@@ -63,7 +63,6 @@ pub fn display_colors(appearance: Appearance, colors: &ThemeColors) -> DisplayCo
     }
 }
 
-/// Every ink reaches 7:1 and the control boundary 4.5:1 on all three surfaces.
 fn is_high_contrast(c: &ThemeColors) -> bool {
     [c.canvas, c.surface, c.surface_elevated].into_iter().all(|ground| {
         let reaches = |ink, minimum| contrast_ratio(ink, ground) >= minimum;

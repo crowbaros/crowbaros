@@ -2,7 +2,7 @@
 
 use crate::{
     ActiveTheme, Appearance, Theme, ThemeColors, ThemeStore,
-    store::{AppearanceLock, DesktopChange, StagedTheme, WallpaperEdit, background_name},
+    store::{AppearanceLock, DesktopChange, StagedTheme, WallpaperEdit},
     wallpaper::Origin,
 };
 use std::{fs, path::PathBuf};
@@ -38,7 +38,7 @@ impl ThemeStore {
     ) -> Result<Theme, String> {
         let mut theme = Theme::named(name, appearance, colors)?;
         for source in pictures {
-            let next = background_name(source, &theme.backgrounds)?;
+            let next = self.background_name(source, Some(&theme.id), &theme.backgrounds)?;
             theme.backgrounds.push(next);
         }
         let files = theme.backgrounds.clone().into_iter().zip(pictures);

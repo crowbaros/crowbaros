@@ -24,7 +24,6 @@ const UNREADABLE: [&str; 3] = [
     "active.unreadable-3.json",
 ];
 
-/// The files of the version 2 record that is still the saved desktop.
 pub(super) struct Record {
     pub(super) head: Vec<u8>,
     pub(super) id: String,
@@ -69,7 +68,6 @@ fn folder(dir: &Path) -> io::Result<PathBuf> {
     Ok(folder)
 }
 
-/// The name holds the digest of the contents, so a file of the same length is the same file.
 fn is_kept(kept: &Path, source: &Path) -> io::Result<bool> {
     match kept.symlink_metadata() {
         Ok(meta) if meta.is_file() && meta.len() == source.symlink_metadata()?.len() => Ok(true),
@@ -91,8 +89,6 @@ fn move_into(folder: &Path, path: &Path) -> io::Result<()> {
     }
 }
 
-/// Copy the saved version 2 desktop and move the rest of its files, so that until the new
-/// record is published the old one can still be read.
 pub(super) fn keep(dir: &Path, record: &Record, saved: &SavedAppearance) -> io::Result<()> {
     let folder = folder(dir)?;
     let shown = saved.desktop.wallpaper.picture.as_ref().map(Picture::filename);
@@ -120,21 +116,43 @@ pub(super) fn keep(dir: &Path, record: &Record, saved: &SavedAppearance) -> io::
     files::replace(&folder.join(ACTIVE_FILE_NAME), &record.head)
 }
 
-/// Move everything that a record nobody can read may have named.
-pub(super) fn set_aside(dir: &Path) -> io::Result<()> {
+fn keep_beside(path: &Path) -> io::Result<()> {
+    for number in 1.. {
+        match renameat_with(
+            CWD,
+            path,
+            CWD,
+            path.with_added_extension(number.to_string()),
+            RenameFlags::NOREPLACE,
+        ) {
+            Err(rustix::io::Errno::EXIST) => (),
+            result => return Ok(result?),
+        }
+    }
+    Ok(())
+}
+
+fn set_aside(dir: &Path) -> io::Result<()> {
     let found = [objects(dir, is_picture)?, objects(dir, is_revision)?].concat();
     if found.is_empty() {
         return Ok(());
     }
-    let folder = folder(dir)?;
+    let folder = folder(dir);
     for path in found {
-        move_into(&folder, &path)?;
+        if !folder.as_ref().is_ok_and(|folder| move_into(folder, &path).is_ok()) {
+            keep_beside(&path)?;
+        }
     }
-    fs::File::open(&folder)?.sync_all()
+    fs::File::open(folder?)?.sync_all()
 }
 
-/// Keep an unreadable record beside the new one. Once every name is taken the newest gives way.
-pub(super) fn rename_unreadable(dir: &Path) -> io::Result<()> {
+pub(super) fn replace_unreadable(dir: &Path) -> io::Result<()> {
+    rename_unreadable(dir)?;
+    let _ = set_aside(dir);
+    Ok(())
+}
+
+fn rename_unreadable(dir: &Path) -> io::Result<()> {
     let active = dir.join(ACTIVE_FILE_NAME);
     for name in UNREADABLE {
         match renameat_with(CWD, &active, CWD, dir.join(name), RenameFlags::NOREPLACE) {
@@ -152,8 +170,6 @@ pub(super) fn rename_unreadable(dir: &Path) -> io::Result<()> {
     Ok(renameat_with(CWD, active, CWD, newest, RenameFlags::EXCHANGE)?)
 }
 
-/// Remove the pictures that neither the new record nor the one it replaced names, and finish
-/// setting an earlier version aside if that was interrupted.
 pub(super) fn prune(dir: &Path, saved: [&SavedAppearance; 2]) -> io::Result<()> {
     let left = objects(dir, is_revision)?;
     if !left.is_empty() {

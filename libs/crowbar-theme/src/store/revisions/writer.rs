@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ACTIVE_FILE_NAME, APPEARANCE_LOCK, MAX_JSON_BYTES, Receipt, SavedAppearance, Source, active_bytes,
+    ACTIVE_FILE_NAME, APPEARANCE_LOCK, MAX_JSON_BYTES, REVISION_LIMIT, Receipt, SavedAppearance, Source, active_bytes,
     backdrop::{NewPixels, Picture},
     desktop::Desktop,
     earlier, files, invalid, load, parse,
@@ -68,7 +68,6 @@ impl AppearanceLock {
         })
     }
 
-    /// Publish embedded Nullkeel Dark whatever state the saved files are in.
     pub(in crate::store) fn reset(store: &ThemeStore, from_agent: bool) -> io::Result<Self> {
         let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
         let dir = store.appearance_directory();
@@ -82,13 +81,17 @@ impl AppearanceLock {
         };
         let mut desktop = Desktop::default();
         desktop.preferences.reduced_motion = current.preferences().reduced_motion;
-        let previous = matches!(found, Found::Saved(_)).then(|| {
-            let mut previous = current.desktop.clone();
-            if previous.wallpaper.verify(&dir).is_err() {
-                previous.wallpaper.picture = None;
-            }
-            previous
-        });
+        let replaced = matches!(found, Found::Saved(_)).then_some(&current.desktop);
+        let mut previous = if replaced == Some(&desktop) {
+            current.previous.clone()
+        } else {
+            replaced.cloned()
+        };
+        if let Some(previous) = &mut previous
+            && previous.wallpaper.verify(&dir).is_err()
+        {
+            previous.wallpaper.picture = None;
+        }
         let mut writer = Self {
             store: store.clone(),
             _lock: lock,
@@ -170,7 +173,6 @@ impl AppearanceLock {
         self.save(desktop, previous, None, false)
     }
 
-    /// Whether the file still holds what this writer read or last saved.
     pub(in crate::store) fn is_committed(&self) -> bool {
         self.is_saved() && self.check_unchanged().is_ok()
     }
@@ -195,31 +197,36 @@ impl AppearanceLock {
         }
     }
 
-    /// One rename is the only step that changes the desktop. Until then the record before it can
-    /// be read, and afterwards only files that no record names are touched.
     fn save(
         &mut self,
         mut desktop: Desktop,
-        previous: Option<Desktop>,
+        mut previous: Option<Desktop>,
         pixels: Option<NewPixels<'_>>,
         reset: bool,
     ) -> io::Result<()> {
-        let revision = self
-            .current
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| invalid("Appearance revision exhausted."))?;
+        let revision = match self.current.revision + 1 {
+            next if next < REVISION_LIMIT => next,
+            _ if reset => restarted_revision(),
+            _ => {
+                return Err(invalid(
+                    "Appearance revision exhausted. Reset the appearance to continue.",
+                ));
+            }
+        };
         self.check_unchanged()?;
         let dir = self.store.appearance_directory();
         crowbar_fs::refuse_symlink_ancestors(&dir)?;
         let mut first = None;
         match &self.found {
             Found::Saved(Source::Current(_)) => (),
-            Found::Saved(Source::Earlier(record)) => earlier::keep(&dir, record, &self.current)?,
-            Found::Unreadable => {
-                earlier::rename_unreadable(&dir)?;
-                let _ = earlier::set_aside(&dir);
-            }
+            Found::Saved(Source::Earlier(record)) => match earlier::keep(&dir, record, &self.current) {
+                Err(_) if reset => {
+                    previous = None;
+                    earlier::replace_unreadable(&dir)?;
+                }
+                result => result?,
+            },
+            Found::Unreadable => earlier::replace_unreadable(&dir)?,
             Found::Nothing => first = Some(first_folder(self.store.config_dir())?),
         }
         let work = first.as_ref().map_or(dir.as_path(), TempDir::path);
@@ -254,7 +261,6 @@ impl AppearanceLock {
     }
 }
 
-/// The folder of a first save is built out of sight, so an interruption leaves no part of it.
 fn first_folder(config: &Path) -> io::Result<TempDir> {
     tempfile::Builder::new()
         .prefix(".appearance-")
@@ -262,22 +268,23 @@ fn first_folder(config: &Path) -> io::Result<TempDir> {
         .tempdir_in(config)
 }
 
-/// What a reset can still learn from a damaged file. Without a revision to continue from it
-/// starts at the time in seconds, because running programs ignore a revision older than theirs.
+fn restarted_revision() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(1, |time| time.as_secs().clamp(1, REVISION_LIMIT - 1))
+}
+
 fn salvage(store: &ThemeStore) -> SavedAppearance {
-    const LARGEST: u64 = 1 << 53;
     let values: BTreeMap<String, serde_json::Value> = active_bytes(&store.appearance_directory())
         .ok()
         .flatten()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    let now = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     let mut saved = SavedAppearance {
         revision: values
             .get("revision")
             .and_then(serde_json::Value::as_u64)
-            .filter(|&revision| revision < LARGEST)
-            .unwrap_or_else(|| now().map_or(0, |time| time.as_secs())),
+            .map_or(REVISION_LIMIT, |revision| revision.min(REVISION_LIMIT)),
         ..SavedAppearance::default()
     };
     if let Some(reduced) = values

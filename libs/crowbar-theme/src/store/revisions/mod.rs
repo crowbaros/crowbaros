@@ -25,6 +25,7 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 pub use writer::{AppearanceLock, DesktopChange, WallpaperEdit};
 
 const VERSION: u32 = 3;
+const REVISION_LIMIT: u64 = 1 << 53;
 const RECENT: usize = 16;
 const BACKGROUNDS: usize = 128;
 pub const APPEARANCE_DIRECTORY: &str = "appearance";
@@ -47,7 +48,6 @@ pub struct SavedAppearance {
     recent: Vec<String>,
 }
 
-/// Undo is worth less than the desktop, so one that cannot be read is dropped.
 fn readable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Desktop>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value)
@@ -237,7 +237,6 @@ impl SavedAppearance {
             .map_or_else(Vec::new, |theme| store.shipped_backgrounds(&theme))
     }
 
-    /// Recovery shows the embedded theme alone, even if the catalog has another under its ID.
     fn is_reset(&self) -> bool {
         self.revision != 0 && self.last_reset == self.revision
     }
@@ -260,7 +259,7 @@ impl SavedAppearance {
 
     fn validate(&self) -> io::Result<()> {
         if self.schema_version != VERSION
-            || self.revision == 0
+            || !(1..REVISION_LIMIT).contains(&self.revision)
             || self.last_reset > self.revision
             || self.recent.len() > RECENT
             || self.backgrounds.len() > BACKGROUNDS
@@ -292,8 +291,6 @@ pub(super) fn read(dir: &Path) -> io::Result<Option<SavedAppearance>> {
     Ok(load(dir, |saved| saved.desktop.wallpaper.verify(dir))?.map(|loaded| loaded.saved))
 }
 
-/// Read the record and what `check` needs beside it. A writer can replace the record and
-/// remove what only the old one named meanwhile, so a failure counts only while the record stays.
 fn load(dir: &Path, check: impl Fn(&SavedAppearance) -> io::Result<()>) -> io::Result<Option<Loaded>> {
     let mut found = active_bytes(dir)?;
     for _ in 0..8 {

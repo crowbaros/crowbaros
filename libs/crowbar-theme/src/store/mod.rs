@@ -13,9 +13,7 @@ mod watch;
 pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 
 pub use applications::{AppFiles, AppSupport, FileStatus};
-pub use backgrounds::{
-    SHELL_ASSETS_DIR, ShellAssetName, background_name, builtin_background_path, read_recipe, shell_asset_path,
-};
+pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path, read_recipe, shell_asset_path};
 pub use bundles::{DeletedTheme, StagedTheme};
 pub use library::{LIBRARY_FILE_NAME, LibraryTheme, ThemeOrigin};
 pub(crate) use revisions::files::digest;
@@ -213,7 +211,6 @@ impl ThemeStore {
     }
 }
 
-/// The shipped or installed folder that holds a theme's pictures, even once the person edited it.
 fn installed_root(theme: &Theme) -> Option<&PathBuf> {
     if theme.builtin {
         theme.root_dir.as_ref()

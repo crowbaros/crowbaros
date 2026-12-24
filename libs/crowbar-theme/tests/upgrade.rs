@@ -4,7 +4,7 @@
 use crowbar_theme::{
     ActiveTheme, Appearance, ThemeColors, ThemeStore, builtin, color,
     cursor::Cursor,
-    icons::IconStyle,
+    icons::{FolderColor, IconStyle},
     preferences::AppearancePreferences,
     store::{AppSupport, Application, DesktopChange, EARLIER_DIRECTORY, FileStatus, SavedAppearance, WallpaperEdit},
     style::{Shadow, Style},
@@ -130,12 +130,23 @@ fn every_version_2_desktop_looks_the_same_before_and_after_the_first_save() {
             family("monospace"),
             "{case}"
         );
+        let studio = upgrade.shown["preferences"]["studio"] == true;
+        let folder = if studio {
+            FolderColor::Neutral
+        } else {
+            parsed(&upgrade.shown["folder"])
+        };
         assert_eq!(
             choices.icons,
             IconStyle {
                 treatment: parsed(&upgrade.shown["treatment"]),
-                folder: parsed(&upgrade.shown["folder"]),
+                folder,
             },
+            "{case}"
+        );
+        assert_eq!(
+            active.colors,
+            parsed::<ThemeColors>(&upgrade.shown["active"]["colors"]),
             "{case}"
         );
         assert_eq!(choices.cursor, parsed::<Cursor>(&upgrade.shown["cursor"]), "{case}");
@@ -149,15 +160,9 @@ fn every_version_2_desktop_looks_the_same_before_and_after_the_first_save() {
             .cloned()
             .unwrap_or(json!(13));
         assert_eq!(json!(choices.text_size), size, "{case}");
-        let switched =
-            upgrade.shown["preferences"]["studio"] == true || upgrade.shown["preferences"]["high_contrast"] == true;
+        let switched = studio || upgrade.shown["preferences"]["high_contrast"] == true;
         if !switched {
             assert_eq!(active.theme_id, upgrade.text("/active/theme_id"), "{case}");
-            assert_eq!(
-                active.colors,
-                parsed::<ThemeColors>(&upgrade.shown["active"]["colors"]),
-                "{case}"
-            );
             assert_eq!(saved.background(), upgrade.shown["background"].as_str(), "{case}");
             assert_eq!(
                 choices.reduced_motion, upgrade.shown["preferences"]["reduced_motion"],
@@ -195,7 +200,10 @@ fn a_switched_on_mode_becomes_its_theme_and_one_undo_returns_to_the_persons_own(
         let upgrade = Upgrade::new(case);
         let mut lock = upgrade.store.lock_appearance().unwrap();
         let saved = lock.current().clone();
-        assert!(saved.shows_edition(&theme), "{case}");
+        assert!(saved.is_theme(&theme), "{case}");
+        assert_eq!(saved.theme_name(), theme.name, "{case}");
+        let studio = upgrade.shown["preferences"]["studio"] == true;
+        assert_eq!(saved.shows_edition(&theme), !studio, "{case}");
         let high = case != "studio";
         assert_eq!(saved.preferences().reduced_motion, high, "{case}");
         assert_eq!(
@@ -217,6 +225,11 @@ fn a_switched_on_mode_becomes_its_theme_and_one_undo_returns_to_the_persons_own(
         assert_eq!(
             own.preferences().reduced_motion,
             upgrade.shown["preferences"]["reduced_motion"],
+            "{case}"
+        );
+        assert_eq!(
+            own.preferences().icons.folder,
+            parsed(&upgrade.shown["folder"]),
             "{case}"
         );
         assert_eq!(own.background(), upgrade.shown["background"].as_str(), "{case}");
@@ -382,6 +395,24 @@ fn a_damaged_version_2_record_is_never_replaced_except_by_a_reset_that_keeps_it(
             assert_eq!(&aside, bytes, "{file}");
         }
     }
+}
+
+#[test]
+fn a_reset_needs_no_place_for_the_earlier_files_and_still_keeps_each_of_them() {
+    let upgrade = Upgrade::new("pins");
+    let dir = upgrade.store.appearance_directory();
+    let before = files(&dir);
+    fs::write(dir.join(EARLIER_DIRECTORY), "mine").unwrap();
+    assert!(upgrade.save().is_err());
+    upgrade.store.reset_appearance(false).unwrap();
+    assert!(upgrade.saved().shows_edition(&builtin::nullkeel_dark()));
+    upgrade.save().unwrap();
+    upgrade.save().unwrap();
+    let left: Vec<_> = files(&dir).into_values().collect();
+    for (name, bytes) in before {
+        assert!(left.contains(&bytes), "{name}");
+    }
+    assert!(left.contains(&b"mine".to_vec()));
 }
 
 #[test]

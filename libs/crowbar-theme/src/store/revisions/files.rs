@@ -124,7 +124,6 @@ pub(super) fn valid_digest(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Keep bytes under the name of their digest, repairing a damaged file of that name.
 pub(super) fn content(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if read(path, bytes.len() as u64).ok().flatten().as_deref() == Some(bytes) {
         return Ok(());

@@ -7,7 +7,8 @@ is held to what it really wrote. Nothing writes this format anymore. Do not edit
 the files: a record's name is the SHA-256 of its bytes.
 
 Each folder except `catalog` is one `appearance/` folder. Its `shown.json` is
-not part of the format. It holds what version 2 displayed for that record.
+not part of the format. It holds what version 2 displayed for that record. Only
+`folder` is the person's own choice where Studio Mode drew neutral folders.
 
 | Folder | What the person had chosen |
 | --- | --- |

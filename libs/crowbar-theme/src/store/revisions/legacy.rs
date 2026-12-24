@@ -12,6 +12,7 @@ use crate::{
     color::Rgb,
     contrast_ratio,
     cursor::{self, Cursor},
+    details::Details,
     ensure_contrast, from_rgb,
     icons::{FolderColor, IconStyle, Treatment},
     preferences::{AppearancePreferences, Wallpaper},
@@ -22,6 +23,26 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, io, path::Path};
 
 pub(super) const VERSION: u32 = 2;
+
+const STUDIO: ThemeColors = ThemeColors {
+    details: Details::LINKED,
+    canvas: 0x111111,
+    surface: 0x212121,
+    surface_elevated: 0x2b2b2b,
+    text: 0xe5e5e5,
+    muted: 0xb8b8b8,
+    line: 0x767676,
+    accent: 0xe5e5e5,
+    on_accent: 0x111111,
+    focus: 0xe5e5e5,
+    danger: 0xef9fa5,
+    warning: 0xe5c07b,
+    success: 0x98c379,
+    ansi: [
+        0x858585, 0xd46a6a, 0x7cb885, 0xd4b66a, 0x7a9ec2, 0xb084b8, 0x6fb3b8, 0xc8c8c8, 0x959595, 0xe88787, 0x98d1a1,
+        0xe8cd87, 0x99bae0, 0xc9a0d1, 0x8fd1d6, 0xe5e5e5,
+    ],
+};
 
 #[derive(Deserialize)]
 struct Head {
@@ -131,7 +152,6 @@ struct IconAdjustment {
     folder: Option<FolderColor>,
 }
 
-/// Convert the committed record in memory. Its files stay as they are until the next save.
 pub(super) fn read(head: &[u8], dir: &Path) -> io::Result<Loaded> {
     let damaged = |_| invalid("The saved appearance is damaged.");
     let Head { revision, record } = serde_json::from_slice(head).map_err(damaged)?;
@@ -154,7 +174,6 @@ pub(super) fn read(head: &[u8], dir: &Path) -> io::Result<Loaded> {
     })
 }
 
-/// The favorites of the file kept before the library had one of its own, or none if it cannot be read.
 pub(in crate::store) fn favorites(bytes: &[u8]) -> Option<Vec<String>> {
     #[derive(Deserialize)]
     struct Favorite {
@@ -197,11 +216,14 @@ impl Record {
                 picture: self.artwork.picture,
             },
         };
-        let dark = self.studio || own.theme.appearance.is_dark();
         let replacement = match (self.high_contrast, self.studio) {
-            (true, _) if dark => Some(builtin::high_contrast_dark()),
-            (true, _) => Some(builtin::high_contrast_light()),
-            (false, true) => Some(builtin::nullkeel_mono()),
+            (true, true) => Some(high_contrast_studio()),
+            (true, false) if own.theme.appearance.is_dark() => Some(builtin::high_contrast_dark()),
+            (true, false) => Some(builtin::high_contrast_light()),
+            (false, true) => Some(Theme {
+                colors: STUDIO,
+                ..builtin::nullkeel_mono()
+            }),
             (false, false) => None,
         };
         let mut saved = SavedAppearance {
@@ -216,6 +238,9 @@ impl Record {
             let own = saved.desktop.clone();
             saved.desktop.stand_in(&theme);
             saved.desktop.preferences.reduced_motion |= self.high_contrast;
+            if self.studio {
+                saved.desktop.preferences.icons.folder = FolderColor::Neutral;
+            }
             saved.previous = Some(own);
             saved.note_choice();
         }
@@ -231,7 +256,6 @@ impl Record {
         format!("{origin}:{}", self.design.theme_id)
     }
 
-    /// The colors version 2 displayed for the person's accent become the snapshot's own.
     fn theme(&self) -> ThemeSnapshot {
         let choices = &self.personalization;
         let mut colors = self.design.colors.clone();
@@ -252,7 +276,6 @@ impl Record {
         }
     }
 
-    /// Each field is the choice locked across themes, or else the applied theme's own.
     fn preferences(&self) -> AppearancePreferences {
         let choices = &self.personalization;
         let key = self.key();
@@ -279,6 +302,13 @@ impl Record {
     }
 }
 
+fn high_contrast_studio() -> Theme {
+    let mut theme = builtin::high_contrast_dark();
+    theme.colors.accent = theme.colors.text;
+    theme.colors.focus = theme.colors.text;
+    theme
+}
+
 fn first<S, T>(sources: [Option<&S>; 2], field: impl Fn(&S) -> Option<T>) -> Option<T> {
     sources.into_iter().flatten().find_map(field)
 }
@@ -300,7 +330,6 @@ impl Visuals {
     }
 }
 
-/// The repair version 2 made to an accent chosen over a theme.
 fn readable(accent: u32, colors: &ThemeColors) -> u32 {
     let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
     let contrast = |ink| {
@@ -324,7 +353,6 @@ fn readable(accent: u32, colors: &ThemeColors) -> u32 {
 }
 
 impl Desktop {
-    /// Take a theme's colors and name while the picture on screen stays.
     fn stand_in(&mut self, theme: &Theme) {
         self.theme = theme.into();
         let builtin = self.wallpaper.builtin;

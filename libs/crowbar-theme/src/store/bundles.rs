@@ -5,7 +5,7 @@ use super::{
     AppearanceLock, DesktopChange, LibraryTheme, ThemeOrigin, ThemeStore, WallpaperEdit,
     backgrounds::is_background_name, library::read_theme, read_bundle_file, revisions::files,
 };
-use crate::{SCHEMA_VERSION, Theme, artwork, builtin, validate_label, validate_name, validate_slug};
+use crate::{SCHEMA_VERSION, Theme, artwork, builtin, validate_filename, validate_label, validate_name, validate_slug};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     collections::BTreeSet,
@@ -53,23 +53,40 @@ fn taken(message: &str) -> io::Error {
 
 fn check(theme: &Theme) -> io::Result<()> {
     validate_slug(&theme.id).map_err(refused)?;
-    validate_name(&theme.name).map_err(refused)?;
     if theme.schema_version != SCHEMA_VERSION {
         return Err(refused("Unsupported theme version."));
-    }
-    let author = (!theme.author.is_empty()).then_some(theme.author.as_str());
-    for text in author.into_iter().chain(theme.credits.as_deref()) {
-        validate_label(text).map_err(refused)?;
     }
     if theme.backgrounds.len() > MAX_PICTURES {
         return Err(refused("A theme can hold at most 16 backgrounds."));
     }
     if theme.backgrounds.iter().collect::<BTreeSet<_>>().len() != theme.backgrounds.len()
-        || !theme.backgrounds.iter().all(|name| is_background_name(name))
+        || theme.backgrounds.iter().any(|name| validate_filename(name).is_err())
     {
-        return Err(refused("A background has an unsupported or repeated filename."));
+        return Err(refused("A background has an unsafe or repeated filename."));
     }
     Ok(())
+}
+
+fn check_introduced(theme: &Theme, current: Option<&Theme>) -> io::Result<()> {
+    if current.is_none_or(|old| old.name != theme.name) {
+        validate_name(&theme.name).map_err(refused)?;
+    }
+    if !theme.author.is_empty() && current.is_none_or(|old| old.author != theme.author) {
+        validate_label(&theme.author).map_err(refused)?;
+    }
+    if let Some(credits) = &theme.credits {
+        validate_label(credits).map_err(refused)?;
+    }
+    let listed = |name| current.is_some_and(|old| old.backgrounds.contains(name));
+    if theme
+        .backgrounds
+        .iter()
+        .all(|name| listed(name) || is_background_name(name))
+    {
+        Ok(())
+    } else {
+        Err(refused("A background has an unsupported filename."))
+    }
 }
 
 fn manifest(theme: &Theme) -> io::Result<Vec<u8>> {
@@ -91,7 +108,6 @@ fn bundle(store: &ThemeStore, id: &str) -> io::Result<PathBuf> {
     Ok(folder)
 }
 
-/// Take the folder out of the library in one step, then delete it.
 fn remove_bundle(store: &ThemeStore, id: &str) -> io::Result<()> {
     let folder = bundle(store, id)?;
     let holding = holding_folder(store)?;
@@ -161,6 +177,7 @@ impl AppearanceLock {
             (Some(entry), Some(version)) if entry.theme.version() == version => (),
             _ => return Err(stale()),
         }
+        check_introduced(&theme, current.map(|entry| &entry.theme))?;
         let name = theme.name.to_lowercase();
         if current.is_none_or(|entry| entry.theme.name != theme.name)
             && library
@@ -272,9 +289,6 @@ impl AppearanceLock {
     }
 }
 
-/// Edit a folder the person may keep other files in. The new pictures come first and the
-/// manifest is the one step that changes the theme, so an interruption leaves the old one whole
-/// and the same edit can be repeated.
 fn edit_bundle(folder: &Path, ready: &Path, old: &Theme, new: &Theme, pictures: &[String]) -> io::Result<()> {
     let own = folder.join(PICTURES);
     let mut missing = Vec::new();

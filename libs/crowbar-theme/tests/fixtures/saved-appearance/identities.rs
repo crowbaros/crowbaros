@@ -77,7 +77,6 @@ impl Case {
         }
     }
 
-    /// The picture on screen belongs to another theme, which this one replaced.
     fn after(mut self, from: Theme) -> Self {
         self.active.background_revision = None;
         self.expected.background_revision = None;

@@ -27,7 +27,6 @@ impl Home {
         Self { root, store }
     }
 
-    /// The shipped family of one theme, with its own small pictures.
     fn with_nord() -> Self {
         let home = Self::new();
         let family = home.store.system_dir().join("collection/nord");
@@ -194,11 +193,15 @@ fn an_edited_collection_theme_keeps_the_originals_pictures_and_native_drawing() 
     fs::remove_file(family.join("theme.json")).unwrap();
     let alone = home.entry("dusk");
     assert_eq!((alone.origin, alone.modified), (ThemeOrigin::Personal, false));
-    assert!(
-        home.store
-            .resolve_background_path(&alone.theme, Some("harbor.png"))
-            .is_some()
+    assert_eq!(alone.theme.backgrounds, [first.as_str(), "harbor.png"]);
+    fs::remove_file(home.folder("dusk").join("backgrounds").join(&first)).unwrap();
+    let alone = home.entry("dusk");
+    assert_eq!(alone.theme.backgrounds, ["harbor.png"]);
+    assert_eq!(
+        home.store.resolve_background_path(&alone.theme, None),
+        Some(home.folder("dusk").join("backgrounds/harbor.png"))
     );
+    home.edit("dusk", |theme| theme.colors.accent = 0x11ccff);
     assert!(home.store.original_theme("dusk").is_none());
     assert!(!home.delete("dusk").unwrap().hidden);
     assert!(home.store.library_theme("dusk").is_none());
@@ -314,6 +317,100 @@ fn saving_never_changes_the_desktop_or_the_other_files_a_person_keeps() {
         );
     }
     assert!(home.leftovers().is_empty());
+}
+
+#[test]
+fn an_edited_theme_follows_the_pictures_its_original_has_now() {
+    let home = Home::new();
+    let folder = home.store.system_dir().join("harbor");
+    let original = |file: &str| {
+        let mut theme = Theme::named("Harbor", Appearance::Dark, builtin::nord().colors).unwrap();
+        theme.backgrounds = vec![file.into()];
+        fs::create_dir_all(folder.join("backgrounds")).unwrap();
+        fs::write(folder.join("backgrounds").join(file), file).unwrap();
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    };
+    original("sea.png");
+    home.edit("harbor", |theme| theme.colors.accent = 0xffcc11);
+    fs::remove_file(folder.join("backgrounds/sea.png")).unwrap();
+    original("ocean.png");
+    let edited = home.entry("harbor");
+    assert!(edited.modified);
+    assert_eq!(edited.theme.backgrounds, ["ocean.png"]);
+    assert!(home.store.resolve_background_path(&edited.theme, None).is_some());
+    let bare = home.edit("harbor", |theme| theme.backgrounds.clear());
+    assert!(bare.theme.backgrounds.is_empty());
+}
+
+#[test]
+fn a_theme_that_can_be_listed_can_be_edited_whatever_it_is_named() {
+    let home = Home::new();
+    let write = |id: &str, name: &str, author: &str, backgrounds: &[&str]| {
+        let folder = home.folder(id);
+        fs::create_dir_all(folder.join("backgrounds")).unwrap();
+        for file in backgrounds {
+            fs::write(folder.join("backgrounds").join(file), file).unwrap();
+        }
+        let theme = Theme {
+            id: id.into(),
+            name: name.into(),
+            author: author.into(),
+            backgrounds: backgrounds.iter().map(|name| (*name).to_owned()).collect(),
+            ..builtin::nord()
+        };
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    };
+    write("shift", "Day / Night", "Mira\tVale", &["Night.PNG", "scan.jfif"]);
+    write("wait", "Wait...", "", &["dusk.png", "dusk.png"]);
+    for (id, files) in [("shift", vec!["Night.PNG", "scan.jfif"]), ("wait", vec!["dusk.png"])] {
+        let before = home.entry(id).theme;
+        let saved = home.edit(id, |theme| theme.colors.accent = 0xffcc11);
+        assert_eq!(saved.theme.colors.accent, 0xffcc11);
+        assert_eq!((&saved.theme.name, &saved.theme.author), (&before.name, &before.author));
+        assert_eq!(saved.theme.backgrounds, files);
+        for (what, edit) in [
+            ("name", (|theme| theme.name = "a/b".into()) as fn(&mut Theme)),
+            ("author", |theme| theme.author = "a\nb".into()),
+            ("picture", |theme| theme.backgrounds.push("New.PNG".into())),
+        ] {
+            let mut bad = saved.theme.clone();
+            edit(&mut bad);
+            fs::write(home.folder(id).join("backgrounds/New.PNG"), "new").unwrap();
+            let error = home.save(&bad, &[], Some(&saved.theme.version())).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_picture_can_be_swapped_for_another_of_the_same_name_in_one_save() {
+    let home = Home::new();
+    let source = |folder: &str| home.root.path().join(folder).join("Sea.png");
+    for folder in ["first", "second"] {
+        fs::create_dir(home.root.path().join(folder)).unwrap();
+        fs::write(source(folder), folder).unwrap();
+    }
+    let theme = home
+        .store
+        .save_custom_theme("Jetty", builtin::nord().colors, Appearance::Dark, &[source("first")])
+        .unwrap();
+    assert_eq!(theme.backgrounds, ["sea.png"]);
+    let pictures = home.folder("jetty").join("backgrounds");
+    fs::write(pictures.join("sea-2.png"), "spare").unwrap();
+    let mut next = theme.clone();
+    next.backgrounds.clear();
+    let name = home
+        .store
+        .background_name(&source("second"), Some("jetty"), &next.backgrounds)
+        .unwrap();
+    assert_eq!(name, "sea-3.png");
+    next.backgrounds.push(name.clone());
+    let saved = home.save(&next, &[(&name, b"second")], Some(&theme.version())).unwrap();
+    let read = |name: &str| fs::read_to_string(pictures.join(name)).ok();
+    assert_eq!(saved.theme.backgrounds, ["sea-3.png"]);
+    assert_eq!(read("sea.png"), None);
+    assert_eq!(read("sea-2.png").as_deref(), Some("spare"));
+    assert_eq!(read("sea-3.png").as_deref(), Some("second"));
 }
 
 #[test]

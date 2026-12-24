@@ -51,7 +51,6 @@ pub(super) struct Decisions {
 }
 
 impl Decisions {
-    /// Forget a theme whose folder is gone for good.
     pub(super) fn forget(&mut self, id: &str) -> bool {
         let before = self.favorites.len();
         self.favorites.retain(|entry| entry != id);
@@ -109,7 +108,6 @@ impl ThemeStore {
             .ok_or_else(|| files::invalid("The list of favorite and hidden themes cannot be read."))
     }
 
-    /// The caller holds the appearance lock.
     pub(super) fn save_decisions(&self, decisions: &Decisions) -> io::Result<()> {
         let old = self.old_favorites();
         files::replace(&self.library_path(), &files::json_bytes(decisions)?)?;
@@ -195,6 +193,7 @@ impl ThemeStore {
         for mut theme in scan_theme_dir(&self.user_themes_dir()) {
             let beneath = by_id.remove(&theme.id);
             theme.original = beneath.as_ref().and_then(|entry| entry.theme.root_dir.clone());
+            self.drop_missing_backgrounds(&mut theme, beneath.as_ref().map(|entry| &entry.theme));
             let entry = LibraryTheme {
                 origin: beneath.as_ref().map_or(ThemeOrigin::Personal, |entry| entry.origin),
                 modified: beneath.is_some(),
@@ -217,6 +216,15 @@ impl ThemeStore {
                 .then_with(|| a.theme.id.cmp(&b.theme.id)),
         });
         themes
+    }
+
+    fn drop_missing_backgrounds(&self, theme: &mut Theme, original: Option<&Theme>) {
+        let mut found = theme.backgrounds.clone();
+        found.retain(|name| self.resolve_background_path(theme, Some(name)).is_some());
+        theme.backgrounds = match original {
+            Some(original) if found.is_empty() && !theme.backgrounds.is_empty() => original.backgrounds.clone(),
+            _ => found,
+        };
     }
 
     /// The themes to offer, without the hidden ones.
@@ -261,7 +269,10 @@ fn scan_theme_dir(dir: &Path) -> Vec<Theme> {
 pub(super) fn read_theme(folder: PathBuf, id: &str) -> Option<Theme> {
     let bytes = read_bounded(&folder.join("theme.json"), MAX_JSON_BYTES).ok()?;
     let mut theme = serde_json::from_slice::<Theme>(&bytes).ok()?;
-    theme.backgrounds.retain(|name| validate_filename(name).is_ok());
+    let mut seen = BTreeSet::new();
+    theme
+        .backgrounds
+        .retain(|name| validate_filename(name).is_ok() && seen.insert(name.clone()));
     theme.backgrounds.truncate(16);
     let credits = theme.credits.as_deref();
     let valid = theme.schema_version == SCHEMA_VERSION

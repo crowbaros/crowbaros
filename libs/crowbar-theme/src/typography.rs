@@ -241,8 +241,6 @@ pub struct Font<F> {
     pub weight: Weight,
 }
 
-/// Families are saved by name. An unfamiliar name reads as the bundled family,
-/// so a font can never cost the person the rest of their desktop.
 mod by_name {
     use super::{Deserialize, Deserializer, Family, Serializer};
 

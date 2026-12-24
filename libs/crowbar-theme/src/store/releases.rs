@@ -148,8 +148,6 @@ impl Release {
         }
     }
 
-    /// The installed index and the digest of its bytes. An index written by an earlier version
-    /// can encode differently today, so only the bytes identify it.
     fn read(root: &Path, id: &str) -> Option<(Self, String)> {
         validate_slug(id).ok()?;
         let bytes = read_bundle_file(root, Path::new(INDEX), MAX_JSON_BYTES).ok()?;

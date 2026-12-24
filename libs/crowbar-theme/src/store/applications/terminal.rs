@@ -130,7 +130,6 @@ impl<'a> Terminal<'a> {
         Receipt::write(&self.store.appearance_directory(), self.app, palettes)
     }
 
-    /// Whether these are bytes an earlier version could have written without a receipt.
     fn recognized(&self, saved: &SavedAppearance, bytes: &[u8]) -> bool {
         let wrote = |active: &ActiveTheme| bytes == self.text(active).as_bytes();
         (self.entry.is_none() && bytes == render_ghostty(&ActiveTheme::fallback()).as_bytes())

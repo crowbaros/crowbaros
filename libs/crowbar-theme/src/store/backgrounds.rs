@@ -85,6 +85,33 @@ impl ThemeStore {
         Some(family.to_owned())
     }
 
+    /// Name a picture to add to the theme `id`, after the file it came from. `taken` is the
+    /// theme's list so far. A name that a file in the person's folder for the theme has is not
+    /// used either, because one edit can drop a picture and add another of the same name.
+    pub fn background_name(&self, source: &Path, id: Option<&str>, taken: &[String]) -> Result<String, String> {
+        let extension = source
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map_or_default(str::to_ascii_lowercase);
+        let stem = slugify(source.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default());
+        let stem = if stem.is_empty() { "background" } else { &stem };
+        let own = id
+            .filter(|id| validate_slug(id).is_ok())
+            .map(|id| self.user_themes_dir().join(id).join("backgrounds"));
+        let on_disk = |name: &str| {
+            own.as_ref()
+                .is_some_and(|dir| dir.join(name).symlink_metadata().is_ok())
+        };
+        let name = (1..)
+            .map(|count| match count {
+                1 => format!("{stem}.{extension}"),
+                _ => format!("{stem}-{count}.{extension}"),
+            })
+            .find(|name| !taken.contains(name) && !on_disk(name))
+            .filter(|name| is_background_name(name));
+        name.ok_or_else(|| "Choose a png, jpg, jpeg, webp, bmp, gif, tif, or tiff picture.".to_owned())
+    }
+
     /// Resolve a background filename for `theme` to an existing file on disk, if available.
     ///
     /// Search order:
@@ -255,29 +282,10 @@ pub fn read_recipe(path: &Path) -> Result<Vec<u8>, String> {
     super::read_bundle_file(root, Path::new(name), artwork::MAX_RECIPE_BYTES).map_err(|_| invalid())
 }
 
-/// Whether a file of this name can be one of a theme's backgrounds.
 pub(super) fn is_background_name(name: &str) -> bool {
     let extension = Path::new(name).extension().and_then(|ext| ext.to_str());
     validate_filename(name).is_ok()
         && extension.is_some_and(|ext| SUPPORTED_IMAGE_EXTS.contains(&ext) || ext == artwork::EXTENSION)
-}
-
-/// Name a picture for a theme that already has `taken` ones, after the file it came from.
-pub fn background_name(source: &Path, taken: &[String]) -> Result<String, String> {
-    let extension = source
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map_or_default(str::to_ascii_lowercase);
-    let stem = slugify(source.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default());
-    let stem = if stem.is_empty() { "background" } else { &stem };
-    let name = (1..)
-        .map(|count| match count {
-            1 => format!("{stem}.{extension}"),
-            _ => format!("{stem}-{count}.{extension}"),
-        })
-        .find(|name| !taken.contains(name))
-        .filter(|name| is_background_name(name));
-    name.ok_or_else(|| "Choose a png, jpg, jpeg, webp, bmp, gif, tif, or tiff picture.".to_owned())
 }
 
 #[cfg(test)]

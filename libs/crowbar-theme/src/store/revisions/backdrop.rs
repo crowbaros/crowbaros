@@ -16,7 +16,6 @@ use std::{
 pub(super) const PREFIX: &str = "wallpaper-";
 pub(super) const SUFFIX: &str = ".rgba";
 
-/// What the desktop shows behind its windows: the saved pixels, or the built-in picture without them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SavedWallpaper {
     pub(super) background: Option<Background>,
@@ -24,8 +23,6 @@ pub(super) struct SavedWallpaper {
     pub(super) picture: Option<Picture>,
 }
 
-/// The applied theme's own choice, which stays beneath a personal picture.
-/// It names a revision once its pixels were published.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Background {
     pub(super) filename: String,
@@ -38,7 +35,6 @@ pub(super) struct Picture {
     pub(super) info: Info,
 }
 
-/// A picture to write before the record that names it.
 pub(super) type NewPixels<'a> = (Info, &'a [u8]);
 
 fn is_shipped(name: &str) -> bool {
@@ -57,7 +53,6 @@ impl SavedWallpaper {
         wallpaper
     }
 
-    /// Prefer the background already chosen, then the first one the shell can draw itself.
     pub(super) fn show_builtin(&mut self, listed: &[String]) {
         let chosen = self.background.take().map(|chosen| chosen.filename);
         let shipped = listed.iter().find(|name| is_shipped(name)).cloned();
@@ -72,7 +67,6 @@ impl SavedWallpaper {
         self.picture = None;
     }
 
-    /// Returns the pixels to save, or none if they are on screen already.
     pub(super) fn show_background<'a>(
         &mut self,
         dir: &Path,
@@ -150,7 +144,6 @@ impl SavedWallpaper {
     }
 }
 
-/// Check that a file holds a whole picture without reading its pixels.
 pub(super) fn saved_header(path: &Path) -> io::Result<Info> {
     let (mut file, meta) = files::open(path, wallpaper::MAX_FILE_BYTES as u64)?
         .ok_or_else(|| invalid("The saved wallpaper is missing."))?;
@@ -184,7 +177,6 @@ impl Picture {
         Ok(())
     }
 
-    /// Whether these are the pixels already saved, apart from the fresh revision each copy gets.
     fn shows(&self, dir: &Path, info: &Info, rgba: &[u8]) -> bool {
         (self.info.width, self.info.height, self.info.origin) == (info.width, info.height, info.origin)
             && files::read(&self.path(dir), wallpaper::MAX_FILE_BYTES as u64)
