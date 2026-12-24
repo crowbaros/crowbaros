@@ -59,6 +59,7 @@ mod videos;
 mod waits;
 mod wake;
 mod wire;
+mod workspace;
 
 pub use captures::sweep_stale_captures_dir;
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;

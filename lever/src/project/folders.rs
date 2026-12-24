@@ -1,12 +1,12 @@
-use super::copies::{self, CopyPage};
+use super::copies::{self, CopyPage, CopyUse};
 use super::{
     Folder, FolderFingerprint, ProjectError, ProjectMaker, SavedFolder, expand_tilde_candidate, list_subdirectories,
     open_unfollowed,
 };
 use crowbar_fs::new_folder::NewFolderParent;
 use crowbar_protocol::lever::{
-    ChooseForkCopy, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy,
-    ProjectCopyStatus, RecoverProjectFolder, same_folder,
+    ChooseForkCopy, CopyFolder, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, FolderWriter, MoveToProject,
+    ProjectCopy, ProjectCopyStatus, RecoverProjectFolder, WorkFolder, same_folder,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -572,12 +572,81 @@ impl ForkChoice {
     }
 }
 
+/// A thread at work now and the files Lever knows of, by full path.
+#[derive(Clone)]
+pub(crate) struct ThreadAtWork {
+    pub(crate) thread: String,
+    pub(crate) title: String,
+    pub(crate) cwd: String,
+    pub(crate) mode: String,
+    pub(crate) files: BTreeSet<String>,
+}
+
+impl ThreadAtWork {
+    fn in_folder(&self, folder: &Path) -> Option<FolderWriter> {
+        let mut files: Vec<_> = self
+            .files
+            .iter()
+            .filter_map(|file| Path::new(file).strip_prefix(folder).ok())
+            .map(|file| {
+                if file.as_os_str().is_empty() {
+                    ".".into()
+                } else {
+                    file.to_string_lossy().into_owned()
+                }
+            })
+            .collect();
+        let here = Path::new(&self.cwd)
+            .canonicalize()
+            .is_ok_and(|cwd| cwd.starts_with(folder));
+        if !here && files.is_empty() {
+            return None;
+        }
+        let count = files.len() as u32;
+        files.truncate(FolderWriter::NAMED);
+        Some(FolderWriter {
+            thread: self.thread.clone(),
+            title: self.title.clone(),
+            files,
+            count,
+        })
+    }
+}
+
+/// A look at a project's folder before a thread starts there.
+#[derive(Clone)]
+pub(crate) struct FolderVisit {
+    pub(crate) project: String,
+    pub(crate) folder: CopyFolder,
+    pub(crate) copy_by_default: bool,
+    pub(crate) at_work: Vec<ThreadAtWork>,
+}
+
+impl FolderVisit {
+    fn check(self) -> Result<WorkFolder, ProjectError> {
+        copies::verify(&self.folder)?;
+        let path = Path::new(&self.folder.path);
+        Ok(WorkFolder {
+            git: copies::starts(path).unwrap_or_default(),
+            writers: self
+                .at_work
+                .iter()
+                .filter_map(|thread| thread.in_folder(path))
+                .collect(),
+            project: self.project,
+            copy_by_default: self.copy_by_default,
+            folder: self.folder.path,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum FolderJob {
     Availability(MatchBatch, BTreeMap<String, ProjectPaths>),
     Recover(Box<RecoverProjectFolder>, Vec<Folder>, BTreeSet<String>),
     Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
-    InspectCopies(CopyPage),
+    InspectCopies(CopyPage, Vec<CopyUse>),
+    Visit(Box<FolderVisit>),
     ReopenCopy(Box<ProjectCopy>),
     ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Browse {
@@ -612,6 +681,7 @@ pub(crate) enum CheckedFolders {
         before: Option<String>,
     },
     ReopenedCopy(Box<ProjectCopy>),
+    Visited(Box<WorkFolder>),
     ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Listing(DirListing),
     Opened {
@@ -690,8 +760,14 @@ impl FolderJob {
                     .map(|folders| FolderFingerprint::checked(&folders));
                 CheckedFolders::Move(request, CheckedMove { folders, origin }, returning)
             }
-            Self::InspectCopies(page) => CheckedFolders::Copies {
-                copies: page.copies.into_iter().map(copies::inspect).collect(),
+            Self::Visit(visit) => CheckedFolders::Visited(Box::new(visit.check()?)),
+            Self::InspectCopies(page, uses) => CheckedFolders::Copies {
+                copies: page
+                    .copies
+                    .into_iter()
+                    .zip(uses)
+                    .map(|(copy, taken)| copies::inspect(copy, taken))
+                    .collect(),
                 before: page.before,
             },
             Self::ForkCopy(choice, reserved) => {

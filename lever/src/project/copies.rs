@@ -8,10 +8,10 @@ use super::ProjectError;
 use super::entries::{Ignores, excluded_name};
 use crowbar_fs::open_dir_beneath_nofollow;
 use crowbar_protocol::lever::{
-    CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
+    CopyExclusion, CopyExclusions, CopyFolder, CopyStart, CopyUser, CreateProjectCopy, DirectoryIdentity, LaunchCopy,
     ProjectCopy, ProjectCopyStatus, same_folder,
 };
-pub(super) use git::info_exclude;
+pub(super) use git::{info_exclude, starts};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
@@ -21,6 +21,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);
 pub(crate) const TIMEOUT: &str = "The copy took more than two minutes. Try a smaller folder or exclude large files.";
+const NO_SPACE: &str =
+    "There is not enough free space for this copy. Free some space or exclude large folders, then try again.";
 const MAX_ENTRIES: usize = 150_000;
 const MAX_DEPTH: usize = 64;
 const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -41,6 +43,13 @@ pub(crate) struct CopyPage {
     pub(crate) before: Option<String>,
 }
 
+/// What keeps a copy from taking another thread.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct CopyUse {
+    pub(crate) used_by: Option<CopyUser>,
+    pub(crate) held: bool,
+}
+
 fn invalid(message: &str) -> ProjectError {
     ProjectError::Invalid(message.into())
 }
@@ -51,7 +60,10 @@ fn failure(message: &str) -> ProjectError {
 
 impl From<io::Error> for ProjectError {
     fn from(error: io::Error) -> Self {
-        Self::Filesystem(format!("Could not prepare the project copy. {error}"))
+        Self::Filesystem(match error.kind() {
+            io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => NO_SPACE.into(),
+            _ => format!("Could not prepare the project copy. {error}"),
+        })
     }
 }
 
@@ -145,10 +157,12 @@ pub(crate) fn verify(folder: &CopyFolder) -> Result<File> {
     })
 }
 
-pub(crate) fn inspect(copy: ProjectCopy) -> ProjectCopyStatus {
+pub(crate) fn inspect(copy: ProjectCopy, taken: CopyUse) -> ProjectCopyStatus {
     ProjectCopyStatus {
         source_available: verify(&copy.source).is_ok(),
         working_available: verify(&copy.working).is_ok(),
+        used_by: taken.used_by,
+        held: taken.held,
         copy,
     }
 }

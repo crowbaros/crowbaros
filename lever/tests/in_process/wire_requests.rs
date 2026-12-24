@@ -81,6 +81,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ChooseForkCopy(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
+        | ClientRequest::CheckWorkFolder(_)
         | ClientRequest::CancelProjectCopy(_)
         | ClientRequest::OpenProject { .. }
         | ClientRequest::AddProjectFolder { .. }
@@ -288,6 +289,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             retry: None,
             text: "hello".into(),
             cwd: None,
+            workspace: None,
             instance: None,
             mode: None,
             model: None,
@@ -442,6 +444,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             project: "p-book".into(),
             before: None,
             id: None,
+        }),
+        ClientRequest::CheckWorkFolder(crowbar_protocol::lever::CheckWorkFolder {
+            project: "p-book".into(),
+            folder: Some("/work/book".into()),
         }),
         ClientRequest::CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy {
             project: "p-book".into(),

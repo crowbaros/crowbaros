@@ -1,31 +1,7 @@
 use super::request::{label, project_error};
 use super::{CHANGED, Destination, LaunchThread, RequestOutcome, Service, invalid, refused};
-use crate::project::copies;
-use crowbar_protocol::lever::{CopyStart, CreateProjectCopy, LaunchCopy, LaunchWorkspace, ProjectCopy, same_folder};
-use std::path::Path;
-
-pub(super) enum Workspace {
-    Root,
-    Create(Box<CreateProjectCopy>),
-    Managed(Box<ProjectCopy>),
-}
-
-fn copy_id<'a>(id: Option<&'a str>, path: Option<&'a str>) -> Result<&'a str, RequestOutcome> {
-    match (id, path) {
-        (Some(id), None) if copies::valid_id(id) && label(id) => return Ok(id),
-        (None, Some(path)) if path.len() <= 4096 && label(path) && Path::new(path).is_absolute() => {
-            if let Some(id) = Path::new(path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .filter(|id| copies::valid_id(id))
-            {
-                return Ok(id);
-            }
-        }
-        _ => {}
-    }
-    Err(invalid("Choose one managed copy by id or its exact working path."))
-}
+pub(super) use crate::service::workspace::Workspace;
+use crowbar_protocol::lever::{CopyStart, LaunchWorkspace, ProjectCopy, same_folder};
 
 impl Workspace {
     pub(super) fn choose(
@@ -34,58 +10,26 @@ impl Workspace {
         destination: &Destination,
         saved: Option<&LaunchWorkspace>,
     ) -> Result<Self, RequestOutcome> {
-        let selected = saved.or(args.workspace.as_ref());
-        let project = destination.project.as_ref();
-        if matches!(selected, Some(LaunchWorkspace::Root {}))
-            || (selected.is_none() && project.is_none_or(|p| p.workspace == "root"))
-        {
-            return Ok(Self::Root);
-        }
-        let project = project.ok_or_else(|| invalid("Choose a registered project folder for a separate copy."))?;
-        if let Some(LaunchWorkspace::ExistingCopy { id, path }) = selected {
-            let id = copy_id(id.as_deref(), path.as_deref())?;
-            let copy = service
-                .recorded()
-                .managed_copy(&project.id, id)
-                .map_err(project_error)?;
-            if path.as_ref().is_some_and(|path| *path != copy.working.path)
-                || (saved.is_none() && service.pending_copy_key(&project.id) == Some(copy.key.as_str()))
-            {
-                return Err(refused("Choose an available managed copy of this project."));
-            }
-            return Ok(Self::Managed(copy));
-        }
-        let default = LaunchCopy::default();
-        let options = match selected {
-            Some(LaunchWorkspace::Copy(options)) => options.as_ref(),
-            None if project.workspace == "copy" => &default,
-            _ => return Err(invalid("Choose the project folder or a separate copy.")),
+        let Some(project) = destination.project_id() else {
+            return match args.workspace {
+                None | Some(LaunchWorkspace::Root {}) => Ok(Self::Root),
+                _ => Err(invalid("Choose a registered project folder for a separate copy.")),
+            };
         };
-        if args.cwd.is_some() && options.folder.is_some() {
+        if let Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. }) = saved {
+            return service
+                .recorded()
+                .managed_copy(project, id)
+                .map(Self::Managed)
+                .map_err(project_error);
+        }
+        let selected = saved.or(args.workspace.as_ref());
+        if args.cwd.is_some() && matches!(selected, Some(LaunchWorkspace::Copy(options)) if options.folder.is_some()) {
             return Err(invalid(
                 "Choose the source folder with cwd or project and workspace.folder.",
             ));
         }
-        let request = CreateProjectCopy {
-            project: project.id.clone(),
-            key: format!("launch-{}", crate::sys::random_hex(12)),
-            folder: Some(options.folder.as_ref().unwrap_or(&destination.cwd).clone()),
-            start: copies::launch_start(options).map_err(project_error)?,
-            branch: options.branch.clone(),
-            exclude: options.exclude.clone(),
-        };
-        copies::validate(&request).map_err(project_error)?;
-        if request
-            .folder
-            .iter()
-            .chain(&request.branch)
-            .chain(&request.exclude)
-            .any(|s| !label(s))
-            || matches!(&request.start, CopyStart::Branch(s) | CopyStart::Revision(s) if !label(s))
-        {
-            return Err(invalid("Choose readable, single-line copy options."));
-        }
-        Ok(Self::Create(Box::new(request)))
+        service.resolve_workspace(project, &destination.cwd, selected)
     }
 
     pub(super) fn copy(&self) -> Option<&ProjectCopy> {

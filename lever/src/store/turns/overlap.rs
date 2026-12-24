@@ -4,8 +4,8 @@
 
 use super::super::Store;
 use super::super::records::{WorkFiles, shown_path};
-use crate::project::Folder;
 use crate::project::history::common_base;
+use crate::project::{Folder, ThreadAtWork};
 use crowbar_protocol::lever::{ChangedFile, OverlapEvidence};
 use rusqlite::{Row, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -197,6 +197,33 @@ impl Store {
             ))
             .and_then(|mut q| q.query_map(params, Writer::read)?.collect())
             .map_err(failed)
+    }
+
+    /// Each thread at work now, with the files its harness said it changed and
+    /// those it was given, by full path.
+    pub(crate) fn threads_at_work(&self) -> Result<Vec<ThreadAtWork>, String> {
+        self.writers("w.state='working' ORDER BY w.id", [])?
+            .into_iter()
+            .map(|writer| {
+                let mut files = self.edits_beside(&writer, &writer)?;
+                files.extend(writer.expected.iter().cloned());
+                self.conn
+                    .query_row(
+                        "SELECT title,cwd,mode FROM threads WHERE id=?1",
+                        [&writer.thread],
+                        |row| {
+                            Ok(ThreadAtWork {
+                                title: row.get(0)?,
+                                cwd: row.get(1)?,
+                                mode: row.get(2)?,
+                                thread: writer.thread.clone(),
+                                files,
+                            })
+                        },
+                    )
+                    .map_err(failed)
+            })
+            .collect()
     }
 
     /// What is known of the files a child changed, named from its folder.

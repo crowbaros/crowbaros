@@ -1,3 +1,5 @@
+use super::serde_helpers::is_false;
+use super::thread::on_one_line;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +123,125 @@ pub struct ProjectCopyStatus {
     pub copy: ProjectCopy,
     pub source_available: bool,
     pub working_available: bool,
+    /// The thread that works in this copy. Another one cannot start there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<CopyUser>,
+    /// Whether a launch or setup that has not finished holds this copy.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub held: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyUser {
+    pub thread: String,
+    pub title: String,
+}
+
+impl ProjectCopyStatus {
+    /// Why a thread cannot start in this copy, or none when it can.
+    pub fn unavailable(&self) -> Option<String> {
+        if !self.working_available {
+            Some("The copy's folder is missing or was replaced.".into())
+        } else if !self.source_available {
+            Some("The folder it was copied from is missing or was replaced.".into())
+        } else if let Some(user) = &self.used_by {
+            Some(format!("“{}” works here.", on_one_line(&user.title)))
+        } else if self.held {
+            Some("A launch or its setup has not finished here.".into())
+        } else {
+            None
+        }
+    }
+}
+
+/// Asks about a project's folder before a new thread starts there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckWorkFolder {
+    pub project: String,
+    /// One of the project's folders, or none for its primary folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+/// What a new thread finds in a project's folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkFolder {
+    pub project: String,
+    pub folder: String,
+    /// Whether the project asks for a separate copy unless told otherwise.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub copy_by_default: bool,
+    /// What a copy can start from, or none when the folder is not the root of
+    /// a Git repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitStarts>,
+    /// Threads at work here now that can change files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writers: Vec<FolderWriter>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitStarts {
+    /// The branch in use, or none when the folder is on a commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Whether there is a commit to start from.
+    pub committed: bool,
+    /// Local branches by name.
+    pub branches: Vec<String>,
+    /// The default branch of `origin` as it was last fetched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_default: Option<String>,
+}
+
+/// A thread at work in a folder and the files Lever knows of. Commands can
+/// change others that no harness reports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderWriter {
+    pub thread: String,
+    pub title: String,
+    /// Some of the files it changed or was given, from the folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    pub count: u32,
+}
+
+impl FolderWriter {
+    /// How many files a writer names at most.
+    pub const NAMED: usize = 8;
+
+    /// One sentence that says who works here, and what is not known.
+    pub fn notice(&self) -> String {
+        let title = on_one_line(&self.title);
+        let Some(first) = self.files.first() else {
+            return format!("“{title}” is working here. Lever can’t tell which files it will change.");
+        };
+        let first = on_one_line(first);
+        let files = match self.count {
+            0 | 1 => first,
+            2 => format!("{first} and 1 other file"),
+            n => format!("{first} and {} other files", n - 1),
+        };
+        format!("“{title}” is working here on {files}. Lever can’t tell what else it will change.")
+    }
+}
+
+impl WorkFolder {
+    /// Who else works in this folder, or none when nobody does.
+    pub fn others(&self) -> Option<String> {
+        match self.writers.as_slice() {
+            [] => None,
+            [one] => Some(one.notice()),
+            [first, rest @ ..] => {
+                let others = match rest.len() {
+                    1 => "1 other thread is".to_owned(),
+                    n => format!("{n} other threads are"),
+                };
+                Some(format!("{} {others} working here too.", first.notice()))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +251,65 @@ pub struct ThreadCopy {
     pub copy_source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_branch: Option<String>,
+}
+
+impl CopyExclusion {
+    /// What these items are, for `count` of them.
+    pub fn describe(self, count: u64) -> &'static str {
+        match (self, count) {
+            (Self::Sensitive, 1) => "item with a sensitive name",
+            (Self::Sensitive, _) => "items with sensitive names",
+            (Self::Generated, 1) => "generated item",
+            (Self::Generated, _) => "generated items",
+            (Self::Requested, 1) => "item you left out",
+            (Self::Requested, _) => "items you left out",
+            (Self::GitMetadata, _) => "of Git’s own files",
+            (Self::Ignored, 1) => "ignored item",
+            (Self::Ignored, _) => "ignored items",
+            (Self::Link, 1) => "link",
+            (Self::Link, _) => "links",
+            (Self::Special, 1) => "special file",
+            (Self::Special, _) => "special files",
+            (Self::Submodule, 1) => "submodule",
+            (Self::Submodule, _) => "submodules",
+        }
+    }
+}
+
+impl CopyExclusions {
+    /// One line that counts the items and names some of them.
+    pub fn line(&self) -> String {
+        let mut line = format!("{} {}", self.count, self.reason.describe(self.count));
+        if !self.examples.is_empty() {
+            let names: Vec<_> = self.examples.iter().map(|name| on_one_line(name)).collect();
+            let more = if self.count > names.len() as u64 { ", …" } else { "" };
+            line = format!("{line} ({}{more})", names.join(", "));
+        }
+        line
+    }
+}
+
+impl ProjectCopy {
+    /// Each kind of item the copy does not have.
+    pub fn left_out(&self) -> impl Iterator<Item = String> {
+        self.exclusions
+            .iter()
+            .filter(|excluded| excluded.reason != CopyExclusion::GitMetadata)
+            .map(CopyExclusions::line)
+    }
+}
+
+impl CopyStart {
+    /// The files a copy starts with, as the person would name them.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Current => "Current work, with edits that are not committed".into(),
+            Self::Revision(id) if id == "HEAD" => "Last commit".into(),
+            Self::Revision(id) => format!("Commit {}", on_one_line(id)),
+            Self::Branch(name) => format!("Branch {}", on_one_line(name)),
+            Self::RemoteDefault => "Default branch of origin, as last fetched".into(),
+        }
+    }
 }
 
 impl From<&ProjectCopy> for ThreadCopy {

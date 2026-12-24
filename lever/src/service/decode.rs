@@ -8,10 +8,10 @@ use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_w
 use crate::settings;
 use crowbar_protocol::lever::{
     ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
-    MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES,
-    NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
-    SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendRetry, SendShare, Switches, TitleModel,
-    TurnDelegate, TurnText,
+    LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS,
+    MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY,
+    SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendRetry, SendShare,
+    Switches, TitleModel, TurnDelegate, TurnText,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -88,6 +88,7 @@ pub(super) struct SendRequest {
     pub(super) recheck: Option<String>,
     pub(super) text: String,
     pub(super) cwd: Option<String>,
+    pub(super) workspace: Option<LaunchWorkspace>,
     pub(super) instance: Option<String>,
     pub(super) mode: Option<String>,
     pub(super) model: Option<String>,
@@ -116,6 +117,7 @@ impl SendRequest {
             project: launch.project_id.clone(),
             text: message.to_string(),
             cwd: Some(launch.cwd.clone()),
+            workspace: None,
             instance: Some(launch.instance.clone()),
             mode: Some(launch.mode.clone()),
             model: Some(launch.model.clone()),
@@ -142,6 +144,7 @@ impl SendRequest {
             retry: None,
             text: text.to_string(),
             cwd: None,
+            workspace: None,
             instance: None,
             mode: None,
             model: None,
@@ -181,6 +184,7 @@ impl SendRequest {
             origin: None,
             text: text.to_string(),
             cwd: None,
+            workspace: None,
             instance: None,
             mode: None,
             model: None,
@@ -210,6 +214,7 @@ impl From<SendRequest> for ClientRequest {
             retry: request.retry,
             text: request.text,
             cwd: request.cwd,
+            workspace: request.workspace,
             instance: request.instance,
             mode: request.mode,
             model: request.model,
@@ -220,6 +225,27 @@ impl From<SendRequest> for ClientRequest {
             documents: request.documents,
             delegate: request.delegate,
         }
+    }
+}
+
+/// The project and copy a first message asks to work in.
+pub(super) fn first_copy<'a>(
+    project: Option<&'a str>,
+    workspace: Option<&'a LaunchWorkspace>,
+) -> Option<(&'a str, &'a str)> {
+    match workspace {
+        Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. }) => Some((project?, id)),
+        _ => None,
+    }
+}
+
+impl SendRequest {
+    pub(super) fn first_copy(&self) -> Option<(&str, &str)> {
+        let project = match &self.project {
+            Some(crate::store::ThreadProject::Chosen(id)) => Some(id.as_str()),
+            _ => None,
+        };
+        first_copy(project, self.workspace.as_ref())
     }
 }
 
@@ -306,6 +332,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::CreateProjectCopy(_)
         | ClientRequest::ProjectCopies(_)
+        | ClientRequest::CheckWorkFolder(_)
         | ClientRequest::CancelProjectCopy(_)
         | ClientRequest::OpenProject { .. }
         | ClientRequest::AddProjectFolder { .. }
@@ -1060,7 +1087,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             Ok(request) => request,
             Err(_) => return refused("Check the project, the note and its revision."),
         },
-        "create-project-copy" | "project-copies" | "cancel-project-copy" | "choose-fork-copy" => {
+        "create-project-copy" | "project-copies" | "check-work-folder" | "cancel-project-copy" | "choose-fork-copy" => {
             let Ok(request) = serde_json::from_value(value.clone()) else {
                 return refused("Check the project, key and copy choices.");
             };
@@ -1586,6 +1613,20 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     if draft_key.is_some() && thread.is_some() {
         return refused("Use a draft key only for the first message.");
     }
+    let workspace = match value.get("workspace").filter(|v| !v.is_null()) {
+        None => None,
+        Some(raw) if project.is_some() => match serde_json::from_value(raw.clone()) {
+            Ok(LaunchWorkspace::Copy(_)) => {
+                return refused("Prepare the copy with create-project-copy, then send the message there.");
+            }
+            Ok(LaunchWorkspace::ExistingCopy { .. }) if draft_key.is_none() => {
+                return refused("Start in a copy with a draft key, or use launch-thread.");
+            }
+            Ok(workspace) => Some(workspace),
+            Err(_) => return refused("Choose the project folder or one of its copies."),
+        },
+        Some(_) => return refused("Choose where to work only on a first message in a project."),
+    };
     let expected_start = match value.get("expected_start") {
         None => None,
         Some(raw) if thread.is_none() && cwd.is_some() => match serde_json::from_value(raw.clone()) {
@@ -1608,6 +1649,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         origin: None,
         text: text.to_string(),
         cwd,
+        workspace,
         instance,
         mode,
         model,
@@ -1918,6 +1960,7 @@ mod tests {
                 retry: None,
                 text: "hello".into(),
                 cwd: some("/tmp"),
+                workspace: None,
                 instance: some("opencode"),
                 mode: some("ask-first"),
                 model: some("a/model"),
@@ -1979,6 +2022,7 @@ mod tests {
                 retry: None,
                 text: "hello".into(),
                 cwd: some("/work/Book"),
+                workspace: None,
                 instance: None,
                 mode: None,
                 model: None,

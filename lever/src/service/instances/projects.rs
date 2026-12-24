@@ -8,7 +8,7 @@ pub(in crate::service) use capabilities::ImageScope;
 pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, LaunchCopyJoin};
 
-use super::super::decode::{DiscussionCall, MainCaller, SendRequest};
+use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
@@ -167,6 +167,13 @@ pub(in super::super) enum DirectoryRequest {
     Send(Box<SendRequest>),
 }
 
+fn client_copy(request: &ClientRequest) -> Option<(&str, &str)> {
+    match request {
+        ClientRequest::Send { project, workspace, .. } => first_copy(project.as_deref(), workspace.as_ref()),
+        _ => None,
+    }
+}
+
 impl DirectoryRequest {
     pub(in super::super) fn draft_key(&self) -> Option<String> {
         match self {
@@ -175,6 +182,13 @@ impl DirectoryRequest {
                 _ => None,
             },
             Self::Send(request) => request.draft_key.clone(),
+        }
+    }
+
+    fn first_copy(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Client(request) => client_copy(request),
+            Self::Send(request) => request.first_copy(),
         }
     }
 
@@ -243,6 +257,7 @@ pub(in super::super) enum ProjectCheck {
     Capture {
         id: u64,
         thread: Option<String>,
+        copy: Option<(String, String)>,
         cwd: String,
         reserved: Vec<Folder>,
     },
@@ -352,6 +367,16 @@ pub(in super::super) enum ProjectCheck {
 }
 
 impl ProjectCheck {
+    /// The project and copy that a first message starts in.
+    fn first_copy(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Destination { request, .. } => request.first_copy(),
+            Self::SendDelegate { request, .. } => client_copy(request),
+            Self::Capture { copy, .. } => copy.as_ref().map(|(project, id)| (project.as_str(), id.as_str())),
+            _ => None,
+        }
+    }
+
     fn destination_thread(&self) -> Option<&str> {
         match self {
             Self::Destination { request, .. } => match request.as_ref() {
@@ -1425,12 +1450,16 @@ impl Service {
             ProjectCheck::Scope { scope, processes, .. } => Some((scope.clone(), processes.clone())),
             _ => None,
         };
-        let destination_copy = match check
-            .destination_thread()
-            .map(|thread| self.recorded().copy_for_thread(thread))
-            .transpose()
-        {
-            Ok(copy) => copy.flatten(),
+        let record = self.recorded();
+        let destination_copy = match (check.first_copy(), check.destination_thread()) {
+            (Some((project, id)), _) => record
+                .managed_copy(project, id)
+                .and_then(|copy| Ok((Some(record.free_copy(&copy)?), Some((copy, true))))),
+            (None, Some(thread)) => record.copy_for_thread(thread).map(|copy| (None, copy)),
+            (None, None) => Ok((None, None)),
+        };
+        let (beside_first, destination_copy) = match destination_copy {
+            Ok(copy) => copy,
             Err(error) => return error_outcome(error.code(), error.message()),
         };
         let job = match &check {
@@ -1537,6 +1566,15 @@ impl Service {
                         .as_mut()
                         .and_then(|check| check.launch_folders(&home, roots, copy.as_deref(), &folders))
                         .map(Ok),
+                    None if beside_first
+                        .as_ref()
+                        .zip(destination_copy.as_ref())
+                        .is_some_and(|(paths, (copy, _))| crate::project::copies::used_through_alias(copy, paths)) =>
+                    {
+                        Some(Err(ProjectError::Invalid(
+                            "Another thread already uses this copy. Choose a different copy.".into(),
+                        )))
+                    }
                     None => destination.map(|(path, reserved)| {
                         destination_folders(
                             &path,
@@ -1570,7 +1608,7 @@ impl Service {
                     prepared,
                     source,
                     source_matches,
-                    other_working_folders,
+                    other_working_folders: other_working_folders.or(beside_first),
                     scope,
                     resolved,
                     observation,

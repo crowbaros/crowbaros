@@ -1457,6 +1457,9 @@ impl Service {
             ProjectCheck::Capture {
                 id,
                 thread: request.thread.clone(),
+                copy: request
+                    .first_copy()
+                    .map(|(project, copy)| (project.to_owned(), copy.to_owned())),
                 cwd,
                 reserved,
             },
@@ -1471,8 +1474,7 @@ impl Service {
         &mut self,
         id: u64,
         cwd: &str,
-        destination: Option<Result<Vec<Folder>, ProjectError>>,
-        checked_copy: Option<&CheckedCopy>,
+        result: ProjectResult,
         effects: &mut Effects,
         log: &mut Log,
     ) {
@@ -1480,7 +1482,10 @@ impl Service {
             return;
         };
         let request = &mut send.request;
-        send.refused = match destination {
+        let beside = self.first_copy_is_free(&result);
+        let checked_copy = result.checked_copy.as_ref();
+        send.refused = match result.destination {
+            Some(Ok(_)) if beside.is_err() => beside.err(),
             Some(Ok(folders)) if request.catalog_folder == Some(FolderFingerprint::checked(&folders)) => {
                 if let Some(thread) = &request.thread {
                     self.checked_thread_folder(thread, cwd, &folders, checked_copy).err()
@@ -1489,7 +1494,10 @@ impl Service {
                         Some(crate::store::ThreadProject::Chosen(id)) => Some(id.as_str()),
                         _ => None,
                     };
-                    match self.recorded().project_for_new_thread(chosen, &folders) {
+                    match self
+                        .recorded()
+                        .project_for_new_thread(chosen, request.workspace.as_ref(), &folders)
+                    {
                         Ok(project) => {
                             request.project = Some(project);
                             None
@@ -1582,6 +1590,9 @@ impl Service {
             let key = recovery.group.clone();
             let mut outcome = self.handle_recover_tasks(client.peer_id, recovery);
             outcome.reply = outcome.reply.map(|reply| reply.for_request(key));
+            return outcome;
+        }
+        if let Err(outcome) = self.place_first_message(&mut request) {
             return outcome;
         }
         if let ClientRequest::Send {
@@ -1688,11 +1699,14 @@ impl Service {
         client: SendClient,
         request: DirectoryRequest,
         cwd: &str,
-        destination: Option<Result<Vec<Folder>, ProjectError>>,
-        checked_copy: Option<&CheckedCopy>,
+        result: ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        match destination {
+        if let Err(outcome) = self.first_copy_is_free(&result) {
+            return outcome;
+        }
+        let checked_copy = result.checked_copy.as_ref();
+        match result.destination {
             Some(Ok(folders)) => {
                 let selected = match &request {
                     DirectoryRequest::Client(request) => selection(request),
@@ -1751,6 +1765,22 @@ impl Service {
         }
     }
 
+    /// Refuses a first message in a copy when a thread has started near it
+    /// since its folders were checked.
+    fn first_copy_is_free(&self, result: &ProjectResult) -> Result<(), RequestOutcome> {
+        let (Some((copy, _)), Some(others)) = (&result.checked_copy, &result.other_working_folders) else {
+            return Ok(());
+        };
+        match self.recorded().free_copy(copy) {
+            Ok(now) if now.is_subset(others) => Ok(()),
+            Ok(_) => Err(error_outcome(
+                ErrorCode::ProjectError,
+                "Another thread started while the copy was checked. Try again.",
+            )),
+            Err(error) => Err(error_outcome(error.code(), error.message())),
+        }
+    }
+
     pub(super) fn checked_send_delegate(
         &mut self,
         client: SendClient,
@@ -1764,6 +1794,9 @@ impl Service {
             Some(Err(error)) => return error_outcome(error.code(), error.message()),
             None => None,
         };
+        if let Err(outcome) = self.first_copy_is_free(result) {
+            return outcome;
+        }
         self.send_or_query_inner(client, request, checked_folders, Some((folders, result)), log)
     }
 
@@ -1788,9 +1821,18 @@ impl Service {
         use super::catalog::CatalogDirectory;
         let membership = match &request {
             ClientRequest::Send {
-                thread: None, project, ..
+                thread: None,
+                project,
+                workspace,
+                ..
             } => match folders {
-                Some(checked) => Some(self.recorded().project_for_new_thread(project.as_deref(), checked)),
+                Some(checked) => {
+                    let workspace = workspace.as_ref();
+                    Some(
+                        self.recorded()
+                            .project_for_new_thread(project.as_deref(), workspace, checked),
+                    )
+                }
                 None if project.is_some() => {
                     return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
                 }
@@ -1870,6 +1912,7 @@ impl Service {
                 expected_start,
                 text,
                 cwd,
+                workspace,
                 instance,
                 mode,
                 model,
@@ -1931,6 +1974,7 @@ impl Service {
                     project,
                     text,
                     cwd,
+                    workspace,
                     instance,
                     mode,
                     model,
@@ -3590,7 +3634,7 @@ impl Service {
             }
         }
         let chose_mode = parsed.requested_mode.is_some() && !matches!(origin, SendOrigin::Action { .. });
-        let launch = self.launch_prompt(origin, &target, chose_mode, request.catalog_folder)?;
+        let launch = self.launch_prompt(origin, &target, chose_mode, request)?;
         let access = if self.configured_access(&target.instance_id) {
             let project_baseline = launch
                 .as_ref()
@@ -3693,6 +3737,15 @@ impl Service {
             .resolved_delegate
             .as_ref()
             .and_then(|delegate| serde_json::to_string(delegate).ok());
+        let copy = match self.copy_receipt(request, target, title.as_deref()) {
+            Ok(copy) => copy,
+            Err(error) => {
+                if let Some(dir) = dir {
+                    files.remove_fresh(&dir, &prepared);
+                }
+                return Err(error_outcome(error.code(), error.message()));
+            }
+        };
         let written = match prepared.origin {
             SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
             SendOrigin::TaskResult(group) => self
@@ -3711,6 +3764,7 @@ impl Service {
                     documents: documents_json.as_deref(),
                     delegate: delegate_json.as_deref(),
                     origin: request.origin.as_ref(),
+                    copy: copy.as_ref().zip(request.catalog_folder),
                 },
                 prepared.started_at,
             ),

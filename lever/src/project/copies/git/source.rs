@@ -2,13 +2,17 @@ use super::super::stage::{DIRECTORY, pinned};
 use super::super::{CopyStart, File, Path, PathBuf, Progress, Result, failure, invalid, open_folder, text};
 use crate::project::entries::IGNORE_BYTES;
 use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
+use crowbar_protocol::lever::GitStarts;
 use git2::{Branch, Index, Oid, Reference};
 use rustix::fs::{AtFlags, FileType, Mode, openat, statat};
 use rustix::io::Errno;
+use std::collections::BTreeSet;
 use std::fs::Metadata;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 
+const MAX_BRANCHES: usize = 4096;
+const SHOWN_BRANCHES: usize = 256;
 const MAX_REFS: u64 = 8 * 1024 * 1024;
 const MAX_INDEX: u64 = 32 * 1024 * 1024;
 
@@ -202,6 +206,72 @@ fn selection(admin: &Path, common: &Path, start: &CopyStart) -> Result<(Option<S
         ));
     }
     Ok((branch, id))
+}
+
+fn loose_branches(
+    folder: &Path,
+    prefix: &str,
+    depth: usize,
+    left: &mut usize,
+    found: &mut BTreeSet<String>,
+) -> Result<()> {
+    let opened = match open_folder(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        opened => opened?,
+    };
+    for entry in pinned(&opened).read_dir()? {
+        let entry = entry?;
+        let Some(next) = left.checked_sub(1) else { break };
+        *left = next;
+        let Some(name) = entry.file_name().to_str().map(|name| format!("{prefix}{name}")) else {
+            continue;
+        };
+        let kind = entry.file_type()?;
+        if kind.is_file() {
+            found.insert(name);
+        } else if kind.is_dir() && depth > 0 {
+            loose_branches(
+                &folder.join(entry.file_name()),
+                &format!("{name}/"),
+                depth - 1,
+                left,
+                found,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// What a copy of this folder can start from, when it is a repository's root.
+pub(in crate::project) fn starts(root: &Path) -> Result<Option<GitStarts>> {
+    let Some((admin, common)) = directories(root)? else {
+        return Ok(None);
+    };
+    let (branch, commit) = selection(&admin, &common, &CopyStart::Current)?;
+    let mut names = BTreeSet::new();
+    let mut left = MAX_BRANCHES;
+    loose_branches(&common.join("refs/heads"), "", 8, &mut left, &mut names)?;
+    if let Some(packed) = read(&common.join("packed-refs"), MAX_REFS)? {
+        names.extend(
+            packed
+                .lines()
+                .filter_map(|line| line.split_once(" refs/heads/"))
+                .map(|(_, name)| name.to_owned()),
+        );
+    }
+    let remote_default = selection(&admin, &common, &CopyStart::RemoteDefault)
+        .ok()
+        .and_then(|(name, _)| name);
+    Ok(Some(GitStarts {
+        committed: commit.is_some(),
+        branches: names
+            .into_iter()
+            .filter(|name| text(name, 200) && Reference::is_valid_name(&format!("refs/heads/{name}")))
+            .take(SHOWN_BRANCHES)
+            .collect(),
+        branch,
+        remote_default,
+    }))
 }
 
 impl GitSource {

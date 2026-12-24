@@ -178,7 +178,8 @@ impl Store {
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
                         AND f.path=t.cwd AND same_folder(f.identity,l.folder_identity))),
                     t.copy_id, l.thread IS NOT NULL AND NOT EXISTS (
-                        SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness'),
+                        SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')
+                        AND NOT EXISTS (SELECT 1 FROM draft_sends WHERE thread_id=l.thread),
                     coalesce(l.folder_identity,f.folder_identity)
              FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
              WHERE t.id=?1 AND (l.thread IS NOT NULL OR t.copy_id IS NOT NULL)",

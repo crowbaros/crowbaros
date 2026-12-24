@@ -11,17 +11,21 @@ use git2::{
 };
 use objects::Objects;
 use source::GitSource;
-pub(in crate::project) use source::info_exclude;
 pub(super) use source::verify_branch;
+pub(in crate::project) use source::{info_exclude, starts};
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 
+const NO_SPACE_LEFT: &str = "No space left on device";
 const MAX_BLOB: usize = 64 * 1024 * 1024;
 const MAX_METADATA: usize = 8 * 1024 * 1024;
 
 impl From<git2::Error> for ProjectError {
-    fn from(_: git2::Error) -> Self {
+    fn from(error: git2::Error) -> Self {
+        if error.message().ends_with(NO_SPACE_LEFT) {
+            return std::io::Error::from(std::io::ErrorKind::StorageFull).into();
+        }
         failure("Could not prepare that Git revision. Check the local commit, index and available space.")
     }
 }

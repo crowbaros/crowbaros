@@ -6,8 +6,8 @@ pub(crate) mod history;
 mod identity;
 
 pub(crate) use folders::{
-    CheckedFolders, CheckedMove, CopyReturn, FolderJob, ForkChoice, PreparedProject, ProjectPaths, ProjectTarget,
-    RecoveredFolder,
+    CheckedFolders, CheckedMove, CopyReturn, FolderJob, FolderVisit, ForkChoice, PreparedProject, ProjectPaths,
+    ProjectTarget, RecoveredFolder, ThreadAtWork,
 };
 pub(crate) use identity::{Folder, FolderFingerprint, SavedFingerprint, SavedFolder, open_unfollowed};
 

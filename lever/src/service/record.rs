@@ -18,7 +18,7 @@ use crate::attachments::{StillPicture, VideoFile, ViewedPicture};
 use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
-use crate::project::copies::{CopyPage, CopyPlan};
+use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
     ActPatch, ActPlace, ActRecord, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope,
@@ -245,9 +245,10 @@ impl<'a> Recorded<'a> {
     pub(super) fn project_for_new_thread(
         &self,
         requested: Option<&str>,
+        workspace: Option<&LaunchWorkspace>,
         folders: &[Folder],
     ) -> Result<crate::store::ThreadProject, ProjectError> {
-        self.store.project_for_new_thread(requested, folders)
+        self.store.project_for_new_thread(requested, workspace, folders)
     }
 
     pub(super) fn fork_choice(&self, choice: &ChooseForkCopy) -> Result<Box<ForkChoice>, ProjectError> {
@@ -324,6 +325,25 @@ impl<'a> Recorded<'a> {
         pending: Option<&str>,
     ) -> Result<CopyPage, ProjectError> {
         self.store.project_copies(query, pending)
+    }
+
+    pub(super) fn copy_uses(&self, page: &CopyPage) -> Result<Vec<CopyUse>, ProjectError> {
+        self.store.copy_uses(page)
+    }
+
+    pub(super) fn free_copy(&self, copy: &ProjectCopy) -> Result<BTreeSet<String>, ProjectError> {
+        self.store.free_copy(copy)
+    }
+
+    /// Threads at work now that can change files.
+    pub(super) fn threads_writing(&self) -> Result<Vec<crate::project::ThreadAtWork>, String> {
+        let mut writing = Vec::new();
+        for thread in self.store.threads_at_work()? {
+            if super::Service::mode_writes(&thread.mode) && self.read_only_thread(&thread.thread)?.is_none() {
+                writing.push(thread);
+            }
+        }
+        Ok(writing)
     }
 
     pub(super) fn draft_settled(&self, key: &str) -> Result<bool, String> {
