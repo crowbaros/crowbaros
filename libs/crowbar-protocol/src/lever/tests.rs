@@ -2621,4 +2621,7 @@ fn an_overlap_says_which_file_who_else_and_how_sure_lever_is() {
         overlap.warning(),
         "a.md and 3 other files may also be changed by “Notes”."
     );
+    overlap.files = vec!["a\ntask-9  Finished".into()];
+    overlap.title = Some("One\r\nmore".into());
+    assert!(!overlap.warning().contains(char::is_control));
 }

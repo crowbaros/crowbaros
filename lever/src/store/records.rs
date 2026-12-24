@@ -462,9 +462,21 @@ pub(crate) struct WorkFiles {
 }
 
 /// Reads the overlaps a task's row holds as JSON, the surest first.
-pub(super) fn overlaps(text: Option<String>) -> serde_json::Result<Vec<WorkOverlap>> {
+/// A path as it is shown: from `folder` when it is inside, otherwise whole.
+pub(super) fn shown_path(path: &std::path::Path, folder: &std::path::Path) -> String {
+    match path.strip_prefix(folder) {
+        Ok(inside) if inside.as_os_str().is_empty() => ".".into(),
+        Ok(inside) => inside.to_string_lossy().into_owned(),
+        Err(_) => path.to_string_lossy().into_owned(),
+    }
+}
+
+pub(super) fn overlaps(text: Option<String>, folder: &str) -> serde_json::Result<Vec<WorkOverlap>> {
     let mut overlaps: Vec<WorkOverlap> = text.as_deref().map_or(Ok(Vec::new()), serde_json::from_str)?;
     for overlap in &mut overlaps {
+        for file in &mut overlap.files {
+            *file = shown_path(file.as_ref(), folder.as_ref());
+        }
         overlap.files.sort();
         overlap.files.truncate(WorkOverlap::NAMED);
     }

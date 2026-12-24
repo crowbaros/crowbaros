@@ -244,7 +244,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             FROM work_overlaps w JOIN turns p ON p.id=w.turn_id
                             WHERE w.task=t.id AND (w.evidence<>'expected' OR t.ended_at IS NULL AND p.state='working')
                             GROUP BY p.thread_id,w.evidence) o)
-                    END AS overlaps";
+                    END AS overlaps,t.cwd AS work_folder";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -365,7 +365,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
         group_stopped: r.get("stopped")?,
         return_pending: delivery == "ready" || (delivery == "collecting" && independent && ended.is_none()),
-        overlaps: overlaps(r.get("overlaps")?).map_err(|error| {
+        overlaps: overlaps(r.get("overlaps")?, &r.get::<_, String>("work_folder")?).map_err(|error| {
             let column = r.as_ref().column_index("overlaps").unwrap_or_default();
             rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
         })?,

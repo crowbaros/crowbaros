@@ -1822,7 +1822,7 @@ impl<'a> Recorder<'a> {
     /// Checks again which files a turn shares with related threads. The
     /// children whose warnings changed, each with its parent.
     fn overlaps_noted(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<(String, TaskSummary)> {
-        let tasks = self.store.note_overlaps(thread, turn, unix_now()).and_then(|children| {
+        let tasks = self.store.note_overlaps(thread, turn).and_then(|children| {
             children
                 .into_iter()
                 .filter_map(|(child, turn)| self.store.child_assignment(&child, Some(turn)).transpose())
@@ -1846,7 +1846,7 @@ impl<'a> Recorder<'a> {
         &mut self,
         thread: &str,
         turn: u64,
-        paths: Vec<std::path::PathBuf>,
+        paths: &[std::path::PathBuf],
         log: &mut Log,
     ) -> Vec<Broadcast> {
         match self.store.files_edited(thread, turn, paths, unix_now()) {

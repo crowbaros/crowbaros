@@ -139,28 +139,21 @@ impl Store {
         target: &ChangeTarget,
     ) -> Result<Vec<(String, u64, ChangeSummary)>, ProjectError> {
         let mut query = self.conn.prepare_cached(
-            "SELECT o.turn_number,c.file_count,c.incomplete FROM turns p
-             JOIN turns o ON o.thread_id=?2 AND p.created_at<=o.ended_at AND p.ended_at>=o.created_at
-             JOIN turn_changes c ON c.turn_id=o.id AND c.project=?3 AND c.files IS NOT NULL WHERE p.id=?1",
+            "SELECT c.file_count,c.incomplete FROM turns o JOIN turn_changes c ON c.turn_id=o.id
+             WHERE o.thread_id=?1 AND o.turn_number=?2 AND c.files IS NOT NULL",
         )?;
+        let (thread, turn) = self.turn_of(target.id)?;
         let mut beside = Vec::new();
-        for thread in self.related_threads(&self.turn_of(target.id)?.0)? {
-            let turns = query
-                .query_map(params![target.id, thread, target.project], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)? as u64,
-                        ChangeSummary {
-                            files: row.get(1)?,
-                            incomplete: row.get(2)?,
-                            with_others: 0,
-                        },
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (turn, summary) in turns {
-                if let Some(with_others) = self.shared_counts(&thread, turn, turn)?.remove(&turn) {
-                    beside.push((thread.clone(), turn, ChangeSummary { with_others, ..summary }));
-                }
+        for (thread, turn) in self.turns_beside(&thread, turn).map_err(ProjectError::Storage)? {
+            if let Some(with_others) = self.shared_counts(&thread, turn, turn)?.remove(&turn) {
+                let summary = query.query_row(params![thread, turn as i64], |row| {
+                    Ok(ChangeSummary {
+                        files: row.get(0)?,
+                        incomplete: row.get(1)?,
+                        with_others,
+                    })
+                })?;
+                beside.push((thread, turn, summary));
             }
         }
         Ok(beside)

@@ -321,7 +321,8 @@ pub struct WorkOverlap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub evidence: OverlapEvidence,
-    /// Some of the files, by the names the change comparison uses.
+    /// Some of the files, from the task's folder or whole when they are
+    /// outside it. A dot is the folder itself.
     pub files: Vec<String>,
     pub count: u32,
 }
@@ -332,16 +333,20 @@ impl WorkOverlap {
 
     /// One sentence that says what is known and who else is involved.
     pub fn warning(&self) -> String {
-        let first = self.files.first().map_or("A file", String::as_str);
+        let first = match self.files.first().map(String::as_str) {
+            None => "A file".to_owned(),
+            Some(".") => "This folder".to_owned(),
+            Some(file) => on_one_line(file),
+        };
         let files = match self.count {
-            0 | 1 => first.to_owned(),
+            0 | 1 => first,
             2 => format!("{first} and 1 other file"),
             n => format!("{first} and {} other files", n - 1),
         };
         let other = self
             .title
             .as_ref()
-            .map_or_else(|| "the parent".to_owned(), |title| format!("“{title}”"));
+            .map_or_else(|| "the parent".to_owned(), |title| format!("“{}”", on_one_line(title)));
         match self.evidence {
             OverlapEvidence::Reported => format!("{files} also edited by {other}."),
             OverlapEvidence::Unattributed => {
@@ -350,6 +355,10 @@ impl WorkOverlap {
             OverlapEvidence::Expected => format!("{files} may also be changed by {other}."),
         }
     }
+}
+
+fn on_one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
 }
 
 pub fn task_result_heading(message: &str) -> &str {

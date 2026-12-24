@@ -1,12 +1,13 @@
 //! Which files the threads that work together changed, may change, or cannot
-//! account for.
+//! account for. Every file is kept by its full path, since threads name files
+//! from different folders.
 
 use super::super::Store;
-use super::super::records::WorkFiles;
+use super::super::records::{WorkFiles, shown_path};
 use crate::project::Folder;
 use crate::project::history::common_base;
 use crowbar_protocol::lever::{ChangedFile, OverlapEvidence};
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Row, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -17,54 +18,81 @@ fn failed(e: rusqlite::Error) -> String {
     format!("could not check which threads change the same files: {e}")
 }
 
+/// A turn that can change files, and the work it was given.
 struct Writer {
-    turn: i64,
+    id: i64,
+    thread: String,
+    turn: u64,
     working: bool,
     start: i64,
+    /// When it last did anything, or none while it works.
+    end: Option<i64>,
     task: Option<String>,
     expected: Vec<String>,
+    /// The parent, and its turn that got this child's results.
+    returned: Option<(String, u64)>,
 }
 
 impl Writer {
-    const COLUMNS: &str = "w.id,w.state='working',w.created_at,t.id,t.files";
-    const TASK: &str = "LEFT JOIN tasks t ON t.child_thread=w.thread_id AND t.child_turn=w.turn_number
-                        AND EXISTS (SELECT 1 FROM task_groups k WHERE k.id=t.group_id AND k.kind='work')";
+    const COLUMNS: &str = "w.id,w.thread_id,w.turn_number,w.state='working',w.created_at,
+        CASE WHEN w.ended_at IS NOT NULL THEN
+            max(w.ended_at,coalesce((SELECT max(edited_at) FROM turn_edits WHERE turn_id=w.id),0)) END,
+        t.id,t.files,g.parent_thread,g.return_turn";
+    const FROM: &str = "turns w
+        LEFT JOIN tasks t ON t.child_thread=w.thread_id AND t.child_turn=w.turn_number
+            AND EXISTS (SELECT 1 FROM task_groups k WHERE k.id=t.group_id AND k.kind='work')
+        LEFT JOIN task_groups g ON g.id=t.group_id";
 
     fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let parent: Option<String> = row.get(8)?;
+        let returned: Option<i64> = row.get(9)?;
         Ok(Self {
-            turn: row.get(0)?,
-            working: row.get(1)?,
-            start: row.get(2)?,
-            task: row.get(3)?,
-            expected: listed(row.get(4)?),
+            id: row.get(0)?,
+            thread: row.get(1)?,
+            turn: row.get::<_, i64>(2)? as u64,
+            working: row.get(3)?,
+            start: row.get(4)?,
+            end: row.get(5)?,
+            task: row.get(6)?,
+            expected: row
+                .get::<_, Option<String>>(7)?
+                .and_then(|files| serde_json::from_str(&files).ok())
+                .unwrap_or_default(),
+            returned: parent.zip(returned.map(|turn| turn as u64)),
         })
+    }
+
+    fn follows(&self, child: &Self) -> bool {
+        child
+            .returned
+            .as_ref()
+            .is_some_and(|(parent, turn)| *parent == self.thread && self.turn >= *turn)
+    }
+
+    /// Whether two turns worked at the same time, neither of them on the
+    /// other's results.
+    fn beside(&self, other: &Self) -> bool {
+        self.end.is_none_or(|end| other.start <= end)
+            && other.end.is_none_or(|end| self.start <= end)
+            && !self.follows(other)
+            && !other.follows(self)
     }
 }
 
+/// A turn that ended and what its comparison holds.
 struct Compared {
-    id: i64,
-    number: u64,
-    start: i64,
-    end: i64,
+    writer: Writer,
     project: String,
+    incomplete: bool,
     files: BTreeSet<String>,
 }
 
-fn changed_paths(files: Option<String>) -> impl Iterator<Item = String> {
-    files
-        .and_then(|files| serde_json::from_str::<Vec<ChangedFile>>(&files).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|file| file.path)
+fn full_path(folder: &Path, path: &Path) -> Option<String> {
+    let path = crate::sys::normalize_lexical(&folder.join(path));
+    path.to_str().map(str::to_owned)
 }
 
-fn listed(files: Option<String>) -> Vec<String> {
-    files
-        .and_then(|files| serde_json::from_str(&files).ok())
-        .unwrap_or_default()
-}
-
-/// The name of the more specific of two paths when one holds the other.
+/// The more specific of two paths when one holds the other.
 fn meeting<'a>(one: &'a str, other: &'a str) -> Option<&'a str> {
     if Path::new(one).starts_with(other) {
         Some(one)
@@ -76,9 +104,9 @@ fn meeting<'a>(one: &'a str, other: &'a str) -> Option<&'a str> {
 }
 
 impl Store {
-    /// The parent, Side threads and children doing work that share a folder
-    /// with a thread and can change its files.
-    pub(in crate::store) fn related_threads(&self, thread: &str) -> rusqlite::Result<Vec<String>> {
+    /// The parent, Side threads and children doing work that work beside a
+    /// thread.
+    fn related_threads(&self, thread: &str) -> rusqlite::Result<Vec<String>> {
         self.conn
             .prepare_cached(
                 "WITH parents(id) AS (
@@ -96,48 +124,34 @@ impl Store {
             .collect()
     }
 
-    /// The thread's folder, and the folder its file comparisons name files
-    /// from.
-    fn file_names_from(&self, thread: &str) -> Result<(PathBuf, PathBuf), String> {
-        let (cwd, project): (String, Option<String>) = self
-            .conn
-            .query_row(
-                "SELECT cwd,CASE WHEN project_state IN ('chosen','matched','pending') AND project_choices IS NULL
-                                  AND copy_id IS NULL THEN project_id END FROM threads WHERE id=?1",
-                [thread],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(failed)?;
-        let folders = self
-            .conn
-            .prepare_cached("SELECT path,identity FROM project_folders WHERE project=?1 ORDER BY main DESC,rowid")
-            .and_then(|mut q| {
-                let folder = |row: &Row<'_>| {
-                    Ok(Folder {
-                        path: row.get(0)?,
-                        identity: row.get(1)?,
-                        device: None,
-                    })
-                };
-                q.query_map([project], folder)?.collect::<rusqlite::Result<Vec<_>>>()
+    fn working_folder(&self, thread: &str) -> Result<PathBuf, String> {
+        self.conn
+            .query_row("SELECT cwd FROM threads WHERE id=?1", [thread], |row| {
+                row.get::<_, String>(0).map(PathBuf::from)
             })
-            .map_err(failed)?;
-        let base = common_base(&folders).map_or_else(|| PathBuf::from(&cwd), Path::to_owned);
-        Ok((cwd.into(), base))
+            .map_err(failed)
     }
 
-    fn file_names(&self, thread: &str, paths: impl Iterator<Item = PathBuf>) -> Result<BTreeSet<String>, String> {
-        let (cwd, base) = self.file_names_from(thread)?;
-        Ok(paths
-            .map(|path| crate::sys::normalize_lexical(&cwd.join(path)))
-            .map(|path| path.strip_prefix(&base).map(Path::to_owned).unwrap_or(path))
-            .filter_map(|path| path.to_str().filter(|path| !path.is_empty()).map(str::to_owned))
-            .collect())
+    /// The folder that a project's comparisons name files from.
+    fn comparison_base(&self, project: &str) -> rusqlite::Result<PathBuf> {
+        let folders = self
+            .conn
+            .prepare_cached("SELECT path,identity FROM project_folders WHERE project=?1 ORDER BY main DESC,rowid")?
+            .query_map([project], |row| {
+                Ok(Folder {
+                    path: row.get(0)?,
+                    identity: row.get(1)?,
+                    device: None,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(common_base(&folders).map_or_default(Path::to_owned))
     }
 
     /// Saves the files a harness said it changed, each with when it last did.
-    pub(crate) fn files_edited(&self, thread: &str, turn: u64, paths: Vec<PathBuf>, now: i64) -> Result<(), String> {
-        for path in self.file_names(thread, paths.into_iter())? {
+    pub(crate) fn files_edited(&self, thread: &str, turn: u64, paths: &[PathBuf], now: i64) -> Result<(), String> {
+        let folder = self.working_folder(thread)?;
+        for path in paths.iter().filter_map(|path| full_path(&folder, path)) {
             self.conn
                 .prepare_cached(
                     "INSERT INTO turn_edits(turn_id,path,edited_at)
@@ -157,43 +171,57 @@ impl Store {
         if files.is_empty() {
             return Ok(());
         }
-        let (cwd, _) = self.file_names_from(parent)?;
-        let names = self.file_names(parent, files.iter().map(|file| cwd.join(file)))?;
+        let folder = self.working_folder(parent)?;
+        let files: BTreeSet<_> = files
+            .iter()
+            .filter_map(|file| full_path(&folder, Path::new(file)))
+            .collect();
         self.conn
             .execute(
                 "UPDATE tasks SET files=?1 WHERE id=?2",
-                params![serde_json::json!(names).to_string(), task],
+                params![serde_json::json!(files).to_string(), task],
             )
             .map(|_| ())
             .map_err(failed)
     }
 
+    fn writers(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<Writer>, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT {} FROM {} WHERE {which}",
+                Writer::COLUMNS,
+                Writer::FROM
+            ))
+            .and_then(|mut q| q.query_map(params, Writer::read)?.collect())
+            .map_err(failed)
+    }
+
+    /// What is known of the files a child changed, named from its folder.
     pub(crate) fn work_files(&self, child: &str, turn: u64) -> Result<WorkFiles, String> {
-        let (expected, compared, incomplete, edited): (Option<String>, Option<String>, Option<bool>, String) = self
-            .conn
-            .query_row(
-                "SELECT t.files,c.files,c.incomplete,
-                        (SELECT json_group_array(path) FROM (SELECT path FROM turn_edits WHERE turn_id=w.id ORDER BY path))
-                 FROM turns w JOIN tasks t ON t.child_thread=w.thread_id AND t.child_turn=w.turn_number
-                 LEFT JOIN turn_changes c ON c.turn_id=w.id AND c.files IS NOT NULL
-                 WHERE w.thread_id=?1 AND w.turn_number=?2 ORDER BY t.rowid DESC LIMIT 1",
-                params![child, turn as i64],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .map_err(failed)?;
-        let mut reported = listed(Some(edited));
-        let known: BTreeSet<_> = reported.iter().cloned().collect();
-        let mut unattributed: Vec<_> = changed_paths(compared).filter(|path| !known.contains(path)).collect();
+        let folder = self.working_folder(child)?;
+        let writer = self
+            .writers("w.thread_id=?1 AND w.turn_number=?2", params![child, turn as i64])?
+            .pop()
+            .ok_or("The child's turn is gone.")?;
+        let edited = self.edits_since(&writer, writer.start)?;
+        let compared = self.compared("w.id=?1", [writer.id]).map_err(failed)?.pop();
+        let show = |path: &String| shown_path(Path::new(path), &folder);
+        let mut reported: Vec<_> = edited.iter().map(show).collect();
+        let mut unattributed: Vec<_> = compared
+            .iter()
+            .flat_map(|compared| compared.files.difference(&edited))
+            .map(show)
+            .collect();
         let omitted = reported.len().saturating_sub(MAX_LISTED) + unattributed.len().saturating_sub(MAX_LISTED);
         reported.truncate(MAX_LISTED);
         unattributed.truncate(MAX_LISTED);
         Ok(WorkFiles {
-            expected: listed(expected),
+            expected: writer.expected.iter().map(show).collect(),
             reported,
             unattributed,
-            comparison: match incomplete {
-                Some(false) => "complete",
-                Some(true) => "partial",
+            comparison: match compared {
+                Some(compared) if compared.incomplete => "partial",
+                Some(_) => "complete",
                 None => "unavailable",
             },
             omitted,
@@ -203,77 +231,40 @@ impl Store {
     /// Works out again which files a turn shares with the turns of related
     /// threads that worked at the same time. The children whose overlaps
     /// changed, each with its assigned turn.
-    pub(crate) fn note_overlaps(&self, thread: &str, turn: u64, now: i64) -> Result<Vec<(String, u64)>, String> {
+    pub(crate) fn note_overlaps(&self, thread: &str, turn: u64) -> Result<Vec<(String, u64)>, String> {
         let related = self.related_threads(thread).map_err(failed)?;
         if related.is_empty() {
             return Ok(Vec::new());
         }
-        let own = self
-            .conn
-            .prepare_cached(&format!(
-                "SELECT {} FROM turns w {} WHERE w.thread_id=?1 AND w.turn_number=?2",
-                Writer::COLUMNS,
-                Writer::TASK
-            ))
-            .and_then(|mut q| q.query_row(params![thread, turn as i64], Writer::read).optional())
-            .map_err(failed)?;
-        let Some(own) = own else { return Ok(Vec::new()) };
-        let others: Vec<Writer> = self
-            .conn
-            .prepare_cached(&format!(
-                "WITH ends(turn,at) AS (
-                     SELECT w.id,max(coalesce(w.ended_at,?3),
-                                     coalesce((SELECT max(edited_at) FROM turn_edits WHERE turn_id=w.id),0))
-                     FROM turns w WHERE w.id=?1 OR w.thread_id IN (SELECT value FROM json_each(?2)))
-                 SELECT {} FROM turns w JOIN ends e ON e.turn=w.id JOIN turns own ON own.id=?1
-                 JOIN ends mine ON mine.turn=own.id {}
-                 WHERE w.id<>own.id AND w.created_at<=mine.at AND own.created_at<=e.at
-                   AND NOT EXISTS (SELECT 1 FROM tasks a JOIN task_groups b ON b.id=a.group_id
-                     WHERE (a.child_thread=own.thread_id AND a.child_turn=own.turn_number
-                            AND b.parent_thread=w.thread_id AND w.turn_number>=b.return_turn)
-                        OR (a.child_thread=w.thread_id AND a.child_turn=w.turn_number
-                            AND b.parent_thread=own.thread_id AND own.turn_number>=b.return_turn))",
-                Writer::COLUMNS,
-                Writer::TASK
-            ))
-            .and_then(|mut q| {
-                q.query_map(
-                    params![own.turn, serde_json::json!(related).to_string(), now],
-                    Writer::read,
-                )?
-                .collect()
-            })
-            .map_err(failed)?;
+        let own = self.writers("w.thread_id=?1 AND w.turn_number=?2", params![thread, turn as i64])?;
+        let Some(own) = own.first() else {
+            return Ok(Vec::new());
+        };
+        let others = self.writers(
+            "w.thread_id IN (SELECT value FROM json_each(?1)) AND (?2 IS NULL OR w.created_at<=?2)",
+            params![serde_json::json!(related).to_string(), own.end],
+        )?;
         let mut changed = BTreeSet::new();
-        for other in &others {
+        for other in others.iter().filter(|other| own.beside(other)) {
             if own.task.is_none() && other.task.is_none() {
                 continue;
             }
-            let files = self.files_in_common(&own, other)?;
-            for (task, with) in [(&own, other), (other, &own)] {
-                if let Some(id) = &task.task
-                    && self.replace_overlaps(id, with.turn, &files)?
+            let files = self.files_in_common(own, other)?;
+            for (writer, with) in [(own, other), (other, own)] {
+                if let Some(task) = &writer.task
+                    && self.replace_overlaps(task, with.id, &files)?
                 {
-                    changed.insert(id.clone());
+                    changed.insert((writer.thread.clone(), writer.turn));
                 }
             }
         }
-        changed
-            .into_iter()
-            .map(|task| {
-                self.conn
-                    .query_row("SELECT child_thread,child_turn FROM tasks WHERE id=?1", [task], |row| {
-                        Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
-                    })
-                    .map_err(failed)
-            })
-            .collect()
+        Ok(changed.into_iter().collect())
     }
 
     fn edits_since(&self, writer: &Writer, start: i64) -> Result<BTreeSet<String>, String> {
         self.conn
             .prepare_cached("SELECT path FROM turn_edits WHERE turn_id=?1 AND edited_at>=?2")
-            .and_then(|mut q| q.query_map(params![writer.turn, start], |row| row.get(0))?.collect())
+            .and_then(|mut q| q.query_map(params![writer.id, start], |row| row.get(0))?.collect())
             .map_err(failed)
     }
 
@@ -282,25 +273,27 @@ impl Store {
         let theirs = self.edits_since(other, own.start)?;
         let mut common = BTreeMap::new();
         if own.working && other.working {
-            let expected = |files: &[String], others: &mut dyn Iterator<Item = &String>| {
-                others
-                    .flat_map(|other| files.iter().filter_map(|file| meeting(file, other)))
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            };
+            let own_or_edited = own.expected.iter().chain(&edited);
+            let expected = own_or_edited.flat_map(|file| other.expected.iter().map(move |theirs| (file, theirs)));
+            let edits = own
+                .expected
+                .iter()
+                .flat_map(|file| theirs.iter().map(move |theirs| (file, theirs)));
             common.extend(
-                expected(&own.expected, &mut other.expected.iter().chain(&theirs))
-                    .into_iter()
-                    .chain(expected(&other.expected, &mut edited.iter()))
-                    .map(|file| (file, OverlapEvidence::Expected)),
+                expected
+                    .chain(edits)
+                    .filter_map(|(file, theirs)| meeting(file, theirs))
+                    .map(|file| (file.to_owned(), OverlapEvidence::Expected)),
             );
         }
         let reported = |file: &String| edited.contains(file) || theirs.contains(file);
-        let unattributed = self
-            .compared_with(own, other)?
-            .into_iter()
-            .filter(|file| !reported(file));
-        common.extend(unattributed.map(|file| (file, OverlapEvidence::Unattributed)));
+        let compared = self.compared_with(own, other)?;
+        common.extend(
+            compared
+                .into_iter()
+                .filter(|file| !reported(file))
+                .map(|file| (file, OverlapEvidence::Unattributed)),
+        );
         common.extend(
             edited
                 .intersection(&theirs)
@@ -311,9 +304,7 @@ impl Store {
 
     /// The files that the comparisons of two turns in one project both hold.
     fn compared_with(&self, own: &Writer, other: &Writer) -> Result<BTreeSet<String>, String> {
-        let both = self
-            .compared("w.id IN (?1,?2)", [own.turn, other.turn])
-            .map_err(failed)?;
+        let both = self.compared("w.id IN (?1,?2)", [own.id, other.id]).map_err(failed)?;
         Ok(match both.as_slice() {
             [own, other] if own.project == other.project => own.files.intersection(&other.files).cloned().collect(),
             _ => BTreeSet::new(),
@@ -321,23 +312,52 @@ impl Store {
     }
 
     fn compared(&self, which: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<Compared>> {
-        self.conn
-            .prepare_cached(&format!(
-                "SELECT w.id,w.turn_number,w.created_at,w.ended_at,c.project,c.files FROM turns w
-                 JOIN turn_changes c ON c.turn_id=w.id AND c.files IS NOT NULL
-                 WHERE w.ended_at IS NOT NULL AND {which}"
-            ))?
-            .query_map(params, |row| {
-                Ok(Compared {
-                    id: row.get(0)?,
-                    number: row.get::<_, i64>(1)? as u64,
-                    start: row.get(2)?,
-                    end: row.get(3)?,
-                    project: row.get(4)?,
-                    files: changed_paths(row.get(5)?).collect(),
-                })
-            })?
-            .collect()
+        let mut query = self.conn.prepare_cached(&format!(
+            "SELECT {},c.project,c.incomplete,c.files FROM {} JOIN turn_changes c ON c.turn_id=w.id
+             WHERE c.files IS NOT NULL AND w.ended_at IS NOT NULL AND {which}",
+            Writer::COLUMNS,
+            Writer::FROM
+        ))?;
+        let mut rows = query.query(params)?;
+        let mut bases = HashMap::<String, PathBuf>::new();
+        let mut compared = Vec::new();
+        while let Some(row) = rows.next()? {
+            let project: String = row.get(10)?;
+            if !bases.contains_key(&project) {
+                bases.insert(project.clone(), self.comparison_base(&project)?);
+            }
+            let files: Vec<ChangedFile> = serde_json::from_str(&row.get::<_, String>(12)?).unwrap_or_default();
+            compared.push(Compared {
+                writer: Writer::read(row)?,
+                incomplete: row.get(11)?,
+                files: files
+                    .iter()
+                    .filter_map(|file| full_path(&bases[&project], Path::new(&file.path)))
+                    .collect(),
+                project,
+            });
+        }
+        Ok(compared)
+    }
+
+    /// The turns whose comparisons a turn's own comparison can change the
+    /// count of.
+    pub(in crate::store) fn turns_beside(&self, thread: &str, turn: u64) -> Result<Vec<(String, u64)>, String> {
+        let own = self.writers("w.thread_id=?1 AND w.turn_number=?2", params![thread, turn as i64])?;
+        let Some(own) = own.first() else {
+            return Ok(Vec::new());
+        };
+        let related = serde_json::json!(self.related_threads(thread).map_err(failed)?).to_string();
+        let others = self.writers(
+            "w.thread_id IN (SELECT value FROM json_each(?1)) AND w.ended_at IS NOT NULL
+             AND (?2 IS NULL OR w.created_at<=?2)",
+            params![related, own.end],
+        )?;
+        Ok(others
+            .into_iter()
+            .filter(|other| own.beside(other))
+            .map(|other| (other.thread, other.turn))
+            .collect())
     }
 
     /// How many files of each comparison a related thread may have changed
@@ -357,12 +377,16 @@ impl Store {
             "w.thread_id=?1 AND w.turn_number BETWEEN ?2 AND ?3",
             params![thread, range[0], range[1]],
         )?;
-        let (Some(start), Some(end)) = (own.iter().map(|w| w.start).min(), own.iter().map(|w| w.end).max()) else {
+        if own.is_empty() {
             return Ok(HashMap::new());
-        };
+        }
+        let related = serde_json::json!(related).to_string();
+        let start = own.iter().map(|own| own.writer.start).min();
+        let end = own.iter().filter_map(|own| own.writer.end).max();
         let others = self.compared(
-            "w.thread_id IN (SELECT value FROM json_each(?1)) AND w.created_at<=?3 AND w.ended_at>=?2",
-            params![serde_json::json!(related).to_string(), start, end],
+            "w.thread_id IN (SELECT value FROM json_each(?1)) AND w.created_at<=?3
+             AND max(w.ended_at,coalesce((SELECT max(edited_at) FROM turn_edits WHERE turn_id=w.id),0))>=?2",
+            params![related, start, end],
         )?;
         let mut edits = self
             .conn
@@ -371,18 +395,18 @@ impl Store {
             |turn: i64| -> rusqlite::Result<HashSet<String>> { edits.query_map([turn], |row| row.get(0))?.collect() };
         let mut counts = HashMap::new();
         for own in &own {
-            let mine = reported(own.id)?;
+            let mine = reported(own.writer.id)?;
             let mut shared = HashSet::new();
             for other in &others {
-                if other.project != own.project || other.start > own.end || own.start > other.end {
+                if other.project != own.project || !own.writer.beside(&other.writer) {
                     continue;
                 }
-                let theirs = reported(other.id)?;
+                let theirs = reported(other.writer.id)?;
                 let common = own.files.intersection(&other.files);
                 shared.extend(common.filter(|file| !mine.contains(*file) || theirs.contains(*file)));
             }
             if !shared.is_empty() {
-                counts.insert(own.number, shared.len() as u32);
+                counts.insert(own.writer.turn, shared.len() as u32);
             }
         }
         Ok(counts)

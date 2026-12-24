@@ -344,7 +344,7 @@ impl Service {
                     .or_else(|| Some(self.recorded().latest_turn(&thread_id).ok()??.0));
                 Effects {
                     broadcasts: turn.map_or_else(Vec::new, |turn| {
-                        self.record().files_edited(&thread_id, turn, paths, log)
+                        self.record().files_edited(&thread_id, turn, &paths, log)
                     }),
                     replies: Vec::new(),
                 }

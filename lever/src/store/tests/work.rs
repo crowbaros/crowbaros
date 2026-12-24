@@ -124,6 +124,10 @@ impl Family {
 
     /// Gives `child` work at 12 with the files the parent expects it to change.
     fn give(&self, child: &str, files: &[&str]) {
+        self.give_in("/tmp", child, files);
+    }
+
+    fn give_in(&self, cwd: &str, child: &str, files: &[&str]) {
         let mut request = work(child);
         request.assignment = AssignmentKind::Work(Work {
             files: files.iter().map(|file| (*file).to_owned()).collect(),
@@ -137,22 +141,22 @@ impl Family {
             session_id: None,
         };
         let folder = ReviewFolder {
-            cwd: "/tmp".into(),
+            cwd: cwd.into(),
             identity: "folder".into(),
         };
         self.store.begin_review(&request, &folder, &[plan], 12).unwrap();
-        self.store.note_overlaps(child, 1, 12).unwrap();
+        self.store.note_overlaps(child, 1).unwrap();
     }
 
     fn edits(&self, thread: &str, turn: u64, path: &str, at: i64) -> Vec<(String, u64)> {
-        self.store.files_edited(thread, turn, vec![path.into()], at).unwrap();
-        self.store.note_overlaps(thread, turn, at).unwrap()
+        self.store.files_edited(thread, turn, &[path.into()], at).unwrap();
+        self.store.note_overlaps(thread, turn).unwrap()
     }
 
     fn ends(&self, thread: &str, at: i64) {
         self.store.finish_turn(thread, 1, &TurnState::Done, None, at).unwrap();
         self.store.finish_task(thread, 1, at).unwrap();
-        self.store.note_overlaps(thread, 1, at).unwrap();
+        self.store.note_overlaps(thread, 1).unwrap();
     }
 
     fn compares(&self, thread: &str, files: &[&str]) {
@@ -162,7 +166,10 @@ impl Family {
             .collect();
         self.store
             .conn
-            .execute("INSERT OR IGNORE INTO projects(id,name) VALUES ('p','Example')", [])
+            .execute_batch(
+                "INSERT OR IGNORE INTO projects(id,name) VALUES ('p','Example');
+                 INSERT OR IGNORE INTO project_folders(project,path,identity,main) VALUES ('p','/tmp','folder',1);",
+            )
             .unwrap();
         self.store
             .conn
@@ -172,7 +179,7 @@ impl Family {
                 rusqlite::params![thread, serde_json::json!(files).to_string(), files.len() as i64],
             )
             .unwrap();
-        self.store.note_overlaps(thread, 1, 40).unwrap();
+        self.store.note_overlaps(thread, 1).unwrap();
     }
 
     fn warnings(&self, child: &str) -> Vec<String> {
@@ -292,5 +299,84 @@ fn a_change_nobody_reported_is_unattributed_and_a_reported_one_belongs_to_who_sa
     assert_eq!(files["reported"], serde_json::json!(["a.rs"]));
     assert_eq!(files["unattributed"], serde_json::json!(["notes.md"]));
     assert_eq!(files["comparison"], "complete");
+    family.close();
+}
+
+#[test]
+fn a_child_in_a_subfolder_is_told_the_files_as_its_parent_named_them() {
+    let family = Family::new("overlap-subfolder");
+    family
+        .store
+        .conn
+        .execute_batch(
+            "INSERT INTO projects(id,name) VALUES ('p','Example');
+             INSERT INTO project_folders(project,path,identity,main) VALUES ('p','/work','folder',1);
+             UPDATE threads SET cwd='/work/app',project_id='p',project_state='chosen' WHERE id='parent';",
+        )
+        .unwrap();
+    family.give_in("/work/app", "one", &["src/a.rs"]);
+    family.edits("one", 1, "src/a.rs", 13);
+    family.edits("one", 1, "/work/shared/b.rs", 13);
+    family.ends("one", 20);
+    family.compares("one", &["app/src/a.rs", "app/notes.md"]);
+    let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+    assert_eq!(files["expected"], serde_json::json!(["src/a.rs"]));
+    assert_eq!(files["reported"], serde_json::json!(["src/a.rs", "/work/shared/b.rs"]));
+    assert_eq!(files["unattributed"], serde_json::json!(["notes.md"]));
+    family.close();
+}
+
+#[test]
+fn files_with_one_name_in_two_folders_are_not_one_file() {
+    let family = Family::new("overlap-folders");
+    family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+    family.give("one", &[]);
+    family.edits("one", 1, "README.md", 13);
+    assert!(family.edits("parent", 2, "/other/README.md", 14).is_empty());
+    assert!(family.warnings("one").is_empty());
+    assert_eq!(family.edits("parent", 2, "/tmp/README.md", 15).len(), 1);
+    family.close();
+}
+
+#[test]
+fn a_child_expected_to_change_the_whole_folder_meets_every_other_one() {
+    let family = Family::new("overlap-whole");
+    family.give("one", &["."]);
+    family.give("two", &["src/a.rs"]);
+    family.give("three", &["."]);
+    assert_eq!(
+        family.warnings("two"),
+        [
+            "src/a.rs may also be changed by “Work with one”.",
+            "src/a.rs may also be changed by “Work with three”."
+        ]
+    );
+    assert!(
+        family
+            .warnings("three")
+            .contains(&"This folder may also be changed by “Work with one”.".to_owned())
+    );
+    family.close();
+}
+
+#[test]
+fn what_the_parent_changes_after_the_results_is_its_own() {
+    let family = Family::new("overlap-correction");
+    family.give("one", &[]);
+    family.edits("one", 1, "a.md", 13);
+    family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
+    let ready = family.store.finish_task("one", 1, 14).unwrap().unwrap().ready.unwrap();
+    family.compares("one", &["a.md", "b.md"]);
+    let turn = family.store.begin_result_turn(&ready, "Results", 14).unwrap();
+    family.edits("parent", turn, "a.md", 14);
+    family
+        .store
+        .finish_turn("parent", turn, &TurnState::Done, None, 15)
+        .unwrap();
+    family.compares("parent", &["a.md", "b.md"]);
+    for thread in ["one", "parent"] {
+        assert!(family.store.shared_counts(thread, 1, 9).unwrap().is_empty(), "{thread}");
+    }
+    assert!(family.warnings("one").is_empty());
     family.close();
 }

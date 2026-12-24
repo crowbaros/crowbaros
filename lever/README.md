@@ -3526,7 +3526,8 @@ A task carries its warnings as `overlaps`:
 ```
 
 `title` is missing when the other thread is the parent. `files` names up to
-eight of `count` files. `evidence` says how Lever knows:
+eight of `count` files, from the task's folder. A file outside it has its full
+path, and `.` is the folder itself. `evidence` says how Lever knows:
 
 | `evidence` | What Lever knows |
 | --- | --- |
@@ -3536,7 +3537,7 @@ eight of `count` files. `evidence` says how Lever knows:
 
 The results that return to the parent also hold `files` for each child:
 `expected`, `reported`, `unattributed` for what else differs since the child
-began, and `comparison`, which is `complete`, `partial` or `unavailable`.
+began, all named the same way, and `comparison`, which is `complete`, `partial` or `unavailable`.
 
 - Harnesses report edits made with their own edit tools, by their own helpers
   too. They don't report what a command changes. Only the comparison
