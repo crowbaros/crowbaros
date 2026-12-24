@@ -164,6 +164,8 @@ pub struct LeverSettings {
     /// Which harness instance and Model write a thread's title.
     #[serde(default, skip_serializing_if = "TitleModel::is_empty")]
     pub titles: TitleModel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "DelegationSettings::is_default")]
     pub delegation: DelegationSettings,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -183,6 +185,7 @@ impl Default for LeverSettings {
             instances: default_instances(),
             new_thread: NewThreadStart::default(),
             titles: TitleModel::default(),
+            machine: None,
             delegation: DelegationSettings::default(),
             project_delegation: Vec::new(),
             project_capabilities: Vec::new(),
@@ -614,6 +617,13 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
         }
     }
     validate_titles(&settings.titles)?;
+    if settings
+        .machine
+        .as_deref()
+        .is_some_and(|label| !is_valid_instance_id(label))
+    {
+        return Err("Use 1-64 letters, digits, '-' or '_' for this machine's label.".into());
+    }
     validate_delegation(&settings.delegation)?;
     validate_projects(&settings.project_delegation)?;
     validate_project_capabilities(&settings.project_capabilities)?;

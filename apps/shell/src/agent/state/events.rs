@@ -230,6 +230,8 @@ impl AgentState {
             | AgentEvent::RequestSource { .. }
             | AgentEvent::Changes { .. }
             | AgentEvent::ReviewEvidence { .. }
+            | AgentEvent::Guidance(_)
+            | AgentEvent::GuidanceRefused(_)
             | AgentEvent::DraftStorage { .. }
             | AgentEvent::DraftResolved { .. } => false,
             AgentEvent::MessageSlice(part) => {

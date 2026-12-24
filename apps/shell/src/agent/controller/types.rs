@@ -193,6 +193,13 @@ pub(crate) enum DraftRecovery {
     ChooseDestination(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ShowGuidance {
+    Hidden,
+    Summary,
+    Everything,
+}
+
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
@@ -395,6 +402,10 @@ pub(crate) enum ThreadAction {
     LoadHistory(crowbar_protocol::lever::HistoryLink),
     EarlierTurns,
     ReviewDetails(String),
+    Guidance {
+        thread: String,
+        show: ShowGuidance,
+    },
     AskRepeat(crowbar_protocol::lever::RecoverTasks),
     CancelRepeat,
     RecoverTasks(crowbar_protocol::lever::RecoverTasks),

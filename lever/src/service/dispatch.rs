@@ -6,12 +6,12 @@ mod search;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
-use super::wire::{self, error_outcome, refusal_about};
+use super::wire::{self, error_outcome, guidance_refused, refusal_about};
 use super::{RequestSender, SendCaller, SendClient, Service};
 use crate::channel::PeerProcess;
 use crate::log::Log;
 use crate::project::FolderJob;
-use crowbar_protocol::lever::{ClientRequest, ErrorCode, Event as WireEvent, TextName};
+use crowbar_protocol::lever::{ClientRequest, ErrorCode, Event as WireEvent, GuidanceTarget, TextName};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -503,6 +503,15 @@ impl Service {
                     );
                 }
                 self.agent_home(peer_id, request)
+            }
+            ClientRequest::Guidance(target) => {
+                if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) {
+                    return guidance_refused(target, ErrorCode::Unauthorized, "Only the person can inspect guidance.");
+                }
+                if !is_person && matches!(target, GuidanceTarget::Project(_)) {
+                    return guidance_refused(target, ErrorCode::Unauthorized, "Ask about one thread.");
+                }
+                self.handle_guidance(peer_id, target)
             }
             ClientRequest::CapabilityStatus => self.capabilities().handle_capability_status(peer_id),
             ClientRequest::ThreadImageStatus { thread } => {

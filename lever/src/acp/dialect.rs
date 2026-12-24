@@ -129,6 +129,16 @@ pub(crate) trait AcpDialect: Send + Sync {
 
     fn bind_session_store(&mut self, _config: &HarnessConfig, _home: &std::path::Path) {}
 
+    fn prepare_instructions(&mut self, _text: Option<String>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn folder_opened(&mut self, _cwd: &str) {}
+
+    fn keeps_other_instructions(&self, _cwd: &str, _text: Option<&str>) -> bool {
+        false
+    }
+
     fn session_store_key(&self) -> Option<&str> {
         None
     }

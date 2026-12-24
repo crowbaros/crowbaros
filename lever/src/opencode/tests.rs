@@ -1845,7 +1845,7 @@ fn large_action_permissions_fit_the_spawn_environment_without_changing_a_rule() 
     .to_string();
     let expected = opencode_config_content_with_mcp(Some(&existing), &[], Some(&spec), None);
     assert!(expected.len() > 2 * 128 * 1024);
-    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec)).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec), None).unwrap();
     let content = expanded_config(&env);
     assert!(content.contains("{env:MY_MODEL}"));
     assert_eq!(content.matches("{env:MY_FOLDER}").count(), 3);
@@ -1863,7 +1863,7 @@ fn a_personal_wildcard_effect_expands_once_for_every_action() {
     let extra = [("SENSOR_POLICY".to_string(), "deny".to_string())];
     let literal = existing.replace("{env:SENSOR_POLICY}", "deny");
     let expected = opencode_config_content_with_mcp(Some(&literal), &[], Some(&spec), None);
-    let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &[], false, None, Some(&spec)).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &[], false, None, Some(&spec), None).unwrap();
     let content = expanded_config(&env);
     assert_eq!(content, expected);
     let config: Value = serde_json::from_str(&content).unwrap();
@@ -1879,7 +1879,8 @@ fn an_environment_allow_keeps_ask_first_for_mutations_in_any_catalog() {
     let extra = [("SENSOR_POLICY".to_string(), "allow".to_string())];
     for count in [3, 2048] {
         let spec = sensor_catalog(count);
-        let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &[], false, None, Some(&spec)).unwrap();
+        let (env, _) =
+            build_harness_env_with_mcp(&extra, Some(&existing), &[], false, None, Some(&spec), None).unwrap();
         let actual = expanded_config(&env);
         let config: Value = serde_json::from_str(&actual).unwrap();
         for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
@@ -1912,7 +1913,7 @@ fn file_and_agent_permissions_use_the_last_instance_effect() {
         ("SENSOR_POLICY".into(), "allow".into()),
         ("GENERAL_POLICY".into(), "deny".into()),
     ];
-    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec), None).unwrap();
     let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
     let agents = &config["agent"];
     assert_eq!(
@@ -1954,7 +1955,8 @@ fn file_effects_keep_ask_first_and_personal_refusals_across_catalog_sizes() {
             "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permission":{"crowbar_sensor_read_0002":"{file:~/settings/policy}"}}}
         })
         .to_string();
-        let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &person, false, None, Some(&spec)).unwrap();
+        let (env, _) =
+            build_harness_env_with_mcp(&extra, Some(&existing), &person, false, None, Some(&spec), None).unwrap();
         let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
         for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
             let rules = &config["agent"][agent]["permission"];
@@ -1989,7 +1991,7 @@ fn only_small_regular_files_with_permission_effects_can_supply_rules() {
         "seven":"{file:~/{env:POLICY_NAME}}"
     }}})
     .to_string();
-    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, None).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, None, None).unwrap();
     let content = expanded_config(&env);
     let config: Value = serde_json::from_str(&content).unwrap();
     assert!(!config["agent"].to_string().contains("unrelated data"));
@@ -2004,7 +2006,7 @@ fn only_small_regular_files_with_permission_effects_can_supply_rules() {
 fn an_unresolved_file_cannot_decide_an_ask_first_rule_for_the_project() {
     let spec = sensor_catalog(3);
     let existing = json!({"permission":{"crowbar_*":"{file:policy}"}}).to_string();
-    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec)).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec), None).unwrap();
     let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
     assert_eq!(config["permission"]["crowbar_*"], "{file:policy}");
     for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
@@ -2036,7 +2038,8 @@ fn a_configured_wildcard_resource_matches_the_literal_for_both_permission_format
         .to_string();
         for count in [3, 2048] {
             let spec = sensor_catalog(count);
-            let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+            let (env, _) =
+                build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec), None).unwrap();
             let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
             for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
                 let rules = &config["agent"][agent]["permission"];
@@ -2059,7 +2062,7 @@ fn expanding_a_resource_keeps_rule_order_and_specific_exceptions() {
         "permissions":[{"action":"edit","resource":"{env:STAR}*","effect":"allow"}]
     }).to_string();
     let extra = [("STAR".into(), "*".into()), ("FOLDER".into(), "project".into())];
-    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, None).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, None, None).unwrap();
     let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
     let rules = &config["agent"][ASK_FIRST_AGENT]["permission"];
     assert_eq!(
@@ -2096,7 +2099,8 @@ fn relative_permission_resources_keep_their_settings_directory() {
     let person = person_settings(&extra);
     for count in [3, 2048] {
         let spec = sensor_catalog(count);
-        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &person, false, None, Some(&spec)).unwrap();
+        let (env, _) =
+            build_harness_env_with_mcp(&extra, Some(&inline), &person, false, None, Some(&spec), None).unwrap();
         let expanded = expanded_config(&env);
         assert!(!expanded.contains("fixture-command") && !expanded.contains("fixture-folder"));
         let config: Value = serde_json::from_str(&expanded).unwrap();
@@ -2140,7 +2144,7 @@ fn nested_permission_resources_cannot_allow_a_change() {
     .to_string();
     for count in [3, 2048] {
         let spec = sensor_catalog(count);
-        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec), None).unwrap();
         let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
         for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
             for key in ["bash", "edit"] {
@@ -2180,7 +2184,7 @@ fn a_reference_assembled_from_resource_parts_cannot_allow_a_change() {
     let inline = inline.to_string();
     for count in [3, 2048] {
         let spec = sensor_catalog(count);
-        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec), None).unwrap();
         let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
         for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
             for action in ["bash", "edit"] {
@@ -2210,7 +2214,7 @@ fn an_empty_or_unresolved_resource_cannot_grant_blanket_access() {
     })
     .to_string();
     let spec = sensor_catalog(3);
-    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec), None).unwrap();
     let raw = env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap();
     assert!(!raw.1.contains("project/file"));
     let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
@@ -2227,7 +2231,7 @@ fn a_large_personal_permission_map_with_an_unfinished_reference_stays_intact() {
     })
     .to_string();
     let expected = opencode_config_content_with_mcp(Some(&existing), &[], None, None);
-    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None, None).unwrap();
     assert_eq!(expanded_config(&env), expected);
     let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), existing.clone())]);
     let (discovery, _) = build_discovery_env(&config).unwrap();
@@ -2239,7 +2243,7 @@ fn a_large_personal_permission_map_with_an_unfinished_reference_stays_intact() {
 #[test]
 fn opencode_refuses_oversized_settings_without_exposing_their_contents() {
     let existing = json!({"instructions":["fixture".repeat(20_000)]}).to_string();
-    let error = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None)
+    let error = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None, None)
         .unwrap_err()
         .to_string();
     let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), existing)]);

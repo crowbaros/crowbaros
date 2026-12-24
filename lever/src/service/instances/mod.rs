@@ -96,6 +96,10 @@ fn compute_continuation_keys(
 }
 
 impl InstanceCoordinator {
+    pub(super) fn skills(&self) -> Option<SkillsSync> {
+        self.skills_sync.as_ref().map(|worker| worker.targets().clone())
+    }
+
     pub(super) fn project_revision(&self) -> u64 {
         self.settings.project_revision()
     }

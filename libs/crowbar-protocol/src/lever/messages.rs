@@ -582,6 +582,7 @@ pub enum ClientRequest {
         titles: TitleModel,
     },
     AgentHome(super::AgentHomeRequest),
+    Guidance(super::GuidanceTarget),
     CapabilityStatus,
     ThreadImageStatus {
         thread: String,
@@ -949,6 +950,14 @@ pub enum Reply {
         titles: TitleModel,
     },
     AgentHome(super::AgentHomeReply),
+    Guidance(super::Guidance),
+    /// Lever could not say what applies to this target.
+    GuidanceRefused {
+        #[serde(flatten)]
+        target: super::GuidanceTarget,
+        code: ErrorCode,
+        message: String,
+    },
     CapabilityStatus(CapabilityStatus),
     ThreadImageStatus(ThreadImageStatus),
     GeneratedImage(GeneratedImageResult),

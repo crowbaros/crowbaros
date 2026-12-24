@@ -296,6 +296,7 @@ impl Codex {
                 if let Some(review) = &mut p.review {
                     review.configure(&result["config"])?;
                 }
+                p.configured_instructions = result["config"]["developer_instructions"].as_str().map(str::to_owned);
                 let access = Box::new(Access::read(&result)?.for_cwd(&p.cwd));
                 if p.review.is_some() {
                     self.call(
@@ -421,6 +422,7 @@ impl Codex {
                     }
                 }
             }
+            Pending::Instructions(opened) => self.ready(&opened)?,
             Pending::Turn(_) => self.bind_turn(required(&result["turn"], "id")?),
             Pending::Compact(_)
             | Pending::Suggestion(..)
@@ -1231,6 +1233,25 @@ impl Codex {
                 params["config"][format!("mcp_servers.{}", server.name)] = server_config(server);
             }
         }
+        if let Some(text) = &p.instructions.text {
+            let configured = p
+                .configured_instructions
+                .as_deref()
+                .filter(|text| !text.trim().is_empty());
+            params["developerInstructions"] = json!(
+                configured
+                    .into_iter()
+                    .chain([text.as_str()])
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            );
+        }
+        p.instruction_change = (p.instructions.changed && method != "thread/start").then(|| {
+            p.instructions.text.as_deref().map_or_else(
+                || WITHDRAWN_INSTRUCTIONS.to_owned(),
+                |text| format!("{CHANGED_INSTRUCTIONS}\n\n{text}"),
+            )
+        });
         self.call(method, params, Pending::Open);
         Ok(())
     }
@@ -1412,6 +1433,17 @@ impl Codex {
         let access = p.access.as_ref().ok_or("Codex did not report access.")?;
         if let Err(message) = access.verify_thread(result) {
             self.stop_for_access(&message);
+            return Ok(());
+        }
+        if let Some(text) = p.instruction_change.take() {
+            let params = json!({"threadId":sid,"items":[{
+                "type":"message","role":"developer","content":[{"type":"input_text","text":text}]
+            }]});
+            self.call(
+                "thread/inject_items",
+                params,
+                Pending::Instructions(Box::new(result.clone())),
+            );
             return Ok(());
         }
         p.fork_candidate = None;

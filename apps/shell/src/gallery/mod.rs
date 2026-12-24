@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 127] = [
+pub(crate) const SCENES: [&str; 130] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -136,6 +136,9 @@ pub(crate) const SCENES: [&str; 127] = [
     "list-menu-copy",
     "list-rename",
     "list-delete",
+    "list-guidance",
+    "list-guidance-all",
+    "list-guidance-off",
     "empty",
     "first-run",
     "first-run-signed-out",
@@ -230,6 +233,7 @@ pub(super) enum Then {
         at: (f32, f32),
         copy: bool,
     },
+    Details(&'static str),
     /// Turn a thread's title into the field it is named in.
     Rename(&'static str),
     /// Take one of the project popup's ways.
@@ -601,6 +605,9 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                         }
                     });
                 }
+                Then::Details(thread) => {
+                    let _ = window.update(cx, |view, _, cx| view.toggle_details(thread, true, cx));
+                }
                 Then::Rename(thread) => {
                     let _ = window.update(cx, |view, window, cx| view.start_rename(thread.into(), window, cx));
                 }
@@ -800,8 +807,8 @@ mod tests {
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
                     Then::CloneRemote(text) => AgentIntent::ProjectRemoteChanged(text.into()),
                     Then::BrowseParent => AgentIntent::Action(ThreadAction::BrowseProjectParent),
-                    // ThreadMenu and Rename are view-local; verify the target thread exists without controller dispatch.
-                    Then::ThreadMenu { thread, .. } | Then::Rename(thread) => {
+                    // ThreadMenu, Details and Rename are view-local; verify the target thread exists without controller dispatch.
+                    Then::ThreadMenu { thread, .. } | Then::Rename(thread) | Then::Details(thread) => {
                         assert!(
                             controller.state().threads().iter().any(|t| t.thread == thread),
                             "{name}: {thread} is listed"
@@ -958,6 +965,27 @@ mod tests {
                         Some("t-long"),
                         "{name}"
                     );
+                }
+                "list-guidance" | "list-guidance-all" | "list-guidance-off" => {
+                    let thread = if name == "list-guidance-off" {
+                        "t-long"
+                    } else {
+                        "t-image"
+                    };
+                    let Some(crate::agent::GuidanceRead::Ready { guidance, all }) = controller.guidance(thread) else {
+                        panic!("{name}")
+                    };
+                    let row = controller.state().threads().iter().find(|row| row.thread == thread);
+                    let instance = row.and_then(|row| row.instance.as_deref()).unwrap();
+                    assert_eq!(guidance.harnesses[0].instance, instance, "{name}");
+                    let crate::agent::AgentEvent::Instances(known) = super::fixtures::instances() else {
+                        panic!("{name}")
+                    };
+                    let known = known.instances.iter().find(|known| known.config.id == instance);
+                    let offered = guidance.capabilities.as_ref().unwrap();
+                    assert_eq!(known.unwrap().config.enabled, !offered.tools.is_empty(), "{name}");
+                    assert_eq!(*all, name == "list-guidance-all");
+                    assert!(guidance.started.as_ref().unwrap().changed);
                 }
                 "reviews" | "reviews-done" | "reviews-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");

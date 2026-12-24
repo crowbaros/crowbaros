@@ -170,6 +170,8 @@ pub(crate) enum AgentEvent {
         link: RequestLink,
         source: Option<Box<ResumedThread>>,
     },
+    Guidance(Box<crowbar_protocol::lever::Guidance>),
+    GuidanceRefused(crowbar_protocol::lever::GuidanceTarget),
     ReviewEvidence {
         thread: String,
         evidence: Option<Box<crowbar_protocol::lever::ReviewEvidence>>,
@@ -527,6 +529,9 @@ pub(crate) enum AgentCommand {
         started: std::time::Instant,
     },
     AskSide(Box<crowbar_protocol::lever::AskSide>),
+    Guidance {
+        thread: String,
+    },
     SideParent {
         thread: String,
     },

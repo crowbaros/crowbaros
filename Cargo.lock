@@ -1908,6 +1908,7 @@ dependencies = [
  "crowbar-ui",
  "crowbar-vendor-apps",
  "env_logger",
+ "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
  "serde_json",

@@ -21,10 +21,10 @@ mod tests;
 
 pub(crate) use controller::{
     AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, CopyWhat, DraftIntake,
-    FocusTarget, IntakeContext, PendingAskKind, PendingAskSnapshot, PendingQuestionSnapshot, QuoteSource, QuoteTarget,
-    ReadingPlace, ReviewTarget, RootOp, ShareGrant, ShareMenuKind, ShareScope, SkippedAtLimit, StagedDocument,
-    StagedImage, StagedQuote, ThreadAction, UnsentThreadDraft, VisualShareMode, VisualShareTarget, WINDOW_APP_ID,
-    YoloDuration, display_folder_path, validate_project_form,
+    FocusTarget, GuidanceRead, IntakeContext, PendingAskKind, PendingAskSnapshot, PendingQuestionSnapshot, QuoteSource,
+    QuoteTarget, ReadingPlace, ReviewTarget, RootOp, ShareGrant, ShareMenuKind, ShareScope, ShowGuidance,
+    SkippedAtLimit, StagedDocument, StagedImage, StagedQuote, ThreadAction, UnsentThreadDraft, VisualShareMode,
+    VisualShareTarget, WINDOW_APP_ID, YoloDuration, display_folder_path, validate_project_form,
 };
 pub(crate) use state::{AgentState, InstanceUnusable, ShownSwitch};
 pub(crate) use transport::{CommandSender, start_from_env};

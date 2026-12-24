@@ -60,6 +60,7 @@ struct ManagedHarness {
     generation: u64,
     idle_since: Option<Instant>,
     context: LiveContext,
+    given: Option<super::turns::Given>,
     suggestion: Option<super::suggestions::Suggestion>,
     /// True when launch settings, `free_hosted_models`, or OS action
     /// permissions changed while this harness was running, so it should be
@@ -176,6 +177,12 @@ impl HarnessSlots {
 
     pub(super) fn context_mut(&mut self, key: &HarnessKey) -> Option<&mut LiveContext> {
         self.slots.get_mut(key).map(|slot| &mut slot.context)
+    }
+
+    pub(super) fn given_mut(&mut self, thread: &str) -> Option<&mut Option<super::turns::Given>> {
+        self.slots
+            .get_mut(&HarnessKey::Thread(thread.into()))
+            .map(|slot| &mut slot.given)
     }
 
     pub(super) fn context(&self, key: &HarnessKey) -> Option<&LiveContext> {
@@ -1858,6 +1865,7 @@ impl Service {
                 generation,
                 idle_since: None,
                 context: Default::default(),
+                given: None,
                 suggestion: prompt_suggestions.then(Default::default),
                 env_stale: false,
                 free_models_stale: false,
@@ -2547,6 +2555,7 @@ mod tests {
             generation: 1,
             idle_since: None,
             context: LiveContext::default(),
+            given: None,
             suggestion: None,
             env_stale,
             free_models_stale: false,

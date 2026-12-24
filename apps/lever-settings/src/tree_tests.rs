@@ -3,6 +3,7 @@ mod browse;
 
 use crate::gallery::{GalleryBackend, state_for_scene};
 use crate::view::LeverSettingsView;
+use crowbar_protocol::lever::{AgentHomeReply, AgentHomeRequest};
 use crowbar_ui::assert_window_tree;
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
 use std::sync::Arc;
@@ -10,6 +11,11 @@ use std::sync::Arc;
 fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
     let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
     let (backend, providers) = GalleryBackend::for_scene(scene);
+    cx.update(|cx| {
+        if !cx.has_global::<gpui_component::Theme>() {
+            gpui_component::init(cx);
+        }
+    });
     let (view, window) = cx.add_window_view(|w, cx| {
         let view = LeverSettingsView::new(state, providers, Arc::new(backend), None, None, w, cx);
         crate::gallery_view(view, w, cx)
@@ -3891,5 +3897,495 @@ fn every_scene_draws_its_text_at_the_persons_size_and_keeps_its_controls_apart(c
                 window.update(|w, _| w.remove_window());
             }
         }
+    }
+}
+
+const INSTRUCTIONS: &str = "Instructions for Tide release";
+
+fn instructions_status(window: &mut VisualTestContext) -> String {
+    let tree = assert_window_tree(window);
+    let status = [
+        "Saved.",
+        "Removed. History can bring them back.",
+        "Restored.",
+        "Unsaved changes",
+    ]
+    .into_iter()
+    .chain([crate::state::instructions::CHANGED_ELSEWHERE])
+    .find(|text| tree.find(Role::Status, text).is_some());
+    status.unwrap_or_default().to_owned()
+}
+
+fn field_text(window: &mut VisualTestContext, name: &str) -> String {
+    let tree = assert_window_tree(window);
+    let field = tree.controls.iter().find(|control| control.name == name);
+    field
+        .unwrap_or_else(|| panic!("no {name} among {:?}", tree.controls))
+        .value
+        .clone()
+        .unwrap_or_default()
+}
+
+fn saved_instructions(view: &Entity<LeverSettingsView>, window: &mut VisualTestContext) -> Option<String> {
+    let request = AgentHomeRequest::Read {
+        path: crate::state::instructions::project_file("release")?,
+        at: None,
+    };
+    view.read_with(window, |view, _| match view.backend.agent_home(request) {
+        Ok(AgentHomeReply::Read { text, .. }) => Some(text),
+        _ => None,
+    })
+}
+
+fn press(window: &mut VisualTestContext, name: &str) {
+    tab_to(window, name);
+    window.simulate_keystrokes("enter");
+    window.run_until_parked();
+}
+
+#[gpui::test]
+fn a_project_starts_without_instructions_and_the_keyboard_can_write_remove_and_restore_them(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions-empty", cx);
+    assert_eq!(field_text(window, INSTRUCTIONS), "");
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Button, "Save instructions").unwrap().disabled);
+    assert!(tree.find(Role::Button, "Remove instructions").is_none());
+    assert!(saved_instructions(&view, window).is_none());
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Name each file.");
+    window.simulate_keystrokes("enter");
+    window.simulate_input("Ask before a release.");
+    assert_eq!(instructions_status(window), "Unsaved changes");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(instructions_status(window), "Saved.");
+    let text = "Name each file.\nAsk before a release.";
+    assert_eq!(saved_instructions(&view, window).unwrap(), text);
+    assert_eq!(focus_name(window), INSTRUCTIONS);
+    press(window, "Remove instructions");
+    assert_eq!(instructions_status(window), "Removed. History can bring them back.");
+    assert!(saved_instructions(&view, window).is_none());
+    assert_eq!(field_text(window, INSTRUCTIONS), "");
+    window.simulate_keystrokes("shift-tab");
+    assert_eq!(focus_name(window), "History");
+    window.simulate_keystrokes("enter");
+    press(window, "Restore the version from 1 day ago");
+    assert_eq!(instructions_status(window), "Restored.");
+    assert_eq!(saved_instructions(&view, window).unwrap(), text);
+    assert_eq!(field_text(window, INSTRUCTIONS), text);
+}
+
+#[test]
+fn history_finds_a_removed_file_behind_any_number_of_other_saves() {
+    use crate::backend::LeverBackend;
+    use crate::state::instructions::{Act, Answer, Ask, project_file};
+    use crowbar_protocol::lever::DefinitionChange;
+    let (backend, _) = GalleryBackend::for_scene("project-instructions-empty");
+    let saved = |request| match backend.agent_home(request).unwrap() {
+        AgentHomeReply::Saved { revision, .. } => revision,
+        other => panic!("{other:?}"),
+    };
+    let path = project_file("release").unwrap();
+    let written = saved(AgentHomeRequest::Edit {
+        path: path.clone(),
+        expected: None,
+        text: "Mine.".into(),
+    });
+    let removed = saved(AgentHomeRequest::Remove {
+        path: path.clone(),
+        expected: written.clone(),
+    });
+    let other = project_file("other").unwrap();
+    let mut expected = None;
+    for count in 0..12 {
+        expected = Some(saved(AgentHomeRequest::Edit {
+            path: other.clone(),
+            expected,
+            text: count.to_string(),
+        }));
+    }
+    let versions = |project: &str, act| {
+        let ask = Ask {
+            project: project.into(),
+            path: project_file(project).unwrap(),
+            expected: None,
+            act,
+        };
+        match ask.run(&backend).unwrap() {
+            Answer::Loaded(loaded) => loaded.versions,
+            Answer::Older(versions) => versions,
+            Answer::Conflict(_) => panic!("nothing was written"),
+        }
+    };
+    let mut found = versions("release", Act::Load);
+    assert!(!found.list.is_empty());
+    while let Some(before) = found.before.take() {
+        let older = versions("release", Act::Older(before));
+        found.list.extend(older.list);
+        found.before = older.before;
+    }
+    let found: Vec<_> = found
+        .list
+        .into_iter()
+        .map(|version| (version.revision, version.change))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (removed, DefinitionChange::Removed),
+            (written, DefinitionChange::Created)
+        ]
+    );
+    let never = versions("never", Act::Load);
+    assert!(never.list.is_empty() && never.before.is_none());
+}
+
+#[gpui::test]
+fn a_change_made_elsewhere_keeps_the_persons_text_and_a_second_save_replaces_it(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions-empty", cx);
+    let path = crate::state::instructions::project_file("release").unwrap();
+    view.read_with(window, |view, _| {
+        view.backend
+            .agent_home(AgentHomeRequest::Edit {
+                path,
+                expected: None,
+                text: "From elsewhere.".into(),
+            })
+            .unwrap()
+    });
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Mine.");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(
+        instructions_status(window),
+        crate::state::instructions::CHANGED_ELSEWHERE
+    );
+    assert_eq!(field_text(window, INSTRUCTIONS), "Mine.");
+    assert_eq!(saved_instructions(&view, window).unwrap(), "From elsewhere.");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(saved_instructions(&view, window).unwrap(), "Mine.");
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input(" More.");
+    press(window, "Discard");
+    assert_eq!(field_text(window, INSTRUCTIONS), "Mine.");
+}
+
+#[gpui::test]
+fn what_else_applies_names_its_source_and_opens_it_without_losing_unsaved_text(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let state = state_for_scene("project-instructions").unwrap();
+    let (backend, providers) = GalleryBackend::for_scene("project-instructions");
+    let backend = Arc::new(backend);
+    let shared = Arc::clone(&backend);
+    let (view, window) = cx.add_window_view(|w, cx| {
+        let view = LeverSettingsView::new(state, providers, shared, None, None, w, cx);
+        crate::gallery_view(view, w, cx)
+    });
+    window.simulate_resize(size(px(800.), px(640.)));
+    window.run_until_parked();
+    let folder = &crate::gallery::sample_project().primary;
+    let rows = view.read_with(window, |view, _| {
+        let mut guidance = view.backend.project_guidance("release").unwrap();
+        guidance.harnesses[1]
+            .repository
+            .push(crowbar_protocol::lever::RepositoryGuidance {
+                path: "/home/CLAUDE.md".into(),
+                read_by_harness: true,
+            });
+        let own = crate::state::instructions::project_file("release").unwrap();
+        crate::state::instructions::sources(&guidance, folder, &own)
+            .into_iter()
+            .map(|source| (source.title, source.detail))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        rows,
+        [
+            (
+                "Every project".into(),
+                "global/instructions/style.md · A more specific file with this name replaces it for Codex".into()
+            ),
+            ("Only Codex".into(), "harness/codex/instructions/style.md".into()),
+            (
+                "AGENTS.md".into(),
+                "Found in the folder · OpenCode and Codex read it themselves".into()
+            ),
+            (
+                "/home/CLAUDE.md".into(),
+                "Found in a folder above · Codex reads it itself".into()
+            ),
+        ]
+    );
+    let original = field_text(window, INSTRUCTIONS);
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_keystrokes("ctrl-a");
+    window.simulate_input("Unsaved words.");
+    press(window, "Open global/instructions/style.md");
+    let other = "Instructions in global/instructions/style.md";
+    assert_eq!(focus_name(window), other);
+    assert_eq!(
+        field_text(window, other),
+        "Write short sentences. Say what you checked."
+    );
+    let closes = window.update(|_, cx| view.update(cx, |view, cx| view.request_close(cx)));
+    assert!(!closes);
+    window.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Status, "You have unsaved instruction edits.")
+            .is_some()
+    );
+    window.simulate_keystrokes("escape");
+    press(window, "Back to this project");
+    assert_eq!(field_text(window, INSTRUCTIONS), "Unsaved words.");
+    assert_eq!(saved_instructions(&view, window).unwrap(), original);
+    press(window, "Open AGENTS.md in Editor");
+    assert_eq!(*backend.opened.lock().unwrap(), [format!("{folder}/AGENTS.md")]);
+}
+
+fn change_elsewhere(
+    view: &Entity<LeverSettingsView>,
+    window: &mut VisualTestContext,
+    text: &str,
+) -> Option<AgentHomeReply> {
+    let path = crate::state::instructions::project_file("release")?;
+    view.read_with(window, |view, _| {
+        let expected = match view.backend.agent_home(AgentHomeRequest::Read {
+            path: path.clone(),
+            at: None,
+        }) {
+            Ok(AgentHomeReply::Read { revision, .. }) => Some(revision),
+            _ => None,
+        };
+        view.backend
+            .agent_home(AgentHomeRequest::Edit {
+                path,
+                expected,
+                text: text.into(),
+            })
+            .ok()
+    })
+}
+
+#[gpui::test]
+fn removing_or_restoring_over_a_newer_version_shows_it_and_changes_nothing(cx: &mut TestAppContext) {
+    use crate::state::instructions::NEWER_SHOWN;
+    cx.update(crate::bind_settings_keys);
+    for act in ["Remove", "Restore", "Save nothing"] {
+        let (view, window) = open("project-instructions", cx);
+        press(window, "History");
+        assert!(change_elsewhere(&view, window, "Newer.").is_some());
+        if act == "Save nothing" {
+            tab_to(window, INSTRUCTIONS);
+            window.simulate_keystrokes("ctrl-a backspace ctrl-s");
+            window.run_until_parked();
+        } else {
+            let tree = assert_window_tree(window);
+            let named = tree.controls.iter().find(|control| control.name.starts_with(act));
+            press(window, &named.unwrap().name.clone());
+        }
+        assert!(
+            assert_window_tree(window).find(Role::Status, NEWER_SHOWN).is_some(),
+            "{act}"
+        );
+        assert_eq!(field_text(window, INSTRUCTIONS), "Newer.", "{act}");
+        window.simulate_keystrokes("ctrl-s");
+        window.run_until_parked();
+        assert_eq!(saved_instructions(&view, window).unwrap(), "Newer.", "{act}");
+    }
+}
+
+#[gpui::test]
+fn a_warning_about_a_newer_version_stays_with_the_unsaved_text_until_it_is_settled(cx: &mut TestAppContext) {
+    use crate::state::instructions::CHANGED_ELSEWHERE;
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-instructions", cx);
+    assert!(change_elsewhere(&view, window, "Newer.").is_some());
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Mine. ");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
+    let mine = field_text(window, INSTRUCTIONS);
+    press(window, "Open global/instructions/style.md");
+    assert_eq!(instructions_status(window), "");
+    press(window, "Back to this project");
+    assert_eq!(field_text(window, INSTRUCTIONS), mine);
+    assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
+    press(window, "History");
+    assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
+    assert!(change_elsewhere(&view, window, "Newest.").is_some());
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(instructions_status(window), CHANGED_ELSEWHERE);
+    assert_eq!(saved_instructions(&view, window).unwrap(), "Newest.");
+    window.simulate_keystrokes("ctrl-s");
+    window.run_until_parked();
+    assert_eq!(instructions_status(window), "Saved.");
+    assert_eq!(saved_instructions(&view, window).unwrap(), mine);
+}
+
+#[gpui::test]
+fn turning_a_harness_on_or_off_checks_what_else_applies_and_leaves_unsaved_text_alone(cx: &mut TestAppContext) {
+    use crate::backend::LiveEvent;
+    use crowbar_protocol::lever::DefinitionPath;
+    cx.update(crate::bind_settings_keys);
+    let state = state_for_scene("project-instructions").unwrap();
+    let (backend, providers) = GalleryBackend::for_scene("project-instructions");
+    let (tx, rx) = async_channel::unbounded();
+    let (view, window) = cx.add_window_view(|w, cx| {
+        let view = LeverSettingsView::new(state, providers, Arc::new(backend), Some(rx), None, w, cx);
+        crate::gallery_view(view, w, cx)
+    });
+    window.simulate_resize(size(px(800.), px(640.)));
+    window.run_until_parked();
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Mine. ");
+    let mine = field_text(window, INSTRUCTIONS);
+    let path = DefinitionPath::try_from("global/instructions/order.md".to_owned()).unwrap();
+    view.read_with(window, |view, _| {
+        let edit = AgentHomeRequest::Edit {
+            path,
+            expected: None,
+            text: "Order.".into(),
+        };
+        view.backend.agent_home(edit).unwrap()
+    });
+    let listed = |window: &mut VisualTestContext| {
+        assert_window_tree(window)
+            .find(Role::Button, "Open global/instructions/order.md")
+            .is_some()
+    };
+    for (enabled, expected) in [(true, false), (false, true)] {
+        let mut snapshot = view.read_with(window, |view, _| view.state.snapshot().clone());
+        snapshot.instances[0].config.enabled = enabled;
+        tx.try_send(LiveEvent::Instances(Box::new(snapshot))).unwrap();
+        tx.try_send(LiveEvent::Projects(Ok(vec![crate::gallery::sample_project()])))
+            .unwrap();
+        window.run_until_parked();
+        assert_eq!(listed(window), expected, "{enabled}");
+        assert_eq!(field_text(window, INSTRUCTIONS), mine);
+        assert_eq!(focus_name(window), INSTRUCTIONS);
+    }
+}
+
+#[gpui::test]
+fn a_harness_changed_in_this_window_is_followed_when_the_person_returns_to_the_project(cx: &mut TestAppContext) {
+    use crate::backend::LiveEvent;
+    use crate::state::{AddHarnessWizard, LeverSettingsState, PendingConfirm};
+    use crowbar_protocol::lever::DefinitionPath;
+    cx.update(crate::bind_settings_keys);
+    let state = state_for_scene("project-instructions").unwrap();
+    let (backend, providers) = GalleryBackend::for_scene("project-instructions");
+    let (tx, rx) = async_channel::unbounded();
+    let (view, window) = cx.add_window_view(|w, cx| {
+        let view = LeverSettingsView::new(state, providers, Arc::new(backend), Some(rx), None, w, cx);
+        crate::gallery_view(view, w, cx)
+    });
+    window.simulate_resize(size(px(800.), px(640.)));
+    window.run_until_parked();
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Mine. ");
+    let mine = field_text(window, INSTRUCTIONS);
+
+    type Change = fn(&mut LeverSettingsState, &GalleryBackend) -> bool;
+    let changes: [(&str, Option<Change>); 6] = [
+        ("switched", None),
+        (
+            "renamed",
+            Some(|state, backend| {
+                state.select_instance_local("opencode-work");
+                state.draft.as_mut().unwrap().name = "Office".into();
+                state.save_draft(backend)
+            }),
+        ),
+        (
+            "reset",
+            Some(|state, backend| {
+                state.confirm = Some(PendingConfirm::ResetInstance {
+                    id: "opencode".into(),
+                    name: "OpenCode".into(),
+                });
+                state.execute_confirm(backend)
+            }),
+        ),
+        (
+            "added",
+            Some(|state, backend| {
+                let mut wizard = AddHarnessWizard::new();
+                wizard.set_name("Second".into());
+                state.add_wizard = Some(wizard);
+                state.finish_add_wizard(backend)
+            }),
+        ),
+        (
+            "removed",
+            Some(|state, backend| {
+                state.confirm = Some(PendingConfirm::RemoveInstance {
+                    id: "opencode-work".into(),
+                    name: "Office".into(),
+                });
+                state.execute_confirm(backend)
+            }),
+        ),
+        (
+            "replaced",
+            Some(|state, backend| {
+                state.confirm = Some(PendingConfirm::RemoveInstance {
+                    id: "second".into(),
+                    name: "Second".into(),
+                });
+                let mut wizard = AddHarnessWizard::new();
+                wizard.select_kind(crowbar_protocol::lever::HarnessKind::ALL[1]);
+                wizard.set_name("Second".into());
+                state.execute_confirm(backend) && {
+                    state.add_wizard = Some(wizard);
+                    state.finish_add_wizard(backend)
+                }
+            }),
+        ),
+    ];
+    let (gallery, _) = GalleryBackend::for_scene("project-instructions");
+    for (name, change) in changes {
+        let path = format!("global/instructions/{name}.md");
+        let row = format!("Open {path}");
+        view.read_with(window, |view, _| {
+            let edit = AgentHomeRequest::Edit {
+                path: DefinitionPath::try_from(path).unwrap(),
+                expected: None,
+                text: "Order.".into(),
+            };
+            view.backend.agent_home(edit).unwrap()
+        });
+        click(window, Role::Tab, "Harnesses");
+        click(window, Role::Tab, "Projects");
+        assert!(
+            assert_window_tree(window).find(Role::Button, &row).is_none(),
+            "{name}: unchanged harnesses need no new list"
+        );
+        click(window, Role::Tab, "Harnesses");
+        match change {
+            None => click(window, Role::Switch, "Enable OpenCode"),
+            Some(change) => view.update(window, |view, cx| {
+                assert!(change(&mut view.state, &gallery), "{name}");
+                cx.notify();
+            }),
+        }
+        let snapshot = view.read_with(window, |view, _| view.state.snapshot().clone());
+        tx.try_send(LiveEvent::Instances(Box::new(snapshot))).unwrap();
+        tx.try_send(LiveEvent::Projects(Ok(vec![crate::gallery::sample_project()])))
+            .unwrap();
+        window.run_until_parked();
+        click(window, Role::Tab, "Projects");
+        assert!(
+            assert_window_tree(window).find(Role::Button, &row).is_some(),
+            "{name}: the list was not read again"
+        );
+        assert_eq!(field_text(window, INSTRUCTIONS), mine);
     }
 }

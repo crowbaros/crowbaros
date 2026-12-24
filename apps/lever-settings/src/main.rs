@@ -25,7 +25,7 @@ use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions
 use state::{LeverSettingsState, PageId, ProviderSettingsState};
 use std::path::PathBuf;
 use std::sync::Arc;
-use view::{Escape, LeverSettingsView, Next, Previous, Quit};
+use view::{Escape, LeverSettingsView, Next, Previous, Quit, SaveInstructions};
 
 pub const APP_ID: &str = SettingsApp::LeverSettings.app_id();
 
@@ -232,7 +232,7 @@ fn main() -> std::process::ExitCode {
                     let weak = entity.downgrade();
                     window.on_window_should_close(cx, move |_window, cx| {
                         weak.update(cx, |this, cx| {
-                            let ok = this.request_close();
+                            let ok = this.request_close(cx);
                             if !ok {
                                 cx.notify();
                             }
@@ -268,12 +268,17 @@ fn gallery_view(
 }
 
 fn bind_settings_keys(cx: &mut App) {
+    gpui_component::init(cx);
     bind_text_input_keys(cx);
     cx.bind_keys([
         KeyBinding::new("tab", Next, Some("LeverSettings")),
         KeyBinding::new("shift-tab", Previous, Some("LeverSettings")),
         KeyBinding::new("escape", Escape, Some("LeverSettings")),
         KeyBinding::new("ctrl-q", Quit, Some("LeverSettings")),
+        KeyBinding::new("ctrl-s", SaveInstructions, Some("LeverSettings")),
+        KeyBinding::new("tab", Next, Some("Instructions > Input")),
+        KeyBinding::new("shift-tab", Previous, Some("Instructions > Input")),
+        KeyBinding::new("escape", Escape, Some("Instructions > Input")),
     ]);
 }
 

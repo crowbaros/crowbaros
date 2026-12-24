@@ -1804,6 +1804,99 @@ pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&
     }))
 }
 
+pub(super) fn guidance(thread: &str, instance: &str, name: &str, off: bool) -> AgentEvent {
+    use crowbar_protocol::lever::{
+        DefinitionPath, Guidance, GuidanceSkill, GuidanceTarget, HarnessGuidance, InstructionSource, InstructionState,
+        RepositoryGuidance, SessionInstructions, SkillState, StartedInstructions, ThreadCapabilities,
+    };
+    let given = |revision: char, sources: &[(&str, InstructionState)]| SessionInstructions {
+        revision: Some(revision.to_string().repeat(40)),
+        sources: sources
+            .iter()
+            .filter_map(|(path, state)| {
+                Some(InstructionSource {
+                    path: DefinitionPath::try_from(path.replace("INSTANCE", instance)).ok()?,
+                    state: *state,
+                })
+            })
+            .collect(),
+        withheld: None,
+    };
+    let sources = [
+        ("global/instructions/style.md", InstructionState::Replaced),
+        ("global/instructions/checks.md", InstructionState::Applies),
+        ("harness/INSTANCE/instructions/style.md", InstructionState::Applies),
+        ("harness/INSTANCE/instructions/reviews.md", InstructionState::Applies),
+    ];
+    let skill = |name: &str, description: &str, state| GuidanceSkill {
+        name: name.into(),
+        description: description.into(),
+        state,
+    };
+    let tools = [
+        "desktop_context",
+        "capture_window",
+        "list_windows",
+        "read_window",
+        "type_text",
+        "click",
+        "wait",
+        "apps_start",
+        "sound_read",
+        "network_read",
+        "delegate",
+        "task_messages",
+        "launch_thread",
+        "request_secret",
+    ];
+    let capabilities = if off {
+        ThreadCapabilities {
+            unavailable: vec![format!("{name} is turned off.")],
+            ..Default::default()
+        }
+    } else {
+        ThreadCapabilities {
+            skills: vec![
+                skill(
+                    "council",
+                    "Use when the person asks three reviewers to check a change independently.",
+                    SkillState::Missing,
+                ),
+                skill(
+                    "crowbaros",
+                    "Use for CrowbarOS actions, themes, settings and software.",
+                    SkillState::Available,
+                ),
+            ],
+            tools: tools.map(str::to_owned).into(),
+            unavailable: Vec::new(),
+        }
+    };
+    AgentEvent::Guidance(Box::new(Guidance {
+        target: GuidanceTarget::Thread(thread.into()),
+        harnesses: vec![HarnessGuidance {
+            instance: instance.into(),
+            name: name.into(),
+            instructions: given('b', &sources),
+            repository: vec![
+                RepositoryGuidance {
+                    path: format!("{HOME}/Code/crowbaros/CLAUDE.md"),
+                    read_by_harness: true,
+                },
+                RepositoryGuidance {
+                    path: format!("{HOME}/Code/crowbaros/AGENTS.md"),
+                    read_by_harness: false,
+                },
+            ],
+        }],
+        started: Some(StartedInstructions {
+            given: given('5', &sources[..3]),
+            changed: true,
+        }),
+        capabilities: Some(capabilities),
+    }))
+}
+
 pub(super) fn project_list(concurrent: bool) -> Vec<AgentEvent> {
     use crowbar_protocol::lever::{PendingRequest, ProjectIcon, ProjectSummary, RequestLink};
 

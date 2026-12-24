@@ -52,8 +52,9 @@ pub(crate) mod testing {
 
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    Departing, EffortSelector, EffortTarget, ExternalSession, Failure, FirstTitleTiming, Harness, HarnessCapabilities,
-    HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    Departing, EffortSelector, EffortTarget, ExternalSession, Failure, FirstTitleTiming, GuidanceFiles, Harness,
+    HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    InstructionChannel,
 };
 use crate::harness_process::HarnessProcess;
 use crate::keyring::Keyring;
@@ -126,6 +127,9 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_acp,
     sweep_at_start: None,
     skills_dir: acp_skills_dir,
+    also_reads_skills: &[],
+    instructions: InstructionChannel::Missing,
+    guidance_files: GuidanceFiles::NONE,
     continuation_key: acp_continuation_key,
     known_modes: &[],
     models_follow_cwd: true,
@@ -1074,6 +1078,14 @@ impl Harness for AcpHarness {
         true
     }
 
+    fn prepare_instructions(&mut self, given: crate::harness::GivenInstructions) -> Result<(), String> {
+        self.dialect.prepare_instructions(given.text)
+    }
+
+    fn keeps_other_instructions(&self, cwd: &str, text: Option<&str>) -> bool {
+        self.dialect.keeps_other_instructions(cwd, text)
+    }
+
     fn ensure_session(
         &mut self,
         thread_id: &str,
@@ -1125,6 +1137,7 @@ impl Harness for AcpHarness {
             return;
         }
         self.loading_sessions.insert(sid.to_string());
+        self.dialect.folder_opened(cwd);
         let req = LoadSessionRequest::new(SessionId::new(sid.to_string()), PathBuf::from(cwd))
             .mcp_servers(to_acp_mcp_servers(mcp_servers, self.dialect.as_ref()));
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_load, &req);
@@ -1163,6 +1176,7 @@ impl Harness for AcpHarness {
             return false;
         }
         self.history_loads.insert(session_id.to_string(), HistoryBuilder::new());
+        self.dialect.folder_opened(cwd);
         let req = LoadSessionRequest::new(SessionId::new(session_id.to_string()), PathBuf::from(cwd))
             .mcp_servers(to_acp_mcp_servers(mcp_servers, self.dialect.as_ref()));
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_load, &req);

@@ -515,8 +515,9 @@ you made edits directly in the checkout, review them in Git before saving.
 `history` shows how to ask for older versions when there are more.
 
 Replace `global` with `machine/ID`, `harness/ID` or `project/ID` to limit
-a definition to that scope. Pick a short machine label. Find the instance
-and project IDs with the first two commands below.
+a definition to that scope. Pick a short machine label and set it as
+`machine` in [`lever.json`](../README.md#harness-instances-and-settings-file).
+Find the instance and project IDs with the first two commands below.
 
 ```sh
 crowbar-agent harnesses
@@ -530,6 +531,7 @@ and global scopes. The other paths show whether the text matches or
 conflicts. Omit a flag to leave out that scope. Append `--json` to any
 definition command to read its result as JSON. These commands do not
 start a thread, edit repository guidance or change a harness's access.
+A saved instruction reaches a thread [when its harness starts](../README.md#what-a-session-is-given).
 
 ## Generating and editing images
 

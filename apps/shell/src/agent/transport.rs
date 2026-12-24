@@ -442,6 +442,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::RecoverTasks(_) => "recover-tasks",
                 AgentCommand::Promote { .. } => "promote",
                 AgentCommand::ReviewEvidence { .. } => "review-evidence",
+                AgentCommand::Guidance { .. } => "guidance",
                 AgentCommand::ReadChanges { .. } => "read-changes",
                 AgentCommand::ReadMessage { .. }
                 | AgentCommand::ReadAnswer { .. }
@@ -523,6 +524,9 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Promote { thread, task } => ClientRequest::Promote { thread, task },
                 AgentCommand::Recheck { thread, task, text } => ClientRequest::Recheck { thread, task, text },
                 AgentCommand::ReviewEvidence { thread } => ClientRequest::ReviewEvidence { thread },
+                AgentCommand::Guidance { thread } => {
+                    ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread(thread))
+                }
                 AgentCommand::ReadChanges { thread, turn, file } => ClientRequest::ReadChanges { thread, turn, file },
                 AgentCommand::ReadMessage { thread, turn, offset } => ClientRequest::ReadText {
                     thread,

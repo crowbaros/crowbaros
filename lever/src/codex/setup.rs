@@ -1,5 +1,6 @@
 use crate::harness::{
-    AccountIdentity, AccountProbe, FirstTitleTiming, HarnessConfig, HarnessKindSpec, canonicalize_best_effort,
+    AccountIdentity, AccountProbe, FirstTitleTiming, GuidanceFiles, HarnessConfig, HarnessKindSpec, InstructionChannel,
+    canonicalize_best_effort,
 };
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{
@@ -68,6 +69,12 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     first_title_timing: FirstTitleTiming::OnFirstTurnDoneIfUntitled,
     spawn: super::spawn,
     sweep_at_start: None,
+    also_reads_skills: &[".agents/skills"],
+    instructions: InstructionChannel::History,
+    guidance_files: GuidanceFiles {
+        names: &[&["AGENTS.override.md", "AGENTS.md"]],
+        within_repository: true,
+    },
     skills_dir: |instance, home, _| Some(instance.codex_home(home).join("skills")),
     continuation_key: |instance, home| store_key(&instance.id, &instance.codex_home(home)),
     known_modes: &["read-only", "workspace-write", "unrestricted"],

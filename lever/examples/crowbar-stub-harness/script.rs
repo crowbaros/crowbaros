@@ -159,6 +159,8 @@ pub(super) struct Script {
     #[serde(default)]
     pub(super) initialize_error: Option<ScriptError>,
     #[serde(default)]
+    pub(super) new_session_waits_for: Option<std::path::PathBuf>,
+    #[serde(default)]
     pub(super) new_session_error: Option<ScriptError>,
     #[serde(default)]
     pub(super) new_session_error_until: Option<std::path::PathBuf>,

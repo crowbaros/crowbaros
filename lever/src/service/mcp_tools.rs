@@ -5,6 +5,7 @@ mod actions;
 mod caller;
 mod desktop;
 mod discussion;
+mod guidance;
 mod harnesses;
 mod images;
 mod launch;
@@ -270,11 +271,11 @@ impl Service {
             .collect()
     }
 
-    fn restricted_bridge(&self, thread: &str) -> bool {
+    pub(super) fn restricted_bridge(&self, thread: &str) -> bool {
         self.review_slot(thread).is_some() || !matches!(self.recorded().read_only_thread(thread), Ok(None))
     }
 
-    fn discussion_bridge(&self, thread: &str) -> bool {
+    pub(super) fn discussion_bridge(&self, thread: &str) -> bool {
         self.review_slot(thread).is_some_and(|(id, session, stale)| {
             session.collaborate
                 && !stale
@@ -307,18 +308,8 @@ impl Service {
             return error_outcome(ErrorCode::Unauthorized, "MCP bridge authentication failed.");
         };
         if let HarnessKey::Thread(thread) = &owner
-            && self.desktop_slot(thread).is_some()
+            && let Some(tools) = self.assignment_tools(thread)
         {
-            return self.desktop_tool_list(thread);
-        }
-        if let HarnessKey::Thread(thread) = &owner
-            && self.restricted_bridge(thread)
-        {
-            let tools = if self.discussion_bridge(thread) {
-                mcp::discussion_tool_definitions()
-            } else {
-                Vec::new()
-            };
             return RequestOutcome {
                 reply: Some(WireReply::McpTools { tools, complete: true }.into()),
                 ..Default::default()
@@ -353,32 +344,54 @@ impl Service {
         self.mcp_tool_list(owner, Ok(None))
     }
 
-    fn mcp_tool_list(&mut self, owner: HarnessKey, limit: Result<Option<ProjectCapabilityRule>, ()>) -> RequestOutcome {
+    fn assignment_tools(&mut self, thread: &str) -> Option<Vec<Value>> {
+        if self.desktop_slot(thread).is_some() {
+            return Some(self.desktop_tools(thread));
+        }
+        if !self.restricted_bridge(thread) {
+            return None;
+        }
+        Some(if self.discussion_bridge(thread) {
+            mcp::discussion_tool_definitions()
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn thread_tools(&mut self, thread: &str, limit: Result<Option<ProjectCapabilityRule>, ()>) -> Vec<Value> {
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
-        if let HarnessKey::Thread(thread) = owner {
-            if self.offers_main_tools(&thread) {
-                if self.may_delegate(&thread) {
-                    tools.extend(mcp::review_tool_definitions());
-                    tools.extend(mcp::discussion_tool_definitions());
-                    tools.push(mcp::launch_tool_definition());
-                }
-                tools.extend(mcp::thread_action_definitions());
-                tools.push(mcp::update_project_tool());
-                tools.push(mcp::run_project_script_tool());
+        if self.offers_main_tools(thread) {
+            if self.may_delegate(thread) {
+                tools.extend(mcp::review_tool_definitions());
+                tools.extend(mcp::discussion_tool_definitions());
+                tools.push(mcp::launch_tool_definition());
             }
-            if let Ok(limit) = limit
-                && matches!(self.recorded().read_only_thread(&thread), Ok(None))
-                && self.settings_file_unchanged()
-                && let crate::image_gen::deferral::ImageToolPolicy::Expose {
-                    steer_to_lever_backend,
-                    target_label,
-                } = self.image_tool_policy_for_thread(&thread, limit.as_ref())
-            {
-                let steer = steer_to_lever_backend.then_some(target_label.as_str());
-                tools.push(mcp::generate_image_tool_definition(steer));
-            }
+            tools.extend(mcp::thread_action_definitions());
+            tools.push(mcp::update_project_tool());
+            tools.push(mcp::run_project_script_tool());
         }
+        if let Ok(limit) = limit
+            && matches!(self.recorded().read_only_thread(thread), Ok(None))
+            && self.settings_file_unchanged()
+            && let crate::image_gen::deferral::ImageToolPolicy::Expose {
+                steer_to_lever_backend,
+                target_label,
+            } = self.image_tool_policy_for_thread(thread, limit.as_ref())
+        {
+            let steer = steer_to_lever_backend.then_some(target_label.as_str());
+            tools.push(mcp::generate_image_tool_definition(steer));
+        }
+        tools
+    }
+
+    fn mcp_tool_list(&mut self, owner: HarnessKey, limit: Result<Option<ProjectCapabilityRule>, ()>) -> RequestOutcome {
+        let tools = if let HarnessKey::Thread(thread) = owner {
+            self.thread_tools(&thread, limit)
+        } else {
+            self.refresh_actions();
+            self.actions.mcp_tool_definitions()
+        };
         RequestOutcome {
             reply: Some(WireReply::McpTools { tools, complete: false }.into()),
             subscribe: None,

@@ -39,6 +39,7 @@ pub(crate) use composer::reconcile_draft_on_sent;
 use composer::{Composer, collect_send_documents, collect_send_images, draft_key};
 use desktop::Desktop;
 use fetches::CatalogFetches;
+pub(crate) use fetches::GuidanceRead;
 #[cfg(test)]
 pub(crate) use fetches::should_reset_offer_on_menu_close;
 pub(crate) use forks::ForkFolders;

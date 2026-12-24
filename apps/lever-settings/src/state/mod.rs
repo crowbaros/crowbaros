@@ -3,6 +3,7 @@
 mod confirm;
 mod draft;
 mod install;
+pub(crate) mod instructions;
 mod models;
 #[cfg(any(test, feature = "gallery"))]
 mod preload;

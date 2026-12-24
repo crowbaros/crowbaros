@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 61;
+pub(super) const SCHEMA_VERSION: u32 = 62;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -958,6 +958,19 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CREATE INDEX IF NOT EXISTS videos_by_message ON videos(message_id) WHERE message_id IS NOT NULL;",
         )
         .map_err(|e| format!("could not prepare videos: {e}"))?;
+    migration
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_instructions (
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 turn_number INTEGER NOT NULL,
+                 session TEXT NOT NULL,
+                 digest TEXT NOT NULL,
+                 given TEXT NOT NULL,
+                 PRIMARY KEY (thread_id, turn_number)
+             );
+             CREATE INDEX IF NOT EXISTS instructions_by_session ON session_instructions(session);",
+        )
+        .map_err(|e| format!("could not prepare session instructions: {e}"))?;
     migration
         .execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
