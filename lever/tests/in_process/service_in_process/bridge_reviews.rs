@@ -208,7 +208,7 @@ fn a_failed_task_without_a_reply_shows_its_last_act_and_whether_its_prompt_was_s
     saved_answer(&dir, &db, &parent, "");
     db.execute_batch(
         "UPDATE tasks SET state='failed',person_chose=0 WHERE id='item';
-         UPDATE turns SET state='failed',origin='review',review_admission='initial',review_source='{}'
+         UPDATE turns SET state='failed',origin='assignment',review_admission='initial',review_source='{}'
           WHERE thread_id='child' AND turn_number=1;
          UPDATE acts SET title='cargo test' WHERE id='tool';
          INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,seq)

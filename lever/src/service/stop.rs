@@ -220,7 +220,7 @@ impl Service {
         }
         let mut events = Vec::new();
         for child in self.recorded().known_children(thread, None) {
-            if !self.may_delegate(&child) {
+            if matches!(self.recorded().read_only_thread(&child), Ok(None)) {
                 continue;
             }
             if self.has_work_to_stop(&child) {

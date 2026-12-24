@@ -4,6 +4,7 @@ mod discussion;
 mod forks;
 mod generated_images;
 mod launches;
+mod limits;
 mod notes;
 mod projects;
 mod promotion;
@@ -3370,6 +3371,7 @@ fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_promp
     let path = store.path().to_owned();
     store.close().unwrap();
     let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(limits::BEFORE_LIMITS).unwrap();
     old.execute_batch(
         "DROP INDEX held_task_groups;
          ALTER TABLE turns DROP COLUMN review_admission;
@@ -3552,6 +3554,7 @@ fn check_interrupted_group_recovery(version: u32) {
     assert!(store.finish_task("three", 1, 13).unwrap().unwrap().ready.is_none());
     store.close().unwrap();
     let legacy = Connection::open(&path).unwrap();
+    legacy.execute_batch(limits::BEFORE_LIMITS).unwrap();
     if version == 19 {
         legacy
             .execute_batch("ALTER TABLE task_groups DROP COLUMN kind;")

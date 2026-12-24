@@ -581,6 +581,34 @@ fn a_child_whose_session_reports_other_access_never_gets_its_brief() {
 }
 
 #[test]
+fn a_brief_whose_check_is_not_on_record_is_never_sent() {
+    let mut pair = parent("full-access");
+    pair.db
+        .execute_batch(
+            "CREATE TRIGGER forget_check AFTER UPDATE OF review_source ON turns WHEN NEW.review_source IS NOT NULL
+             BEGIN UPDATE turns SET review_source=NULL WHERE id=NEW.id; END;",
+        )
+        .unwrap();
+    let call = give(&pair, "one", None);
+    let child = accepted(&pair.response(&call));
+    let mut working = Working {
+        parent: pair.caller.clone(),
+        pair,
+        child: child.clone(),
+    };
+    assert_eq!(working.open(1, "full-access"), None);
+    let calls = working.pair.harness.calls();
+    assert!(!calls.iter().any(|call| matches!(call, RecordedCall::SendPrompt { .. })));
+    let result = working.result();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["prompt_sent"], false, "{result}");
+    assert!(
+        result["error"].as_str().unwrap().ends_with("Nothing was sent."),
+        "{result}"
+    );
+}
+
+#[test]
 fn a_parent_that_gets_less_access_stops_the_work_and_holds_the_child_to_it() {
     let mut working = Working::new("full-access");
     let (parent, child) = (working.parent.clone(), working.child.clone());
@@ -635,7 +663,7 @@ fn stop_on_the_parent_the_child_or_everything_ends_the_work() {
 #[test]
 fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() {
     let mut working = Working::new("full-access");
-    let (parent, child) = (working.parent.clone(), working.child.clone());
+    let child = working.child.clone();
     let busy = give(&working.pair, "two", Some(&child));
     refused(&working.pair.response(&busy), "idle work child");
     working.end(&child, 1);
@@ -657,8 +685,8 @@ fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() 
         .pair
         .db
         .execute(
-            "UPDATE task_groups SET kind='research' WHERE parent_thread=?1",
-            [&parent],
+            "UPDATE tasks SET limited_to='read-only' WHERE child_thread=?1",
+            [&child],
         )
         .unwrap();
     let reader = give(&working.pair, "five", Some(&child));

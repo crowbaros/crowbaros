@@ -2,14 +2,15 @@ use super::returns::{Arrival, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
     GroupStop, NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store,
     TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, first_line_preview,
-    task_summary,
+    limited_to, task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     DelegateAccess, MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember,
-    ReviewMembers, ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskReport, TaskState, TaskSummary, TurnDelegate,
+    ReviewMembers, ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskKind, TaskReport, TaskState, TaskSummary,
+    TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -257,7 +258,8 @@ impl Store {
 
     pub(crate) fn group_tasks(&self, parent: &str, group: &str) -> Result<Vec<TaskSummary>, String> {
         let failed = |e| format!("could not read the review tasks: {e}");
-        self.conn
+        let mut tasks = self
+            .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON g.id=t.group_id
             WHERE g.parent_thread=?1 AND g.id=?2 ORDER BY t.position"
@@ -265,8 +267,10 @@ impl Store {
             .map_err(failed)?
             .query_map(params![parent, group], task_summary)
             .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        self.add_changes(&mut tasks)?;
+        Ok(tasks)
     }
 
     pub(crate) fn prior_review(&self, request: &ReviewGroup) -> Result<Option<(ReviewReceipt, bool)>, String> {
@@ -302,13 +306,18 @@ impl Store {
     pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<TurnDelegate>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
         self.conn
-            .prepare(&standing_choices_of(
-                "DISTINCT t.instance,t.model,COALESCE(t.effort,'')",
+            .prepare(&format!(
+                "{} GROUP BY 1,2,3",
+                standing_choices_of(
+                    "t.instance,t.model,COALESCE(t.effort,''),t.limited_to,min(CASE t.limited_to
+                       WHEN 'files-only' THEN 0 WHEN 'read-only' THEN 1 WHEN 'commands' THEN 2
+                       WHEN 'commands-with-scratch' THEN 3 ELSE 4 END)"
+                )
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
                 Ok(TurnDelegate {
-                    access: DelegateAccess::ReadOnly,
+                    access: limited_to(row)?,
                     instance: row.get(0)?,
                     name: String::new(),
                     model: row.get(1)?,
@@ -400,7 +409,7 @@ impl Store {
             ),
             TaskEvidence::Discussion(group) => self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
-                 WHERE g.parent_thread=?1 AND same_folder(g.folder_id,?2) AND g.id=?3 AND g.kind='research')",
+                 WHERE g.parent_thread=?1 AND same_folder(g.folder_id,?2) AND g.id=?3)",
                 params![thread, identity, group],
                 |row| row.get(0),
             ),
@@ -541,9 +550,9 @@ impl Store {
         self.conn
             .query_row(
                 &format!(
-                    "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access,
-                      (SELECT review_tools FROM threads WHERE id=?1),discussion_profile FROM reviews WHERE child_thread=?1 AND kind<>'work'
-                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0 FROM thread_sides WHERE child=?1 AND read_only=1"
+                    "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile
+                      FROM reviews WHERE child_thread=?1 AND limited_to<>'parent'
+                      UNION ALL SELECT instance,model,effort,cwd,access,'read-only',0 FROM thread_sides WHERE child=?1 AND read_only=1"
                 ),
                 [thread],
                 |row| {
@@ -551,28 +560,34 @@ impl Store {
                         row.get::<_, String>(0)?,
                         ReviewSession {
                             collaborate: row.get(6)?,
-                            tools: None,
+                            tools: limited_to(row)?.tools(),
                             model: row.get(1)?,
                             effort: row.get(2)?,
                             cwd: row.get(3)?,
                         },
                         row.get::<_, String>(4)?,
-                        row.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not check the review assignment: {e}"))?
-            .map(|(id, mut session, access, tools)| {
-                if let Some(tools) = tools {
-                    session.tools = Some(ReviewTools::parse(&tools).ok_or("The saved review tools are unknown.")?);
-                }
+            .map(|(id, session, access)| {
                 if id != instance || access != crate::harness::REVIEW_ACCESS.id() {
                     return Err("The harness or access does not match the review.".into());
                 }
                 Ok(session)
             })
             .transpose()
+    }
+
+    fn saved_limit(&self, child: &str) -> Result<DelegateAccess, String> {
+        self.conn
+            .query_row(
+                "SELECT limited_to FROM tasks WHERE child_thread=?1 ORDER BY child_turn DESC LIMIT 1",
+                [child],
+                limited_to,
+            )
+            .map_err(|e| format!("could not read what the child may do: {e}"))
     }
 
     pub(crate) fn research_session(
@@ -588,7 +603,7 @@ impl Store {
             "SELECT c.harness_session_id FROM threads c
              JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
              JOIN task_groups g ON g.id=t.group_id
-             WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL AND g.kind IN ('review','research')
+             WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL AND t.limited_to<>'parent'
                AND EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)=?10
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND c.archived=0 AND c.waits_stopped=0 AND c.needs_history=0 AND c.needs_handoff=0
@@ -615,7 +630,7 @@ impl Store {
                 "SELECT c.harness_session_id FROM threads c
                  JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
                  JOIN task_groups g ON g.id=t.group_id
-                 WHERE c.id=?1 AND g.parent_thread=?2 AND g.kind='work' AND t.ended_at IS NOT NULL
+                 WHERE c.id=?1 AND g.parent_thread=?2 AND t.limited_to='parent' AND t.ended_at IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                    AND NOT c.archived AND NOT c.waits_stopped AND NOT c.needs_history AND NOT c.needs_handoff
                    AND same_folder(g.folder_id,?4) AND c.cwd=?3 AND t.cwd=c.cwd
@@ -643,17 +658,19 @@ impl Store {
     pub(crate) fn is_work_group(&self, group: &str) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE id=?1 AND kind='work')",
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE group_id=?1)
+                    AND NOT EXISTS(SELECT 1 FROM tasks WHERE group_id=?1 AND limited_to<>'parent')",
                 [group],
                 |row| row.get(0),
             )
-            .map_err(|e| format!("could not check the group's kind: {e}"))
+            .map_err(|e| format!("could not check what the group could do: {e}"))
     }
 
     /// Whether everything `evidence` hands to the parent came from children
     /// that worked with the parent's own access.
     pub(crate) fn only_work_evidence(&self, thread: &str, evidence: &TaskEvidence<'_>) -> Result<bool, String> {
-        let group = "SELECT count(*)>0 AND count(*)=sum(g.kind='work') FROM task_groups g WHERE g.parent_thread=?1";
+        let group = "SELECT count(*)>0 AND count(*)=sum(t.limited_to='parent')
+                     FROM task_groups g JOIN tasks t ON t.group_id=g.id WHERE g.parent_thread=?1";
         match evidence {
             TaskEvidence::Report(turn) => self.conn.query_row(
                 &format!("{group} AND {REPORTED}"),
@@ -702,6 +719,11 @@ impl Store {
             } else {
                 self.chosen_on_turn(&request.thread, request.turn)?
             };
+            let kind = if plans.iter().any(|plan| matches!(plan, ReviewPlan::Work { .. })) {
+                TaskKind::Work
+            } else {
+                request.kind()
+            };
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
@@ -716,7 +738,7 @@ impl Store {
                         request_hash(request),
                         now,
                         request.purpose,
-                        request.kind().as_str(),
+                        kind.as_str(),
                         folder.identity,
                         request.report.as_str(),
                     ],
@@ -735,10 +757,10 @@ impl Store {
                 };
                 let (state, child, turn, ended, error) = match plan {
                     ReviewPlan::Launch {
-                        tools,
                         child,
                         name,
                         continuation_key,
+                        ..
                     } => {
                         if request.reuse_child().is_some() {
                             return Err("The selected child cannot be replaced by a new one.".into());
@@ -756,34 +778,30 @@ impl Store {
                             mode: &mode,
                         };
                         self.create_thread(child, &thread, now)?;
-                        self.conn
-                            .execute(
-                                "UPDATE threads SET review_tools=?2 WHERE id=?1",
-                                params![child, tools.id()],
-                            )
-                            .map_err(|e| format!("could not save the review tools: {e}"))?;
                         if let Some(key) = continuation_key {
                             self.set_thread_session_continuation_key(child, Some(key))?;
                         }
                         self.set_thread_model(child, &choice.model, now)?;
                         self.set_thread_effort(child, Some(&choice.effort), now)?;
                         let turn =
-                            self.create_turn(child, &request.prompt(choice), None, Some(request.origin()), now)?;
+                            self.create_turn(child, &request.prompt(choice), None, Some(TurnOrigin::Assignment), now)?;
                         ("working", Some(child), Some(turn as i64), None, None)
                     }
                     ReviewPlan::Resume {
+                        access,
                         child,
                         session_id,
                         continuation_key,
                         ..
                     } => {
                         if request.reuse_child() != Some(child.as_str())
+                            || self.saved_limit(child)? != *access
                             || self.research_session(request, folder, continuation_key)?.as_ref() != Some(session_id)
                         {
                             return Err("This child can no longer take the assignment.".into());
                         }
                         let turn =
-                            self.create_turn(child, &request.prompt(choice), None, Some(request.origin()), now)?;
+                            self.create_turn(child, &request.prompt(choice), None, Some(TurnOrigin::Assignment), now)?;
                         ("working", Some(child), Some(turn as i64), None, None)
                     }
                     ReviewPlan::Work {
@@ -825,7 +843,7 @@ impl Store {
                             self.set_thread_effort(child, Some(&choice.effort), now)?;
                         }
                         let turn =
-                            self.create_turn(child, &request.prompt(choice), None, Some(request.origin()), now)?;
+                            self.create_turn(child, &request.prompt(choice), None, Some(TurnOrigin::Assignment), now)?;
                         ("working", Some(child), Some(turn as i64), None, None)
                     }
                     ReviewPlan::Refused(reason) => ("refused", None, None, Some(now), Some(*reason)),
@@ -839,13 +857,19 @@ impl Store {
                         choice.stop_when.as_deref(),
                     )?;
                 }
+                let asked = if request.is_work() {
+                    DelegateAccess::Parent
+                } else {
+                    choice.tools.map_or(DelegateAccess::ReadOnly, DelegateAccess::from)
+                };
+                let access = plan.access().unwrap_or(asked);
                 let task_at = self.turn_answer_bytes(&request.thread, request.turn)?;
                 let task_seq = self.next_activity_seq(&request.thread)?;
                 self.conn
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
-                                        child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                                        child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose,limited_to)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
                         params![
                             id,
                             group,
@@ -864,7 +888,8 @@ impl Store {
                             choice.purpose,
                             task_at.map(|at| at as i64),
                             task_seq,
-                            person_chose
+                            person_chose,
+                            access.id(),
                         ],
                     )
                     .map_err(|e| format!("could not save the review task: {e}"))?;
@@ -1026,6 +1051,7 @@ impl Store {
             }
             snapshot.push(progress);
         }
+        self.add_changes(snapshot.iter_mut().map(|progress| &mut progress.result.task))?;
         Ok(snapshot)
     }
 

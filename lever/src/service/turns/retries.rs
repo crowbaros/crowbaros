@@ -8,7 +8,7 @@ use crate::harness::review_failure::{INDEPENDENT, UNAVAILABLE};
 use crate::log::Log;
 use crate::service::wire::{Broadcast, store_failed};
 use crate::store::NextStart;
-use crowbar_protocol::lever::{FailureCause, StartFailure, TaskKind, TaskSummary};
+use crowbar_protocol::lever::{FailureCause, StartFailure, TaskSummary};
 use std::time::{Duration, Instant};
 
 const START_AGAIN_AFTER: Duration = Duration::from_secs(2);
@@ -183,7 +183,7 @@ impl Service {
         if let Err(status) = self.review_permission(&instance, Some(&[])) {
             return self.fail_turn(thread, turn, status.label(), log);
         }
-        let needs_parent = |task: TaskSummary| task.independent && task.kind == TaskKind::Work;
+        let needs_parent = |task: TaskSummary| task.independent && !task.access.limited();
         if self
             .recorded()
             .task_for_child(thread)

@@ -43,6 +43,7 @@ fn a_store_from_before_notices_keeps_its_groups_together_and_announces_none_of_t
     finish(&store, "waiting");
     store.close().unwrap();
     let earlier = rusqlite::Connection::open(&path).unwrap();
+    earlier.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
     earlier
         .execute_batch(
             "ALTER TABLE tasks DROP COLUMN return_turn; ALTER TABLE tasks DROP COLUMN read_turn;

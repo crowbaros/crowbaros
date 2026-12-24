@@ -73,9 +73,11 @@ fn review_tool_requirements_refuse_only_the_incompatible_members() {
     let _ = report(&mut peer, &parent, n);
     let db = store(&lever);
     assert_eq!(
-        db.query_row("SELECT COUNT(*) FROM threads WHERE review_tools='commands'", [], |r| {
-            r.get::<_, i64>(0)
-        })
+        db.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE child_thread IS NOT NULL AND limited_to='commands'",
+            [],
+            |r| { r.get::<_, i64>(0) }
+        )
         .unwrap(),
         1
     );

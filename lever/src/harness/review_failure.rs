@@ -30,6 +30,7 @@ pub(crate) const DESKTOP: &str =
 pub(crate) const WORKSPACE: &str = "The desktop task lost its workspace or access. No message was sent.";
 pub(crate) const FOLDER_CHECK: &str =
     "Lever could not check the folder in time, so no message was sent. Try again shortly.";
+pub(crate) const UNCHECKED: &str = "Lever could not check this task before its brief was sent. Nothing was sent.";
 pub(crate) const UNAVAILABLE: &str =
     "The harness became unavailable before the task could start. Check it in Lever Settings.";
 pub(crate) const INDEPENDENT: &str =
@@ -105,6 +106,7 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(DESKTOP) => DESKTOP,
         Some(WORKSPACE) => WORKSPACE,
         Some(FOLDER_CHECK) => FOLDER_CHECK,
+        Some(UNCHECKED) => UNCHECKED,
         Some(UNAVAILABLE) => UNAVAILABLE,
         Some(INDEPENDENT) => INDEPENDENT,
         Some("The harness exited unexpectedly.") if never_sent => return None,

@@ -946,6 +946,10 @@ impl<'a> Recorded<'a> {
         self.store.recovering_assignment(child, turn)
     }
 
+    pub(super) fn unchecked_assignment(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.store.unchecked_assignment(thread, turn)
+    }
+
     pub(super) fn recovery_instances(
         &self,
         request: &crowbar_protocol::lever::RecoverTasks,
@@ -1051,7 +1055,7 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
         if let Some((parent, instance)) = self.store.review_thread(thread)? {
-            if parent.kind == crowbar_protocol::lever::TaskKind::Work {
+            if !parent.access.limited() {
                 return Ok(None);
             }
             return Ok(Some((
@@ -1128,11 +1132,8 @@ impl<'a> Recorded<'a> {
         self.store.take_work_to_keep()
     }
 
-    pub(super) fn began_as_work(&self, thread: &str) -> Result<bool, String> {
-        Ok(self
-            .store
-            .task_parent(thread)?
-            .is_some_and(|parent| parent.kind == crowbar_protocol::lever::TaskKind::Work))
+    pub(super) fn began_as_delegate(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.store.task_parent(thread)?.is_some())
     }
 
     pub(super) fn side_history_for(&self, side: &str) -> Result<Option<String>, String> {
@@ -1194,7 +1195,7 @@ impl<'a> Recorded<'a> {
             return Ok(None);
         }
         let mut page = self.store.task_history(thread, before)?;
-        if before.is_none() && !self.store.collecting_research(Some(thread))?.is_empty() {
+        if before.is_none() && !self.store.groups_collecting(Some(thread))?.is_empty() {
             page.parent_activity = self.parent_activity(thread);
         }
         Ok(Some(page))
@@ -1204,7 +1205,7 @@ impl<'a> Recorded<'a> {
         if self.stop_stands(thread) || self.stop_pending(Some(thread)) {
             return None;
         }
-        Some(ParentActivity::during_research(
+        Some(ParentActivity::while_collecting(
             self.turns.has_live_session_work(thread),
             self.turns.has_waiting_request(thread),
         ))
@@ -1512,7 +1513,7 @@ impl<'a> Recorded<'a> {
             Some(ids) => self.store.changed_threads(ids)?,
             None => self.store.list_threads()?,
         };
-        let collecting = self.store.collecting_research(None)?;
+        let collecting = self.store.groups_collecting(None)?;
         for thread in &mut threads {
             if let Some(parent) = &mut thread.parent
                 && collecting.contains(&parent.group)
@@ -1832,7 +1833,7 @@ impl<'a> Recorder<'a> {
             && let ReviewMembers::One(member) = &mut receipt.members
             && let Some(child) = member.child.clone()
         {
-            for (parent, task) in self.overlaps_noted(&child, turns[0], log) {
+            for (parent, task) in self.files_noted(&child, turns[0], false, log) {
                 if task.id == member.task {
                     member.overlaps.clone_from(&task.overlaps);
                 }
@@ -1846,10 +1847,12 @@ impl<'a> Recorder<'a> {
         })
     }
 
-    /// Checks again which files a turn shares with related threads. The
-    /// children whose warnings changed, each with its parent.
-    fn overlaps_noted(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<(String, TaskSummary)> {
+    fn files_noted(&mut self, thread: &str, turn: u64, changed: bool, log: &mut Log) -> Vec<(String, TaskSummary)> {
         let tasks = self.store.note_overlaps(thread, turn).and_then(|children| {
+            let mut children: BTreeSet<_> = children.into_iter().collect();
+            if changed {
+                children.extend(self.store.tasks_beside(thread, turn)?);
+            }
             children
                 .into_iter()
                 .filter_map(|(child, turn)| self.store.child_assignment(&child, Some(turn)).transpose())
@@ -1861,8 +1864,8 @@ impl<'a> Recorder<'a> {
         })
     }
 
-    pub(super) fn overlap_events(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
-        self.overlaps_noted(thread, turn, log)
+    pub(super) fn file_events(&mut self, thread: &str, turn: u64, changed: bool, log: &mut Log) -> Vec<Broadcast> {
+        self.files_noted(thread, turn, changed, log)
             .into_iter()
             .map(|(parent, task)| task_event(parent, task))
             .collect()
@@ -1877,7 +1880,7 @@ impl<'a> Recorder<'a> {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         match self.store.files_edited(thread, turn, paths, unix_now()) {
-            Ok(()) => self.overlap_events(thread, turn, log),
+            Ok(new) => self.file_events(thread, turn, new, log),
             Err(err) => {
                 store_failed(log, &err);
                 Vec::new()
@@ -2751,7 +2754,13 @@ impl<'a> Recorder<'a> {
         if !self.turns.note_child_task_activity(child_thread, &task) {
             return None;
         }
-        Some(task_event(parent, task))
+        self.store
+            .with_changes(Some((parent, task)))
+            .unwrap_or_else(|err| {
+                store_failed(log, &err);
+                None
+            })
+            .map(|(parent, task)| task_event(parent, task))
     }
 
     /// Takes a piece of what a subagent says in `role` as the harness sends

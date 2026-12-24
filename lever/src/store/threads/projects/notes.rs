@@ -175,9 +175,8 @@ impl Store {
                              THEN nullif(t.project_id,'') END
                    FROM threads t
                   WHERE t.id=?1 AND t.archived=0
-                    AND NOT EXISTS (SELECT 1 FROM tasks k JOIN task_groups g ON g.id=k.group_id
-                                     WHERE k.child_thread=t.id AND g.kind<>'work')
-                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id AND kind<>'work')
+                    AND NOT EXISTS (SELECT 1 FROM tasks k WHERE k.child_thread=t.id AND k.limited_to<>'parent')
+                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id AND limited_to<>'parent')
                     AND (EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
                          OR NOT EXISTS (SELECT 1 FROM tasks k JOIN task_groups g ON g.id=k.group_id
                                                               JOIN threads p ON p.id=g.parent_thread

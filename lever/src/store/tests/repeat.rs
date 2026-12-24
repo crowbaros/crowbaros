@@ -7,13 +7,13 @@ fn deletion_keeps_the_dispatch_decision_for_each_ending_and_never_the_childs_pro
             let store = three_assignments_with_queued_questions();
             let path = store.path().to_owned();
             store.conn.execute_batch(
-                "UPDATE turns SET state='interrupted',ended_at=11,origin='review',mode='read-only',answer='Earlier reply'
+                "UPDATE turns SET state='interrupted',ended_at=11,origin='assignment',mode='read-only',answer='Earlier reply'
                  WHERE thread_id<>'parent';
                  UPDATE task_groups SET delivery='held';
                  INSERT INTO turns(thread_id,turn_number,message,state,mode,origin,created_at,ended_at)
-                 VALUES ('one',2,'Read','interrupted','read-only','review',12,13),
-                        ('two',2,'Read','failed','read-only','review',12,13),
-                        ('three',2,'Read','stopped','read-only','review',12,13);"
+                 VALUES ('one',2,'Read','interrupted','read-only','assignment',12,13),
+                        ('two',2,'Read','failed','read-only','assignment',12,13),
+                        ('three',2,'Read','stopped','read-only','assignment',12,13);"
             ).unwrap();
             store
                 .conn
@@ -75,7 +75,7 @@ fn deletion_keeps_the_dispatch_decision_for_each_ending_and_never_the_childs_pro
 fn deleting_two_held_children_before_a_refresh_publishes_the_latest_group_once() {
     let store = three_assignments_with_queued_questions();
     store.conn.execute_batch(
-        "UPDATE turns SET state='interrupted',ended_at=11,origin='review',mode='read-only',review_admission='initial';
+        "UPDATE turns SET state='interrupted',ended_at=11,origin='assignment',mode='read-only',review_admission='initial';
          UPDATE tasks SET state='interrupted',ended_at=11;
          UPDATE task_groups SET delivery='held';"
     ).unwrap();
@@ -97,10 +97,10 @@ fn a_saved_stop_before_the_repeat_ended_keeps_earlier_progress_after_restart() {
     store
         .conn
         .execute_batch(
-            "UPDATE turns SET state='interrupted',ended_at=11,origin='review',mode='read-only',answer='Earlier reply'
+            "UPDATE turns SET state='interrupted',ended_at=11,origin='assignment',mode='read-only',answer='Earlier reply'
          WHERE thread_id='one';
          INSERT INTO turns(thread_id,turn_number,message,state,mode,origin,created_at,review_admission)
-         VALUES ('one',2,'Read','working','read-only','review',12,'send-again');
+         VALUES ('one',2,'Read','working','read-only','assignment',12,'send-again');
          UPDATE tasks SET child_turn=2,progress_turn=1,stop_scope='task' WHERE id='first';",
         )
         .unwrap();
@@ -124,6 +124,7 @@ fn schema_48_does_not_infer_a_repeat_from_an_orphaned_progress_turn() {
     let path = store.path().to_owned();
     store.close().unwrap();
     let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
     old.execute_batch(
         "ALTER TABLE tasks DROP COLUMN deleted_prompt_may_have_been_sent;
          UPDATE meta SET value='48' WHERE key='schema_version';
@@ -161,10 +162,10 @@ fn a_failed_delete_keeps_the_original_progress_and_child_link_together() {
     store
         .conn
         .execute_batch(
-            "UPDATE turns SET state='interrupted',ended_at=11,origin='review',mode='read-only',answer='Earlier reply'
+            "UPDATE turns SET state='interrupted',ended_at=11,origin='assignment',mode='read-only',answer='Earlier reply'
          WHERE thread_id='one';
          INSERT INTO turns(thread_id,turn_number,message,state,mode,origin,created_at,ended_at,review_admission)
-         VALUES ('one',2,'Read','failed','read-only','review',12,13,'send-again');
+         VALUES ('one',2,'Read','failed','read-only','assignment',12,13,'send-again');
          UPDATE tasks SET child_turn=2,progress_turn=1,state='failed',ended_at=13 WHERE id='first';
          CREATE TRIGGER deny_delete BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT,'full'); END;",
         )

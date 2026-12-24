@@ -66,7 +66,7 @@ impl Two {
             .collect()
     }
 
-    fn overlaps(&mut self) -> Vec<Value> {
+    fn shown(&mut self, field: &str) -> Vec<Value> {
         let parent = self.working.parent.clone();
         let reply = person(&mut self.working.pair, &json!({"op":"resume","thread":parent}));
         let tasks = reply["turns"]
@@ -74,7 +74,7 @@ impl Two {
             .unwrap()
             .iter()
             .flat_map(|turn| turn["tasks"].as_array().cloned().unwrap_or_default());
-        tasks.map(|task| task["overlaps"].clone()).collect()
+        tasks.map(|task| task[field].clone()).collect()
     }
 }
 
@@ -83,9 +83,13 @@ fn separate_edits_are_quiet_and_a_shared_file_names_both_children_and_keeps_the_
     let (mut two, receipt) = Two::new(&json!([]));
     assert!(receipt.get("overlaps").is_none(), "{receipt}");
     let (first, second) = (two.working.child.clone(), two.second.clone());
-    assert!(two.edit(&first, "chapter.md", "one\n").is_empty());
-    assert!(two.edit(&second, "notes.md", "two\n").is_empty());
-    assert_eq!(two.overlaps(), [Value::Null, Value::Null]);
+    two.edit(&first, "chapter.md", "one\n");
+    let told = two.edit(&second, "notes.md", "two\n");
+    let own = told.iter().find(|task| task["child"]["thread"] == *second).unwrap();
+    assert_eq!(own["changes"]["reported"], json!(["notes.md"]));
+    assert!(told.iter().all(|task| task.get("overlaps").is_none()), "{told:?}");
+    let named = |file| json!({"reported":[file],"reported_count":1,"unattributed":[],"unattributed_count":0});
+    assert_eq!(two.shown("changes"), [named("chapter.md"), named("notes.md")]);
 
     let warned = two.edit(&second, "chapter.md", "one and two\n");
     assert_eq!(warned.len(), 2, "{warned:?}");
@@ -96,6 +100,7 @@ fn separate_edits_are_quiet_and_a_shared_file_names_both_children_and_keeps_the_
         assert_eq!(task["overlaps"][0]["evidence"], "reported");
         assert_eq!(task["overlaps"][0]["files"], json!(["chapter.md"]));
     }
+    assert_eq!(two.shown("changes"), [Value::Null, named("notes.md")]);
     let chapter = two.working.pair.project.join("chapter.md");
     std::fs::write(&chapter, "one, two and the person\n").unwrap();
     std::fs::write(two.working.pair.project.join("ideas.md"), "mine\n").unwrap();
@@ -121,6 +126,25 @@ fn separate_edits_are_quiet_and_a_shared_file_names_both_children_and_keeps_the_
     let named_from: String = two.working.pair.db.query_row(bases, [], |row| row.get(0)).unwrap();
     assert_eq!(named_from, two.working.pair.project.display().to_string());
     assert_eq!(std::fs::read_to_string(&chapter).unwrap(), "one, two and the person\n");
+}
+
+#[test]
+fn a_file_no_harness_accounts_for_shows_on_the_task_once_the_folder_is_compared() {
+    let mut working = Working::new("full-access");
+    let child = working.child.clone();
+    std::fs::write(working.pair.project.join("by-command.md"), "one\n").unwrap();
+    let pair = &mut working.pair;
+    finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &child, 1);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let woken = working.pair.service.on_wake(&mut working.pair.log);
+        let mut tasks = woken.broadcasts.iter().filter(|event| event.message["event"] == "task");
+        if tasks.any(|event| event.message["task"]["changes"]["unattributed"] == json!(["by-command.md"])) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no task named the file");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]

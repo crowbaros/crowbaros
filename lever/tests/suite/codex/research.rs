@@ -266,13 +266,13 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     );
     crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
     let mut check_activity = |expected| watched_research(&mut surface, &parent, child, expected);
-    check_activity(json!("waiting-for-research"));
+    check_activity(json!("waiting-for-results"));
     let older = call(&mut peer, json!({"op":"tasks","thread":parent,"before":i64::MAX}));
     assert_eq!(older["tasks"][0]["id"], receipt["task"]);
     assert!(older.get("parent_activity").is_none());
     let tasks = terminal(&["tasks", &parent]);
     assert!(
-        tasks.contains("Parent waiting for research") && tasks.contains("Research · ") && tasks.contains(child),
+        tasks.contains("Parent waiting for results") && tasks.contains("Research · ") && tasks.contains(child),
         "{tasks}"
     );
     let question = call(&mut peer, json!({"op":"send","thread":parent,"text":"run"}));
@@ -288,7 +288,7 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     );
     assert_eq!(answer["reply"], "ok");
     assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "decline");
-    check_activity(json!("waiting-for-research"));
+    check_activity(json!("waiting-for-results"));
     let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"wait"}));
     assert_eq!(next["turn"], 3, "{next}");
     read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "waiting");
@@ -360,7 +360,7 @@ fn stopping_research_clears_the_parent_activity_before_the_child_finishes() {
             .iter()
             .find(|t| t["thread"] == child)
             .unwrap();
-        assert_eq!(entry["parent"]["activity"], "waiting-for-research");
+        assert_eq!(entry["parent"]["activity"], "waiting-for-results");
         let stop = call(
             &mut person,
             if all {
@@ -562,11 +562,11 @@ fn reassigning_an_idle_child_preserves_both_results_and_the_persons_turn_across_
     let record = resume(&mut drawer, child);
     assert_eq!(record["parent"]["task"], second["task"]);
     assert_eq!(record["turns"][0]["answer"], "One pear");
-    assert_eq!(record["turns"][0]["origin"], "research");
+    assert_eq!(record["turns"][0]["origin"], "assignment");
     assert_eq!(record["turns"][1]["answer"], "A personal reply");
     assert!(record["turns"][1].get("origin").is_none());
     assert_eq!(record["turns"][2]["answer"], "Two plums");
-    assert_eq!(record["turns"][2]["origin"], "research");
+    assert_eq!(record["turns"][2]["origin"], "assignment");
     let list = call(&mut drawer, json!({"op":"list"}));
     let entries: Vec<_> = list["threads"]
         .as_array()
@@ -865,7 +865,10 @@ fn a_v22_child_keeps_its_receipt_and_can_be_reassigned_after_upgrading() {
     lever.kill_and_wait();
     let old = rusqlite::Connection::open(&db).unwrap();
     old.execute_batch(
-        "UPDATE meta SET value='22' WHERE key='schema_version';
+        "UPDATE threads SET review_tools=(SELECT limited_to FROM tasks WHERE child_thread=threads.id);
+         ALTER TABLE promotions DROP COLUMN limited_to;
+         DROP INDEX tasks_with_parent_access;
+         UPDATE meta SET value='22' WHERE key='schema_version';
          ALTER TABLE threads DROP COLUMN access_session_id;
          ALTER TABLE task_groups DROP COLUMN folder_id;
          UPDATE turns SET origin=NULL WHERE thread_id IN (SELECT child_thread FROM tasks);
@@ -902,7 +905,7 @@ fn a_v22_child_keeps_its_receipt_and_can_be_reassigned_after_upgrading() {
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
     assert_eq!(call(&mut peer, request), first);
-    assert_eq!(resume(&mut peer, child)["turns"][0]["origin"], "research");
+    assert_eq!(resume(&mut peer, child)["turns"][0]["origin"], "assignment");
     assert_eq!(resume(&mut peer, &parent)["turns"][0]["tasks"], json!([original]));
     call(&mut peer, json!({"op":"instances"}));
     call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));

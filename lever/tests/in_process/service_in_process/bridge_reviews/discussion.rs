@@ -217,7 +217,7 @@ fn the_parent_cannot_read_a_blind_review_or_use_a_sibling_groups_id() {
     ] {
         assert_eq!(ask(&mut svc, &mut log, tool(&auth, name, args))["ok"], false);
     }
-    db.execute_batch("UPDATE task_groups SET kind='research'; INSERT INTO task_discussions(group_id) VALUES('group');")
+    db.execute_batch("INSERT INTO task_discussions(group_id) VALUES('group');")
         .unwrap();
     let closed = payload(ask(
         &mut svc,

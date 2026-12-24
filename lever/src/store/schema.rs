@@ -6,7 +6,22 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 67;
+pub(super) const SCHEMA_VERSION: u32 = 68;
+
+const LIMITED_TO: &str = "TEXT NOT NULL DEFAULT 'read-only'
+    CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch','read-only'))";
+
+const KEEP_LIMITS: &str = "
+    UPDATE tasks SET limited_to=coalesce(
+        (SELECT 'parent' FROM task_groups g WHERE g.id=tasks.group_id AND g.kind='work'),
+        (SELECT c.review_tools FROM threads c WHERE c.id=tasks.child_thread
+          AND c.review_tools IN ('files-only','commands','commands-with-scratch')),
+        'read-only');
+    UPDATE promotions SET limited_to=CASE WHEN kind='work' THEN 'parent' ELSE coalesce(
+        (SELECT c.review_tools FROM threads c WHERE c.id=promotions.child_thread
+          AND c.review_tools IN ('files-only','commands','commands-with-scratch')),
+        'read-only') END;
+    UPDATE turns SET origin='assignment' WHERE origin IN ('review','research','desktop','work');";
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -626,11 +641,19 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                                  ended_at,error,child_thread,child_turn,purpose,stop_scope)
              SELECT id,group_id,position,instance,model,effort,cwd,access,state,created_at,
                     ended_at,error,child_thread,child_turn,purpose,stop_scope FROM previous_tasks;
-             UPDATE turns SET origin=g.kind FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             UPDATE turns SET origin='assignment' FROM tasks t
              WHERE turns.thread_id=t.child_thread AND turns.turn_number=t.child_turn AND turns.origin IS NULL;
              DROP TABLE previous_tasks;",
             )
             .map_err(|e| format!("could not upgrade the assigned turns: {e}"))?;
+    }
+    if !table_has_column(&migration, "tasks", "limited_to")? {
+        for table in ["tasks", "promotions"] {
+            ensure_column(&migration, table, "limited_to", LIMITED_TO)?;
+        }
+        migration
+            .execute_batch(KEEP_LIMITS)
+            .map_err(|e| format!("could not keep what earlier tasks may do: {e}"))?;
     }
     ensure_column(&migration, "task_groups", "report", "TEXT NOT NULL DEFAULT 'group'")?;
     ensure_column(&migration, "task_groups", "on_hold", "INTEGER NOT NULL DEFAULT 0")?;
@@ -661,6 +684,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
             "CREATE INDEX IF NOT EXISTS ready_task_groups ON task_groups(parent_thread,id) WHERE delivery='ready';
          CREATE INDEX IF NOT EXISTS active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
          CREATE INDEX IF NOT EXISTS task_child_history ON tasks(child_thread);
+         CREATE INDEX IF NOT EXISTS tasks_with_parent_access ON tasks(group_id)
+             WHERE limited_to='parent';
          CREATE UNIQUE INDEX IF NOT EXISTS active_child ON tasks(child_thread) WHERE ended_at IS NULL;",
         )
         .map_err(|e| format!("could not index task history: {e}"))?;
@@ -1072,10 +1097,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE work_to_check (id TEXT PRIMARY KEY) WITHOUT ROWID;
-         INSERT INTO work_to_check SELECT DISTINCT parent_thread FROM main.task_groups WHERE kind='work';
+         INSERT INTO work_to_check SELECT DISTINCT g.parent_thread
+             FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id WHERE t.limited_to='parent';
          CREATE TEMP TRIGGER work_parent AFTER UPDATE OF mode,cwd,archived,planning_session,harness_instance,session_instance,pre_move_mode
          ON main.threads
-         WHEN EXISTS (SELECT 1 FROM main.task_groups WHERE parent_thread=NEW.id AND kind='work')
+         WHEN EXISTS (SELECT 1 FROM main.task_groups WHERE parent_thread=NEW.id)
          BEGIN
              INSERT OR IGNORE INTO work_to_check VALUES (NEW.id);
          END;
@@ -1085,8 +1111,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT OR IGNORE INTO work_to_check VALUES (NEW.id);
          END;
          CREATE TEMP VIEW undispatched_attempts AS
-         SELECT c.thread_id,c.turn_number,c.mode,c.origin,c.review_admission,c.state FROM main.turns c
-         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research','desktop','work')
+         SELECT c.thread_id,c.turn_number,c.mode,c.review_admission,c.state FROM main.turns c
+         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin='assignment'
            AND c.review_admission IS NOT NULL AND c.review_source IS NULL
            AND c.answer='' AND c.continuation_ref IS NULL
            AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
@@ -1096,7 +1122,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM compactions a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
            AND NOT EXISTS (SELECT 1 FROM steers a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number);
          CREATE TEMP VIEW unsent_assignments AS
-         SELECT thread_id,turn_number,mode,origin FROM undispatched_attempts
+         SELECT thread_id,turn_number,mode FROM undispatched_attempts
          WHERE state='interrupted' AND review_admission IN ('initial','resume');
          CREATE TEMP VIEW undispatched_repeats AS
          SELECT t.id AS task FROM main.tasks t JOIN undispatched_attempts c
@@ -1108,10 +1134,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            THEN t.deleted_prompt_may_have_been_sent
            WHEN t.state='interrupted' THEN NOT EXISTS (
              SELECT 1 FROM unsent_assignments c WHERE c.thread_id=t.child_thread
-               AND c.turn_number=t.child_turn AND c.origin=g.kind AND c.mode=t.access)
+               AND c.turn_number=t.child_turn AND c.mode=t.access)
            WHEN EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id) THEN 1
          END AS prompt_may_have_been_sent
-         FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id
+         FROM main.tasks t
          WHERE t.state IN ('interrupted','failed','stopped');
          CREATE TEMP VIEW task_arrivals AS
          SELECT a.task,a.arrival,a.turn,a.only_read,EXISTS (
@@ -1200,8 +1226,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;
-         CREATE TEMP TRIGGER research_activity AFTER UPDATE OF delivery ON main.task_groups
-         WHEN OLD.kind='research' AND OLD.delivery='collecting' AND NEW.delivery<>'collecting'
+         CREATE TEMP TRIGGER parent_activity AFTER UPDATE OF delivery ON main.task_groups
+         WHEN OLD.delivery='collecting' AND NEW.delivery<>'collecting'
          BEGIN
              INSERT OR IGNORE INTO changed_threads
              SELECT child_thread FROM tasks WHERE group_id=OLD.id AND child_thread IS NOT NULL;

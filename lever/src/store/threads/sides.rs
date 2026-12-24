@@ -79,7 +79,7 @@ impl Store {
                         coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE}
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads c ON c.id=t.child_thread
                  LEFT JOIN threads p ON p.id=g.parent_thread
-                 WHERE g.kind='work' AND {which}
+                 WHERE t.limited_to='parent' AND {which}
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                    AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=c.id AND later.child_turn>t.child_turn)"
             ))

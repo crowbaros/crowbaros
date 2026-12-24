@@ -156,7 +156,7 @@ fn one_changed_summary_skips_unrelated_threads_and_finished_tasks() {
         }),
     );
     let rows = store.changed_threads(&ids).unwrap();
-    assert!(store.collecting_research(None).unwrap().is_empty());
+    assert!(store.groups_collecting(None).unwrap().is_empty());
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "book-27");
     assert_eq!(SCANS.get(), 0);

@@ -266,7 +266,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   ```
 
   Use the printed `--resume` command to inspect the child. While it works,
-  `tasks` shows whether the parent is working, waiting for you or waiting for research.
+  `tasks` shows whether the parent is working, waiting for you or waiting for results.
   The result comes back automatically after any queued messages. The
   same retry rules and three active places apply to research and reviews.
 

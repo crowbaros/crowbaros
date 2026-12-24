@@ -21,8 +21,8 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, DelegateAccess, HarnessKind, NotePlace, RecoveryState, ReviewTools, SubagentState, TaskChild,
-    TaskHistory, TaskKind, TaskParent, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
+    ActState, DelegateAccess, HarnessKind, NotePlace, RecoveryState, SubagentState, TaskChild, TaskHistory, TaskKind,
+    TaskParent, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -135,11 +135,11 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
 }
 
 pub(in crate::store::threads) const REVIEW_THREADS: &str = "WITH reviews AS (
-    SELECT child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,folder_id,access,1 AS independent,
+    SELECT child_thread,parent_thread,parent_turn,group_id,task_id,kind,limited_to,instance,model,effort,cwd,folder_id,access,1 AS independent,
            discussion_profile
       FROM promotions
     UNION ALL
-    SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,g.kind,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0,
+    SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,g.kind,t.limited_to,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0,
            EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)
       FROM tasks t JOIN task_groups g ON g.id=t.group_id
      WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
@@ -190,7 +190,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='refused' THEN substr(t.error,1,512)
                          WHEN t.state='failed' THEN (SELECT substr(ct.error,1,512) FROM turns ct
                                WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
-                    END,g.purpose,t.purpose,g.kind,
+                    END,g.purpose,t.purpose,t.limited_to,
                     EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread),
                     CASE WHEN t.state IN ('starting','working') AND t.child_thread IS NOT NULL THEN COALESCE(
                         (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn AND a.state='working' ORDER BY a.seq DESC LIMIT 1),
@@ -220,7 +220,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
                         SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
                         WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                          AND c.state='interrupted' AND c.origin=g.kind AND c.mode=t.access AND g.kind<>'work'
+                          AND c.state='interrupted' AND c.origin='assignment' AND c.mode=t.access AND t.limited_to<>'parent'
                           AND NOT h.archived AND NOT h.waits_stopped
                           AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
                           AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
@@ -240,8 +240,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
                           AND ct.review_source IS NOT NULL
                     ) END AS checked_folder,
-                    (SELECT c.review_tools FROM threads c WHERE c.id=t.child_thread) AS review_tools,
-                    CASE WHEN g.kind='work' THEN (
+                    CASE WHEN t.limited_to='parent' THEN (
                         SELECT json_group_array(json(o.entry)) FROM (
                             SELECT json_object('thread',p.thread_id,
                                 'title',CASE WHEN p.thread_id<>g.parent_thread THEN coalesce(
@@ -259,7 +258,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='failed' THEN (SELECT ct.failure FROM turns ct
                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
                     END AS turn_failure,
-                    coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode";
+                    coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode,g.kind";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -352,13 +351,9 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }
         _ => None,
     };
-    let kind = TaskKind::from(r.get::<_, String>(16)?);
-    let tools = r
-        .get::<_, Option<String>>("review_tools")?
-        .as_deref()
-        .and_then(ReviewTools::parse);
+    let access = limited_to(r)?;
     Ok(TaskSummary {
-        access: saved_access(&kind, tools),
+        access,
         mode: r.get("mode")?,
         changes: None,
         discussion: r
@@ -373,12 +368,12 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
                 })
             })
             .transpose()?,
-        tools,
+        tools: access.tools(),
         recovery,
         retry,
         waiting: r.get("waiting_for_person")?,
         independent,
-        kind,
+        kind: TaskKind::from(r.get::<_, String>("kind")?),
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,
         id: r.get(3)?,
@@ -409,28 +404,26 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     })
 }
 
-fn saved_access(kind: &TaskKind, tools: Option<ReviewTools>) -> DelegateAccess {
-    if *kind == TaskKind::Work {
-        DelegateAccess::Parent
-    } else {
-        tools.map_or(DelegateAccess::ReadOnly, DelegateAccess::from)
-    }
+fn limited_to(row: &rusqlite::Row<'_>) -> rusqlite::Result<DelegateAccess> {
+    DelegateAccess::parse(&row.get::<_, String>("limited_to")?).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            row.as_ref().column_index("limited_to").unwrap_or_default(),
+            rusqlite::types::Type::Text,
+            "The saved access is unknown.".into(),
+        )
+    })
 }
 
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
-    let kind = TaskKind::from(row.get::<_, String>("kind")?);
-    let tools = row
-        .get::<_, Option<String>>("review_tools")?
-        .as_deref()
-        .and_then(ReviewTools::parse);
+    let access = limited_to(row)?;
     Ok(TaskParent {
-        access: saved_access(&kind, tools),
-        tools,
+        access,
+        tools: access.tools(),
         thread: row.get("parent_thread")?,
         turn: row.get::<_, i64>("parent_turn")? as u64,
         group: row.get("group_id")?,
         task: row.get("task_id")?,
-        kind,
+        kind: TaskKind::from(row.get::<_, String>("kind")?),
         independent: row.get("independent")?,
         activity: None,
     })
@@ -462,6 +455,14 @@ impl Store {
             })
     }
 
+    pub(crate) fn with_changes<T>(&self, mut tasks: T) -> Result<T, String>
+    where
+        for<'a> &'a mut T: IntoIterator<Item = &'a mut (String, TaskSummary)>,
+    {
+        self.add_changes((&mut tasks).into_iter().map(|(_, task)| task))?;
+        Ok(tasks)
+    }
+
     pub(crate) fn active_task_for_child(&self, child_thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
         self.conn
             .query_row(
@@ -480,7 +481,7 @@ impl Store {
     pub(crate) fn review_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
         self.conn
             .query_row(
-                &format!("{REVIEW_THREADS} SELECT reviews.*, (SELECT review_tools FROM threads WHERE id=?1) AS review_tools FROM reviews WHERE child_thread=?1"),
+                &format!("{REVIEW_THREADS} SELECT * FROM reviews WHERE child_thread=?1"),
                 [thread],
                 |row| Ok((task_parent(row)?, row.get("instance")?)),
             )
@@ -507,16 +508,16 @@ impl Store {
         self.all_or_none("make the thread independent", || {
             let changed = self.conn.execute(
                 &format!("{REVIEW_THREADS}
-                 INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,
+                 INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,limited_to,instance,model,effort,cwd,access,
                                          child_turn,folder_id,discussion_profile)
-                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.instance,r.model,r.effort,r.cwd,
-                        CASE WHEN r.kind='work' THEN c.mode ELSE r.access END,t.child_turn,g.folder_id,r.discussion_profile
+                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.limited_to,r.instance,r.model,r.effort,r.cwd,
+                        CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,g.folder_id,r.discussion_profile
                  FROM reviews r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
                    AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)
                    AND c.harness_instance=r.instance AND c.cwd=r.cwd
-                   AND (r.kind='work' OR c.model=r.model AND c.effort=r.effort AND c.mode=r.access AND r.access=?3)"),
+                   AND (r.limited_to='parent' OR c.model=r.model AND c.effort=r.effort AND c.mode=r.access AND r.access=?3)"),
                 params![thread,task,crate::harness::REVIEW_ACCESS.id()],
             ).map_err(|e| format!("could not make the thread independent: {e}"))?;
             if changed == 0 {
@@ -675,8 +676,9 @@ impl Store {
             .map_err(failed)?
             .query_map([thread], |row| Ok((row.get(0)?, task_summary(row)?)))
             .map_err(failed)?
-            .collect::<Result<_, _>>()
+            .collect::<Result<Vec<_>, _>>()
             .map_err(failed)
+            .and_then(|tasks| self.with_changes(tasks))
     }
 
     pub(crate) fn child_assignment(
@@ -696,11 +698,13 @@ impl Store {
             )
             .optional()
             .map_err(|e| format!("could not read the child's task: {e}"))
+            .and_then(|task| self.with_changes(task))
     }
 
     pub(crate) fn earlier_tasks(&self, thread: &str, before: u64) -> Result<Vec<TaskSummary>, String> {
         let failed = |e| format!("could not read earlier tasks: {e}");
-        self.conn
+        let mut tasks = self
+            .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
                  FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
@@ -716,8 +720,10 @@ impl Store {
             .map_err(failed)?
             .query_map(params![thread, before as i64], task_summary)
             .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        self.add_changes(&mut tasks)?;
+        Ok(tasks)
     }
 
     fn attach_tasks(&self, thread: &str, first: i64, last: i64, turns: &mut [TurnRecord]) -> Result<(), String> {
@@ -734,7 +740,8 @@ impl Store {
             .query_map(params![thread, first, last], task_summary)
             .map_err(failed)?;
         for row in rows {
-            let task = row.map_err(failed)?;
+            let mut task = row.map_err(failed)?;
+            self.add_changes([&mut task])?;
             if let Ok(index) = turns.binary_search_by_key(&task.turn, |turn| turn.turn) {
                 turns[index].tasks.push(task);
             }
@@ -742,12 +749,12 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn collecting_research(&self, parent: Option<&str>) -> Result<HashSet<String>, String> {
-        let failed = |e| format!("could not check pending research: {e}");
+    pub(crate) fn groups_collecting(&self, parent: Option<&str>) -> Result<HashSet<String>, String> {
+        let failed = |e| format!("could not check pending tasks: {e}");
         self.conn
             .prepare(
                 "SELECT g.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
-             WHERE t.ended_at IS NULL AND g.kind='research' AND g.delivery='collecting'
+             WHERE t.ended_at IS NULL AND g.delivery='collecting'
                AND (?1 IS NULL OR g.parent_thread=?1)",
             )
             .map_err(failed)?
@@ -800,6 +807,7 @@ impl Store {
             }
             page.tasks.push(task_summary(row).map_err(failed)?);
         }
+        self.add_changes(&mut page.tasks)?;
         Ok(page)
     }
 
@@ -2836,7 +2844,7 @@ impl Store {
                 SELECT child.child_thread FROM tasks live
                 JOIN task_groups parent ON parent.id=live.group_id
                 JOIN tasks child ON child.group_id=live.group_id
-                WHERE live.ended_at IS NULL AND parent.kind='research' AND parent.delivery='collecting'
+                WHERE live.ended_at IS NULL AND parent.delivery='collecting'
                   AND parent.parent_thread IN (SELECT value FROM json_each(?1))
                   AND child.child_thread IS NOT NULL
              )",
@@ -2864,8 +2872,8 @@ impl Store {
                         COALESCE(p.parent_turn,g.parent_turn) AS parent_turn,
                         COALESCE(p.group_id,a.group_id) AS group_id,
                         COALESCE(p.task_id,a.id) AS task_id,
-                        COALESCE(p.kind,g.kind) AS kind, p.child_thread IS NOT NULL AS independent,
-                        t.project_id, t.project_choices, t.rowid AS list_order, t.review_tools,
+                        COALESCE(p.kind,g.kind) AS kind,COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
+                        t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
                         t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
@@ -3079,7 +3087,8 @@ impl Store {
             )).map_err(failed)?
                 .query_map([assignments], |row| Ok((row.get(0)?, task_summary(row)?)))
                 .map_err(failed)?
-                .collect::<Result<_,_>>().map_err(failed)
+                .collect::<Result<Vec<_>,_>>().map_err(failed)
+                .and_then(|tasks| self.with_changes(tasks))
         })
     }
 

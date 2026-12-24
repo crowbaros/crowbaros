@@ -802,6 +802,7 @@ impl Service {
             ));
         }
         Ok(ReviewPlan::Resume {
+            access,
             child: child.into(),
             name,
             session_id,
@@ -1171,9 +1172,7 @@ impl Service {
         if results.is_empty() {
             return Ok(ReviewDelivery::Heard);
         }
-        let only_work = results
-            .first()
-            .is_some_and(|result| result.task.kind == crowbar_protocol::lever::TaskKind::Work);
+        let only_work = results.first().is_some_and(|result| !result.task.access.limited());
         if parent.cwd != target.cwd
             || parent.harness_instance != target.instance
             || parent.needs_history

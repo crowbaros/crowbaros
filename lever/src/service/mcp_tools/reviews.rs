@@ -333,7 +333,7 @@ impl Service {
         if !available {
             return review_reply(bad_request("This task’s child is unavailable."));
         }
-        if result.task.kind == crowbar_protocol::lever::TaskKind::Work
+        if !result.task.access.limited()
             && let Some(child) = &result.task.child
         {
             result.files = self.recorded().work_files(&child.thread, child.turn).ok();

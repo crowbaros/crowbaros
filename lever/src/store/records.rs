@@ -2,9 +2,9 @@
 
 use crate::attachments::PictureFile;
 use crowbar_protocol::lever::{
-    ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, NotePlace, PendingMoveWire,
-    QueuedState, RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit,
-    ShareRequestWire, SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskReport, TaskSummary,
+    ActState, CompactionState, DelegateAccess, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, NotePlace,
+    PendingMoveWire, QueuedState, RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest,
+    ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskReport, TaskSummary,
     ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState, WorkOverlap, WorkRequest,
 };
 
@@ -246,14 +246,6 @@ impl ReviewGroup {
         }
     }
 
-    pub(crate) fn origin(&self) -> TurnOrigin {
-        match self.assignment {
-            AssignmentKind::Review => TurnOrigin::Review,
-            AssignmentKind::Research(_) => TurnOrigin::Research,
-            AssignmentKind::Work(_) => TurnOrigin::Work,
-        }
-    }
-
     pub(crate) fn kind(&self) -> TaskKind {
         match self.assignment {
             AssignmentKind::Review => TaskKind::Review,
@@ -341,6 +333,7 @@ pub(crate) enum ReviewPlan {
         continuation_key: Option<String>,
     },
     Resume {
+        access: DelegateAccess,
         child: String,
         name: String,
         session_id: String,
@@ -354,6 +347,17 @@ pub(crate) enum ReviewPlan {
         session_id: Option<String>,
     },
     Refused(&'static str),
+}
+
+impl ReviewPlan {
+    pub(crate) fn access(&self) -> Option<DelegateAccess> {
+        match self {
+            Self::Launch { tools, .. } => Some((*tools).into()),
+            Self::Resume { access, .. } => Some(*access),
+            Self::Work { .. } => Some(DelegateAccess::Parent),
+            Self::Refused(_) => None,
+        }
+    }
 }
 
 pub(crate) struct UntoldTask {
@@ -395,7 +399,7 @@ pub(crate) struct RecoveryTurn {
     pub instance: String,
     pub model: String,
     pub effort: String,
-    pub origin: TurnOrigin,
+    pub access: DelegateAccess,
     pub message: String,
     pub done_when: Option<String>,
     pub stop_when: Option<String>,

@@ -3,7 +3,7 @@ use super::{Recorded, Recorder};
 use crate::mcp::notes::NoteSearch;
 use crate::store::{NoteError, NoteFilter, NotesProject};
 use crowbar_protocol::lever::{
-    FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind, NoteSource, ProjectNote, TaskKind,
+    FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind, NoteSource, ProjectNote,
 };
 use serde::Serialize;
 
@@ -95,12 +95,12 @@ impl Recorded<'_> {
 
     pub(in crate::service) fn person_gave_work(&self, child: &str) -> bool {
         matches!(self.task_for_child(child), Ok(Some((parent, task)))
-            if task.kind == TaskKind::Work && self.may_ask_the_person(&parent, task.turn))
+            if !task.access.limited() && self.may_ask_the_person(&parent, task.turn))
     }
 
     pub(in crate::service) fn may_suggest_note(&self, thread: &str, turn: u64) -> bool {
         self.may_ask_the_person(thread, turn)
-            || matches!(self.began_as_work(thread), Ok(true))
+            || matches!(self.began_as_delegate(thread), Ok(true))
                 && self.turns.working_turn(thread).is_some_and(|active| {
                     active.turn == turn && active.stop_asked.is_none() && (active.from_person || active.given_by_person)
                 })

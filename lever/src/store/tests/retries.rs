@@ -150,6 +150,7 @@ fn a_store_from_before_retries_keeps_its_tasks() {
     let path = store.path().to_owned();
     store.close().unwrap();
     let old = Connection::open(&path).unwrap();
+    old.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
     old.execute_batch(
         "ALTER TABLE tasks DROP COLUMN starts; ALTER TABLE tasks DROP COLUMN start_failure;
          ALTER TABLE tasks DROP COLUMN last_start_failed; ALTER TABLE tasks DROP COLUMN person_chose;

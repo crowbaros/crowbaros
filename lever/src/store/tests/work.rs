@@ -37,6 +37,7 @@ fn a_store_from_before_overlaps_keeps_its_work_and_warns_from_then_on() {
     let path = family.store.path().to_owned();
     family.store.close().unwrap();
     let earlier = Connection::open(&path).unwrap();
+    earlier.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
     earlier.execute_batch(BEFORE_OVERLAPS).unwrap();
     earlier
         .execute("UPDATE meta SET value='62' WHERE key='schema_version'", [])
@@ -51,8 +52,8 @@ fn a_store_from_before_overlaps_keeps_its_work_and_warns_from_then_on() {
 
 #[test]
 fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on() {
-    let target = |model: &str| crowbar_protocol::lever::TurnDelegate {
-        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+    let target = |model: &str, access| crowbar_protocol::lever::TurnDelegate {
+        access,
         instance: "work".into(),
         name: String::new(),
         model: model.into(),
@@ -64,6 +65,10 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         || AssignmentKind::Work(Work::default()),
     ];
     for kind in kinds {
+        let access = match kind() {
+            AssignmentKind::Work(_) => DelegateAccess::Parent,
+            _ => DelegateAccess::Commands,
+        };
         let store = store_in_temp("who-chose");
         begin_thread(&store, "parent", "Check");
         let folder = ReviewFolder {
@@ -106,8 +111,8 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         assert_eq!(store.standing_choices("parent", 1).unwrap(), []);
         ends("direct", &TurnState::Failed);
         let standing = |turn| store.standing_choices("parent", turn).unwrap();
-        assert_eq!(standing(1), [target("two")]);
-        assert_eq!(standing(2), [target("two")], "it has yet to be reported");
+        assert_eq!(standing(1), [target("two", access)]);
+        assert_eq!(standing(2), [target("two", access)], "it has yet to be reported");
         store
             .conn
             .execute("UPDATE task_groups SET delivery='held',on_hold=1", [])
@@ -146,6 +151,7 @@ fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
     saved_desktop(&store, "desktop");
     store.close().unwrap();
     let earlier = Connection::open(&path).unwrap();
+    earlier.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
     earlier
         .execute_batch(
             "ALTER TABLE task_groups RENAME COLUMN kind TO saved;
@@ -612,5 +618,121 @@ fn what_the_parent_edited_before_the_handover_is_not_counted_against_the_child()
     family.compares("parent", &["a.md"]);
     assert!(family.warnings("one").is_empty());
     assert!(family.store.shared_counts("one", 1, 1).unwrap().is_empty());
+    family.close();
+}
+
+#[test]
+fn each_child_is_told_its_own_files_and_what_nobody_accounts_for_and_never_anothers() {
+    let family = Family::new("changes-own");
+    family.give("before", &[]);
+    family.edits("before", 1, "early.md", 12);
+    family.ends("before", 13);
+    let children = ["one", "two", "three"];
+    for child in children {
+        family.give(child, &[]);
+    }
+    let own = |child: &str| format!("{child}.md");
+    for child in children {
+        family.edits(child, 1, &own(child), 13);
+    }
+    for child in children {
+        family.ends(child, 20);
+        family.compares(child, &["one.md", "two.md", "three.md", "notes.md", "early.md"]);
+    }
+    for child in children {
+        let files = serde_json::json!(family.store.work_files(child, 1).unwrap());
+        assert_eq!(files["reported"], serde_json::json!([own(child)]));
+        assert_eq!(files["unattributed"], serde_json::json!(["early.md", "notes.md"]));
+    }
+    family.close();
+}
+
+#[test]
+fn a_file_another_thread_edits_again_after_a_child_began_is_not_held_against_the_child() {
+    let family = Family::new("changes-again");
+    family.give("before", &[]);
+    family.edits("before", 1, "early.md", 12);
+    family.give("one", &[]);
+    family.ends("one", 20);
+    family.compares("one", &["early.md"]);
+    let unattributed = || {
+        let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+        files["unattributed"].clone()
+    };
+    assert_eq!(unattributed(), serde_json::json!(["early.md"]));
+    assert_eq!(family.store.tasks_beside("before", 1).unwrap().len(), 2);
+    family.edits("before", 1, "early.md", 19);
+    assert_eq!(unattributed(), serde_json::json!([]));
+    family.close();
+}
+
+#[test]
+fn turns_a_harness_goes_on_with_belong_to_the_task_until_the_person_writes() {
+    let family = Family::new("changes-harness");
+    family.give("one", &[]);
+    family.give("two", &[]);
+    family.edits("one", 1, "a.md", 13);
+    family.edits("two", 1, "a.md", 13);
+    assert_eq!(family.warnings("one"), ["a.md also edited by “Work with two”."]);
+    family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
+    family.compares("one", &["a.md"]);
+    let compared = || {
+        let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+        (files["reported"].clone(), files["comparison"].clone())
+    };
+    assert_eq!(compared(), (serde_json::json!(["a.md"]), "complete".into()));
+    let begin = |origin, at| family.store.create_turn("one", "", None, origin, at).unwrap();
+    assert_eq!(begin(Some(TurnOrigin::Harness), 15), 2);
+    family.edits("two", 1, "b.md", 16);
+    let mut told = family.edits("one", 2, "b.md", 17);
+    told.sort();
+    assert_eq!(told, [("one".to_owned(), 1), ("two".to_owned(), 1)]);
+    for (child, other) in [("one", "two"), ("two", "one")] {
+        let both = format!("a.md and 1 other file also edited by “Work with {other}”.");
+        assert_eq!(family.warnings(child), [both]);
+    }
+    assert_eq!(compared(), (serde_json::json!(["a.md", "b.md"]), "partial".into()));
+    family.store.finish_turn("one", 2, &TurnState::Done, None, 18).unwrap();
+    assert_eq!(begin(None, 19), 3);
+    assert!(family.edits("one", 3, "c.md", 20).is_empty());
+    assert_eq!(begin(Some(TurnOrigin::Harness), 21), 4);
+    family.edits("one", 4, "d.md", 22);
+    assert_eq!(compared().0, serde_json::json!(["a.md", "b.md"]));
+    family.close();
+}
+
+#[test]
+fn a_summary_names_changed_files_once_and_counts_the_ones_it_leaves_out() {
+    let family = Family::new("changes-summary");
+    family.give("one", &[]);
+    family.give("two", &[]);
+    let changes = |child: &str| family.store.task_for_child(child).unwrap().unwrap().1.changes;
+    assert_eq!(changes("one"), None);
+    let edited = |child: &str, file: &str| family.store.files_edited(child, 1, &[file.into()], 13).unwrap();
+    assert!(edited("one", "shared.md") && !edited("one", "shared.md"));
+    assert!(edited("two", "shared.md"));
+    for file in 0..10 {
+        assert!(edited("one", &format!("{file}.md")));
+    }
+    family.store.note_overlaps("one", 1).unwrap();
+    family.ends("one", 20);
+    family.ends("two", 20);
+    family.compares("one", &["0.md", "shared.md", "Cargo.lock", "notes.md"]);
+    family.compares("two", &["notes.md"]);
+    let shown = changes("one").unwrap();
+    assert_eq!((shown.reported.len(), shown.reported_count), (8, 10));
+    assert_eq!(
+        (shown.unattributed, shown.unattributed_count),
+        (vec!["Cargo.lock".into()], 1)
+    );
+    assert_eq!(changes("two"), None, "its warnings name both files");
+    let listed = family.store.task_history("parent", None).unwrap().tasks;
+    assert_eq!(listed.iter().filter(|task| task.changes.is_some()).count(), 1);
+    family
+        .store
+        .conn
+        .execute("UPDATE tasks SET limited_to='commands'", [])
+        .unwrap();
+    assert_eq!(changes("one"), None);
     family.close();
 }

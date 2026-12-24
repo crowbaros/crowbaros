@@ -1,5 +1,6 @@
 use super::*;
 use crowbar_protocol::lever::{DelegateAccess, ReviewRequest, ReviewTools, TaskKind};
+use rusqlite::Connection;
 
 pub(super) fn task() -> ReviewRequest {
     ReviewRequest {
@@ -35,13 +36,8 @@ pub(super) fn saved_desktop(store: &Store, child: &str) -> String {
     let mut request: ReviewGroup = task().into();
     request.key = child.into();
     let id = launch(store, &request, child);
-    let saved = [
-        "UPDATE task_groups SET kind='desktop' WHERE id=(SELECT group_id FROM tasks WHERE child_thread=?1)",
-        "UPDATE turns SET origin='desktop' WHERE thread_id=?1 AND turn_number=1",
-    ];
-    for change in saved {
-        assert_eq!(store.conn.execute(change, [child]).unwrap(), 1);
-    }
+    let change = "UPDATE task_groups SET kind='desktop' WHERE id=(SELECT group_id FROM tasks WHERE child_thread=?1)";
+    assert_eq!(store.conn.execute(change, [child]).unwrap(), 1);
     id
 }
 
@@ -59,13 +55,16 @@ fn a_saved_desktop_task_opens_only_as_a_read_only_session_whatever_was_saved_of_
             let path = store.path().to_owned();
             begin_thread(&store, "parent", "Calculate");
             let id = saved_desktop(&store, "child");
-            store.conn.execute(tools, ["child"]).unwrap();
             store.finish_turn("child", 1, &TurnState::Done, None, 24).unwrap();
             store.finish_task("child", 1, 24).unwrap();
             if promoted {
                 assert!(!store.promote("child", &id).unwrap().is_empty());
             }
             store.close().unwrap();
+            let earlier = Connection::open(&path).unwrap();
+            earlier.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
+            earlier.execute(tools, ["child"]).unwrap();
+            drop(earlier);
             let store = Store::open(&path, 20).unwrap();
             let session = store.review_session("child", "work").unwrap().unwrap();
             assert_eq!((session.tools, session.collaborate), (named, false));
@@ -106,6 +105,7 @@ fn an_upgrade_keeps_the_kind_of_each_saved_task_and_what_it_may_do() {
         }
         store.close().unwrap();
         let legacy = Connection::open(&path).unwrap();
+        legacy.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
         let allowed = kinds
             .iter()
             .map(|kind| format!("'{kind}'"))

@@ -2,7 +2,7 @@ use super::returns::Arrival;
 use super::{RecoveryPlan, RecoveryTurn, ReviewFolder, ReviewReturn, Store, TASK_COLUMNS, TaskSummary, task_summary};
 use crate::harness::REVIEW_ACCESS;
 use crowbar_protocol::lever::{
-    MAX_ACTIVE_REVIEWS, RecoverTasks, RecoveryAction, RecoveryState, TaskKind, TaskRecovery, TurnOrigin,
+    MAX_ACTIVE_REVIEWS, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -74,7 +74,7 @@ impl Store {
         self.conn
             .execute("DELETE FROM changed_recoveries", [])
             .map_err(failed)?;
-        Ok(changes)
+        self.with_changes(changes)
     }
 
     pub(crate) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
@@ -86,6 +86,19 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(|e| format!("could not check the assignment's recovery decision: {e}"))
+    }
+
+    pub(crate) fn unchecked_assignment(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT review_admission IS NOT NULL AND review_source IS NULL
+                 FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|unchecked| unchecked.unwrap_or(true))
+            .map_err(|e| format!("could not check the assignment: {e}"))
     }
 
     pub(crate) fn recovery_tasks(&self, request: &RecoverTasks) -> Result<Vec<TaskSummary>, String> {
@@ -142,19 +155,13 @@ impl Store {
         if !matches!(request.action, RecoveryAction::ReturnResults {}) {
             for task in tasks.iter().filter(|task| request.action.selects(task)) {
                 let Some(child) = &task.child else { return Ok(None) };
-                let origin = match task.kind {
-                    TaskKind::Review => TurnOrigin::Review,
-                    TaskKind::Research => TurnOrigin::Research,
-                    TaskKind::Desktop => TurnOrigin::Desktop,
-                    TaskKind::Work | TaskKind::Other(_) => return Ok(None),
-                };
                 let turn = self.conn.query_row(
                     "SELECT c.message,c.done_when,c.stop_when,h.harness_session_id,h.session_continuation_key,
                          c.turn_number=(SELECT count(*) FROM unsent_assignments u WHERE u.thread_id=h.id
                                          AND u.mode=t.access AND u.turn_number BETWEEN 1 AND c.turn_number)
                      FROM tasks t JOIN threads h ON h.id=t.child_thread
                      JOIN turns c ON c.thread_id=h.id AND c.turn_number=t.child_turn
-                     WHERE t.id=?1 AND t.access=?2 AND h.mode=t.access AND h.cwd=t.cwd
+                     WHERE t.id=?1 AND t.limited_to<>'parent' AND t.access=?2 AND h.mode=t.access AND h.cwd=t.cwd
                        AND h.harness_instance=t.instance AND h.session_instance=t.instance
                        AND h.model=t.model AND h.effort=t.effort
                        AND NOT h.needs_history AND NOT h.needs_handoff AND c.ended_at IS NOT NULL
@@ -169,7 +176,7 @@ impl Store {
                         instance: task.instance.clone(),
                         model: task.model.clone(),
                         effort: task.effort.clone().unwrap_or_default(),
-                        origin,
+                        access: task.access,
                         message: r.get(0)?,
                         done_when: r.get(1)?,
                         stop_when: r.get(2)?,
@@ -219,7 +226,7 @@ impl Store {
             }
             for saved in &plan.turns {
                 let child = &saved.child;
-                let turn = self.create_turn(&child.thread, &saved.message, None, Some(saved.origin.clone()), now)?;
+                let turn = self.create_turn(&child.thread, &saved.message, None, Some(TurnOrigin::Assignment), now)?;
                 let admission = match request.action {
                     RecoveryAction::SendAgain { .. } => "send-again",
                     _ => "resume",

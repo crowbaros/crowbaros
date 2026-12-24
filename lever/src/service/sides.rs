@@ -52,17 +52,17 @@ fn while_planning(mode: &str) -> String {
 
 impl Service {
     pub(super) fn may_delegate(&self, thread: &str) -> bool {
-        matches!(self.recorded().side_parent(thread), Ok(None)) && !self.began_as_work(thread)
+        matches!(self.recorded().side_parent(thread), Ok(None)) && !self.began_as_delegate(thread)
     }
 
-    pub(super) fn began_as_work(&self, thread: &str) -> bool {
-        !matches!(self.recorded().began_as_work(thread), Ok(false))
+    pub(super) fn began_as_delegate(&self, thread: &str) -> bool {
+        !matches!(self.recorded().began_as_delegate(thread), Ok(false))
     }
 
     pub(super) fn cannot_delegate(&self, thread: &str) -> &'static str {
         if !matches!(self.recorded().work_link(thread), Ok(None)) {
             CHILD_CANNOT_DELEGATE
-        } else if self.began_as_work(thread) {
+        } else if self.began_as_delegate(thread) {
             FORMER_CHILD_CANNOT_DELEGATE
         } else {
             CANNOT_DELEGATE

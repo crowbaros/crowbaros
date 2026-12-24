@@ -135,7 +135,7 @@ impl Service {
         }
         let mut tools = named(mcp::tool_definitions().as_array().map_or(&[], Vec::as_slice));
         tools.extend(named(&self.thread_tools(thread, limit)));
-        if self.began_as_work(thread) {
+        if self.began_as_delegate(thread) {
             tools.retain(|tool| !mcp::delegates(tool) && !mcp::reaches_past_the_child(tool));
         }
         if self.actions.tools().is_empty() {

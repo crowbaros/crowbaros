@@ -37,10 +37,10 @@ use crate::store::{
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
-    HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, RequestLink,
-    ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate,
-    TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DocumentAttachmentWire, ErrorCode,
+    Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState,
+    Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire,
+    ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -103,7 +103,7 @@ enum SendOrigin<'a> {
     },
     Wait(&'a WaitRecord),
     TaskResult(&'a ReviewReturn),
-    Review(&'a TurnOrigin),
+    Assignment(DelegateAccess),
     Launch {
         record: &'a crate::store::LaunchRecord<'a>,
         revision: u64,
@@ -116,7 +116,9 @@ impl SendOrigin<'_> {
             Self::Client(client) => client.from_surface,
             Self::Side => false,
             Self::Queued { from_surface, .. } => from_surface,
-            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
+            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Assignment(_) => {
+                false
+            }
         }
     }
 
@@ -126,7 +128,7 @@ impl SendOrigin<'_> {
             Self::Side => true,
             Self::Queued { from_person, .. } => from_person,
             Self::Launch { record, .. } => record.source.is_none(),
-            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
+            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Assignment(_) => false,
         }
     }
 
@@ -4231,6 +4233,7 @@ impl Service {
                 } => (child, name, session_id.clone()),
                 ReviewPlan::Refused(_) => continue,
             };
+            let Some(given) = plan.access() else { continue };
             let (mode, access) = match plan {
                 ReviewPlan::Work { mode, .. } => match self.work_access(&request.thread, &choice.instance, mode) {
                     Ok(access) => (mode.clone(), access),
@@ -4259,7 +4262,7 @@ impl Service {
                     &choice.effort,
                 )
             };
-            launches.push((target, message, access));
+            launches.push((target, message, access, given));
         }
         let started_at = unix_now();
         let super::record::RecordedReviews {
@@ -4273,9 +4276,8 @@ impl Service {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        for ((target, message, access), turn) in launches.into_iter().zip(turns) {
-            let origin = request.origin();
-            let mut recorded = RecordedTurn::ready(SendOrigin::Review(&origin), &message, target, turn, started_at);
+        for ((target, message, access, given), turn) in launches.into_iter().zip(turns) {
+            let mut recorded = RecordedTurn::ready(SendOrigin::Assignment(given), &message, target, turn, started_at);
             recorded.prepared.access = access;
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
@@ -4330,7 +4332,7 @@ impl Service {
                     &saved.effort,
                 )
             };
-            launches.push((target, message, &saved.origin));
+            launches.push((target, message, saved.access));
         }
         let now = unix_now();
         let turns = match self.record().begin_recovery(request, folder, &plan, now) {
@@ -4341,8 +4343,8 @@ impl Service {
         if plan.turns.is_empty() {
             self.record().keep_return(plan.target, false);
         }
-        for ((target, message, origin), turn) in launches.into_iter().zip(turns) {
-            let recorded = RecordedTurn::ready(SendOrigin::Review(origin), &message, target, turn, now);
+        for ((target, message, given), turn) in launches.into_iter().zip(turns) {
+            let recorded = RecordedTurn::ready(SendOrigin::Assignment(given), &message, target, turn, now);
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
@@ -4379,7 +4381,7 @@ impl Service {
                 turn,
                 text: request.text.clone(),
                 origin: match origin {
-                    SendOrigin::Review(origin) => Some(origin.clone()),
+                    SendOrigin::Assignment(_) => Some(TurnOrigin::Assignment),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
                     SendOrigin::TaskResult(_) => Some(TurnOrigin::TaskResult),
                     _ => request.origin.clone(),
@@ -4406,7 +4408,10 @@ impl Service {
         broadcasts.extend(self.save_switches(&target.thread_id, &target.switches, log));
         if !matches!(
             origin,
-            SendOrigin::Review(_) | SendOrigin::TaskResult(_) | SendOrigin::Launch { .. } | SendOrigin::Action { .. }
+            SendOrigin::Assignment(_)
+                | SendOrigin::TaskResult(_)
+                | SendOrigin::Launch { .. }
+                | SendOrigin::Action { .. }
         ) {
             self.remember_send_pick(&target, request, log);
         }
@@ -4414,7 +4419,7 @@ impl Service {
             thread_id: target.thread_id.clone(),
             message: msg_event,
         });
-        if target.new_thread && launch.is_none() && !matches!(origin, SendOrigin::Review(_)) {
+        if target.new_thread && launch.is_none() && !matches!(origin, SendOrigin::Assignment(_)) {
             broadcasts.extend(self.ask_for_first_title(
                 &target.thread_id,
                 super::titles::FirstTitleAt::FirstMessage,
@@ -4467,14 +4472,15 @@ impl Service {
             self.revoke_alias_shares(&evicted_alias);
         }
 
-        let task_context = if (target.move_commit.is_some() || target.needs_handoff)
+        let ordinary = matches!(origin, SendOrigin::Assignment(DelegateAccess::Parent));
+        let task_context = if ordinary {
+            Some(TaskContext::Work)
+        } else if (target.move_commit.is_some() || target.needs_handoff)
             && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff)
         } else if matches!(origin, SendOrigin::TaskResult(_)) {
             Some(TaskContext::Report)
-        } else if matches!(origin, SendOrigin::Review(TurnOrigin::Work)) {
-            Some(TaskContext::Work)
         } else {
             None
         };
@@ -4505,8 +4511,7 @@ impl Service {
         } else {
             Default::default()
         };
-        let given_by_person = matches!(origin, SendOrigin::Review(TurnOrigin::Work))
-            && self.recorded().person_gave_work(&target.thread_id);
+        let given_by_person = ordinary && self.recorded().person_gave_work(&target.thread_id);
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {

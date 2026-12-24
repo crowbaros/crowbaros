@@ -42,7 +42,7 @@ impl Store {
                 "SELECT g.delivery='collecting' AND NOT g.stopped AND NOT p.waits_stopped,d.limited
              FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
              JOIN threads p ON p.id=g.parent_thread
-             WHERE g.id=?1 AND g.kind='research' AND g.parent_thread=?2 AND same_folder(g.folder_id,?3)
+             WHERE g.id=?1 AND g.parent_thread=?2 AND same_folder(g.folder_id,?3)
                AND NOT p.archived AND p.cwd=?4 AND NOT EXISTS(
                  SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.cwd<>p.cwd)",
                 params![scope.group, scope.parent, folder.identity, folder.cwd],
@@ -59,7 +59,7 @@ impl Store {
                 "SELECT t.child_thread,t.child_turn FROM tasks t JOIN threads c ON c.id=t.child_thread
              JOIN turns a ON a.thread_id=c.id AND a.turn_number=t.child_turn
              WHERE t.group_id=?1 AND t.ended_at IS NULL AND t.stop_scope IS NULL
-               AND NOT c.archived AND NOT c.waits_stopped AND a.state='working' AND a.origin='research'
+               AND NOT c.archived AND NOT c.waits_stopped AND a.state='working' AND a.origin='assignment'
                AND c.cwd=t.cwd AND c.mode=t.access AND a.mode=t.access AND t.access=?2 AND c.harness_instance=t.instance
                AND c.model=t.model AND c.effort=t.effort
                AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=c.id)

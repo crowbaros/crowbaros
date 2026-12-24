@@ -3,7 +3,7 @@ use super::wire::{Effects, store_failed};
 use crate::harness::PromptAttachments;
 use crate::log::Log;
 use crate::store::{NewNotice, UntoldTask};
-use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary};
+use crowbar_protocol::lever::{TaskState, TaskSummary};
 use serde_json::json;
 use std::fmt::Write as _;
 
@@ -114,7 +114,7 @@ impl Service {
                 if !compared
                     && cwd == meta.cwd
                     && !record.group_stop_pending(&task.group)
-                    && self.results_fit(parent, &meta, task.kind == TaskKind::Work)?
+                    && self.results_fit(parent, &meta, !task.access.limited())?
                 {
                     tasks.push(task);
                 }

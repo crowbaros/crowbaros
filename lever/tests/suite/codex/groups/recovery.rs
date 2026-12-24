@@ -111,7 +111,7 @@ fn a_resumed_assignment_keeps_the_tools_it_was_given() {
     let child = held[1]["child"]["thread"].as_str().unwrap();
     let assign = |tools: &str| {
         assert_eq!(
-            db.execute("UPDATE threads SET review_tools=?1 WHERE id=?2", [tools, child])
+            db.execute("UPDATE tasks SET limited_to=?1 WHERE child_thread=?2", [tools, child])
                 .unwrap(),
             1
         );
@@ -240,7 +240,10 @@ fn saved_session_without_a_prompt(dir: &Path) -> (RunningLever, String, Value) {
     let (mut lever, mut peer, parent) = review_parent(dir);
     std::fs::write(dir.join("defer-rollout"), "").unwrap();
     let db = store(&lever);
-    crate::common::refuse_writes(&db, "UPDATE OF review_source,state ON turns WHEN OLD.origin='review'");
+    crate::common::refuse_writes(
+        &db,
+        "UPDATE OF review_source,state ON turns WHEN OLD.origin='assignment'",
+    );
     let receipt = call(&mut peer, review(&parent, "first", "Private review"));
     let child = receipt["child"].as_str().unwrap();
     wait_until("the session saved before the first prompt", || {
@@ -662,7 +665,7 @@ fn a_storage_failure_on_the_second_child_rolls_back_the_group_before_dispatch() 
     assert_eq!(call(&mut peer, all)["code"], "storage-error");
     assert_eq!(tasks(&mut peer, &parent), held);
     assert_eq!(
-        db.query_row("SELECT count(*) FROM turns WHERE origin='review'", [], |r| r
+        db.query_row("SELECT count(*) FROM turns WHERE origin='assignment'", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
         3
@@ -708,7 +711,7 @@ fn resuming_research_preserves_the_saved_context_and_completion_conditions() {
     let record = resume(&mut peer, child);
     assert_eq!(record["turns"][0], saved);
     assert_eq!(record["turns"][1]["message"], saved["message"]);
-    assert_eq!(record["turns"][1]["origin"], "research");
+    assert_eq!(record["turns"][1]["origin"], "assignment");
     assert_eq!(record["mode"], "read-only+never");
     let text = std::fs::read_to_string(dir.0.join("reviews")).unwrap();
     assert_eq!(text, format!("{}\n", saved["message"].as_str().unwrap()));

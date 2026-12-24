@@ -7,11 +7,11 @@ fn group() -> Store {
     store
         .conn
         .execute_batch(
-            "UPDATE task_groups SET kind='research',folder_id='folder';
+            "UPDATE task_groups SET folder_id='folder';
          INSERT INTO task_discussions(group_id) VALUES ('group');
          UPDATE threads SET harness_instance=id,model='example',effort='high' WHERE id<>'parent';
          UPDATE tasks SET effort='high';
-         UPDATE turns SET origin='research' WHERE thread_id<>'parent';",
+         UPDATE turns SET origin='assignment' WHERE thread_id<>'parent';",
         )
         .unwrap();
     let mode = crate::harness::REVIEW_ACCESS.id();
@@ -241,8 +241,8 @@ fn membership_requires_the_same_live_attached_assignment_and_folder() {
     let mut previous = member("two");
     previous.sender.turn += 1;
     assert!(store.discussion(&previous, &folder()).unwrap().is_none());
-    store.conn.execute_batch("INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id,kind)
-                                VALUES ('other','parent',1,'other','hash','collecting',10,'folder','research');
+    store.conn.execute_batch("INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id)
+                                VALUES ('other','parent',1,'other','hash','collecting',10,'folder');
                               INSERT INTO task_discussions(group_id) VALUES ('other');
                               UPDATE tasks SET group_id='other',position=0 WHERE child_thread='three';").unwrap();
     for (thread, group) in [("one", "other"), ("three", "group"), ("outside", "group")] {
@@ -264,9 +264,8 @@ fn membership_requires_the_same_live_attached_assignment_and_folder() {
     ));
     for change in [
         "UPDATE tasks SET stop_scope='task' WHERE child_thread='two'",
-        "UPDATE turns SET origin='review' WHERE thread_id='two'",
+        "UPDATE turns SET origin=NULL WHERE thread_id='two'",
         "UPDATE threads SET mode='full-access' WHERE id='two'",
-        "UPDATE task_groups SET kind='review' WHERE id='group'",
         "DELETE FROM task_discussions",
     ] {
         store.conn.execute_batch("SAVEPOINT policy").unwrap();
@@ -389,6 +388,7 @@ fn schema_49_keeps_both_attached_and_promoted_children_out_of_discussions() {
     store.promote("one", "first").unwrap();
     store.close().unwrap();
     let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
     old.execute_batch(
         "DROP TABLE task_messages;
          DROP TABLE task_discussions;

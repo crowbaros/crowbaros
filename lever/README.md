@@ -3099,10 +3099,13 @@ its source. Give a [review](#review), a [research task](#research) or
 The summary and the child’s `parent` link carry `"kind":"research"`
 or `"kind":"work"`. An omitted `kind` means `review`. A task saved as
 `"kind":"desktop"` still opens and shows its result. It has read-only
-commands and no windows. While research is active, the first `tasks` page for the parent carries `parent_activity`.
-The active child’s entry in `list` and thread list updates carries
+commands and no windows.
+
+While a group has unfinished tasks and still reports to the parent, the
+parent’s first `tasks` page carries `parent_activity`.
+Each of the group’s children carries in `list` and thread list updates
 the same value in `parent.activity`. It is `working`, `waiting-for-person`
-or `waiting-for-research`. Lever omits the status for a task whose
+or `waiting-for-results`. Lever omits the status for a task whose
 automatic return Stop suppressed, even after the parent resumes work.
 
 A task takes its outcome from the assigned child turn. Lever waits for
@@ -7225,8 +7228,7 @@ which the examples below leave out:
   A turn a wait started carries `"origin":"wait"` and the wait's ID in
   `"wait"`, with the message Lever wrote for it.
 
-  An assigned child turn carries `"origin":"review"`, `"origin":"research"`
-  or `"origin":"work"`. One saved as `"origin":"desktop"` keeps that word.
+  A child turn given a task carries `"origin":"assignment"`.
   A personal follow-up in the same child has no `origin`.
 
   A turn returning [review results](#review) carries `"origin":"task-result"`

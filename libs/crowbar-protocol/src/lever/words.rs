@@ -387,13 +387,14 @@ wire_word! {
 }
 
 impl ParentActivity {
-    pub fn during_research(working: bool, waiting_for_person: bool) -> Self {
+    /// What a parent does while a group still works for it.
+    pub fn while_collecting(working: bool, waiting_for_person: bool) -> Self {
         if waiting_for_person {
             Self::WaitingForPerson
         } else if working {
             Self::Working
         } else {
-            Self::WaitingForResearch
+            Self::WaitingForResults
         }
     }
 

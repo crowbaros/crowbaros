@@ -1,4 +1,5 @@
 use super::*;
+use crowbar_protocol::lever::DelegateAccess;
 
 const NEVER: &str = "Only the main session of a turn the person started";
 
@@ -156,27 +157,28 @@ fn a_child_doing_work_looks_notes_up_and_its_suggestion_waits_for_the_person_in_
 
 #[test]
 fn only_a_child_that_changes_files_is_given_notes() {
-    for kind in ["work", "review", "research", "desktop"] {
+    for access in DelegateAccess::ALL {
+        let writes = !access.limited();
         for independent in [false, true] {
             let mut working = Working::new("full-access");
             working.keeps(&fact("Use A4."));
             if independent {
-                assert_eq!(working.promote()["reply"], "ok", "{kind}");
+                assert_eq!(working.promote()["reply"], "ok", "{access:?}");
             }
-            for table in ["task_groups", "promotions"] {
-                let change = format!("UPDATE {table} SET kind='{kind}'");
-                working.pair.db.execute(&change, []).unwrap();
+            for table in ["tasks", "promotions"] {
+                let change = format!("UPDATE {table} SET limited_to=?1");
+                working.pair.db.execute(&change, [access.id()]).unwrap();
             }
             working.act_as_child();
             let found = working.asks("child", "find_notes", json!({})).unwrap_err();
-            assert_eq!(found["ok"], kind == "work", "{kind} {independent} {found}");
+            assert_eq!(found["ok"], writes, "{access:?} {independent} {found}");
             assert_eq!(
                 found.to_string().contains("Use A4."),
-                kind == "work",
-                "{kind} {independent}"
+                writes,
+                "{access:?} {independent}"
             );
             let suggested = working.asks("child", "keep_note", fact("Fold twice."));
-            assert_eq!(suggested.is_ok(), kind == "work", "{kind} {independent} {suggested:?}");
+            assert_eq!(suggested.is_ok(), writes, "{access:?} {independent} {suggested:?}");
         }
     }
 }

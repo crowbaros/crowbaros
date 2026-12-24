@@ -15,7 +15,7 @@ use super::wire::{
     subagent_event, thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::harness::Failure;
+use crate::harness::{Failure, review_failure};
 use crate::log::Log;
 use crate::store::{
     CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, Speaker, SubagentRecord,
@@ -2760,7 +2760,7 @@ impl Service {
             store_failed(log, error.message());
             Vec::new()
         });
-        let overlaps = self.record().overlap_events(&thread, turn, log);
+        let overlaps = self.record().file_events(&thread, turn, summary.is_some(), log);
         std::iter::once(changes_event(&thread, turn, summary))
             .chain(
                 beside
@@ -2847,6 +2847,11 @@ impl Service {
         tasks: Option<String>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        if let Some(turn) = self.turns.working_turn_number(thread_id)
+            && !matches!(self.recorded().unchecked_assignment(thread_id, turn), Ok(false))
+        {
+            return self.fail_turn(thread_id, turn, review_failure::UNCHECKED, log);
+        }
         if let Some(active) = self.turns.working_turn_mut(thread_id)
             && active.delivery.is_some()
         {
@@ -3126,11 +3131,13 @@ impl Service {
             self.cancel_compaction(&HarnessKey::Thread(thread_id.to_owned()));
             broadcasts.extend(settled_compactions);
         }
+        let mut compared = false;
         if self.turns.changes.has_turn(thread_id, turn) {
             let target = self.change_target(thread_id, turn, log);
             let identities = self.registered_identities(log);
             if let Some(finished) = self.turns.changes.finish(thread_id, turn, target.as_ref(), identities) {
                 broadcasts.extend(self.record_changes(finished, log));
+                compared = true;
             }
         }
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
@@ -3141,7 +3148,7 @@ impl Service {
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = matches!(state, TurnState::Done | TurnState::Failed);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
-        broadcasts.extend(self.record().overlap_events(thread_id, turn, log));
+        broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
         if goes_on && self.recorded().has_queued(thread_id) && !self.recorded().waits_for_retry(thread_id) {
             self.turns.want_drain(thread_id.to_string());
         }
