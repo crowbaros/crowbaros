@@ -49,8 +49,6 @@ fn ordinary_access(kind: HarnessKind, mode: &str, parent: Option<&str>) -> Strin
 }
 
 impl Service {
-    /// What a delegate is told before the brief of an assignment, or none when
-    /// the turn is not one.
     pub(in crate::service) fn delegate_guide(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
         let record = self.recorded();
         let Some((parent, task)) = record

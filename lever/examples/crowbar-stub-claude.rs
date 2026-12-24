@@ -1559,7 +1559,6 @@ fn default_models() -> Vec<Value> {
     ]
 }
 
-/// What Lever tells a delegate before its brief, and the brief.
 fn split_guide(val: &Value) -> (Option<String>, String) {
     let mut val = val.clone();
     let guide = val

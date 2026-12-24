@@ -258,7 +258,6 @@ pub(crate) struct DelegateGuide<'a> {
     pub access: &'a str,
     pub expected: &'a [String],
     pub writes: bool,
-    /// Whether it has shares, root asks and windows of its own.
     pub acts: bool,
     pub messages: bool,
 }

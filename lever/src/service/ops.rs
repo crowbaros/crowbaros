@@ -2155,7 +2155,6 @@ impl Service {
         self.send_client_message(client, request, attached, pre_thread_id, log)
     }
 
-    /// A message to an attached delegate takes one of its parent's places.
     fn check_place_for_message(&self, thread: &str) -> Result<(), RequestOutcome> {
         let storage = |err: String| error_outcome(ErrorCode::StorageError, &err);
         let record = self.recorded();

@@ -50,15 +50,11 @@ pub(super) fn limited(mode: &str, ceiling: &str) -> Option<String> {
     }
 }
 
-/// The mode `held` when it keeps to the thread's own as well as its parent's.
-/// A Side that never asked may start to. No thread stops asking.
 fn keeps_to_both(own: &str, held: String, work: bool) -> Option<String> {
     let never_asked = || AccessMode::parse(own).is_some_and(|own| own.review == Review::Never);
     (within(&held, own) || !work && never_asked()).then_some(held)
 }
 
-/// What a thread gets when no mode is within both its own and its parent's. It
-/// only reads, and never asks the person less than its own mode does.
 fn reads_and_asks(mode: &str) -> String {
     match AccessMode::parse(mode) {
         Some(access) if access.writes == WriteScope::ReadOnly => mode.to_owned(),
@@ -146,7 +142,8 @@ impl Service {
     pub(super) fn mode_alone(&self, link: &SideLink) -> String {
         match self.held_mode(link) {
             Ok(held) => {
-                return keeps_to_both(&link.own_mode, held, link.work).unwrap_or_else(|| reads_and_asks(&link.own_mode));
+                return keeps_to_both(&link.own_mode, held, link.work)
+                    .unwrap_or_else(|| reads_and_asks(&link.own_mode));
             }
             Err(_) if !link.work => return link.mode.clone(),
             Err(_) => {}
@@ -265,8 +262,6 @@ impl Service {
         })
     }
 
-    /// A thread's own mode under its parent's access. Where the two ask the
-    /// person in ways that can't both hold, this asks as the parent's does.
     pub(super) fn held_mode(&self, link: &SideLink) -> Result<String, RequestOutcome> {
         let ceiling = self.side_ceiling(link)?;
         if self.within_parent(link, &link.own_mode, &ceiling) {

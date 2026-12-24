@@ -22,7 +22,6 @@ pub(in crate::service) struct TargetsQuery<'a> {
     pub(in crate::service) instance: Option<&'a str>,
 }
 
-/// A parent as a list or a message describes it, saved already or not.
 pub(super) struct Asking<'a> {
     pub(super) thread: Option<&'a str>,
     pub(super) saved: Option<&'a ThreadMeta>,

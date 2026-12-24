@@ -40,8 +40,6 @@ impl Service {
         active.recovery.as_ref()?.saved.session_instance.as_deref()
     }
 
-    /// Whether a delegate's message waits for its parent's session, which has to
-    /// confirm the access the delegate works under.
     pub(in crate::service) fn parent_starting(&self, child: &str, active: &WorkingTurn) -> bool {
         let owner = active.recovery.as_ref().map(|owner| owner.thread.as_str());
         owner

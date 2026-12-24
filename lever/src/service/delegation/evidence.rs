@@ -12,7 +12,6 @@ const INDEPENDENT: &str =
 const CHANGED_FILES: &str =
     "This thread changed files itself, so its answer can’t be compared with the folder. Send it a message instead.";
 
-/// Which operation asked, since each has a reply of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::service) enum EvidenceOp {
     Review,
