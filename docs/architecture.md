@@ -2572,6 +2572,11 @@ from what [Lever supports today](../lever/README.md#review).
   results and the parent's return turn together. A return turn has its
   own origin. Each task records the parent turn that was told of it, read it
   or got its report, so [each result arrives once](../lever/README.md#when-results-return).
+  The `task_arrivals` view in the [schema](../lever/src/store/schema.rs) alone
+  decides whether a result has arrived, goes in the next report, comes later,
+  waits on hold or never comes. Reports, notices, handoffs and what the clients
+  show all read it. Each group records the last parent turn that heard of it,
+  so mark that turn wherever Lever tells a parent about its tasks.
   [One module](../lever/src/service/notices.rs) tells a working parent. Record
   a notice only when the harness took it, and send it again in a later turn
   otherwise. Keep it out of the person's messages: it is a note with a place in

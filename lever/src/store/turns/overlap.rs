@@ -49,7 +49,7 @@ impl Writer {
     const COLUMNS: &str = "w.id,w.thread_id,w.turn_number,w.state='working',w.created_at,
         CASE WHEN w.ended_at IS NOT NULL THEN
             max(w.ended_at,coalesce((SELECT max(edited_at) FROM turn_edits WHERE turn_id=w.id),0)) END,
-        t.id,t.files,g.parent_thread,COALESCE(t.return_turn,t.read_turn)";
+        t.id,t.files,g.parent_thread,COALESCE(t.read_turn,t.return_turn)";
     const FROM: &str = "turns w
         LEFT JOIN tasks t ON t.child_thread=w.thread_id AND t.child_turn=w.turn_number
             AND EXISTS (SELECT 1 FROM task_groups k WHERE k.id=t.group_id AND k.kind='work')

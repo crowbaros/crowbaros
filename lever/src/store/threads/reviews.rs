@@ -1,4 +1,4 @@
-use super::returns::{HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
+use super::returns::{Arrival, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
     GroupStop, NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store,
     TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, first_line_preview,
@@ -39,8 +39,7 @@ const PARTIAL_ANSWER: &str = "COALESCE(
 fn standing_choices_of(columns: &str) -> String {
     format!(
         "SELECT {columns} FROM task_groups g JOIN tasks t ON t.group_id=g.id
-         WHERE g.parent_thread=?1 AND (g.parent_turn=?2 OR g.parent_turn<?2 AND {STILL_REPORTS}
-             OR EXISTS (SELECT 1 FROM tasks h WHERE h.group_id=g.id AND ?2 IN (h.return_turn,h.read_turn)))
+         WHERE g.parent_thread=?1 AND (?2 IN (g.parent_turn,g.heard_turn) OR g.parent_turn<?2 AND {STILL_REPORTS})
            AND t.ended_at IS NOT NULL AND t.state<>'done' AND t.person_chose IS NOT 0"
     )
 }
@@ -1009,8 +1008,6 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,
-                g.delivery='suppressed' OR g.delivery='held' AND (g.report<>'each' OR t.state='interrupted')
-                    AS report_suppressed,
                 CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
@@ -1043,7 +1040,7 @@ impl Store {
                             result,
                             progress,
                             activity: row.get("activity")?,
-                            report_suppressed: row.get("report_suppressed")?,
+                            report_suppressed: matches!(row.get("arrival")?, Arrival::OnHold | Arrival::Never),
                         },
                     ))
                 },
@@ -1094,6 +1091,7 @@ impl Store {
                     params![target.group, turn as i64],
                 )
                 .map_err(|e| format!("could not close the group's report: {e}"))?;
+            self.heard_of(&target.parent, turn, &[&target.group])?;
             Ok(turn)
         })
     }

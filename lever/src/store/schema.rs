@@ -632,6 +632,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     }
     ensure_column(&migration, "task_groups", "report", "TEXT NOT NULL DEFAULT 'group'")?;
     ensure_column(&migration, "task_groups", "on_hold", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(&migration, "task_groups", "heard_turn", "INTEGER")?;
     if !table_has_column(&migration, "tasks", "return_turn")? {
         for column in ["return_turn", "read_turn", "notice_turn"] {
             ensure_column(&migration, "tasks", column, "INTEGER")?;
@@ -1110,6 +1111,22 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END AS prompt_may_have_been_sent
          FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id
          WHERE t.state IN ('interrupted','failed','stopped');
+         CREATE TEMP VIEW task_arrivals AS
+         SELECT a.task,a.arrival,a.turn,a.only_read,EXISTS (
+             SELECT 1 FROM main.turns r WHERE r.thread_id=a.parent_thread AND r.turn_number=a.turn
+               AND r.origin='task-result' AND r.state='interrupted') AS turn_interrupted
+         FROM (SELECT t.id AS task,g.parent_thread,CASE
+             WHEN t.return_turn IS NOT NULL OR t.read_turn IS NOT NULL AND t.state<>'interrupted' THEN 'arrived'
+             WHEN g.delivery NOT IN ('collecting','ready','held') OR g.report='each' AND t.state='refused' THEN 'never'
+             WHEN g.delivery='ready' THEN 'next'
+             WHEN t.state='interrupted' OR g.delivery='held' AND g.report<>'each' THEN 'on-hold'
+             WHEN t.ended_at IS NULL OR g.report<>'each' THEN 'later'
+             WHEN g.on_hold THEN 'on-hold'
+             ELSE 'next' END AS arrival,
+           COALESCE(t.return_turn,t.read_turn,g.return_turn,(SELECT max(COALESCE(o.return_turn,o.read_turn))
+             FROM main.tasks o WHERE o.group_id=g.id)) AS turn,
+           t.return_turn IS NULL AND (t.read_turn IS NOT NULL OR g.return_turn IS NULL) AS only_read
+           FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id) a;
          CREATE TEMP VIEW interrupted_progress AS
          SELECT t.id AS task,p.turn_number,p.answer,
            (SELECT a.title FROM acts a WHERE a.thread_id=p.thread_id AND a.turn_number=p.turn_number
@@ -1124,6 +1141,13 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHEN NEW.delivery='held' OR OLD.recovery_version>0
          BEGIN
              UPDATE task_groups SET recovery_version=recovery_version+1 WHERE id=NEW.id;
+         END;
+         CREATE TEMP TRIGGER report_interrupted AFTER UPDATE OF state ON main.turns
+         WHEN NEW.origin='task-result' AND NEW.state='interrupted'
+         BEGIN
+             INSERT INTO changed_recoveries SELECT id FROM main.task_groups g WHERE g.parent_thread=NEW.thread_id
+               AND EXISTS (SELECT 1 FROM main.tasks t WHERE t.group_id=g.id AND NEW.turn_number IN (t.return_turn,t.read_turn))
+             ON CONFLICT(id) DO NOTHING;
          END;
          CREATE TEMP TRIGGER recovery_owner AFTER UPDATE OF harness_instance,session_instance,harness_session_id,mode,cwd,archived,waits_stopped ON main.threads
          WHEN NEW.harness_instance IS NOT OLD.harness_instance OR NEW.session_instance IS NOT OLD.session_instance

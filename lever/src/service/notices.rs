@@ -62,7 +62,14 @@ impl Service {
             if !self.hears_now(&parent, turn) {
                 continue;
             }
-            match self.notice_for(&parent, turn) {
+            let notice = self.notice_for(&parent, turn).and_then(|notice| {
+                if let Some(notice) = &notice {
+                    let tasks: Vec<_> = notice.tasks.iter().map(|(task, _)| task.as_str()).collect();
+                    self.record().heard_of(&parent, turn, &tasks)?;
+                }
+                Ok(notice)
+            });
+            match notice {
                 Ok(Some(notice)) => {
                     if let Some(harness) = self.thread_harness_mut(&parent) {
                         let nothing = PromptAttachments {

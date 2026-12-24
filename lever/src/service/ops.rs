@@ -3918,7 +3918,7 @@ impl Service {
         let tasks = if active.task_context == Some(TaskContext::Handoff)
             && !handoff::is_harness_slash_command(&active.message)
         {
-            match self.task_handoff(thread, &folder.cwd) {
+            match self.task_handoff(thread, turn, &folder.cwd) {
                 Ok(context) => context,
                 Err(message) => return self.fail_turn(thread, turn, &message, log),
             }

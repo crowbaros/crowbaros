@@ -465,6 +465,22 @@ impl TaskSummary {
         }
     }
 
+    /// Where the reports of a whole group stand, when that is the same for
+    /// every task. Otherwise each task says it for itself.
+    pub fn group_recovery(tasks: &[Self]) -> Option<RecoveryState> {
+        let mut states = tasks.iter().map(|task| {
+            task.recovery
+                .map(|r| if r.state.held() { RecoveryState::Held } else { r.state })
+        });
+        let first = states.next()??;
+        states.all(|state| state == Some(first)).then_some(first)
+    }
+
+    /// What this task says about its own report beside what its group says.
+    pub fn own_recovery(&self, group: Option<RecoveryState>) -> Option<RecoveryState> {
+        self.recovery.map(|r| r.state).filter(|state| group != Some(*state))
+    }
+
     /// When a parent that waits hears of a group's results, while the choice
     /// still matters.
     pub fn report_choice(tasks: &[Self]) -> Option<&'static str> {
@@ -525,6 +541,11 @@ impl TaskSummary {
                             || messages > prior_messages
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
+                            || self.recovery != previous.recovery
+                                && self.recovery.is_some_and(|r| match r.state {
+                                    RecoveryState::ReturnInterrupted { .. } => true,
+                                    state => state.held() && previous.recovery.is_none(),
+                                })
                             || previous.recovery.is_some_and(|r| r.state.held())
                                 && !self.recovery.is_some_and(|r| r.state.held())
                             || previous.child.is_some()

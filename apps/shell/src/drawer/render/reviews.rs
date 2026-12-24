@@ -892,12 +892,29 @@ impl AgentSurface {
             .text_size(p.interface.px(style::SMALL))
             .line_height(p.interface.line(18.))
             .text_color(rgb(p.muted));
+        let status = TaskSummary::group_recovery(tasks);
         for task in tasks {
             column = column.child(self.inline_task_row(controller, task, p, now, cx));
-            if stopped {
-                continue;
-            }
             let Some(recovery) = task.recovery else { continue };
+            let request = RecoveryAction::for_task(task)
+                .and_then(|action| action.request(thread, tasks))
+                .filter(|_| !stopped);
+            if request.is_none()
+                && let Some(state) = task
+                    .own_recovery(status)
+                    .filter(|state| !stopped || *state != RecoveryState::Suppressed)
+            {
+                let label = state.label();
+                column = column.child(
+                    div()
+                        .id(SharedString::from(format!("task-report:{}", task.id)))
+                        .role(Role::Label)
+                        .aria_label(label.clone())
+                        .pl(px(27.))
+                        .pr(px(5.))
+                        .child(label),
+                );
+            }
             if recovery.state == RecoveryState::Held && task.state == TaskState::Interrupted && task.child.is_some() {
                 let reason = if task.independent {
                     "This child is independent."
@@ -906,12 +923,7 @@ impl AgentSurface {
                 };
                 column = column.child(div().pl(px(27.)).pr(px(5.)).child(reason));
             }
-            let Some(action) = RecoveryAction::for_task(task) else {
-                continue;
-            };
-            let Some(request) = action.request(thread, tasks) else {
-                continue;
-            };
+            let Some(request) = request else { continue };
             let unsure = recovery.state == RecoveryState::Uncertain;
             let confirming = repeat == Some(&request);
             let label = recovery.state.label();
@@ -980,9 +992,6 @@ impl AgentSurface {
             }
         }
         let states = || tasks.iter().filter_map(|t| t.recovery);
-        let Some(recovery) = states().find(|r| r.state.held()).or(first.recovery) else {
-            return column;
-        };
         let footer = div()
             .w_full()
             .min_w_0()
@@ -992,14 +1001,19 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(2.));
+        let note = |text: &str| {
+            div()
+                .id(SharedString::from(format!("task-group-note:{}", first.group)))
+                .role(Role::Label)
+                .aria_label(text.to_owned())
+                .child(text.to_owned())
+        };
         if stopped {
             return column.child(footer.child("No report will be sent."));
         }
-        if recovery.state == RecoveryState::Returning && first.return_pending {
-            return column;
-        }
-        if !recovery.state.held() {
-            return column.child(footer.child(recovery.state.label()));
+        if !states().any(|r| r.state.held()) {
+            let said = status.filter(|_| TaskSummary::group_status(tasks).is_none());
+            return column.children(said.map(|state| footer.child(note(&state.label()))));
         }
         if checking {
             return column.child(footer.child("Checking access and assignments…"));
@@ -1040,7 +1054,7 @@ impl AgentSurface {
                 cx,
             ));
         }
-        let note = if states().any(|r| r.state == RecoveryState::Returning) {
+        let text = if states().any(|r| r.state == RecoveryState::Returning) {
             "The other results still return to the parent."
         } else if tasks.iter().any(|t| t.state.is_active()) {
             "Report on hold while work continues."
@@ -1049,12 +1063,7 @@ impl AgentSurface {
         } else {
             "The parent hasn’t received this report."
         };
-        let note = div()
-            .id(SharedString::from(format!("task-group-note:{}", first.group)))
-            .role(Role::Label)
-            .aria_label(note)
-            .child(note);
-        column.child(footer.child(note).child(actions))
+        column.child(footer.child(note(text)).child(actions))
     }
 
     pub(super) fn inline_task_row(

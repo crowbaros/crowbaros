@@ -82,3 +82,44 @@ fn a_task_the_person_resumes_is_announced_and_reported_again_when_it_ends() {
     assert_eq!(results[0]["id"], held[1]["id"]);
     expect_delivery(&store(&lever), "held");
 }
+
+#[test]
+fn closing_a_group_reports_interrupted_work_the_parent_has_already_read() {
+    for choice in ["each", "group"] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent, held) = recovery::before_dispatch(&dir.0);
+        let db = store(&lever);
+        db.execute("UPDATE task_groups SET report=?1", [choice]).unwrap();
+        let mut watcher = handshake(&lever.surface);
+        resume(&mut watcher, &parent);
+        let reads: Vec<_> = held
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| json!({"name":"task_result","arguments":{"task":task["id"]}}))
+            .collect();
+        std::fs::write(dir.0.join("tool-calls"), json!(reads).to_string()).unwrap();
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","thread":parent,"text":"Use the review tools"}),
+        );
+        let turn = sent["turn"].as_u64().unwrap();
+        read_until(&mut watcher, |event| event["event"] == "done" && event["turn"] == turn);
+        let read: i64 = db
+            .query_row("SELECT count(*) FROM tasks WHERE read_turn=?1", [turn as i64], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(read, 3);
+        let current = recovery::tasks(&mut peer, &parent);
+        let close = recovery::decision(&parent, &current[0], json!({"kind":"return-results"}));
+        assert_eq!(call(&mut peer, close)["reply"], "ok");
+        let results = report(&mut watcher, &parent, turn);
+        assert_eq!(results.len(), 3, "{choice}: {results:?}");
+        assert!(
+            results.iter().all(|result| result["state"] == "interrupted"),
+            "{results:?}"
+        );
+        expect_delivery(&db, "delivered");
+    }
+}

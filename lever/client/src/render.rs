@@ -216,15 +216,15 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
         line.push_str(" · ");
         line.push_str(status);
     }
-    if let Some(recovery) = task.recovery {
+    if task.recovery.is_some() {
         if task.child.is_some()
             && (task.state == TaskState::Done || task.state == TaskState::Interrupted && task.excerpt.is_some())
         {
             line.push_str(" · Answer saved");
         }
-        if group_status != Some(recovery.state) {
+        if let Some(state) = task.own_recovery(group_status) {
             line.push_str(" · ");
-            line.push_str(&recovery.state.label());
+            line.push_str(&state.label());
         }
     }
     if let Some(warning) = warning {

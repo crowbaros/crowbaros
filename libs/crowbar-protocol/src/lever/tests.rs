@@ -2623,6 +2623,55 @@ fn an_interrupted_task_keeps_its_choices_while_the_others_in_its_group_return() 
 }
 
 #[test]
+fn a_group_says_one_thing_about_its_reports_only_when_its_tasks_agree() {
+    use RecoveryState::{Claimed, Held, Read, Returning, Uncertain, Unsent};
+    let group = |states: [Option<RecoveryState>; 2]| {
+        states.map(|state| TaskSummary {
+            recovery: state.map(|state| TaskRecovery { revision: 2, state }),
+            ..held_assignment()
+        })
+    };
+    let read = Read { turn: 3 };
+    for (states, whole, own) in [
+        ([Some(Held), Some(Unsent)], Some(Held), [None, Some(Unsent)]),
+        ([Some(read), Some(read)], Some(read), [None, None]),
+        ([Some(Held), Some(Returning)], None, [Some(Held), Some(Returning)]),
+        (
+            [Some(Claimed { turn: 3 }), Some(Uncertain)],
+            None,
+            [Some(Claimed { turn: 3 }), Some(Uncertain)],
+        ),
+        ([Some(read), None], None, [Some(read), None]),
+        ([None, Some(read)], None, [None, Some(read)]),
+    ] {
+        let tasks = group(states);
+        assert_eq!(TaskSummary::group_recovery(&tasks), whole, "{states:?}");
+        assert_eq!(tasks.each_ref().map(|task| task.own_recovery(whole)), own, "{states:?}");
+    }
+}
+
+#[test]
+fn a_client_hears_that_a_report_was_interrupted_or_went_on_hold_in_a_group_nobody_recovered() {
+    let mut plain = held_assignment();
+    plain.state = TaskState::Done;
+    plain.recovery = None;
+    let mut held = plain.clone();
+    held.recovery = Some(TaskRecovery {
+        revision: 0,
+        state: RecoveryState::Held,
+    });
+    let mut interrupted = plain.clone();
+    interrupted.recovery = Some(TaskRecovery {
+        revision: 0,
+        state: RecoveryState::ReturnInterrupted { turn: 4 },
+    });
+    assert!(held.supersedes(&plain) && plain.supersedes(&held));
+    assert!(interrupted.supersedes(&plain) && !plain.supersedes(&interrupted));
+    assert!(interrupted.supersedes(&held) && !held.supersedes(&interrupted));
+    assert!(!interrupted.supersedes(&interrupted));
+}
+
+#[test]
 fn group_stop_closes_every_held_choice_even_with_a_stale_summary() {
     use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
     for state in [RecoveryState::Uncertain, RecoveryState::Unsent, RecoveryState::Held] {

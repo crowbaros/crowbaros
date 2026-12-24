@@ -1,24 +1,41 @@
 use super::{NewNotice, NoteRecord, Store, TASK_COLUMNS, UntoldTask, task_summary};
 use crate::sys;
 use crowbar_protocol::lever::NotePlace;
+use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{OptionalExtension, params};
 
-pub(super) const TO_REPORT: &str = "t.ended_at IS NOT NULL AND t.return_turn IS NULL AND t.read_turn IS NULL
-    AND NOT g.stopped AND CASE g.report
-        WHEN 'each' THEN t.state<>'refused' AND (g.delivery='ready'
-            OR g.delivery IN ('collecting','held') AND NOT g.on_hold AND t.state<>'interrupted')
-        ELSE g.delivery='ready' END";
+pub(super) const TO_REPORT: &str = "t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival='next')";
 
-pub(super) const STILL_REPORTS: &str = "(g.delivery IN ('collecting','ready') OR g.delivery='held' AND g.report='each'
-    AND EXISTS (SELECT 1 FROM tasks r WHERE r.group_id=g.id AND r.state NOT IN ('interrupted','refused')
-        AND r.return_turn IS NULL AND r.read_turn IS NULL AND (r.ended_at IS NULL OR NOT g.on_hold)))";
+pub(super) const STILL_REPORTS: &str = "EXISTS (SELECT 1 FROM tasks r JOIN task_arrivals a ON a.task=r.id
+    WHERE r.group_id=g.id AND a.arrival IN ('next','later'))";
 
 pub(super) const HOLD_RETURNS: &str = "on_hold=1,delivery=CASE delivery WHEN 'ready' THEN 'held' ELSE delivery END
     WHERE delivery IN ('collecting','ready','held')";
 
-const TO_TELL: &str = "t.ended_at IS NOT NULL AND t.return_turn IS NULL AND t.read_turn IS NULL
-    AND t.notice_turn IS NULL AND t.state<>'refused' AND NOT g.stopped
-    AND g.delivery IN ('collecting','ready','held')";
+const TO_TELL: &str = "t.ended_at IS NOT NULL AND t.read_turn IS NULL AND t.notice_turn IS NULL AND t.state<>'refused'
+    AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival NOT IN ('arrived','never'))";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Arrival {
+    Arrived,
+    Next,
+    Later,
+    OnHold,
+    Never,
+}
+
+impl FromSql for Arrival {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        Ok(match value.as_str()? {
+            "arrived" => Self::Arrived,
+            "next" => Self::Next,
+            "later" => Self::Later,
+            "on-hold" => Self::OnHold,
+            "never" => Self::Never,
+            _ => return Err(FromSqlError::InvalidType),
+        })
+    }
+}
 
 impl Store {
     pub(crate) fn untold_tasks(&self, parent: &str) -> Result<Vec<UntoldTask>, String> {
@@ -44,8 +61,8 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT count(*) FROM task_groups g JOIN tasks t ON t.group_id=g.id
-                 WHERE g.parent_thread=?1 AND (?2 IS NULL OR g.id=?2) AND NOT g.stopped
-                   AND g.delivery IN ('collecting','held') AND t.ended_at IS NULL",
+                 WHERE g.parent_thread=?1 AND (?2 IS NULL OR g.id=?2) AND t.ended_at IS NULL
+                   AND t.id IN (SELECT task FROM task_arrivals WHERE task=t.id AND arrival<>'never')",
                 params![parent, group],
                 |row| row.get::<_, i64>(0),
             )
@@ -56,7 +73,8 @@ impl Store {
     pub(crate) fn results_read(&self, group: &str) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE group_id=?1 AND read_turn IS NOT NULL)",
+                "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_arrivals a ON a.task=t.id
+                   WHERE t.group_id=?1 AND a.arrival='arrived' AND t.return_turn IS NULL)",
                 [group],
                 |row| row.get(0),
             )
@@ -106,8 +124,31 @@ impl Store {
         })
     }
 
-    pub(crate) fn result_read(&self, parent: &str, task: &str, turn: u64) -> Result<Option<String>, String> {
+    pub(crate) fn heard_of(&self, parent: &str, turn: u64, work: &[&str]) -> Result<(), String> {
+        let work = serde_json::to_string(work).map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE task_groups SET heard_turn=?2 WHERE parent_thread=?1 AND id IN (
+                    SELECT value FROM json_each(?3)
+                    UNION SELECT group_id FROM tasks WHERE id IN (SELECT value FROM json_each(?3)))",
+                params![parent, turn as i64, work],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not record what the parent heard of: {e}"))
+    }
+
+    pub(crate) fn result_read(
+        &self,
+        parent: &str,
+        task: &str,
+        turn: u64,
+        arrives: bool,
+    ) -> Result<Option<String>, String> {
         self.all_or_none("record that the parent read a result", || {
+            self.heard_of(parent, turn, &[task])?;
+            if !arrives {
+                return Ok(None);
+            }
             let group: Option<String> = self
                 .conn
                 .query_row(
@@ -131,9 +172,8 @@ impl Store {
         self.conn
             .execute(
                 "UPDATE task_groups AS g SET delivery='manual' WHERE id=?1 AND delivery IN ('ready','held')
-                   AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.state<>'refused'
-                       AND (t.return_turn IS NULL AND t.read_turn IS NULL
-                         OR g.delivery='held' AND t.state='interrupted'))",
+                   AND NOT EXISTS (SELECT 1 FROM tasks t JOIN task_arrivals a ON a.task=t.id
+                       WHERE t.group_id=g.id AND t.state<>'refused' AND a.arrival<>'arrived')",
                 [group],
             )
             .map(drop)

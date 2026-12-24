@@ -2083,7 +2083,9 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn hold_review(&mut self, target: &ReviewReturn) -> Result<(), String> {
-        self.store.hold_review(target)
+        self.store.hold_review(target)?;
+        self.journal.group_changed(&target.parent, &target.group);
+        Ok(())
     }
 
     pub(super) fn close_heard_group(&mut self, target: &ReviewReturn) -> Result<(), String> {
@@ -2091,11 +2093,17 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn result_turn_begun(&mut self, target: &ReviewReturn, message: &str, now: i64) -> Result<u64, String> {
-        self.store.begin_result_turn(target, message, now)
+        let turn = self.store.begin_result_turn(target, message, now)?;
+        self.journal.group_changed(&target.parent, &target.group);
+        Ok(turn)
     }
 
-    pub(super) fn result_read(&mut self, parent: &str, task: &str, turn: u64) -> Result<(), String> {
-        if let Some(group) = self.store.result_read(parent, task, turn)? {
+    pub(super) fn heard_of(&mut self, parent: &str, turn: u64, work: &[&str]) -> Result<(), String> {
+        self.store.heard_of(parent, turn, work)
+    }
+
+    pub(super) fn result_read(&mut self, parent: &str, task: &str, turn: u64, arrives: bool) -> Result<(), String> {
+        if let Some(group) = self.store.result_read(parent, task, turn, arrives)? {
             self.journal.group_changed(parent, &group);
         }
         Ok(())

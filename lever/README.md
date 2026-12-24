@@ -3203,7 +3203,11 @@ the terminal follows the parent with [resume](#resume). If the group stops
 or the choice changes, both clients dismiss the warning. Other members
 show `held`, or `returning` when the group reports each result and theirs
 still comes by itself. A result that has [arrived](#when-results-return)
-shows `claimed` or `read`.
+shows `claimed` or `read`. If the turn that reported it was interrupted, it
+shows `return-interrupted`, also while the rest of the group works. When a
+move to another folder puts a finished result on hold while others work,
+only that result shows `held`. Both clients say where the reports stand once for the
+whole group when its tasks agree, and beside each task when they differ.
 A completed answer stays on its assigned turn. If a helper or a later turn
 started by the harness was interrupted, the assignment stays on hold.
 A helper marked interrupted can keep it on hold even if the reviewer
@@ -3884,11 +3888,13 @@ gets these fields, in reports, handoffs and `task_result`:
 
 When a task ends without being done and the person chose its target, giving
 work to another instance, Model or effort needs their approval. So does
-turning that choice into a desktop task. This holds from the turn that gave
-the task through the last turn that reads or reports a result of its group,
-and also if Lever has no record of who chose. A turn that Lever starts for
-another result of the group is no way around it. The parent can replace a target it chose itself without
-that approval, within the same access, privacy and cost limits.
+turning that choice into a desktop task. This holds in the turn that gave
+the task, while the group still has something to report, and in every later
+turn that hears of the group. A turn hears of it through a report, a notice,
+`task_result`, `task_messages` or a handoff, or when the parent stops the work
+itself. It holds too if Lever has no record of who chose. The parent can
+replace a target it chose itself without that approval, within the same
+access, privacy and cost limits.
 
 The copied transcript, title prompt and handoff include the review
 heading and the parent's answer. They omit the return prompt.
@@ -4047,7 +4053,8 @@ with `task_result` or a report brought it. A report leaves out what the
 parent already read. When nothing is left, the group closes without a turn,
 also after a restart. While Lever still compares the folder after a child
 changed files, a reading doesn't count, so the finished comparison still
-arrives.
+arrives. Nor does reading an interrupted task: once the person closes its
+group, the report still brings it, so the parent learns what they decided.
 The record decides, in the same transaction as the notice, the reading or the
 report turn:
 
@@ -4064,7 +4071,8 @@ moved to another folder, gets no notice there and holds back no other.
 [resume it or return what it saved](#recover-tasks). It wakes no parent. A
 working parent gets the notice, and the reports of other tasks in a group
 that reports each result go on and say that the person decides. Those tasks
-keep **Return pending** until their results arrive.
+keep **Return pending** until their results arrive. A result on hold is not
+pending, even when the next one to end will bring it along.
 
 A restart holds what has not arrived. Lever starts no turn for it, and the
 next turn the person starts gets the notice. [Stop](#stop) and

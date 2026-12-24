@@ -78,3 +78,57 @@ fn a_group_that_waits_for_all_of_its_work_says_so(cx: &mut TestAppContext) {
     drawer.hear(&working("group"));
     assert!(drawer.shows("Reports when all finish"), "{:?}", drawer.labels());
 }
+
+#[gpui::test]
+fn a_group_says_where_its_reports_stand_once_when_they_agree_and_for_each_task_when_they_differ(
+    cx: &mut TestAppContext,
+) {
+    const INTERRUPTED: &str = "Parent turn 2 was interrupted. Check that turn. The report won’t be sent again.";
+    const SAVED: &str = "Report saved in parent turn 3";
+    const READ: &str = "Read in parent turn 3";
+    const WAITS: &str = "Waiting to report to the parent";
+    let interrupted = json!({"state":"return-interrupted","turn":2,"revision":0});
+    let saved = json!({"state":"claimed","turn":3,"revision":2});
+    let read = json!({"state":"read","turn":3,"revision":2});
+    let waits = json!({"state":"returning","revision":2});
+    let resumed = json!({"state":"resumed","revision":2});
+    let mut drawer = Drawer::open(cx, 360.);
+    for (reports, said) in [
+        ([&interrupted, &Value::Null], vec![INTERRUPTED]),
+        ([&interrupted, &saved], vec![INTERRUPTED, SAVED]),
+        ([&saved, &read], vec![SAVED, READ]),
+        ([&saved, &waits], vec![SAVED, WAITS]),
+        ([&saved, &resumed], vec![SAVED, "Group resumed"]),
+        ([&saved, &saved], vec![SAVED]),
+        ([&waits, &waits], vec![]),
+    ] {
+        for turned in [false, true] {
+            let mut order = reports;
+            if turned {
+                order.reverse();
+            }
+            let tasks: Vec<_> = order
+                .into_iter()
+                .enumerate()
+                .map(|(at, report)| {
+                    let mut task = task(["ending", "names"][at], at as u64, "done", "each");
+                    task["recovery"] = report.clone();
+                    task["return_pending"] = json!(report == &waits);
+                    task
+                })
+                .collect();
+            drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[{
+                "turn":1,"message":"Run the council","state":"done","answer":"I gave it to two reviewers.",
+                "tasks":tasks}]}));
+            let mut shown = drawer.labels();
+            shown.retain(|label| [INTERRUPTED, SAVED, READ, WAITS, "Group resumed"].contains(&label.as_str()));
+            let mut said = said.clone();
+            if turned {
+                said.reverse();
+            }
+            assert_eq!(shown, said, "{order:?}");
+            let pending = drawer.win.debug_bounds("task-group-status").is_some();
+            assert_eq!(pending, order.contains(&&waits), "{order:?}");
+        }
+    }
+}

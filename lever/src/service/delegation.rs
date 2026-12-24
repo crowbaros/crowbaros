@@ -1190,7 +1190,7 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn task_handoff(&self, thread: &str, cwd: &str) -> Result<Option<String>, String> {
+    pub(super) fn task_handoff(&mut self, thread: &str, turn: u64, cwd: &str) -> Result<Option<String>, String> {
         const MAX_DECISION_ITEMS: usize = 8;
         let record = self.recorded();
         let tasks = record.task_progress(thread, cwd)?;
@@ -1229,6 +1229,8 @@ impl Service {
         let folder = evidence_json(&cwd)?;
         let decision = interruption_guidance(tasks.iter().map(|task| &task.result.task));
         let failure = failure_guidance(tasks.iter().map(|task| &task.result.task));
+        let told: Vec<_> = tasks.iter().map(|task| task.result.task.id.as_str()).collect();
+        self.record().heard_of(thread, turn, &told)?;
         Ok(Some(format!(
             "Current assignments in this thread work in the verified folder {folder}. A task of kind work can change files. The others are read-only. \
              Only the person can answer pending requests in the child that asked. \

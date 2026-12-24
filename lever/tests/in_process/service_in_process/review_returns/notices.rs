@@ -187,10 +187,30 @@ impl Scene {
         Some(named(&text))
     }
 
-    fn read(&mut self, task: usize) -> serde_json::Value {
+    fn call(&self, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
         let (auth, _) = mcp_credentials(&self.handle, "parent");
-        let call = json!({"op":"mcp-call","auth":auth,"meta_session":"s-parent","tool":"task_result",
-            "arguments":{"task":TASKS[task]}});
+        json!({"op":"mcp-call","auth":auth,"meta_session":"s-parent","tool":tool,"arguments":arguments})
+    }
+
+    fn asks_to_replace(&mut self, key: &str) -> bool {
+        let another = json!([{"instance":"fake","model":"another","effort":"high","brief":"Check the ending"}]);
+        let call = self.call("delegate", json!({"key":key,"assignments":another}));
+        let outcome = self.svc.handle_request(3, false, true, &call, &mut self.log);
+        let cards = outcome
+            .broadcasts
+            .iter()
+            .filter(|event| event.message["event"] == "request");
+        let cards: Vec<_> = cards.map(|event| event.message.clone()).collect();
+        for card in &cards {
+            let answer = json!({"op":"answer","thread":"parent","request":card["request"],"answer":"no"});
+            let answered = self.svc.handle_request(1, true, false, &answer, &mut self.log).reply;
+            assert_eq!(answered.unwrap()["reply"], "ok");
+        }
+        cards.iter().any(|card| card["title"] == "Replace requested delegate")
+    }
+
+    fn read(&mut self, task: usize) -> serde_json::Value {
+        let call = self.call("task_result", json!({"task":TASKS[task]}));
         let reply = self.svc.handle_request(2, false, true, &call, &mut self.log).reply;
         let reply = reply.unwrap_or_else(|| {
             let (reply, events) = project_result(&mut self.svc, &mut self.log, 2);
@@ -735,6 +755,113 @@ fn a_group_with_an_interrupted_task_shows_which_results_still_come() {
             assert_eq!(states(&now), [held, told, told]);
         }
         assert_eq!(scene.delivery(), "held");
+        scene.close();
+    }
+}
+
+#[test]
+fn a_result_put_on_hold_while_others_work_is_not_pending_until_the_next_one_ends() {
+    let dir = TempDir::new();
+    let mut scene = Scene::idle(&dir, "each", 3, false);
+    scene.ask("My next question");
+    let before = scene.shown();
+    scene.finish(0);
+    let waiting = scene.followed(before);
+    assert!(waiting[0].return_pending);
+    let folder = |scene: &Scene, cwd: &str| {
+        let moved = "UPDATE threads SET cwd=?1 WHERE id='parent'";
+        scene.db.execute(moved, [cwd]).unwrap();
+    };
+    folder(&scene, "/elsewhere");
+    scene.end_turn();
+    scene.wake();
+    assert!(scene.reports().is_empty());
+    assert_eq!(scene.delivery(), "collecting");
+    let held = scene.followed(waiting);
+    assert!(!held[0].return_pending);
+    assert_eq!(held[0].recovery.unwrap().state, RecoveryState::Held);
+    assert!(held[1].recovery.is_none() && held[2].recovery.is_none());
+    folder(&scene, "/tmp");
+    scene.finish(1);
+    assert_eq!(scene.reports(), [(3, vec!["first".to_owned(), "second".to_owned()])]);
+    let after = scene.followed(held);
+    assert!(
+        after.iter().all(|task| !task.return_pending && task.recovery.is_none()),
+        "{after:?}"
+    );
+    scene.close();
+}
+
+#[test]
+fn an_interrupted_report_turn_says_so_in_every_state_of_its_group() {
+    for restarts in [false, true] {
+        let dir = TempDir::new();
+        let mut scene = Scene::idle(&dir, "each", 2, true);
+        let before = scene.shown();
+        scene.finish(0);
+        assert!(scene.begin_report());
+        let interrupted = RecoveryState::ReturnInterrupted { turn: 2 };
+        let first = |tasks: &[TaskSummary]| tasks[0].recovery.map(|recovery| recovery.state);
+        let mut scene = if restarts {
+            let mut scene = scene.restarted(&dir);
+            scene.wake();
+            assert_eq!(scene.delivery(), "held");
+            scene
+        } else {
+            scene.handle.mark_exited("parent");
+            for event in scene.svc.on_harness_readable(&mut scene.log).broadcasts {
+                scene.see(event);
+            }
+            scene.busy = false;
+            scene.wake();
+            assert_eq!(scene.delivery(), "collecting");
+            let shown = scene.followed(before);
+            assert_eq!(first(&shown), Some(interrupted));
+            assert!(shown[1].recovery.is_none());
+            scene.finish(1);
+            assert!(scene.begin_report());
+            scene
+        };
+        let shown = scene.shown();
+        assert_eq!(first(&shown), Some(interrupted));
+        scene.close();
+    }
+}
+
+#[test]
+fn a_chosen_target_keeps_its_place_in_every_turn_that_hears_what_became_of_it() {
+    for way in ["nothing", "notice", "read", "stop"] {
+        let dir = TempDir::new();
+        let mut scene = Scene::idle(&dir, "group", 2, way == "notice");
+        scene.handle.mark_exited(&scene.children[0]);
+        scene.svc.on_harness_readable(&mut scene.log);
+        scene.wake();
+        assert_eq!(scene.delivery(), "held");
+        for turn in 2..4 {
+            scene.ask("Something else");
+            if way == "notice" {
+                assert_eq!(scene.notices().len(), 1);
+                assert_eq!(scene.asks_to_replace("sent"), turn == 2, "{turn}");
+                scene.answer(Answer::Taken);
+            } else {
+                assert!(!scene.asks_to_replace("before"), "{way} {turn}");
+            }
+            match way {
+                "read" => {
+                    assert_eq!(scene.read(0)["state"], "interrupted");
+                }
+                "stop" if turn == 2 => {
+                    let stop = scene.call("cancel_task", json!({"group":"group"}));
+                    let reply = scene.svc.handle_request(2, false, true, &stop, &mut scene.log).reply;
+                    assert_eq!(reply.unwrap()["ok"], true);
+                }
+                _ => {}
+            }
+            let heard = way == "read" || way != "nothing" && turn == 2;
+            assert_eq!(scene.asks_to_replace("after"), heard, "{way} {turn}");
+            scene.end_turn();
+        }
+        assert!(scene.reports().is_empty());
         scene.close();
     }
 }

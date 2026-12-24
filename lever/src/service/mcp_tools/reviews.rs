@@ -68,7 +68,10 @@ pub(super) enum ReviewTool {
         page: TaskResultPage,
         cwd: String,
     },
-    Stop(TaskChild),
+    Stop {
+        task: String,
+        child: TaskChild,
+    },
     StopGroup(GroupStop),
 }
 
@@ -311,7 +314,13 @@ impl Service {
                     ReviewTool::StopGroup(self.plan_group_stop(thread, &group, ReviewRequester::Agent)?)
                 }
                 Cancel::Task(task) => {
-                    let result = self.lookup_task_result(thread, &TaskResultPage { task, offset: 0 })?;
+                    let result = self.lookup_task_result(
+                        thread,
+                        &TaskResultPage {
+                            task: task.clone(),
+                            offset: 0,
+                        },
+                    )?;
                     if result.task.independent {
                         return Err(bad_request("This thread is independent. Only the person can stop it."));
                     }
@@ -320,7 +329,7 @@ impl Service {
                         .child
                         .filter(|_| result.task.ended.is_none())
                         .ok_or_else(|| bad_request("This task has already ended."))?;
-                    ReviewTool::Stop(child)
+                    ReviewTool::Stop { task, child }
                 }
             },
         };
@@ -387,13 +396,12 @@ impl Service {
             .child
             .as_ref()
             .is_some_and(|child| self.recorded().comparing_turn(&child.thread, child.turn));
-        if result.task.ended.is_some() && !comparing {
-            if let Err(err) = self.record().result_read(thread, &page.task, turn) {
-                crate::service::wire::store_failed(log, &err);
-                return review_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
-            }
-            result.task.return_pending = false;
+        let arrives = result.task.ended.is_some() && !comparing;
+        if let Err(err) = self.record().result_read(thread, &page.task, turn, arrives) {
+            crate::service::wire::store_failed(log, &err);
+            return review_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
         }
+        result.task.return_pending &= !arrives;
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,
@@ -533,6 +541,12 @@ impl Service {
         (mode.to_owned(), detail)
     }
 
+    fn note_heard(&mut self, thread: &str, turn: u64, work: &str, log: &mut Log) {
+        if let Err(err) = self.record().heard_of(thread, turn, &[work]) {
+            crate::service::wire::store_failed(log, &err);
+        }
+    }
+
     pub(super) fn run_review_tool(
         &mut self,
         peer: u64,
@@ -563,8 +577,14 @@ impl Service {
                 return self.review_targets_reply(outcome);
             }
             ReviewTool::Give(request) => self.handle_review(peer, request, Some(caller)),
-            ReviewTool::Stop(child) => self.cancel_review(child, log),
-            ReviewTool::StopGroup(stop) => self.stop_group(stop, log),
+            ReviewTool::Stop { task, child } => {
+                self.note_heard(thread, caller.turn, &task, log);
+                self.cancel_review(child, log)
+            }
+            ReviewTool::StopGroup(stop) => {
+                self.note_heard(thread, caller.turn, &stop.group, log);
+                self.stop_group(stop, log)
+            }
             ReviewTool::Result { page, cwd } => self.check_project_folders(
                 peer,
                 ProjectCheck::Result {

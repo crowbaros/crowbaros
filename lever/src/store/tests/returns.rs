@@ -1,6 +1,6 @@
 use super::desktop::task;
 use super::*;
-use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan};
+use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn};
 use crowbar_protocol::lever::{ReviewTools, TaskReport};
 
 fn give(store: &Store, child: &str) -> String {
@@ -93,7 +93,7 @@ fn give_both(store: &Store, report: &TaskReport) -> [String; 2] {
     [tasks[0].id.clone(), tasks[1].id.clone()]
 }
 
-fn end(store: &Store, child: &str, state: &TurnState) -> Option<crate::store::ReviewReturn> {
+fn end(store: &Store, child: &str, state: &TurnState) -> Option<ReviewReturn> {
     store.finish_turn(child, 1, state, None, 13).unwrap();
     let ended = store.finish_task(child, 1, 13).unwrap().unwrap();
     ended.ready.map(|mut ready| {
@@ -102,7 +102,7 @@ fn end(store: &Store, child: &str, state: &TurnState) -> Option<crate::store::Re
     })
 }
 
-fn report(store: &Store, ready: &crate::store::ReviewReturn) -> u64 {
+fn report(store: &Store, ready: &ReviewReturn) -> u64 {
     let turn = store.begin_result_turn(ready, "Results", 14).unwrap();
     store.finish_turn("parent", turn, &TurnState::Done, None, 15).unwrap();
     turn
@@ -128,7 +128,7 @@ fn a_target_the_person_chose_stands_until_the_last_turn_that_hears_from_its_grou
         in_parent("choice-read", |store| {
             let [chosen, _] = give_both(store, &choice);
             end(store, "chosen", &TurnState::Failed);
-            store.result_read("parent", &chosen, 1).unwrap();
+            store.result_read("parent", &chosen, 1, true).unwrap();
             assert!(stands(store, 1) && stands(store, 2));
             let turn = report(store, &end(store, "other", &TurnState::Done).unwrap());
             assert!(stands(store, turn), "{choice:?}");
@@ -139,7 +139,7 @@ fn a_target_the_person_chose_stands_until_the_last_turn_that_hears_from_its_grou
             end(store, "chosen", &TurnState::Failed);
             end(store, "other", &TurnState::Done);
             for task in &both {
-                store.result_read("parent", task, 2).unwrap();
+                store.result_read("parent", task, 2, true).unwrap();
             }
             assert!(stands(store, 2) && !stands(store, 3), "{choice:?}");
         });
@@ -174,4 +174,238 @@ fn an_interrupted_task_keeps_its_choice_and_only_its_own_report_waits_for_the_pe
             }
         });
     }
+}
+
+struct Standing {
+    report: &'static str,
+    delivery: &'static str,
+    on_hold: bool,
+    revision: i64,
+    state: &'static str,
+    read: Option<i64>,
+    told: Option<i64>,
+    returned: Option<i64>,
+    report_turn: &'static str,
+    other: &'static str,
+}
+
+impl Standing {
+    fn every() -> Vec<Self> {
+        let mut every = Vec::new();
+        for report in ["each", "group"] {
+            for delivery in ["collecting", "ready", "held", "suppressed", "delivered", "manual"] {
+                for state in ["working", "done", "interrupted", "refused"] {
+                    for other in ["working", "done", "read", "reported"] {
+                        for bits in 0..128_u8 {
+                            let on = |bit: u8| bits & (1 << bit) != 0;
+                            let standing = Self {
+                                report,
+                                delivery,
+                                state,
+                                other,
+                                on_hold: on(0),
+                                revision: if on(6) { 2 } else { 0 },
+                                read: on(1).then_some(if on(2) { 3 } else { 2 }),
+                                told: on(3).then_some(2),
+                                returned: on(4).then_some(3),
+                                report_turn: if on(5) { "interrupted" } else { "done" },
+                            };
+                            if standing.possible() && (on(1) || !on(2)) {
+                                every.push(standing);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        every
+    }
+
+    fn possible(&self) -> bool {
+        let heard = self.returned.is_some() || self.read.is_some();
+        let all_ended = self.state != "working" && self.other != "working";
+        let open = ["collecting", "ready", "held"].contains(&self.delivery);
+        (open || !self.on_hold && self.told.is_none())
+            && (self.report_turn == "done" || self.read == Some(3) || self.returned.is_some())
+            && (self.state != "working" || !heard && self.told.is_none())
+            && (self.state != "refused" || self.read.is_none() && self.told.is_none())
+            && (self.state != "refused" || self.report == "group" || self.returned.is_none())
+            && (self.returned.is_none() || self.read.is_none() || self.state == "interrupted")
+            && match self.delivery {
+                "collecting" => !all_ended && self.state != "interrupted" && self.each_reports_alone(),
+                "ready" => all_ended && (self.report == "group" || !self.on_hold) && self.each_reports_alone(),
+                "held" => {
+                    self.revision > 0 && (self.on_hold || self.state == "interrupted") && self.each_reports_alone()
+                }
+                "delivered" => {
+                    all_ended && (self.returned.is_some() || self.finished_read() || self.state == "refused")
+                }
+                "manual" => {
+                    all_ended
+                        && self.other != "done"
+                        && (self.finished_read() || self.state == "refused" || heard)
+                        && (self.state != "interrupted" || self.returned.is_some())
+                }
+                _ => true,
+            }
+    }
+
+    fn each_reports_alone(&self) -> bool {
+        self.report == "each" || self.returned.is_none() && self.other != "reported"
+    }
+
+    fn finished_read(&self) -> bool {
+        self.read.is_some() && self.state != "interrupted"
+    }
+
+    fn arrived(&self) -> Option<u64> {
+        let turn = self.returned.or(self.read.filter(|_| self.finished_read()))?;
+        Some(turn as u64)
+    }
+
+    fn save(&self, store: &Store, tasks: &[String; 2]) {
+        let turn = (self.delivery == "delivered").then_some(3);
+        store
+            .conn
+            .execute(
+                "UPDATE task_groups SET report=?1,delivery=?2,on_hold=?3,return_turn=?4",
+                params![self.report, self.delivery, self.on_hold, turn],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute("UPDATE task_groups SET recovery_version=?1", [self.revision])
+            .unwrap();
+        let ended = |state: &str| (state != "working").then_some(13);
+        let row = "UPDATE tasks SET state=?2,ended_at=?3,read_turn=?4,notice_turn=?5,return_turn=?6,
+                child_thread=CASE WHEN ?2='refused' THEN NULL WHEN position=0 THEN 'chosen' ELSE 'other' END,
+                child_turn=CASE WHEN ?2<>'refused' THEN 1 END WHERE id=?1";
+        store
+            .conn
+            .execute(
+                row,
+                params![
+                    tasks[0],
+                    self.state,
+                    ended(self.state),
+                    self.read,
+                    self.told,
+                    self.returned
+                ],
+            )
+            .unwrap();
+        let (state, read, returned) = match self.other {
+            "read" => ("done", Some(2), None),
+            "reported" => ("done", None, Some(3)),
+            state => (state, None, None),
+        };
+        store
+            .conn
+            .execute(row, params![tasks[1], state, ended(state), read, read, returned])
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE turns SET state=?1 WHERE thread_id='parent' AND turn_number=3",
+                [self.report_turn],
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn every_reader_agrees_on_where_a_result_stands() {
+    let every = Standing::every();
+    assert!(every.len() > 1000, "{}", every.len());
+    in_parent("standing", |store| check_readers(store, &every));
+}
+
+fn check_readers(store: &Store, every: &[Standing]) {
+    use crowbar_protocol::lever::RecoveryState;
+    let tasks = give_both(store, &TaskReport::Each);
+    for child in ["chosen", "other"] {
+        store.finish_turn(child, 1, &TurnState::Done, None, 13).unwrap();
+    }
+    for origin in [None, Some(TurnOrigin::TaskResult)] {
+        let turn = store.create_turn("parent", "Go on", None, origin, 14).unwrap();
+        store.finish_turn("parent", turn, &TurnState::Done, None, 15).unwrap();
+    }
+    let group: String = store
+        .conn
+        .query_row("SELECT id FROM task_groups", [], |row| row.get(0))
+        .unwrap();
+    let target = ReviewReturn {
+        tasks: Vec::new(),
+        recovered: false,
+        parent: "parent".into(),
+        turn: 1,
+        group: group.clone(),
+        instance: None,
+        cwd: "/tmp".into(),
+    };
+    store.conn.execute_batch("BEGIN").unwrap();
+    for standing in every {
+        standing.save(store, &tasks);
+        let shown = store.group_tasks("parent", &group).unwrap().remove(0);
+        let state = shown.recovery.map(|recovery| recovery.state);
+        let said = format!(
+            "{} {} on_hold={} revision={} {} read={:?} told={:?} returned={:?} {} other={}: {state:?}",
+            standing.report,
+            standing.delivery,
+            standing.on_hold,
+            standing.revision,
+            standing.state,
+            standing.read,
+            standing.told,
+            standing.returned,
+            standing.report_turn,
+            standing.other
+        );
+        let ended = standing.state != "working";
+        let open = ["collecting", "ready", "held"].contains(&standing.delivery);
+        let next = store
+            .review_results(&target)
+            .unwrap()
+            .iter()
+            .any(|result| result.task.id == tasks[0]);
+
+        assert_eq!(shown.return_pending, next, "{said}");
+        assert!(!next || ended && open && standing.arrived().is_none(), "{said}");
+        let released = standing.delivery == "ready" && standing.state == "interrupted";
+        assert!(!released || next || standing.returned.is_some(), "{said}");
+
+        let interrupted = standing.report_turn == "interrupted" && standing.arrived() == Some(3);
+        let told = state == Some(RecoveryState::ReturnInterrupted { turn: 3 });
+        assert!(!interrupted || told, "{said}");
+        assert!(!told || interrupted || !open && standing.arrived().is_none(), "{said}");
+        let held = state.is_some_and(RecoveryState::held);
+        assert!(!held || !next && standing.arrived().is_none(), "{said}");
+
+        let untold = store
+            .untold_tasks("parent")
+            .unwrap()
+            .iter()
+            .any(|untold| untold.task.id == tasks[0]);
+        let new = open && ended && standing.arrived().is_none() && standing.read.or(standing.told).is_none();
+        assert_eq!(untold, new && standing.state != "refused", "{said}");
+
+        if ended && standing.arrived().is_none() && standing.other == "working" {
+            let progress = store.task_progress("parent", "/tmp").unwrap();
+            let task = progress.iter().find(|task| task.result.task.id == tasks[0]).unwrap();
+            assert!(!task.report_suppressed || !next, "{said}");
+            assert!(task.report_suppressed || next || standing.report == "group", "{said}");
+        }
+
+        store.close_heard_group(&group).unwrap();
+        let delivery: String = store
+            .conn
+            .query_row("SELECT delivery FROM task_groups", [], |row| row.get(0))
+            .unwrap();
+        if delivery != standing.delivery {
+            let closed = store.group_tasks("parent", &group).unwrap().remove(0);
+            assert!(!closed.return_pending && delivery == "manual", "{said}");
+            assert!(standing.arrived().is_some() || standing.state == "refused", "{said}");
+        }
+    }
+    store.conn.execute_batch("ROLLBACK").unwrap();
 }

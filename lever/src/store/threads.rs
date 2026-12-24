@@ -21,9 +21,10 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, HarnessKind, NotePlace, RecoveryState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskReport,
-    TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
+    ActState, HarnessKind, NotePlace, RecoveryState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskState,
+    TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
+use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -206,15 +207,11 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         (SELECT substr(ct.answer,1,512) FROM turns ct
                          WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='done')
                     END,
-                    t.at,t.seq,g.stopped,g.delivery,g.recovery_version,g.report,g.on_hold,
-                    t.return_turn IS NOT NULL OR t.read_turn IS NOT NULL AS heard,
-                    t.return_turn IS NULL AND (t.read_turn IS NOT NULL OR g.return_turn IS NULL) AS only_read,
-                    COALESCE(t.return_turn,t.read_turn,g.return_turn,(SELECT max(COALESCE(o.return_turn,o.read_turn))
-                        FROM tasks o WHERE o.group_id=g.id)) AS return_turn,
-                    CASE WHEN g.return_turn IS NOT NULL THEN
-                        (SELECT r.state FROM turns r WHERE r.thread_id=g.parent_thread
-                          AND r.turn_number=COALESCE(t.return_turn,t.read_turn,g.return_turn))
-                    END AS return_state,
+                    t.at,t.seq,g.stopped,g.delivery,g.recovery_version,g.report,
+                    (SELECT a.arrival FROM task_arrivals a WHERE a.task=t.id) AS arrival,
+                    (SELECT a.turn FROM task_arrivals a WHERE a.task=t.id) AS arrival_turn,
+                    (SELECT a.only_read FROM task_arrivals a WHERE a.task=t.id) AS only_read,
+                    (SELECT a.turn_interrupted FROM task_arrivals a WHERE a.task=t.id) AS arrival_interrupted,
                     CASE WHEN t.progress_turn IS NOT NULL THEN
                         (SELECT nullif(p.turn_number,t.child_turn) FROM interrupted_progress p WHERE p.task=t.id)
                     END AS progress_turn,
@@ -315,9 +312,7 @@ fn single_line_preview(raw: Option<String>) -> Option<String> {
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let independent = r.get(17)?;
     let ended: Option<i64> = r.get(12)?;
-    let delivery: String = r.get("delivery")?;
-    let report = TaskReport::from(r.get::<_, String>("report")?);
-    let heard: bool = r.get("heard")?;
+    let arrival: Arrival = r.get("arrival")?;
     let child = match r.get::<_, Option<String>>(9)? {
         Some(thread) => Some(TaskChild {
             thread,
@@ -326,17 +321,8 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => None,
     };
     let state = TaskState::from(r.get::<_, String>(5)?);
-    let returns_alone = !heard && report == TaskReport::Each && state != TaskState::Refused;
-    let still_returns =
-        returns_alone && state != TaskState::Interrupted && (ended.is_none() || !r.get::<_, bool>("on_hold")?);
-    let return_pending = match delivery.as_str() {
-        "ready" => !heard,
-        "collecting" if ended.is_none() => independent,
-        "collecting" => returns_alone,
-        "held" => still_returns && (ended.is_some() || independent),
-        _ => false,
-    };
-    let recovery = recovery::summary(r, independent, still_returns, heard && state != TaskState::Interrupted)?;
+    let return_pending = arrival == Arrival::Next || arrival == Arrival::Later && ended.is_none() && independent;
+    let recovery = recovery::summary(r, independent, arrival)?;
     let retry = retries::summary(r, ended.is_none())?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
@@ -409,7 +395,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
         group_stopped: r.get("stopped")?,
         return_pending,
-        report,
+        report: r.get::<_, String>("report")?.into(),
         overlaps: overlaps(r.get("overlaps")?, &r.get::<_, String>("work_folder")?).map_err(|error| {
             let column = r.as_ref().column_index("overlaps").unwrap_or_default();
             rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
@@ -761,7 +747,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,kind,stopped,delivery,recovery_version,return_turn,report,on_hold FROM task_groups
+             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,kind,stopped,delivery,recovery_version,report FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g
