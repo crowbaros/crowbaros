@@ -273,7 +273,7 @@ pub(crate) fn is_main_tool(tool: &str) -> bool {
 }
 
 pub(crate) fn delegates(tool: &str) -> bool {
-    is_review_tool(tool) || DISCUSSION_TOOLS.contains(&tool) || tool == TOOL_LAUNCH_THREAD
+    is_review_tool(tool) || tool == TOOL_LAUNCH_THREAD
 }
 
 /// Tools that act on other threads or on the project itself.

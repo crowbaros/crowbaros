@@ -22,11 +22,11 @@ use crate::project::copies::{CopyPage, CopyPlan, CopyUse};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
     ActPatch, ActPlace, ActRecord, ArchiveScope, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope,
-    GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo,
-    PendingMoveUpdate, PostResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ReviewFolder, ReviewGroup,
-    ReviewPlan, ReviewResult, ReviewReturn, Said, SameSessionTarget, SideLink, Speaker, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord,
-    ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
+    DiscussionSeat, GroupStop, LeftAct, NewNotice, NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove,
+    NewVideo, PendingMoveUpdate, PostResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, ReviewFolder,
+    ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Said, SameSessionTarget, SideLink, Speaker, Store,
+    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
+    ThreadRecord, ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -952,6 +952,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<ReviewResult>, String> {
         self.store.task_result(parent, page)
+    }
+
+    pub(super) fn discussion_seat(&self, member: &TaskChild) -> Result<Option<DiscussionSeat>, String> {
+        self.store.discussion_seat(member)
     }
 
     pub(super) fn discussion(

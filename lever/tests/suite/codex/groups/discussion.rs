@@ -166,16 +166,19 @@ fn an_unexpected_tool_withholds_the_brief_from_a_collaborator() {
 
 #[test]
 fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
+    for access in [["parent", "parent"], ["parent", "commands"], ["commands", "commands"]] {
+        discuss_the_draft(access);
+    }
+}
+
+fn discuss_the_draft([draft, examples]: [&str; 2]) {
     let dir = TempDir::new();
-    std::fs::write(
-        dir.0.join("discussion"),
-        json!({
-            "key":"draft","purpose":"Review the draft","messages":true,"assignments":[
-                {"instance":"fixture","model":"fixture","effort":"high","brief":"Check the draft.","purpose":"Draft","access":"commands"},
-                {"instance":"fixture","model":"fixture","effort":"high","brief":"Count the examples.","purpose":"Examples","access":"commands"}
-            ]
-        }).to_string(),
-    ).unwrap();
+    let assignment = |brief: &str, purpose: &str, access: &str| json!({"instance":"fixture","model":"fixture","effort":"high","brief":brief,"purpose":purpose,"access":access});
+    let request = json!({"key":"draft","purpose":"Review the draft","messages":true,"assignments":[
+        assignment("Check the draft.", "Draft", draft),
+        assignment("Count the examples.", "Examples", examples)
+    ]});
+    std::fs::write(dir.0.join("discussion"), request.to_string()).unwrap();
     let (lever, mut peer, parent) = review_parent(&dir.0);
     let (_, n) = send(&mut peer, Some(&parent), "Discuss the draft");
     assert_eq!(

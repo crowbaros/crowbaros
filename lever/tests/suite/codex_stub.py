@@ -135,8 +135,8 @@ def call_tools(bridge, calls):
 
 def task_call(name, **arguments):
     result = call_tools(bridge, [{"name": name, "arguments": arguments}])
-    if review:
-        assert sorted(result["tools"]) == ["task_message", "task_messages"]
+    messages = {"task_message", "task_messages"}
+    assert set(result["tools"]) == messages if review else messages <= set(result["tools"])
     reply = result["replies"][0]
     assert "error" not in reply, reply
     return reply
@@ -165,20 +165,23 @@ def discuss_draft():
 
 
 def ask_parent():
-    isolated = call_tools(bridge, [
+    outside = [
         {"name":"task_messages", "caller":"helper", "arguments":{}},
         {"name":"task_messages", "arguments":{"group":"other"}},
         {"name":"task_message", "arguments":{"to":"group","text":"unavailable","key":"other","group":"other"}},
-        {"name":"read_thread", "arguments":{"thread":owner}},
-        {"name":"list_threads", "arguments":{}},
         {"name":"delegate", "arguments":{}},
-        {"name":"request_secret", "arguments":{}},
         {"name":"task_result", "arguments":{"task":"another"}},
         {"name":"send_thread", "arguments":{}},
+    ]
+    beyond_reading = [
+        {"name":"read_thread", "arguments":{"thread":owner}},
+        {"name":"list_threads", "arguments":{}},
+        {"name":"request_secret", "arguments":{}},
         {"name":"start_recording", "arguments":{}},
         {"name":"stop_recording", "arguments":{}},
         {"name":"apps_start", "arguments":{"id":"sample.desktop"}},
-    ])
+    ]
+    isolated = call_tools(bridge, outside + (beyond_reading if review else []))
     assert all("error" in reply for reply in isolated["replies"])
     question = task_call("task_message", key="question", kind="question", to="parent",
                          text="Which section needs a check?")
@@ -716,9 +719,9 @@ for line in sys.stdin:
             done(json.dumps(call_tools(bridge, json.loads((home / "window-calls").read_text()))))
         elif text == "Discuss the draft":
             discuss_draft()
-        elif review and bridge and text.startswith("Check the draft."):
+        elif delegate and bridge and "Check the draft." in text:
             ask_parent()
-        elif review and bridge and text.startswith("Count the examples."):
+        elif delegate and bridge and "Count the examples." in text:
             count_examples()
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))

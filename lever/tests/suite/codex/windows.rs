@@ -208,14 +208,14 @@ fn a_child_cannot_use_what_is_the_parents_and_asks_the_person_for_its_own() {
     let acts = root.requests();
     assert_eq!(acts.len(), 1, "{acts:?}");
     assert_eq!(acts[0]["thread_id"], child.as_str(), "{acts:?}");
-    assert!(
-        result["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|name| { !["delegate", "task_message", "task_messages"].contains(&name.as_str().unwrap()) }),
-        "{result}"
+    assert_eq!(
+        heard[6]["error"], "This assignment works independently. Put what you found in your answer.",
+        "{heard:?}"
     );
+    let tools = result["tools"].as_array().unwrap();
+    for (tool, offered) in [("delegate", false), ("task_message", true), ("task_messages", true)] {
+        assert_eq!(tools.contains(&json!(tool)), offered, "{tool}: {result}");
+    }
     let parent = resume(&mut desk.peer, &parent)["turns"][0].clone();
     assert!(
         parent["share_requests"].as_array().is_none_or(Vec::is_empty),

@@ -687,11 +687,11 @@ choices with `crowbar-agent tasks` in `desktop.log`.
 
 Run `lab/void/desktop_check.py --only task-messages` on its own. The
 [scenario](scenarios/task_messages.py) uses a scripted Codex parent and two
-scripted Codex children in the disposable guest. The parent asks for
-`commands`, so both children are read-only. The scenario needs no account
-or live Model. It checks `crowbar-agent tasks PARENT` before and after the
-decision and opens the question with `crowbar-agent --resume CHILD`.
-Open `drawer-messages-*.png` in order.
+scripted Codex children in the disposable guest. Both children have the
+parent’s access. The scenario needs no account or live Model. It checks
+`crowbar-agent tasks PARENT` before and after the decision and opens the
+question with `crowbar-agent --resume CHILD`. Open
+`drawer-messages-*.png` in order.
 
 | Input | Frame | What to look for |
 | --- | --- | --- |

@@ -14,9 +14,9 @@ use crowbar_protocol::lever::{
 
 const CANNOT_DELEGATE: &str = "Side can’t give work to other threads or launch one. Ask for that in the parent thread.";
 
-const CHILD_CANNOT_DELEGATE: &str = "A child can’t give work to other threads, message them or change the project. Finish with what remains so the parent can decide.";
+const CHILD_CANNOT_DELEGATE: &str = "A child can’t give work to other threads, act on them or manage the project. Finish with what remains so the parent can decide.";
 
-const FORMER_CHILD_CANNOT_DELEGATE: &str = "This thread began as a child, so it can’t give work to other threads, message them or change the project. Start a new thread for that.";
+const FORMER_CHILD_CANNOT_DELEGATE: &str = "This thread began as a child, so it can’t give work to other threads, message them or manage the project. Start a new thread for that.";
 
 const OVER_PARENT: &str =
     "Side can’t have more access than its parent. Change the parent’s access first or make this Side independent.";

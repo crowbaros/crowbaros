@@ -1,4 +1,4 @@
-use super::{DiscussionPage, DiscussionScope, NewTaskMessage, PostResult, ReviewFolder, Store};
+use super::{DiscussionPage, DiscussionScope, DiscussionSeat, NewTaskMessage, PostResult, ReviewFolder, Store};
 use crowbar_protocol::lever::{TaskChild, TaskDiscussion, TaskMessage, TaskMessageKind, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 
@@ -12,6 +12,26 @@ fn failed(e: rusqlite::Error) -> String {
 }
 
 impl Store {
+    pub(crate) fn discussion_seat(&self, member: &TaskChild) -> Result<Option<DiscussionSeat>, String> {
+        self.conn
+            .query_row(
+                "SELECT g.parent_thread,g.id,EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)
+                 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
+                   AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=t.child_thread)",
+                params![member.thread, member.turn as i64],
+                |row| {
+                    Ok(DiscussionSeat {
+                        parent: row.get(0)?,
+                        group: row.get(1)?,
+                        exchanges: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(failed)
+    }
+
     pub(crate) fn waiting_for_message(&self, scope: &DiscussionScope, after: u64) -> bool {
         self.conn
             .prepare_cached(&format!(
@@ -60,8 +80,8 @@ impl Store {
              JOIN turns a ON a.thread_id=c.id AND a.turn_number=t.child_turn
              WHERE t.group_id=?1 AND t.ended_at IS NULL AND t.stop_scope IS NULL
                AND NOT c.archived AND NOT c.waits_stopped AND a.state='working' AND a.origin='assignment'
-               AND c.cwd=t.cwd AND c.mode=t.access AND a.mode=t.access AND t.access=?2 AND c.harness_instance=t.instance
-               AND c.model=t.model AND c.effort=t.effort
+               AND c.cwd=t.cwd AND c.harness_instance=t.instance AND c.model=t.model AND c.effort=t.effort
+               AND (t.limited_to='parent' OR t.access=?2 AND c.mode=t.access AND a.mode=t.access)
                AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND NOT EXISTS(SELECT 1 FROM tasks later WHERE later.child_thread=c.id AND later.child_turn>t.child_turn)
              ORDER BY t.position",
