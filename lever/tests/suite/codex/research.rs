@@ -190,7 +190,7 @@ fn watched_research(surface: &mut UnixStream, parent: &str, child: &str, expecte
 }
 
 #[test]
-fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
+fn a_task_from_the_terminal_shows_the_parent_and_returns_behind_queued_input() {
     let dir = TempDir::new();
     let folder = dir.0.join("plain");
     std::fs::create_dir(&folder).unwrap();
@@ -216,7 +216,7 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     let initial = call(&mut surface, json!({"op":"list","watch":true}));
     assert!(initial["threads"].is_array());
     let result = terminal(&[
-        "research",
+        "delegate",
         &parent,
         "1",
         "--harness",
@@ -225,19 +225,25 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
         "fixture",
         "--effort",
         "high",
+        "--access",
+        "commands",
         "--key",
         "count",
         "part 1",
     ]);
-    let mut request = review(&parent, "count", "part 1");
-    request["op"] = json!("research");
-    let receipt = call(&mut peer, request);
+    let receipt = call(
+        &mut peer,
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"count","assignments":[
+            {"instance":"fixture","model":"fixture","effort":"high","access":"commands","brief":"part 1"}
+        ]}),
+    );
+    let receipt = receipt["tasks"][0].clone();
     let child = receipt["child"].as_str().unwrap();
     assert!(
-        result.contains(&format!("Open the research task with crowbar-agent --resume {child}")),
+        result.contains(&format!("Open the task with crowbar-agent --resume {child}")),
         "{result}"
     );
-    crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
+    crate::common::wait_until("the task starts", || dir.0.join("ready-1").exists());
     let mut check_activity = |expected| watched_research(&mut surface, &parent, child, expected);
     check_activity(json!("waiting-for-results"));
     let older = call(&mut peer, json!({"op":"tasks","thread":parent,"before":i64::MAX}));
@@ -245,7 +251,9 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     assert!(older.get("parent_activity").is_none());
     let tasks = terminal(&["tasks", &parent]);
     assert!(
-        tasks.contains("Parent waiting for results") && tasks.contains("Research · ") && tasks.contains(child),
+        tasks.contains("Parent waiting for results")
+            && tasks.contains(" · Read-only commands")
+            && tasks.contains(child),
         "{tasks}"
     );
     let question = call(&mut peer, json!({"op":"send","thread":parent,"text":"run"}));
@@ -271,7 +279,7 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
     check_activity(Value::Null);
     let shown = terminal(&["--resume", child]);
-    for expected in ["Research · ", &parent, "> part 1", "Finding 1"] {
+    for expected in [" · Read-only commands", &parent, "[Brief] > part 1", "Finding 1"] {
         assert!(shown.contains(expected), "{shown}");
     }
     assert!(!shown.contains("Private parent"));
@@ -286,7 +294,7 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     assert_eq!(turns[4]["origin"], "task-result");
     assert!(turns[4]["message"].as_str().unwrap().contains("Finding 1"));
     let continued = terminal(&[
-        "research",
+        "delegate",
         &parent,
         "5",
         "--harness",
@@ -295,7 +303,7 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
         "fixture",
         "--effort",
         "high",
-        "--reuse-child",
+        "--child",
         child,
         "--done-when",
         "Give the corrected total",

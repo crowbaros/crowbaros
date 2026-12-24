@@ -143,10 +143,8 @@ pub fn run() -> ExitCode {
         Command::Tasks { thread } => commands::tasks(&mut lever, thread),
         Command::Recover { thread, group, action } => commands::recover(&mut lever, thread, group.as_deref(), action),
         Command::Promote { thread } => commands::promote(&mut lever, thread),
-        Command::Assign(request, task) => commands::assign(&mut lever, request.clone(), task),
-        Command::Reviewers { thread, instance, work } => {
-            commands::reviewers(&mut lever, thread, instance.as_deref(), *work)
-        }
+        Command::Delegate(request) => commands::delegate(&mut lever, request.clone()),
+        Command::Targets { thread, instance } => commands::targets(&mut lever, thread, instance.as_deref()),
         Command::SetSwitch { thread, switch, on } => commands::set_switch(&mut lever, thread, switch, *on),
         Command::Switches { instance, model } => commands::switches(&mut lever, instance.as_deref(), model),
         Command::Efforts { instance, model } => commands::efforts(&mut lever, instance.as_deref(), model),

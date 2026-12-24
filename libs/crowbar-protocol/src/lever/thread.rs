@@ -72,7 +72,7 @@ pub struct TaskParent {
 
 impl TaskParent {
     pub fn promotion_explanation(&self) -> &'static str {
-        if self.kind == TaskKind::Work {
+        if !self.access.limited() {
             "This thread will keep the access it has now, and the parent’s access will no longer limit it. \
              Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
         } else {
@@ -597,6 +597,9 @@ impl TaskSummary {
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
                             || arrival > prior_arrival
+                            || self.changes != previous.changes
+                            || self.overlaps != previous.overlaps
+                            || self.mode != previous.mode
                             || previous.recovery.is_none() && self.recovery.is_some_and(|r| r.state.held())
                             || previous.recovery.is_some_and(|r| r.state.held())
                                 && !self.recovery.is_some_and(|r| r.state.held())
