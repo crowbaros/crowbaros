@@ -58,9 +58,6 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: ${{ env.CI_SOURCES }}
 
-      - name: Check the workflow and its inputs
-        run: python3 -m unittest discover -s .github/workflows -p "test_*.py"
-
       - name: Classify the changed files
         id: classify
         env:
@@ -70,6 +67,23 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: python3 .github/workflows/classify.py
+
+  workflow:
+    name: Workflow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.CI_SOURCES }}
+
+      - name: Check the workflow and its inputs
+        run: |
+          printf '%s\n' .github/workflows/test_*.py | xargs -P 4 -I{} sh -c \
+            'python3 -m unittest discover -s .github/workflows -p "$(basename "$1")"' - {}
 
   check:
     name: Lab scripts
@@ -213,7 +227,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever", "Codex"]' || '["Crates"]') }}
+        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever 1 of 3", "Lever 2 of 3", "Lever 3 of 3", "Codex"]' || '["Crates"]') }}
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
@@ -248,7 +262,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ${{ steps.rustc.outputs.prefix }}${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', '!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt') }}
+          key: ${{ steps.rustc.outputs.prefix }}${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', '!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}
           restore-keys: |
             ${{ steps.rustc.outputs.prefix }}
             ci-rust-${{ hashFiles('Cargo.lock') }}-
@@ -341,8 +355,9 @@ jobs:
           fi
 
       - name: Test Lever
-        if: matrix.suite == 'Lever'
+        if: startsWith(matrix.suite, 'Lever')
         env:
+          SUITE: ${{ matrix.suite }}
           RUST_TEST_THREADS: "8"
         run: |
           python3 -u .github/workflows/lever_tests.py
@@ -362,17 +377,31 @@ jobs:
             curl -fsSL --retry 3 "https://github.com/openai/codex/releases/download/rust-v$version/$asset" -o "$codex.tar.gz"
             echo "$sha  $codex.tar.gz" | sha256sum -c -
             tar -xzf "$codex.tar.gz" -C "$codex"
-            sync
-            export CROWBAR_CODEX="$codex/bin/codex"
-            cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 | python3 -u .github/workflows/suite_times.py "Codex $version"
+            versions+=("$version")
           done <<< "$OLDEST_CODEX"$'\n'"$newest_codex"
+          sync
+          for version in "${versions[@]}"; do
+            (
+              export CROWBAR_CODEX="$RUNNER_TEMP/codex-$version/bin/codex"
+              cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 | python3 -u .github/workflows/suite_times.py "Codex $version"
+            ) > "$RUNNER_TEMP/codex-$version.log" &
+            running+=("$!")
+          done
+          failed=()
+          for i in "${!versions[@]}"; do
+            wait "${running[i]}" || failed+=("${versions[i]}")
+            echo "Codex ${versions[i]}"
+            cat "$RUNNER_TEMP/codex-${versions[i]}.log"
+          done
+          if (( ${#failed[@]} )); then
+            echo "Failed on Codex ${failed[*]}"
+            exit 1
+          fi
 
       - name: Prepare the Rust cache
         if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
         run: |
-          cargo clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings
-          cargo clippy --locked -p crowbar-lever -- -D warnings
-          cargo test --locked --all-features -p crowbar-lever --no-run
+          python3 .github/workflows/prune_builds.py rust
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
@@ -442,7 +471,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}-${{ hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', 'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt') }}
+          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}-${{ hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', 'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}
           restore-keys: |
             ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-
             ci-interface-
@@ -578,20 +607,10 @@ jobs:
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           python3 libs/crowbar-spelling/tests/fixtures/desktop.py --interface-packages "${packages[@]}"
 
-      - name: Build what the desktop checks run
-        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
-        run: |
-          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
-          PYTHONPATH=libs/crowbar-theme/tests/fixtures/saved-appearance:libs/crowbar-spelling/tests/fixtures \
-            python3 -c 'import desktop, journey, sys; journey.binaries(sys.argv[1:]); desktop.binaries(sys.argv[1:])' "${packages[@]}"
-
       - name: Prepare the Interface cache
         if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         run: |
-          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
-          args=()
-          for p in "${packages[@]}"; do args+=(-p "$p"); done
-          cargo test --locked --all-features "${args[@]}" --no-run
+          python3 .github/workflows/prune_builds.py interface
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
@@ -905,7 +924,7 @@ jobs:
   gate:
     name: CI passed
     if: always()
-    needs: [changes, check, hone, guardrails, rust, shell, compositor, verify, boot]
+    needs: [changes, workflow, check, hone, guardrails, rust, shell, compositor, verify, boot]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

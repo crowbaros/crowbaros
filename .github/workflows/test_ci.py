@@ -24,6 +24,8 @@ import check_python
 import check_shell
 import classify
 from desktop_key import desktop_key
+import lever_tests
+import prune_builds
 import verify
 
 # Isolate git from host/system config so tests match CI runner defaults.
@@ -633,14 +635,33 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['rust_packages'].split(), ['crowbar-agent', 'crowbar-lever'])
         self.assertEqual(needs['interface_packages'], '')
 
-    def test_every_change_checks_the_workflow_once_before_using_its_selection(self):
+    def test_every_change_checks_the_workflow_beside_the_jobs_it_selects(self):
         workflow = WORKFLOW.read_text()
-        command = 'python3 -m unittest discover -s .github/workflows -p "test_*.py"'
-        self.assertEqual(workflow.count(command), 1)
-        changes = workflow.split('  changes:\n', 1)[1].split('  check:\n', 1)[0]
-        self.assertIn(f'        run: {command}\n', changes)
-        self.assertLess(changes.index(command), changes.index('run: python3 .github/workflows/classify.py'))
-        self.assertNotIn('    if:', changes)
+        changes, job = workflow.split('  changes:\n', 1)[1].split('  check:\n', 1)[0].split('  workflow:\n')
+        self.assertIn('run: python3 .github/workflows/classify.py', changes)
+        for part in (changes, job):
+            self.assertNotIn('    if:', part)
+            self.assertNotIn('needs:', part)
+        gate = workflow.split('  gate:\n', 1)[1]
+        self.assertRegex(gate, r'needs: \[changes, workflow, ')
+
+    def test_the_workflow_job_runs_every_test_file_and_fails_when_any_does(self):
+        tests = self.repo / '.github/workflows'
+        case = 'import unittest\nclass Case(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue({})\n'
+        script = step_script('Check the workflow and its inputs')
+
+        def run(**results):
+            for name, passes in results.items():
+                (tests / f'test_{name}.py').write_text(case.format(passes))
+            return subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=self.env, text=True,
+                                  capture_output=True)
+
+        passed = run(one=True, two=True, three=True)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertEqual(passed.stderr.count('Ran 1 test'), 3)
+        for broken in ('one', 'two', 'three'):
+            with self.subTest(broken=broken):
+                self.assertNotEqual(run(**{name: name != broken for name in ('one', 'two', 'three')}).returncode, 0)
 
     def test_the_guardrails_own_formatting_and_the_xtask_suite(self):
         workflow = WORKFLOW.read_text()
@@ -691,11 +712,13 @@ class Changes(unittest.TestCase):
     def test_the_rust_legs_together_test_every_package_but_xtask(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertIn("contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') "
-                      """&& '["Crates", "Lever", "Codex"]' || '["Crates"]'""", job)
+                      """&& '["Crates", "Lever 1 of 3", "Lever 2 of 3", "Lever 3 of 3", "Codex"]' || '["Crates"]'""", job)
         self.assertIn('fail-fast: false', job)
-        for step, leg in [('Lint', 'Crates'), ('Test', 'Crates'), ('Test Lever', 'Lever'),
+        for step, leg in [('Lint', 'Crates'), ('Test', 'Crates'),
                           ('Test Lever on real Codex', 'Codex')]:
             self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
+        self.assertIn("- name: Test Lever\n        if: startsWith(matrix.suite, 'Lever')\n"
+                      "        env:\n          SUITE: ${{ matrix.suite }}\n", job)
         self.assertIn('RUST_TEST_THREADS: "8"', job)
         cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
 
@@ -716,13 +739,16 @@ class Changes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp, OLDEST_CODEX='1.0.0 old'):
             cargo += 'sudo() { :; }\ncurl() { printf "%s\\n" "$4"; }\nsha256sum() { cat; }\n'
             cargo += 'tar() { echo unpacked; }\nsync() { echo flushed; }\n'
+            versions = [('1.0.0', 'old'), newest]
+            command = ('test --locked --all-features -p crowbar-lever --test suite -- '
+                       '--ignored --test-threads=1 real_codex')
             self.assertEqual(ran('Test Lever on real Codex', ''), [
-                line for version, sha in [('1.0.0', 'old'), newest] for line in (
+                *(line for version, sha in versions for line in (
                     f'https://github.com/openai/codex/releases/download/rust-v{version}/{asset}',
                     f'{sha}  {temp}/codex-{version}.tar.gz',
-                    'unpacked', 'flushed',
-                    'test --locked --all-features -p crowbar-lever --test suite -- '
-                    '--ignored --test-threads=1 real_codex')])
+                    'unpacked')),
+                'flushed',
+                *(line for version, _ in versions for line in (f'Codex {version}', command))])
         real = (REPO_ROOT / 'lever/tests/suite/codex/real_client.rs').read_text()
         names = re.findall(r'#\[test\]\n#\[ignore[^\n]*\]\nfn (\w+)', real)
         self.assertEqual(len(names), real.count('#[test]'))
@@ -740,6 +766,22 @@ class Changes(unittest.TestCase):
             with self.subTest(affected=affected):
                 args = ''.join(f' -p {package}' for package in tested)
                 self.assertEqual(ran('Test', affected), [f'test --locked --all-features{args}'] if tested else [])
+
+    def test_a_codex_release_that_fails_fails_the_job_and_shows_both_logs(self):
+        newest = json.loads((REPO_ROOT / '.github/workflows/harness_releases.json').read_text())['codex']['version']
+        for broken in ([], ['1.0.0'], [newest], ['1.0.0', newest]):
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as temp:
+                stubs = ('sudo() { :; }\ncurl() { :; }\nsha256sum() { cat > /dev/null; }\ntar() { :; }\nsync() { :; }\n'
+                         'cargo() { echo "ran $CROWBAR_CODEX"; case " $BROKEN " in *" $CROWBAR_CODEX "*) return 101 ;; esac; }\n')
+                programs = {version: f'{temp}/codex-{version}/bin/codex' for version in ('1.0.0', newest)}
+                env = dict(os.environ, RUNNER_TEMP=temp, OLDEST_CODEX='1.0.0 old',
+                           BROKEN=' '.join(programs[version] for version in broken))
+                result = subprocess.run(['bash', '-e', '-c', stubs + step_script('Test Lever on real Codex')],
+                                        cwd=REPO_ROOT, env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1 if broken else 0, result.stdout + result.stderr)
+                for program in programs.values():
+                    self.assertIn(f'ran {program}\n', result.stdout)
+                self.assertEqual(f"Failed on Codex {' '.join(broken)}\n" in result.stdout, bool(broken))
 
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
@@ -818,20 +860,9 @@ class Changes(unittest.TestCase):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
         guard = ("if: matrix.suite == 'Lint' && github.event_name != 'pull_request' "
                  "&& steps.cache.outputs.cache-hit != 'true'\n")
-        steps = ['Build what the desktop checks run', 'Prepare the Interface cache', 'Save Cargo cache']
-        for name in steps:
+        for name in ('Prepare the Interface cache', 'Save Cargo cache'):
             self.assertIn(f'- name: {name}\n        {guard}', job)
-        self.assertEqual(sorted(steps, key=job.index), steps)
-        self.assertIn('cargo test --locked --all-features "${args[@]}" --no-run\n', step_script(steps[1]))
-        with tempfile.TemporaryDirectory() as temp:
-            (Path(temp) / 'cargo').write_text(f'#!/bin/sh\necho "$*" >> {temp}/asked\n')
-            (Path(temp) / 'cargo').chmod(0o755)
-            env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", INTERFACE_PACKAGES_ALL='crowbar-ui crowbaros-shell')
-            subprocess.run(['bash', '-e', '-c', step_script(steps[0])], cwd=REPO_ROOT, env=env, check=True)
-            asked = (Path(temp) / 'asked').read_text().splitlines()
-        self.assertEqual([line.split()[0] for line in asked], ['test', 'build', 'test'])
-        for line in asked:
-            self.assertIn('-p crowbar-ui', line)
+        self.assertLess(job.index('Prepare the Interface cache'), job.index('Save Cargo cache'))
 
     def test_transfer_engine_changes_run_the_service_without_the_desktop_apps(self):
         head = self.commit({'libs/crowbar-transfer/src/writer.rs': 'pub fn ok() {}\n'})
@@ -901,7 +932,8 @@ class Changes(unittest.TestCase):
 
     def test_a_change_to_ci_runs_lab_scripts_workspace_and_boot(self):
         for path, hone in (('.github/workflows/ci.yml', 'true'), ('.github/workflows/classify.py', 'true'),
-                           ('.github/workflows/cache/zstdmt', 'false')):
+                           ('.github/workflows/cache/zstdmt', 'false'),
+                           ('.github/workflows/prune_builds.py', 'false')):
             with self.subTest(path=path):
                 before = self.git('rev-parse', 'HEAD')
                 head = self.commit({path: 'changed'})
@@ -974,7 +1006,7 @@ class Changes(unittest.TestCase):
         text = WORKFLOW.read_text()
         self.assertIn(f'RUST_PACKAGES_ALL: "{" ".join(expected_rust)}"', text)
         self.assertIn(f'INTERFACE_PACKAGES_ALL: "{" ".join(expected_iface)}"', text)
-        self.assertIn('needs: [changes, check, hone, guardrails, rust, shell, compositor, verify, boot]', text)
+        self.assertIn('needs: [changes, workflow, check, hone, guardrails, rust, shell, compositor, verify, boot]', text)
         self.assertIn('key: base-build-${{ steps.name.outputs.desktop }}\n          restore-keys: base-build-\n', text)
 
     def test_a_pull_request_never_boots(self):
@@ -1006,16 +1038,28 @@ class Changes(unittest.TestCase):
         key = next(line for line in text.splitlines() if 'key: ci-interface-' in line)
         self.assertIn("hashFiles('Cargo.lock'", key)
         self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', "
-                      "'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt')", key)
+                      "'libs/crowbar-protocol/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py')", key)
+
+    def prunes(self, cargo):
+        """The environment of a step that prunes builds, where `cargo` is this shell script."""
+        for path in ['.github/workflows/prune_builds.py', *prune_builds.DESKTOP_CHECKS]:
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / path, self.repo / path)
+        tools = self.repo.parent / 'tools'
+        tools.mkdir(exist_ok=True)
+        (tools / 'cargo').write_text(f'#!/bin/sh\n{cargo}\n')
+        (tools / 'cargo').chmod(0o755)
+        return dict(self.env, PATH=f"{tools}:{self.env['PATH']}", RUST_PACKAGES_ALL='crowbar-fs crowbar-lever xtask',
+                    INTERFACE_PACKAGES_ALL='crowbar-ui crowbaros-shell')
 
     def test_build_caches_compress_distant_repeats_and_restore_with_stock_unzstd(self):
         path = self.repo / 'path'
         (self.repo / 'target').mkdir()
-        env = dict(self.env, GITHUB_WORKSPACE=str(REPO_ROOT), GITHUB_PATH=str(path))
+        env = dict(self.prunes('true'), GITHUB_WORKSPACE=str(REPO_ROOT), GITHUB_PATH=str(path))
         for job in ('Rust', 'Interface', 'desktop build'):
             path.write_text('')
-            script = 'cargo() { :; }\n' + step_script(f'Prepare the {job} cache')
-            subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True)
+            subprocess.run(['bash', '-e', '-c', step_script(f'Prepare the {job} cache')], cwd=self.repo, env=env,
+                           check=True)
             self.assertEqual(path.read_text().splitlines(), [str(WORKFLOW_DIR / 'cache')])
         block = hashlib.shake_256(b'build').digest(4 * 1024 * 1024)
         tools = dict(env, PATH=f"{WORKFLOW_DIR / 'cache'}:{env['PATH']}")
@@ -1155,7 +1199,7 @@ class Changes(unittest.TestCase):
         self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
         prefix = '${{ steps.rustc.outputs.prefix }}'
         sources = ("${{ hashFiles('lever/src/**/*.rs', 'libs/*/src/**/*.rs', "
-                   "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt') }}")
+                   "'!libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt', '.github/workflows/prune_builds.py') }}")
         self.assertIn(f'key: {prefix}{sources}\n', job)
         self.assertIn(f'restore-keys: |\n            {prefix}\n            ci-rust-{lock}-\n            ci-rust-\n', job)
         self.assertIn(f'PREFIX: {prefix}\n', job)
@@ -1163,24 +1207,77 @@ class Changes(unittest.TestCase):
         stamp = self.repo / 'target/.ci-built-sha'
         stamp.parent.mkdir()
         script = step_script(step)
-        for call in (1, 2, 3):
+        calls = self.repo.parent / 'calls'
+        note = f'echo "$*" >> {calls}'
+        for call in (1, 6, 7, 12):
             with self.subTest(failing_call=call):
-                fail = 'n=0; cargo() { (( ++n != FAIL )) || return 101; }\n'
-                failed = subprocess.run(['bash', '-e', '-c', fail + script], cwd=self.repo,
-                                        env=dict(self.env, FAIL=str(call)))
-                self.assertEqual(failed.returncode, 101)
+                calls.write_text('')
+                env = self.prunes(f'{note}\n[ "$(wc -l < {calls})" != {call} ]')
+                failed = subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, capture_output=True)
+                self.assertNotEqual(failed.returncode, 0)
                 self.assertFalse(stamp.exists())
 
-        cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
-        result = subprocess.run(['bash', '-e', '-c', cargo + script], cwd=self.repo,
-                                env=dict(self.env, GITHUB_WORKSPACE=str(self.repo), GITHUB_PATH=os.devnull),
-                                check=True, text=True, capture_output=True)
-        self.assertEqual(result.stdout.splitlines(), [
-            'clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings',
-            'clippy --locked -p crowbar-lever -- -D warnings',
-            'test --locked --all-features -p crowbar-lever --no-run',
-        ])
+        calls.write_text('')
+        env = dict(self.prunes(note), GITHUB_WORKSPACE=str(self.repo), GITHUB_PATH=os.devnull)
+        subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True, capture_output=True)
+        json_output = '--message-format=json-render-diagnostics'
+        every = '-p crowbar-fs -p crowbar-lever -p xtask'
+        commands = [
+            f'clippy --locked --all-targets --all-features {every} {json_output} -- -D warnings',
+            f'clippy --locked {every} {json_output} -- -D warnings',
+            f'test --locked --all-features -p crowbar-fs --no-run {json_output}',
+            f'clippy --locked --all-targets --all-features -p crowbar-lever {json_output} -- -D warnings',
+            f'clippy --locked -p crowbar-lever {json_output} -- -D warnings',
+            f'test --locked --all-features -p crowbar-lever --no-run {json_output}',
+        ]
+        self.assertEqual(calls.read_text().splitlines(), commands * 2)
         self.assertEqual(stamp.read_text().strip(), self.git('rev-parse', 'HEAD'))
+
+    def test_pruning_keeps_every_build_the_commands_use_and_no_other(self):
+        pick = random.Random(20261224)
+        for _ in range(60):
+            with tempfile.TemporaryDirectory() as temp:
+                target = Path(temp) / 'debug'
+                named, kept, gone = [], set(), set()
+                for number in range(pick.randrange(1, 9)):
+                    unit = target / f'build/crate-{pick.randrange(3)}/{number:016x}'
+                    (unit / 'out/deep').mkdir(parents=True)
+                    library, program = unit / 'out/deep/lib.rlib', unit / 'out/program'
+                    for path in (library, program):
+                        path.write_text('built')
+                    use = pick.choice(['library', 'linked program', 'script output', 'nothing'])
+                    if use == 'library':
+                        named.append(str(library))
+                    elif use == 'linked program':
+                        os.link(program, target / f'program-{number}')
+                        named.append(str(target / f'program-{number}'))
+                    elif use == 'script output':
+                        named.append(str(unit / 'out'))
+                    (gone if use == 'nothing' else kept).add(unit)
+                units = target / 'build'
+                with redirect_stdout(io.StringIO()) as log:
+                    counts = prune_builds.prune(units, [*named, str(target / 'absent')])
+                left = set(units.glob('*/*'))
+                if kept:
+                    self.assertEqual((left, counts), (kept, (len(gone), len(kept))))
+                else:
+                    self.assertEqual((left, counts[0]), (gone, 0))
+                    self.assertIn('::warning', log.getvalue())
+
+    def test_the_pruned_interface_cache_holds_what_the_legs_and_desktop_checks_build(self):
+        packages = ['crowbar-ui', 'crowbaros-calc', 'crowbaros-shell']
+        commands = [' '.join(command) for command in prune_builds.interface(packages)]
+        chosen = ' '.join(f'-p {name}' for name in packages)
+        self.assertEqual(commands[:3], [
+            f'cargo clippy --locked --all-targets --all-features {chosen} -- -D warnings',
+            f'cargo clippy --locked {chosen} -- -D warnings',
+            f'cargo test --locked --all-features {chosen} --no-run'])
+        self.assertIn('HEADLESS_PACKAGES: "' + ' '.join(prune_builds.WITHOUT_GPUI) + '"', WORKFLOW.read_text())
+        self.assertEqual([command.split()[1] for command in commands[5:]], ['test', 'build', 'test'])
+        for command in commands[5:]:
+            self.assertIn('--bin crowbaros-', command)
+            self.assertIn('-p crowbar-ui', command)
+            self.assertNotIn('--message-format', command)
 
     def test_what_ships_is_linted_without_the_features_a_test_turns_on(self):
         self.assertEqual(WORKFLOW.read_text().count('          cargo clippy --locked "${args[@]}" -- -D warnings\n'), 2)
@@ -1574,7 +1671,7 @@ class SuiteTimes(unittest.TestCase):
             self.assertLess(report.index('check'), report.index('crowbaros_shell'))
             self.assertNotIn('untrusted', report)
 
-    def lever(self, *runs):
+    def lever(self, *runs, suite='Lever 1 of 1'):
         """What the Lever step does when Cargo prints and returns each of `runs` in turn."""
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -1585,54 +1682,112 @@ class SuiteTimes(unittest.TestCase):
             cargo.write_text('#!/bin/sh\ncd "$(dirname "$0")"\nn=$(ls | grep -c "args$")\n'
                              'echo "$*" > "$n.args"\ncat "$n.out"\nexit "$(cat "$n.code")"\n')
             cargo.chmod(0o755)
-            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", GITHUB_STEP_SUMMARY=str(tmp / 'summary'))
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", GITHUB_STEP_SUMMARY=str(tmp / 'summary'),
+                       SUITE=suite)
             result = subprocess.run(['bash', '-e', '-c', step_script('Test Lever')], cwd=REPO_ROOT, env=env,
                                     text=True, capture_output=True)
             asked = [(tmp / f'{number}.args').read_text().strip() for number in range(len(runs))
                      if (tmp / f'{number}.args').exists()]
             return result, asked, (tmp / 'summary').read_text() if (tmp / 'summary').exists() else ''
 
+    LEVER = 'test --locked --all-features -p crowbar-lever'
+    LEVER_PROGRAMS = {('--lib',): 'unittests src/lib.rs', ('--test', 'in_process'): 'tests/in_process/main.rs',
+                      ('--test', 'suite'): 'tests/suite/main.rs', None: 'unittests src/main.rs'}
+
+    def lever_listing(self, tests):
+        lines = []
+        for target, path in self.LEVER_PROGRAMS.items():
+            lines.append(f'     Running {path} (target/debug/deps/program-0a1b)')
+            lines += [f'{name}: test' for of, name in tests if of == target]
+            lines.append('')
+        return '\n'.join(lines), 0
+
+    def lever_program(self, target, passed=(), failed=()):
+        lines = [f'     Running {self.LEVER_PROGRAMS[target]} (target/debug/deps/program-0a1b)']
+        lines += [f'test {name} ... FAILED' for name in failed]
+        word = 'FAILED' if failed else 'ok'
+        lines.append(f'test result: {word}. {len(passed)} passed; {len(failed)} failed; 0 ignored; 0 measured; '
+                     '0 filtered out; finished in 2.00s\n')
+        return '\n'.join(lines), 101 if failed else 0
+
+    def test_lever_shares_give_every_test_to_exactly_one_runner(self):
+        pick = random.Random(20261224)
+        for _ in range(300):
+            tests = [(target, f'm{n}::t{n}') for target in self.LEVER_PROGRAMS for n in range(pick.randrange(12))]
+            self.assertEqual(lever_tests.listed_tests(self.lever_listing(tests)[0]), tests)
+            shares = pick.randrange(1, 6)
+            given, total, sizes = [], 0, []
+            for share in range(1, shares + 1):
+                runs, count = lever_tests.share_of(tests, share, shares)
+                total += count
+                named = [run for run in runs if '--exact' in run]
+                for run in named:
+                    split = run.index('--no-fail-fast')
+                    names = run[run.index('--exact') + 1:]
+                    self.assertTrue(names)
+                    given += [(tuple(run[:split]), name) for name in names]
+                sizes.append(sum(len(run) - run.index('--exact') - 1 for run in named))
+                rest = share == 1 and any(target is None for target, _ in tests)
+                self.assertEqual([run[0] for run in runs if '--exact' not in run], ['--bins', '--doc'] if rest else [])
+            self.assertEqual(sorted(given), sorted(test for test in tests if test[0]))
+            self.assertEqual(total, len(tests))
+            self.assertLessEqual(max(sizes) - min(sizes), 1)
+
+    def test_the_lever_legs_name_every_share_once(self):
+        named = re.findall(r'"Lever (\d+) of (\d+)"', WORKFLOW.read_text())
+        self.assertEqual(named, [(str(n), str(len(named))) for n in range(1, len(named) + 1)])
+
     def test_a_lever_test_that_failed_runs_again_on_its_own(self):
-        command = 'test --locked --all-features -p crowbar-lever'
-        whole = f'{command} --no-fail-fast'
-
-        def suite(path, failed, passed=9):
-            lines = [f'     Running {path} (target/debug/deps/suite-0a1b)']
-            lines += [f'test {name} ... FAILED' for name in failed]
-            word = 'FAILED' if failed else 'ok'
-            return '\n'.join([*lines, f'test result: {word}. {passed} passed; {len(failed)} failed; 0 ignored; '
-                                      '0 measured; 0 filtered out; finished in 2.00s\n'])
-
-        alone = suite('tests/suite/main.rs', [], passed=1)
-        two = suite('tests/in_process/main.rs', ['one::a']) + suite('tests/suite/main.rs', ['two::b'])
-        result, asked, summary = self.lever((two, 101), (alone, 0), (alone, 0))
+        lib, process, suite, rest = self.LEVER_PROGRAMS
+        two_tests = self.lever_listing([(process, 'one::a'), (suite, 'two::b')])
+        asked_first = [f'{self.LEVER} -- --list',
+                       f'{self.LEVER} --test in_process --no-fail-fast -- --exact one::a',
+                       f'{self.LEVER} --test suite --no-fail-fast -- --exact two::b']
+        failed = [self.lever_program(process, failed=['one::a']), self.lever_program(suite, failed=['two::b'])]
+        alone = self.lever_program(suite, passed=['it'])
+        result, asked, summary = self.lever(two_tests, *failed, alone, alone)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(asked, [whole, f'{command} --test in_process -- --exact one::a',
-                                 f'{command} --test suite -- --exact two::b'])
-        self.assertIn('| in_process | 2.00 | 9 | 1 | 0 |'.replace('in_process', 'suite'), summary)
+        self.assertEqual(asked, [*asked_first, f'{self.LEVER} --test in_process -- --exact one::a',
+                                 f'{self.LEVER} --test suite -- --exact two::b'])
         for name in ('one::a', 'two::b'):
             self.assertIn(f'- `{name}`', summary)
             self.assertIn(f'::warning title=Flaky test::{name} ', result.stdout)
 
-        result, asked, summary = self.lever((suite('tests/suite/main.rs', []), 0))
-        self.assertEqual((result.returncode, asked), (0, [whole]))
+        passed = [self.lever_program(process, ['one::a']), self.lever_program(suite, ['two::b'])]
+        result, asked, summary = self.lever(two_tests, *passed)
+        self.assertEqual((result.returncode, asked), (0, asked_first), result.stdout)
         self.assertNotIn('Flaky', summary)
+        self.assertEqual(self.lever(two_tests, passed[1], suite='Lever 2 of 2')[1], [asked_first[0], asked_first[2]])
 
-        library = suite('unittests src/lib.rs', ['three::c'])
-        self.assertEqual(self.lever((library, 101), (alone, 0))[1][1], f'{command} --lib -- --exact three::c')
+        names = [f'm::t{n}' for n in range(9)]
+        for failing, again in ((2, True), (3, False)):
+            mine = names[::3]
+            runs = [self.lever_listing([(suite, name) for name in names]),
+                    self.lever_program(suite, passed=mine[failing:], failed=mine[:failing])]
+            code = self.lever(*runs, *([alone] * failing), suite='Lever 1 of 3')[0].returncode
+            self.assertEqual(code == 0, again, failing)
 
+        library = self.lever_listing([(lib, 'three::c')])
+        broken = self.lever_program(lib, failed=['three::c'])
+        self.assertEqual(self.lever(library, broken, alone)[1][2], f'{self.LEVER} --lib -- --exact three::c')
+
+        many = [f'm::t{n}' for n in range(6)]
         for reason, runs in {
-            'fails twice': [(two, 101), (alone, 0), (suite('tests/suite/main.rs', ['two::b'], passed=0), 101)],
-            'matches no test': [(library, 101), (suite('unittests src/lib.rs', [], passed=0), 0)],
-            'too many': [(suite('tests/suite/main.rs', [f'm::t{n}' for n in range(6)]), 101)],
+            'fails twice': [two_tests, *failed, alone, self.lever_program(suite, failed=['two::b'])],
+            'matches no test': [library, broken, self.lever_program(lib)],
+            'too many': [self.lever_listing([(suite, name) for name in many]), self.lever_program(suite, failed=many)],
             'does not build': [('error: could not compile `crowbar-lever`\n', 101)],
-            'a program died': [(library + '     Running tests/suite/main.rs (target/debug/deps/suite-0a1b)\n', 101)],
-            'a count that differs': [(library.replace('1 failed', '2 failed'), 101)],
-            'a program it cannot name': [(suite('unittests src/main.rs', ['four::d']), 101)],
+            'a program died': [library, (broken[0].split('test result')[0], 101)],
+            'a program died as another passed': [two_tests, (failed[0][0].split('test')[0], 101), passed[1]],
+            'a count that differs': [library, (broken[0].replace('1 failed', '2 failed'), 101)],
+            'a program it cannot name': [self.lever_listing([(rest, 'four::d')]),
+                                         self.lever_program(rest, failed=['four::d']), self.lever_program(rest)],
+            'a test that did not run': [library, self.lever_program(lib)],
+            'no tests listed': [self.lever_listing([])],
         }.items():
             with self.subTest(reason=reason):
                 result, asked, summary = self.lever(*runs)
-                self.assertEqual(result.returncode, 101, result.stdout)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(len(asked), len(runs))
                 self.assertNotIn('Flaky', summary + result.stdout)
 

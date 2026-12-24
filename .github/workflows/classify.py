@@ -49,6 +49,7 @@ GLOBAL_FILES = {
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
     b".github/workflows/cache/zstdmt",
+    b".github/workflows/prune_builds.py",
 }
 GPUI_PATCH_PREFIXES = (b"third_party/gpui/patches/", b"third_party/gpui/packaging/")
 LAB_SCRIPT_PREFIXES = (
