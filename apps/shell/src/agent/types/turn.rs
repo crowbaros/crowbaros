@@ -733,6 +733,10 @@ impl Subagent {
         for (message, said) in self.messages.iter().enumerate() {
             let text = said.text.as_str();
             if said.role == "prompt" {
+                let earlier = |act: &Act| act.seq.zip(said.seq).is_some_and(|(act, prompt)| act < prompt);
+                while let Some((_, act)) = acts.next_if(|(_, act)| earlier(act)) {
+                    place_act(act, &mut pending, &mut items);
+                }
                 if !text.trim().is_empty() {
                     flush_work_entries(&mut pending, &mut items);
                     items.push(TimelineItem::Prompt { message, text });

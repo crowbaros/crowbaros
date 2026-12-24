@@ -6404,6 +6404,86 @@ proptest::proptest! {
     }
 
     #[test]
+    fn a_subagent_reads_the_same_as_it_works_and_after_a_refresh(
+        steps in proptest::collection::vec((0usize..4, "[aé]{1,3}"), 1..16),
+    ) {
+        let mut state = connected_state(true);
+        let about = |event: &str| serde_json::json!({
+            "event": event, "thread": "t-1", "turn": 1, "subagent": "sub-1", "title": "Helper", "state": "working"
+        });
+        state.apply(AgentEvent::Sent { thread: "t-1".into(), turn: 1 }, true);
+        state.apply(lever_event(serde_json::json!({
+            "event": "message", "thread": "t-1", "turn": 1, "text": "Look"
+        })), true);
+        state.apply(lever_event(about("subagent")), true);
+        let mut messages: Vec<serde_json::Value> = Vec::new();
+        let (mut acts, mut order, mut answered) = (Vec::new(), 0, 0);
+        let mut came: Vec<(&str, String)> = Vec::new();
+        for (kind, text) in &steps {
+            let mut event;
+            if *kind == 0 {
+                event = about("subagent-act");
+                event["act"] = format!("act-{order}").into();
+                event["kind"] = "read".into();
+                event["state"] = "done".into();
+                event["at"] = answered.into();
+                event["order"] = order.into();
+                acts.push(event.clone());
+                match came.last_mut() {
+                    Some(("acts", ids)) => *ids = format!("{ids},act-{order}"),
+                    _ => came.push(("acts", format!("act-{order}"))),
+                }
+                order += 1;
+            } else {
+                let role = if *kind == 3 { "answer" } else { "prompt" };
+                let after = came.last().map(|(kind, _)| *kind);
+                let goes_on = messages.last().is_some_and(|last| last["role"] == role)
+                    && (role == "answer" || (*kind == 2 && after == Some("prompt")));
+                let lead = if goes_on && after == Some("acts") { "\n\n" } else { "" };
+                let said = format!("{lead}{text}");
+                if role == "answer" {
+                    answered += said.len();
+                }
+                event = about("subagent-text");
+                event["role"] = role.into();
+                event["text"] = said.clone().into();
+                if goes_on {
+                    let last = messages.last_mut().unwrap();
+                    event["order"] = last["order"].clone();
+                    last["text"] = format!("{}{said}", last["text"].as_str().unwrap()).into();
+                } else {
+                    event["order"] = order.into();
+                    order += 1;
+                    messages.push(serde_json::json!({"role": role, "text": said, "order": event["order"]}));
+                }
+                match came.last_mut() {
+                    Some((last, whole)) if goes_on && *last == role => whole.push_str(text),
+                    _ => came.push((role, text.clone())),
+                }
+            }
+            state.apply(lever_event(event), true);
+        }
+        let mut prompts = messages.iter().enumerate().filter(|(_, message)| message["role"] == "prompt");
+        let expected: Vec<_> = came
+            .iter()
+            .map(|(kind, text)| match *kind {
+                "prompt" => format!("prompt {}: {text}", prompts.next().unwrap().0),
+                "answer" => format!("said: {text}"),
+                _ => format!("acts: {text}"),
+            })
+            .collect();
+        let turn = &state.turns()[0];
+        proptest::prop_assert_eq!(subagent_timeline(turn, &turn.subagents[0], None), expected.clone());
+        let turn = parse_turn(&serde_json::json!({
+            "turn": 1, "message": "Look", "answer": "", "state": "working",
+            "subagents": [{"subagent": "sub-1", "title": "Helper", "state": "working",
+                "messages": messages, "acts": acts}]
+        }))
+        .unwrap();
+        proptest::prop_assert_eq!(subagent_timeline(&turn, &turn.subagents[0], None), expected);
+    }
+
+    #[test]
     fn the_start_of_a_brief_is_bounded_and_cuts_no_word_or_link(
         raw in "([a-z]{1,12}|[a-z]{90,300}|\\[a b\\]\\(https://example\\.org/[a-z/:]{1,300}\\)|[é湖、]{1,60}|\n|\n\n| ){0,400}",
     ) {

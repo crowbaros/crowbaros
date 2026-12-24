@@ -176,8 +176,8 @@ fn subagent_outlives_turn_raises_request_keeps_harness_alive_and_hides_harness_n
     assert_eq!(
         sub["messages"],
         json!([
-            { "role": "prompt", "text": "Read .env and report" },
-            { "role": "answer", "text": "Found API_MODE=ok." }
+            { "role": "prompt", "text": "Read .env and report", "order": 0 },
+            { "role": "answer", "text": "Found API_MODE=ok.", "order": 3 }
         ])
     );
     let sub_acts = sub["acts"].as_array().unwrap();
@@ -282,8 +282,8 @@ fn acp_v1_subagent_works_and_stop_cancels_subagent_outliving_its_turn() {
     assert_eq!(
         rec2["turns"][0]["subagents"][0]["messages"],
         json!([
-            { "role": "prompt", "text": "Check every file" },
-            { "role": "answer", "text": "Partial findings." }
+            { "role": "prompt", "text": "Check every file", "order": 0 },
+            { "role": "answer", "text": "Partial findings.", "order": 2 }
         ])
     );
 
@@ -645,8 +645,8 @@ fn a_subagent_that_launches_a_subagent_shows_it_and_names_no_session() {
     assert_eq!(
         subs[1]["messages"],
         json!([
-            { "role": "prompt", "text": "Do the part" },
-            { "role": "answer", "text": "Part done." }
+            { "role": "prompt", "text": "Do the part", "order": 0 },
+            { "role": "answer", "text": "Part done.", "order": 1 }
         ])
     );
 
@@ -688,7 +688,7 @@ fn a_launch_the_harness_has_yet_to_report_lends_its_prompt_to_no_other_subagent(
     assert_eq!(subs[0]["title"], "Alpha");
     assert_eq!(
         subs[0]["messages"],
-        json!([{ "role": "prompt", "text": "Alpha prompt" }])
+        json!([{ "role": "prompt", "text": "Alpha prompt", "order": 0 }])
     );
 
     lever.signal(libc::SIGTERM);
@@ -802,7 +802,7 @@ fn a_subagent_id_from_a_harness_that_ended_routes_no_new_session_to_its_thread()
     assert_eq!(subs.len(), 1);
     assert_eq!(
         subs[0]["messages"],
-        json!([{ "role": "prompt", "text": "Help" }]),
+        json!([{ "role": "prompt", "text": "Help", "order": 0 }]),
         "{rec_a}"
     );
 
@@ -3246,6 +3246,60 @@ fn a_report_the_persons_message_took_over_stays_whole_when_a_subagent_asks_after
     let turns = record["turns"].as_array().unwrap();
     assert_eq!(turns.len(), 2, "{record}");
     assert_eq!(turns[1]["answer"], "Report part one. Part two. Next.", "{record}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn a_subagent_launched_again_shows_each_prompt_where_it_came_in_every_later_reading() {
+    let dir = TempDir::new();
+    let uid = my_uid();
+    let start = |call: &str, prompt: &str| json!({ "kind": "subagent_start", "id": "ses_again", "title": "Checker", "prompt": prompt, "call": call });
+    let act = |id: &str| json!({ "kind": "subagent_act", "subagent": "ses_again", "id": id, "tool_kind": "read", "title": id });
+    let end = json!({ "kind": "subagent_end", "subagent": "ses_again", "status": "completed" });
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "turns": [{
+                "steps": [
+                    start("call-1", "Check the worker"),
+                    { "kind": "subagent_text", "subagent": "ses_again", "text": "Looking." },
+                    act("one"),
+                    end,
+                    start("call-2", "Now run the tests"),
+                    end,
+                    start("call-3", "Now run the tests"),
+                    act("two"),
+                    end,
+                    { "kind": "text", "text": "Checked." }
+                ]
+            }]
+        }),
+    );
+    let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Check");
+    let mut told = Vec::new();
+    read_until(&mut peer, |v| {
+        if v["event"] == "subagent-text" {
+            told.push(json!({ "role": v["role"], "text": v["text"], "order": v["order"] }));
+        }
+        v["event"] == "done" && v["turn"] == turn
+    });
+    let messages = json!([
+        { "role": "prompt", "text": "Check the worker", "order": 0 },
+        { "role": "answer", "text": "Looking.", "order": 1 },
+        { "role": "prompt", "text": "Now run the tests", "order": 3 },
+        { "role": "prompt", "text": "Now run the tests", "order": 4 }
+    ]);
+    assert_eq!(json!(told), messages);
+    let rec = resume(&mut peer, &thread);
+    let sub = &rec["turns"][0]["subagents"][0];
+    assert_eq!(sub["messages"], messages);
+    let acts = sub["acts"].as_array().unwrap();
+    let places: Vec<_> = acts.iter().map(|act| (&act["title"], &act["order"])).collect();
+    assert_eq!(places, [(&json!("one"), &json!(2)), (&json!("two"), &json!(5))]);
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

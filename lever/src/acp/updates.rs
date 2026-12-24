@@ -8,7 +8,8 @@ use super::format::{
 };
 use super::pictures::{CallFacts, act_images};
 use super::{
-    AcpHarness, Covered, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom, QuestionCall,
+    AcpHarness, ChildPrompts, Covered, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom,
+    QuestionCall,
 };
 use crate::format::redact_ids;
 use crate::harness::{Failure, HarnessEvent};
@@ -40,7 +41,25 @@ impl super::PromptCalls {
 
 impl AcpHarness {
     pub(super) fn is_prompt_worker(&self, id: &str) -> bool {
-        self.child_prompts.get(id) == Some(&PromptFrom::Worker)
+        self.child_prompts
+            .get(id)
+            .is_some_and(|prompts| prompts.from == PromptFrom::Worker)
+    }
+
+    fn child_prompt_begins(&mut self, child: &str, from: PromptFrom, id: Option<&str>) -> Option<bool> {
+        let Some(prompts) = self.child_prompts.get_mut(child) else {
+            let last = id.map(str::to_owned);
+            self.child_prompts.insert(child.to_owned(), ChildPrompts { from, last });
+            return Some(true);
+        };
+        if prompts.from != from {
+            return None;
+        }
+        let begins = id.is_some() && prompts.last.is_some() && id != prompts.last.as_deref();
+        if let Some(id) = id {
+            prompts.last = Some(id.to_owned());
+        }
+        Some(begins)
     }
 
     fn workers_mut(&mut self, thread: &str) -> Option<&mut super::WorkerTurn> {
@@ -216,7 +235,7 @@ impl AcpHarness {
             if !self.register_child(thread, &worker.session_id, Some(&worker.title)) {
                 return;
             }
-            self.child_prompts.insert(worker.session_id.clone(), PromptFrom::Worker);
+            self.child_prompt_begins(&worker.session_id, PromptFrom::Worker, None);
         }
         let Some(workers) = self.workers_mut(thread) else {
             return;
@@ -240,6 +259,7 @@ impl AcpHarness {
                     title: Some(worker.title),
                     role: "prompt".into(),
                     text,
+                    begins: true,
                 });
             }
         }
@@ -265,6 +285,7 @@ impl AcpHarness {
                     title: None,
                     role: "answer".into(),
                     text,
+                    begins: false,
                 });
                 ("done", None)
             } else {
@@ -763,15 +784,15 @@ impl AcpHarness {
             });
         }
         if let Some(text) = prompt
-            && !self.child_prompts.contains_key(&cid)
+            && self.child_prompt_begins(&cid, PromptFrom::Launcher, Some(call_id)) == Some(true)
         {
-            self.child_prompts.insert(cid.clone(), PromptFrom::Launcher);
             events.push(HarnessEvent::SubagentMessage {
                 thread_id: thread_id.to_string(),
                 harness_subagent_id: cid,
                 title,
                 role: "prompt".to_string(),
                 text,
+                begins: true,
             });
         }
         true
@@ -891,20 +912,22 @@ impl AcpHarness {
                         title: child_title,
                         role: "answer".to_string(),
                         text,
+                        begins: false,
                     });
                 }
             }
             Ok(SessionUpdate::UserMessageChunk(chunk)) => {
-                // Skip streamed user chunks when the launcher call already supplied the subagent prompt.
-                let from_launcher = self.child_prompts.get(child_sid) == Some(&PromptFrom::Launcher);
-                if !from_launcher && let Some(text) = content_block_text(&chunk.content) {
-                    self.child_prompts.insert(child_sid.to_string(), PromptFrom::Stream);
+                let id = chunk.message_id.as_ref().map(|id| id.0.as_ref());
+                if let Some(text) = content_block_text(&chunk.content)
+                    && let Some(begins) = self.child_prompt_begins(child_sid, PromptFrom::Stream, id)
+                {
                     events.push(HarnessEvent::SubagentMessage {
                         thread_id: thread_id.to_string(),
                         harness_subagent_id: child_sid.to_string(),
                         title: child_title,
                         role: "prompt".to_string(),
                         text,
+                        begins,
                     });
                 }
             }
@@ -1329,6 +1352,10 @@ impl AcpHarness {
                     && self.child_to_thread.get(rec.0.as_ref()).map(String::as_str) == Some(thread_id.as_str())
                 {
                     let cid = rec.0.as_ref().to_string();
+                    let id = Some(msg.message_id.0.as_ref());
+                    let Some(begins) = self.child_prompt_begins(&cid, PromptFrom::Message, id) else {
+                        return;
+                    };
                     let title = self.child_titles.get(&cid).cloned();
                     events.push(HarnessEvent::SubagentMessage {
                         thread_id,
@@ -1336,6 +1363,7 @@ impl AcpHarness {
                         title,
                         role: "prompt".to_string(),
                         text,
+                        begins,
                     });
                 } else if let MaybeUndefined::Value(snd) = msg.sender_session_id
                     && !self.is_prompt_worker(snd.0.as_ref())
@@ -1349,6 +1377,7 @@ impl AcpHarness {
                         title,
                         role: "answer".to_string(),
                         text,
+                        begins: false,
                     });
                 }
             }

@@ -279,13 +279,19 @@ pub(super) struct PendingSubagentCall {
     pub(super) child_session_id: Option<String>,
 }
 
-/// Where a subagent's prompt came from: its launcher call, or its own
-/// session's stream of the message it was given.
+/// Where a subagent's prompts come from: the calls that launch and resume
+/// it, the messages its parent sends it, or its own session's stream.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PromptFrom {
     Launcher,
+    Message,
     Stream,
     Worker,
+}
+
+pub(super) struct ChildPrompts {
+    from: PromptFrom,
+    last: Option<String>,
 }
 
 pub(super) struct PromptSteer {
@@ -439,9 +445,9 @@ pub(crate) struct AcpHarness {
     /// wrapper tool call or session ID. Keyed by the session that made the
     /// call and the call's ID: a call ID is unique only within its session.
     pending_subagent_calls: HashMap<(String, String), PendingSubagentCall>,
-    /// Subagents whose prompt Lever has passed on, and where it came from, so
-    /// one prompt is never shown twice.
-    child_prompts: HashMap<String, PromptFrom>,
+    /// Subagents whose prompts Lever has passed on, and the one place it
+    /// takes them from, so that none is shown twice.
+    child_prompts: HashMap<String, ChildPrompts>,
     /// The subagent session that launched each nested child, by child.
     child_launchers: HashMap<String, String>,
 }

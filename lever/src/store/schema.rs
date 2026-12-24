@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 65;
+pub(super) const SCHEMA_VERSION: u32 = 70;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -256,7 +256,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  subagent_id TEXT NOT NULL REFERENCES subagents(id) ON DELETE CASCADE,\n\
                  role TEXT NOT NULL,\n\
                  text TEXT NOT NULL,\n\
-                 seq INTEGER NOT NULL\n\
+                 seq INTEGER NOT NULL,\n\
+                 place INTEGER\n\
              );\n\
              CREATE INDEX IF NOT EXISTS subagent_message_order ON subagent_messages(subagent_id, seq);\n\
              CREATE TABLE IF NOT EXISTS steers (\n\
@@ -345,6 +346,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "turns", "origin", "TEXT")?;
     ensure_column(conn, "acts", "at", "INTEGER")?;
     ensure_column(conn, "subagent_acts", "at", "INTEGER")?;
+    ensure_column(conn, "subagent_messages", "place", "INTEGER")?;
     ensure_column(conn, "threads", "needs_history", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "threads", "needs_handoff", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "ignored_sessions", "thread_id", "TEXT")?;

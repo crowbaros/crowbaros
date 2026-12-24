@@ -428,6 +428,8 @@ pub(super) enum Step {
         title: String,
         #[serde(default)]
         prompt: Option<String>,
+        #[serde(default)]
+        call: Option<String>,
         #[serde(default = "default_subagent_protocol")]
         protocol: String,
         #[serde(default)]

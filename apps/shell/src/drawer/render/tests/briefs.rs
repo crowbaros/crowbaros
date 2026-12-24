@@ -270,6 +270,46 @@ fn each_prompt_of_a_subagent_that_was_asked_again_folds_by_itself_in_its_place(c
 }
 
 #[gpui::test]
+fn a_new_prompt_comes_below_the_work_before_it_and_leaves_open_rows_open(cx: &mut TestAppContext) {
+    let started = json!([{"role":"prompt","text":"Check the worker","order":0},
+        {"role":"answer","text":"Reading it.","order":1}]);
+    let read = json!({"act":"read","kind":"read","title":"retry.py","state":"done","at":11,"order":2});
+    let run = json!({"act":"run","kind":"command","title":"make check","state":"done","at":11,"order":5});
+    let mut drawer = Drawer::subagent(cx, 1100., 13, helper("working", started, json!([read])));
+    let (first, second, third) = ("prompt:helper:0", "prompt:helper:2", "prompt:helper:3");
+    drawer.click(first);
+    drawer.click("burst:read");
+    let live = |event: &str, mut fields: Value| {
+        for (name, value) in [("event", json!(event)), ("thread", json!("parent")), ("turn", json!(1))] {
+            fields[name] = value;
+        }
+        fields["subagent"] = "helper".into();
+        fields
+    };
+    let asked = |order: u64, text: &str| live("subagent-text", json!({"role":"prompt","text":text,"order":order}));
+    drawer.send(asked(3, "Now run"));
+    drawer.click(second);
+    drawer.send(asked(3, " the tests"));
+    drawer.send(asked(4, "And the lints"));
+    drawer.send(live("subagent-act", run.clone()));
+    let messages = json!([{"role":"prompt","text":"Check the worker","order":0},
+        {"role":"answer","text":"Reading it.","order":1},
+        {"role":"prompt","text":"Now run the tests","order":3},{"role":"prompt","text":"And the lints","order":4}]);
+    for refreshed in [false, true] {
+        if refreshed {
+            drawer.resume(helper("working", messages.clone(), json!([read, run])));
+        }
+        let places = [first, "burst:read", second, third, "burst:run"].map(|control| drawer.top(control));
+        assert!(places.is_sorted_by(|a, b| a < b), "{refreshed}: {places:?}");
+        assert_eq!(drawer.words("sub-prompt-helper-0"), ["Check the worker"]);
+        assert_eq!(drawer.words("sub-prompt-helper-2"), ["Now run the tests"]);
+        assert_eq!(drawer.expanded("Prompt · And the lints"), Some(false));
+        assert_eq!(drawer.expanded("Read 1 file"), Some(true));
+        assert_eq!(drawer.words("sub-helper-0"), ["Reading it."]);
+    }
+}
+
+#[gpui::test]
 fn a_subagents_acts_fold_into_runs_between_what_it_says(cx: &mut TestAppContext) {
     let detail = (1..=30).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
     let messages = json!([{"role":"answer","text":"Reading it.\n\nThe limit holds."}]);

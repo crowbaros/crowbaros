@@ -15,6 +15,7 @@ mod recordings;
 mod retry;
 mod review_returns;
 mod secrets;
+mod subagent_order;
 mod thread_actions;
 mod videos;
 mod viewed_images;
@@ -254,6 +255,7 @@ fn a_subagents_act_says_where_it_fell_and_its_words_after_it_come_as_a_paragraph
         title: Some("Helper".into()),
         role: "answer".into(),
         text: text.into(),
+        begins: false,
     };
     handle.push_events([
         says("Reading it."),
@@ -6090,6 +6092,7 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         title: Some("Helper".into()),
         role: "answer".into(),
         text: format!("sub {}", &attached_b64[..14]),
+        begins: false,
     });
     handle.push_event(HarnessEvent::SubagentMessage {
         thread_id: tid.clone(),
@@ -6097,6 +6100,7 @@ fn sqlite_redacts_later_echo_after_audit_consumed_and_archive_prevents_late_fall
         title: None,
         role: "answer".into(),
         text: format!("{} done", &attached_b64[14..]),
+        begins: false,
     });
     handle.push_event(HarnessEvent::UnknownUpdate {
         thread_id: tid.clone(),
@@ -6444,6 +6448,7 @@ fn in_process_full_digest_disambiguates_shared_prefix_pngs_and_flushes_live_reda
         title: None,
         role: "answer".into(),
         text: "subagent ends with iV".into(),
+        begins: false,
     });
     let sub_mid = svc.on_harness_readable(&mut log);
     assert!(

@@ -626,11 +626,13 @@ pub(super) fn trouble_thread() -> ResumedThread {
             SubagentMessage {
                 role: "prompt".into(),
                 text: "Read /var/log/socklog/cron and say when the backup job last ran, and how it ended.".into(),
+                seq: None,
                 videos: Vec::new(),
             },
             SubagentMessage {
                 role: "answer".into(),
                 text: format!("{SUBAGENT_LOOKING}\n\n{SUBAGENT_FOUND}"),
+                seq: None,
                 videos: Vec::new(),
             },
         ],
@@ -669,6 +671,7 @@ pub(super) fn subagents_thread() -> ResumedThread {
     let asked = |role: &str, text: &str| SubagentMessage {
         role: role.into(),
         text: text.into(),
+        seq: None,
         videos: Vec::new(),
     };
     let mut review = turn(
@@ -803,6 +806,7 @@ pub(super) fn subagent_work_thread() -> ResumedThread {
     let said = |role: &str, text: &str| SubagentMessage {
         role: role.into(),
         text: text.into(),
+        seq: None,
         videos: Vec::new(),
     };
     let first = "The worker keeps `next_attempt` in the store. I'm checking where the count goes.";
@@ -888,6 +892,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
     let asked = |role: &str, text: &str| SubagentMessage {
         role: role.into(),
         text: text.into(),
+        seq: None,
         videos: Vec::new(),
     };
 

@@ -3263,3 +3263,60 @@ fn pictures_opencode_returns_reach_the_act_that_asked_for_them() {
     }
     Box::new(harness).kill_tree(&[]);
 }
+
+#[test]
+fn opencode_gives_a_prompt_with_each_launch_of_a_child_and_none_twice() {
+    let cfg = opencode_config_with_env(Vec::new());
+    let cfg = HarnessConfig {
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        ..cfg
+    };
+    let mut harness = AcpHarness::spawn_with_dialect(
+        &cfg,
+        HarnessLaunchOptions::default(),
+        Box::new(OpenCodeAcpDialect::default()),
+    )
+    .unwrap();
+    assert!(harness.bind_session("t1", "root"));
+    let mut launch = |call: &str, prompt: &str, child: Option<&str>| {
+        let mut input = json!({"description":"Check worker","agent":"general","prompt":prompt});
+        if let Some(child) = child {
+            input["sessionID"] = json!(child);
+        }
+        let named = json!({"metadata":{"sessionID":"kid","status":"running"}});
+        let mut events = Vec::new();
+        for update in [
+            json!({"sessionUpdate":"tool_call","toolCallId":call,"title":"subagent","kind":"think","status":"pending",
+                "rawInput":{}}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":call,"status":"in_progress","rawInput":input}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":call,"status":"in_progress","rawInput":input,
+                "rawOutput":named}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":call,"status":"completed","rawInput":input,
+                "rawOutput":named}),
+        ] {
+            let params = json!({"sessionId":"root","update":update});
+            handle_message(
+                &mut harness,
+                json!({"jsonrpc":"2.0","method":"session/update","params":params}),
+                &mut events,
+            );
+        }
+        let given = |event| match event {
+            HarnessEvent::SubagentMessage { role, text, begins, .. } => Some((role, text, begins)),
+            _ => None,
+        };
+        events.into_iter().filter_map(given).collect::<Vec<_>>()
+    };
+    let prompt = |text: &str| vec![("prompt".to_owned(), text.to_owned(), true)];
+    assert_eq!(launch("call-1", "Check the worker", None), prompt("Check the worker"));
+    assert_eq!(
+        launch("call-2", "Now run the tests", Some("kid")),
+        prompt("Now run the tests")
+    );
+    assert_eq!(
+        launch("call-3", "Now run the tests", Some("kid")),
+        prompt("Now run the tests")
+    );
+    Box::new(harness).kill_tree(&[]);
+}

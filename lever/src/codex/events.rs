@@ -779,6 +779,7 @@ impl Protocol {
                 title: None,
                 role: "answer".into(),
                 text: text.into(),
+                begins: false,
             }
         } else {
             Event::TextChunk {
