@@ -55,7 +55,7 @@ fn launcher_browses_themes_debounces_arrows_and_keeps_only_a_visible_receipt(cx:
     let mut ui = open(Reply::Ready, cx);
     let studio = crowbar_actions::apps::parse_desktop_entry(
         "com.crowbaros.ThemeStudio.desktop".into(),
-        crate::launcher_client::THEME_STUDIO_DESKTOP.into(),
+        crowbar_protocol::launcher::THEME_STUDIO_DESKTOP.into(),
         "[Desktop Entry]\nType=Application\nName=Theme Studio\nExec=crowbaros-theme-studio\n",
         "C",
     )
@@ -412,20 +412,12 @@ fn launcher_returns_to_the_saved_design_without_applying_a_theme(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn escape_during_a_launcher_handoff_closes_once_and_honors_the_service_reply(cx: &mut TestAppContext) {
-    for (reply, customize, accepted) in [
-        (Reply::Ready, false, true),
-        (Reply::RefuseKeep, false, false),
-        (Reply::Ready, true, true),
-        (Reply::RefuseCustomize, true, false),
-    ] {
+fn escape_while_keeping_closes_once_and_honors_the_service_reply(cx: &mut TestAppContext) {
+    for (reply, accepted) in [(Reply::Ready, true), (Reply::RefuseKeep, false)] {
         let mut ui = open(reply, cx);
         search(&mut ui, "theme");
         ui.keys("enter ctrl-p");
         show_light(&mut ui, cx);
-        if customize {
-            ui.keys("tab down");
-        }
         ui.window.update(|w, cx| {
             let view = w.root::<launcher::Launcher>().unwrap().unwrap();
             w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
@@ -437,8 +429,7 @@ fn escape_during_a_launcher_handoff_closes_once_and_honors_the_service_reply(cx:
         });
         ui.window.run_until_parked();
         ui.assert_disconnected();
-        assert_eq!(ui.calls("customize_theme").len(), usize::from(customize));
-        assert_eq!(ui.trials().len(), if customize { 1 } else { 2 });
+        assert_eq!(ui.trials().len(), 2);
         ui.model.read_with(cx, |m, _| {
             assert!(m.active_popover.is_none());
             assert_eq!(m.trial_sequence, accepted.then_some(1));
@@ -457,32 +448,22 @@ fn escape_during_a_launcher_handoff_closes_once_and_honors_the_service_reply(cx:
 }
 
 #[gpui::test]
-fn theme_actions_use_the_selected_design_and_only_handoff_its_displayed_receipt(cx: &mut TestAppContext) {
-    for (keys, op) in [
-        ("enter", "theme_trial"),
-        ("down enter", "customize_theme"),
-        ("up enter", "launch"),
-    ] {
+fn theme_actions_keep_the_displayed_receipt_or_open_the_selected_theme_in_theme_studio(cx: &mut TestAppContext) {
+    for (keys, op) in [("enter", "theme_trial"), ("down enter", "launch")] {
         let mut ui = open(Reply::Ready, cx);
         search(&mut ui, "nullkeel light");
         ui.keys("tab");
         show_light(&mut ui, cx);
         let tree = crowbar_ui::assert_window_tree(&mut ui.window);
-        for title in [
-            "Apply theme",
-            "Customize in Studio Settings",
-            "Favorite",
-            "Open in Theme Studio",
-        ] {
+        for title in ["Apply theme", "Customize in Theme Studio", "Favorite"] {
             assert!(tree.find(Role::MenuItem, title).is_some(), "{title}");
         }
         ui.keys(keys);
-        let calls = ui.calls(op);
-        let last = calls.last().unwrap();
-        match op {
-            "theme_trial" => assert_eq!(last["command"]["trial_id"], format!("{:032x}", 1)),
-            "customize_theme" => assert_eq!(last["trial_id"], format!("{:032x}", 1)),
-            _ => assert_reverted(&ui, cx),
+        if op == "launch" {
+            ui.assert_customized("nullkeel-light");
+            assert_reverted(&ui, cx);
+        } else {
+            assert_eq!(ui.trials()[1]["trial_id"], format!("{:032x}", 1));
         }
         ui.assert_disconnected();
         assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
@@ -539,28 +520,20 @@ fn launcher_refreshes_an_open_action_sheet_when_favorites_arrive(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn launcher_does_not_send_a_queued_keep_or_handoff_to_a_reconnected_service(cx: &mut TestAppContext) {
-    for customize in [false, true] {
-        let mut ui = open(Reply::Ready, cx);
-        search(&mut ui, "nullkeel light");
-        ui.keys("enter");
-        show_light(&mut ui, cx);
-        ui.window.update(|w, cx| {
-            w.root::<launcher::Launcher>().unwrap().unwrap().update(cx, |this, cx| {
-                let browser = this.browser();
-                let owner = browser.displayed(cx).unwrap().owner.clone();
-                let action = if customize {
-                    Operation::Customize(Some(owner))
-                } else {
-                    Operation::Keep(owner)
-                };
-                browser.operate(action, w, cx);
-                cx.set_global(theme_catalog::Recovery::default());
-            });
+fn launcher_does_not_send_a_queued_keep_to_a_reconnected_service(cx: &mut TestAppContext) {
+    let mut ui = open(Reply::Ready, cx);
+    search(&mut ui, "nullkeel light");
+    ui.keys("enter");
+    show_light(&mut ui, cx);
+    ui.window.update(|w, cx| {
+        w.root::<launcher::Launcher>().unwrap().unwrap().update(cx, |this, cx| {
+            let browser = this.browser();
+            let owner = browser.displayed(cx).unwrap().owner.clone();
+            browser.operate(Operation::Keep(owner), w, cx);
+            cx.set_global(theme_catalog::Recovery::default());
         });
-        ui.window.run_until_parked();
-        ui.keys("escape");
-        assert_reverted(&ui, cx);
-        assert!(ui.calls("customize_theme").is_empty());
-    }
+    });
+    ui.window.run_until_parked();
+    ui.keys("escape");
+    assert_reverted(&ui, cx);
 }

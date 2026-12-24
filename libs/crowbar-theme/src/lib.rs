@@ -6,7 +6,6 @@
 
 pub mod accessibility;
 mod agent;
-pub mod applications;
 pub mod artwork;
 pub mod builtin;
 pub mod color;
@@ -19,13 +18,14 @@ pub mod icons;
 #[cfg(feature = "images")]
 pub mod images;
 mod json;
-pub mod personalization;
 pub mod preferences;
 #[cfg(feature = "procedural")]
 pub mod procedural;
 pub mod review;
 pub mod store;
 pub mod style;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 pub mod typography;
 #[cfg(feature = "validation")]
 pub mod validation;
@@ -56,28 +56,34 @@ const fn default_schema_version() -> u32 {
     SCHEMA_VERSION
 }
 
-/// Broad tonal appearance family of a theme.
+/// The one tone a theme is drawn in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Appearance {
     #[default]
     Dark,
+    #[serde(alias = "warm-paper")]
     Light,
-    WarmPaper,
 }
 
 impl Appearance {
-    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::WarmPaper];
+    pub const ALL: [Self; 2] = [Self::Dark, Self::Light];
 
     pub const fn is_dark(self) -> bool {
         matches!(self, Self::Dark)
+    }
+
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Dark => "Dark",
             Self::Light => "Light",
-            Self::WarmPaper => "Warm Paper",
         }
     }
 
@@ -85,7 +91,6 @@ impl Appearance {
         match self {
             Self::Dark => "dark",
             Self::Light => "light",
-            Self::WarmPaper => "warm-paper",
         }
     }
 }
@@ -140,16 +145,6 @@ impl ThemeColors {
     pub fn agent(&self) -> u32 {
         agent::color(self)
     }
-
-    /// The desktop palette for high contrast, including the neutral Studio Mode treatment.
-    pub fn high_contrast(appearance: Appearance, studio: bool) -> Self {
-        builtin::high_contrast_colors(appearance, studio)
-    }
-
-    /// CrowbarOS neutral palette with muted status and terminal hues used when Studio Mode is enabled.
-    pub const fn studio_neutral() -> Self {
-        builtin::studio_neutral_colors()
-    }
 }
 
 /// A discoverable CrowbarOS theme bundle (`theme.json` + optional `backgrounds/`).
@@ -169,11 +164,46 @@ pub struct Theme {
     pub backgrounds: Vec<String>,
     #[serde(skip)]
     pub root_dir: Option<PathBuf>,
+    /// Whether this folder is a shipped or installed one, rather than the person's own.
     #[serde(skip)]
     pub builtin: bool,
+    /// The folder of the shipped or installed theme beneath an edited one, which still holds its pictures.
+    #[serde(skip)]
+    pub original: Option<PathBuf>,
 }
 
-/// Live theme with Studio Mode applied.
+impl Theme {
+    /// Start a personal theme. Its ID comes from this name and stays when the name changes.
+    pub fn named(name: &str, appearance: Appearance, colors: ThemeColors) -> Result<Self, String> {
+        let name = name.trim();
+        validate_name(name)?;
+        let id = slugify(name);
+        validate_slug(&id)?;
+        Ok(Self {
+            schema_version: SCHEMA_VERSION,
+            id,
+            name: name.to_owned(),
+            author: "Custom".to_owned(),
+            credits: None,
+            appearance,
+            colors,
+            backgrounds: Vec::new(),
+            root_dir: None,
+            builtin: false,
+            original: None,
+        })
+    }
+
+    /// Identify this edition by its saved contents, so an edit can refuse a theme that changed since it was read.
+    pub fn version(&self) -> String {
+        let contents = serde_json::to_vec(self).unwrap_or_default();
+        let mut digest = store::digest(&contents);
+        digest.truncate(16);
+        digest
+    }
+}
+
+/// The theme, wallpaper and preferences the desktop shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveTheme {
     #[serde(default = "default_schema_version")]
@@ -182,14 +212,15 @@ pub struct ActiveTheme {
     pub theme_name: String,
     pub appearance: Appearance,
     #[serde(default)]
-    pub studio: bool,
-    #[serde(default)]
     pub background: Option<String>,
     #[serde(default)]
     pub background_path: Option<PathBuf>,
     /// Revision of the bundled pixels published for this theme and background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_revision: Option<String>,
+    /// The picture to draw when there are no saved pixels.
+    #[serde(default)]
+    pub builtin_wallpaper: preferences::Wallpaper,
     pub colors: ThemeColors,
     #[serde(default)]
     pub contrast: accessibility::ContrastMode,
@@ -199,46 +230,47 @@ pub struct ActiveTheme {
     pub typography: typography::Typography,
     #[serde(default, skip_serializing_if = "typography::TextSize::is_default")]
     pub text_size: typography::TextSize,
-    #[serde(default, skip_serializing_if = "icons::Icons::is_default")]
-    pub icons: icons::Icons,
+    #[serde(default, skip_serializing_if = "icons::IconStyle::is_default")]
+    pub icons: icons::IconStyle,
     #[serde(default, skip_serializing_if = "cursor::Cursor::is_default")]
     pub cursor: cursor::Cursor,
+    /// The saved revision this came from.
     #[serde(default)]
     pub generation: u64,
 }
 
 impl ActiveTheme {
-    /// Construct an in-memory [`ActiveTheme`] from a [`Theme`] bundle with optional Studio Mode
-    /// override and explicit background filename.
-    pub fn from_theme(theme: Theme, studio: bool, background: Option<String>) -> Self {
-        let colors = if studio {
-            ThemeColors::studio_neutral()
-        } else {
-            theme.colors
-        };
-        let background = background.or_else(|| theme.backgrounds.into_iter().next());
+    /// Show a theme with the default preferences. [`Self::follow_saved`] adds the person's own.
+    pub fn from_theme(theme: &Theme, background: Option<&str>) -> Self {
+        let background = background.or_else(|| theme.backgrounds.first().map(String::as_str));
+        let display = accessibility::display_colors(theme.appearance, &theme.colors);
+        let preferences = preferences::AppearancePreferences::default();
         Self {
             schema_version: SCHEMA_VERSION,
-            theme_id: theme.id,
-            theme_name: theme.name,
+            theme_id: theme.id.clone(),
+            theme_name: theme.name.clone(),
             appearance: theme.appearance,
-            studio,
-            background,
+            background: background.map(str::to_owned),
             background_path: None,
             background_revision: None,
-            colors,
-            contrast: accessibility::ContrastMode::Standard,
-            visuals: style::StyleSettings::default(),
-            typography: typography::Typography::default(),
-            text_size: typography::TextSize::DEFAULT,
-            icons: icons::Icons::default(),
-            cursor: cursor::Cursor::default(),
+            builtin_wallpaper: background
+                .and_then(preferences::Wallpaper::of_background)
+                .unwrap_or_default(),
+            colors: display.colors,
+            contrast: display.contrast,
+            visuals: preferences.visuals,
+            typography: preferences.typography,
+            text_size: preferences.text_size,
+            icons: preferences.icons,
+            cursor: preferences.cursor,
             generation: 0,
         }
     }
 
-    /// Check the path-free palette and the accessibility adjustments before displaying a preview.
+    /// Check a path-free palette before displaying it. Its colors must already be the readable
+    /// ones, and it cannot claim or hide a high contrast that they decide.
     pub fn valid_preview(&self) -> bool {
+        let display = accessibility::display_colors(self.appearance, &self.colors);
         self.schema_version == SCHEMA_VERSION
             && self.background_path.is_none()
             && validate_slug(&self.theme_id).is_ok()
@@ -251,36 +283,23 @@ impl ActiveTheme {
                 .background_revision
                 .as_ref()
                 .is_none_or(|revision| wallpaper::valid_revision(revision))
-            && preferences::AppearancePreferences {
-                studio: self.studio,
-                high_contrast: self.contrast == accessibility::ContrastMode::High,
-                ..Default::default()
-            }
-            .display_colors(self.appearance, &self.colors, Default::default())
-            .colors
-                == self.colors
+            && display.colors == self.colors
+            && (display.contrast == accessibility::ContrastMode::High)
+                == (self.contrast == accessibility::ContrastMode::High)
     }
 
-    /// Keep the preview's local choices while following global settings during a desktop trial.
+    /// Show this theme with every desktop-wide preference of the saved one.
     pub fn follow_saved(&mut self, saved: &Self) {
         self.visuals = saved.visuals;
-        self.typography.locked = saved.typography.locked;
+        self.typography = saved.typography;
         self.text_size = saved.text_size;
-        self.icons.locked = saved.icons.locked;
-        self.cursor.locked = saved.cursor.locked;
-        self.studio = saved.studio;
-        if saved.contrast == accessibility::ContrastMode::High {
-            self.contrast = saved.contrast;
-            self.colors = ThemeColors::high_contrast(self.appearance, self.studio);
-        } else if saved.studio {
-            self.contrast = accessibility::ContrastMode::Standard;
-            self.colors = ThemeColors::studio_neutral();
-        }
+        self.icons = saved.icons;
+        self.cursor = saved.cursor;
     }
 
-    /// Built-in Nullkeel Dark fallback used when user theme configuration is unavailable.
+    /// Built-in Nullkeel Dark, for when the person's own choice is unavailable.
     pub fn fallback() -> Self {
-        Self::from_theme(builtin::nullkeel_dark(), false, None)
+        Self::from_theme(&builtin::nullkeel_dark(), None)
     }
 }
 
@@ -308,6 +327,16 @@ pub fn slugify(input: &str) -> String {
         }
     }
     out
+}
+
+fn validate_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || name.len() > 128 || name.contains(char::is_control) {
+        return Err("Choose a theme name of 1 to 128 bytes, without control characters.".into());
+    }
+    if name.contains("..") || name.contains(['/', '\\']) {
+        return Err(format!("Invalid theme name '{name}': path characters are not allowed."));
+    }
+    Ok(())
 }
 
 fn validate_label(text: &str) -> Result<(), &'static str> {

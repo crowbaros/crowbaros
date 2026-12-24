@@ -253,7 +253,6 @@ fn the_launchers_link_opens_the_picker_from_any_page_and_again_on_its_own(cx: &m
             this.handle_external_navigation(
                 ControlRequest::Navigate {
                     target: Some(TIME_ZONE_PICKER.uri.into()),
-                    trial_invitation: None,
                 },
                 window,
                 cx,
@@ -555,7 +554,6 @@ fn a_page_opened_by_its_link_shows_its_tab_after_a_click_elsewhere(cx: &mut Test
         this.handle_external_navigation(
             ControlRequest::Navigate {
                 target: Some("crowbar-studio-settings://storage".into()),
-                trial_invitation: None,
             },
             window,
             cx,

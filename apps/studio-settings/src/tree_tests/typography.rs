@@ -2,9 +2,9 @@
 
 use super::compact::{focused, resize};
 use super::styles::choose;
-use super::tests::{click_control, fake_backends, keypress};
+use super::tests::{apply_theme, click_control, fake_backends, keypress, notify, palettes, set};
 use crate::Settings;
-use crowbar_actions::appearance;
+use crowbar_actions::appearance::{self, PreferenceEdits};
 use crowbar_theme::typography::TextSize;
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, VisualTestContext};
@@ -82,12 +82,12 @@ fn five_font_pairs_preview_actual_faces_without_saving_the_request(cx: &mut Test
         ] {
             let label = format!("{role} preview: {actual} · Regular");
             assert!(tree.find(Role::Group, &label).is_some(), "{label}");
-            let message = if actual == request {
-                format!("{role}: This theme")
-            } else {
-                format!("{role}: {request} unavailable · Using {actual} · This theme")
-            };
-            assert!(tree.find(Role::Status, &message).is_some(), "{message}");
+            let message = format!("{role}: {request} unavailable · Using {actual}");
+            assert_eq!(
+                tree.find(Role::Status, &message).is_some(),
+                actual != request,
+                "{message}"
+            );
         }
     }
     assert_eq!(appearance::get(&paths).unwrap(), original);
@@ -97,21 +97,13 @@ fn five_font_pairs_preview_actual_faces_without_saving_the_request(cx: &mut Test
             .find(Role::Button, "Font pair: Crowbar")
             .is_some()
     );
-    assert!(
-        assert_window_tree(cx)
-            .find(Role::Status, "Interface: CrowbarOS default")
-            .is_some()
-    );
     keypress(cx, "escape");
     focused(cx, Role::Button, "Typography…");
 }
 
 #[gpui::test]
-fn family_weight_and_cross_theme_locks_are_independent_of_each_other_and_of_text_size(cx: &mut TestAppContext) {
-    use crowbar_theme::{
-        personalization::Source,
-        typography::{Font, Interface, Monospace, Weight},
-    };
+fn families_weights_and_text_size_are_independent_and_hold_for_every_theme(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{Font, Interface, Monospace, Typography, Weight};
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
@@ -143,99 +135,43 @@ fn family_weight_and_cross_theme_locks_are_independent_of_each_other_and_of_text
         assert!(tree.find(Role::Group, name).is_some(), "{name}");
     }
     assert!(tree.find(Role::Button, "Font pair: Custom").is_some());
-    click_control(cx, Role::Switch, "Lock interface font");
-    focused(cx, Role::Switch, "Lock interface font");
-    assert!(
-        assert_window_tree(cx)
-            .find(Role::Status, "Unlock the interface font to use this theme’s choice.")
-            .is_some()
-    );
     choose(cx, "Font pair", "Modern");
     keypress(cx, "ctrl-s");
-    let saved = appearance::get(&paths).unwrap();
-    assert_eq!(saved.text_size, larger);
-    let fonts = saved.typography;
-    assert_eq!(fonts.interface.source, Source::Locked);
-    assert_eq!(
-        fonts.interface.choice,
-        Font {
-            family: Interface::SourceSans3,
-            weight: Weight::Bold
-        }
-    );
-    assert_eq!(
-        fonts.interface.adjustment.unwrap(),
-        Font {
+    let fonts = Typography {
+        interface: Font {
             family: Interface::Inter,
-            ..fonts.interface.choice
-        }
-    );
-    assert_eq!(
-        fonts.monospace.choice,
-        Font {
+            weight: Weight::Bold,
+        },
+        monospace: Font {
             family: Monospace::JetBrainsMono,
-            weight: Weight::Semibold
-        }
-    );
-    assert_eq!(fonts.monospace.source, Source::Adjustment);
+            weight: Weight::Semibold,
+        },
+    };
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!((saved.typography, saved.text_size), (fonts, larger));
     for key in ["ctrl-f", "enter", "right", "ctrl-s", "ctrl-shift-t"] {
         keypress(cx, key);
     }
     let switched = appearance::get(&paths).unwrap();
-    assert_eq!(switched.theme, appearance::Theme::Light);
-    assert_eq!(switched.text_size, larger);
+    assert_eq!(switched.theme_id, "nullkeel-light");
+    assert_eq!((switched.typography, switched.text_size), (fonts, larger));
     assert_text_size(cx, larger);
-    assert_eq!(switched.typography.interface.choice, fonts.interface.choice);
-    assert_eq!(switched.typography.monospace.source, Source::Default);
-    choose(cx, "Font pair", "Industrial");
-    click_control(cx, Role::Switch, "Lock monospace font");
-    assert!(
-        assert_window_tree(cx)
-            .find(
-                Role::Status,
-                "Both fonts are locked. Unlock either to use this theme’s choice."
-            )
-            .is_some()
-    );
-    keypress(cx, "alt-r");
-    keypress(cx, "ctrl-s");
-    let reset = appearance::get(&paths).unwrap();
-    assert_eq!(reset.text_size, larger);
-    let reset = reset.typography;
-    assert_eq!(reset.interface.choice, fonts.interface.choice);
-    assert_eq!(reset.interface.source, Source::Locked);
-    assert!(reset.interface.adjustment.is_none());
-    assert_eq!(reset.monospace.source, Source::Locked);
-    assert!(reset.monospace.adjustment.is_none());
-    click_control(cx, Role::Switch, "Lock interface font");
-    assert!(
-        assert_window_tree(cx)
-            .find(Role::Status, "Unlock the monospace font to use this theme’s choice.")
-            .is_some()
-    );
-    keypress(cx, "ctrl-s");
-    let unlocked = appearance::get(&paths).unwrap().typography;
-    assert_eq!(unlocked.interface.source, Source::Default);
-    assert_eq!(unlocked.monospace.source, Source::Locked);
+    assert!(assert_window_tree(cx).find(Role::Button, "Font pair: Modern").is_some());
 }
 
 #[gpui::test]
-fn a_font_draft_stays_in_appearance_until_save_and_an_individual_reset_keeps_the_lock(cx: &mut TestAppContext) {
-    use crowbar_ui::FontBook;
+fn a_font_choice_stays_in_appearance_until_save_and_each_font_resets_by_itself(cx: &mut TestAppContext) {
     use gpui::{FontWeight, px};
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     resize(cx, 1280., 930.);
-    let palettes =
-        |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.palettes(&FontBook::current(cx)));
     keypress(cx, "ctrl-shift-t");
     choose(cx, "Interface weight", "Bold");
     choose(cx, "Monospace weight", "Bold");
     step_to(cx, TextSize::new(15).unwrap());
-    click_control(cx, Role::Switch, "Lock interface font");
-    let (frame, preview) = palettes(cx);
+    let (frame, preview) = palettes(cx, &view);
     assert_eq!(frame.interface.px(13.), px(15.));
     assert_eq!(frame.interface.weight(), FontWeight::NORMAL);
     assert_eq!(frame.mono.px(13.), px(15.));
@@ -245,23 +181,16 @@ fn a_font_draft_stays_in_appearance_until_save_and_an_individual_reset_keeps_the
     assert_eq!(preview.mono.px(13.), px(15.));
     assert_eq!(preview.mono.weight(), FontWeight::BOLD);
     keypress(cx, "ctrl-s");
-    assert_eq!(palettes(cx), (preview, preview));
+    assert_eq!(palettes(cx, &view), (preview, preview));
     click_control(cx, Role::Button, "Reset interface font");
     focused(cx, Role::Button, "Interface family: Manrope");
-    assert_eq!(palettes(cx), (preview, preview));
-    assert!(
-        assert_window_tree(cx)
-            .find(Role::Status, "Interface: Bold · Locked across themes")
-            .is_some()
-    );
-    click_control(cx, Role::Switch, "Lock interface font");
-    let (frame, next) = palettes(cx);
+    let (frame, next) = palettes(cx, &view);
     assert_eq!(frame, preview);
     assert_eq!(next.interface.weight(), FontWeight::NORMAL);
     assert_eq!(next.interface.px(13.), px(15.));
     assert_eq!(next.mono, preview.mono);
     keypress(cx, "ctrl-s");
-    assert_eq!(palettes(cx), (next, next));
+    assert_eq!(palettes(cx, &view), (next, next));
 }
 
 #[test]
@@ -320,7 +249,7 @@ fn long_names_and_both_ends_of_text_size_leave_every_keyboard_choice_in_view() {
         .theme_store()
         .save_custom_theme(&"W".repeat(128), nord.colors, nord.appearance, &[])
         .unwrap();
-    appearance::apply_theme(&paths, &theme.id, None).unwrap();
+    apply_theme(&paths, &theme.id, None);
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     let next = |cx: &mut VisualTestContext, role: Role, name: &str| {
         for _ in 0..4 {
@@ -385,23 +314,10 @@ fn long_names_and_both_ends_of_text_size_leave_every_keyboard_choice_in_view() {
             focused(cx, Role::SpinButton, "Text size");
             assert_text_size(cx, size);
             in_view(cx, "Text size");
-            for (role, lock, family, weight, expected) in [
-                (
-                    "Interface",
-                    "Lock interface font",
-                    "Interface family",
-                    "Interface weight",
-                    "Source Sans 3",
-                ),
-                (
-                    "Monospace",
-                    "Lock monospace font",
-                    "Monospace family",
-                    "Monospace weight",
-                    "Source Code Pro",
-                ),
+            for (role, family, weight, expected) in [
+                ("Interface", "Interface family", "Interface weight", "Source Sans 3"),
+                ("Monospace", "Monospace family", "Monospace weight", "Source Code Pro"),
             ] {
-                next(cx, Role::Switch, lock);
                 next(cx, Role::Button, &format!("{family}: {expected}"));
                 in_view(cx, family);
                 keypress(cx, "space");
@@ -443,24 +359,34 @@ fn long_names_and_both_ends_of_text_size_leave_every_keyboard_choice_in_view() {
 }
 
 #[gpui::test]
-fn resetting_the_theme_from_a_disappearing_font_control_keeps_the_keyboard_in_the_role(cx: &mut TestAppContext) {
+fn a_reset_that_disappears_leaves_the_keyboard_on_its_font(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     keypress(cx, "ctrl-shift-t");
     choose(cx, "Interface weight", "Bold");
     keypress(cx, "tab");
     focused(cx, Role::Button, "Reset interface font");
-    keypress(cx, "alt-r");
+    cx.update(|_, cx| {
+        view.update(cx, |settings, cx| {
+            settings
+                .pages
+                .appearance
+                .state
+                .edit(|preferences| preferences.typography = Default::default());
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
     focused(cx, Role::Button, "Interface family: Manrope");
     keypress(cx, "enter");
     focused(cx, Role::RadioButton, "Interface family: Manrope");
 }
 
 #[gpui::test]
-fn a_competing_interface_edit_keeps_the_draft_and_follows_the_other_monospace_choice(cx: &mut TestAppContext) {
+fn an_interface_weight_chosen_here_stays_and_the_monospace_one_follows(cx: &mut TestAppContext) {
     use crowbar_theme::typography::{FontEdits, Weight};
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
@@ -469,9 +395,9 @@ fn a_competing_interface_edit_keeps_the_draft_and_follows_the_other_monospace_ch
     resize(cx, 1280., 900.);
     keypress(cx, "ctrl-shift-t");
     choose(cx, "Interface weight", "Bold");
-    let other = appearance::set(
+    set(
         &paths,
-        &appearance::AppearanceSetArgs {
+        PreferenceEdits {
             typography: FontEdits {
                 interface_weight: Some(Weight::Semibold),
                 monospace_weight: Some(Weight::Bold),
@@ -479,30 +405,21 @@ fn a_competing_interface_edit_keeps_the_draft_and_follows_the_other_monospace_ch
             },
             ..Default::default()
         },
-    )
-    .unwrap();
-    super::tests::notify(cx, &settings, &paths);
-    let report = assert_window_tree(cx);
-    assert!(report.find(Role::Button, "Interface weight: Bold").is_some());
-    assert!(report.find(Role::Button, "Monospace weight: Bold").is_some());
-    assert!(
-        report
-            .find(
-                Role::Status,
-                "Interface for installed nullkeel-dark · Saved Manrope · Semibold · Draft Manrope · Bold"
-            )
-            .is_some()
     );
-    keypress(cx, "ctrl-s");
-    assert_eq!(appearance::get(&paths).unwrap(), other);
+    notify(cx, &settings);
+    let weights = |cx: &mut VisualTestContext, interface| {
+        let report = assert_window_tree(cx);
+        for name in [&format!("Interface weight: {interface}"), "Monospace weight: Bold"] {
+            assert!(report.find(Role::Button, name).is_some(), "{name}");
+        }
+    };
+    weights(cx, "Bold");
     keypress(cx, "ctrl-z");
-    let report = assert_window_tree(cx);
-    assert!(report.find(Role::Button, "Interface weight: Semibold").is_some());
-    assert!(report.find(Role::Button, "Monospace weight: Bold").is_some());
+    weights(cx, "Semibold");
 }
 
 #[test]
-fn wide_font_controls_align_at_every_text_size_beside_a_wrapping_lock_status() {
+fn wide_font_controls_align_at_every_text_size() {
     let mut app = text_app();
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
@@ -510,7 +427,6 @@ fn wide_font_controls_align_at_every_text_size_beside_a_wrapping_lock_status() {
     resize(cx, 1280., 900.);
     keypress(cx, "ctrl-shift-t");
     choose(cx, "Interface weight", "Bold");
-    click_control(cx, Role::Switch, "Lock interface font");
     for size in TextSize::STOPS {
         step_to(cx, size);
         for (left, right) in [
@@ -534,46 +450,13 @@ fn clicking_save_keeps_the_current_font_control_in_view(cx: &mut TestAppContext)
     resize(cx, 980., 720.);
     keypress(cx, "ctrl-shift-t");
     choose(cx, "Font pair", "Modern");
-    click_control(cx, Role::Switch, "Lock interface font");
+    choose(cx, "Interface weight", "Bold");
     let offset = cx.read(|cx| view.read(cx).pages.appearance.scroll.offset());
     let revision = appearance::get(&paths).unwrap().revision;
     click_control(cx, Role::Button, "Save changes");
     assert_eq!(appearance::get(&paths).unwrap().revision, revision + 1);
-    focused(cx, Role::Switch, "Lock interface font");
+    focused(cx, Role::Button, "Interface weight: Bold");
     assert_eq!(cx.read(|cx| view.read(cx).pages.appearance.scroll.offset()), offset);
     keypress(cx, "tab");
-    focused(cx, Role::Button, "Interface family: Inter");
-}
-
-#[gpui::test]
-fn a_pending_font_lock_checks_the_role_that_it_captured(cx: &mut TestAppContext) {
-    let root = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&root);
-    cx.update(crate::bind_settings_keys);
-    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    resize(cx, 1280., 940.);
-    keypress(cx, "ctrl-shift-t");
-    click_control(cx, Role::Switch, "Lock interface font");
-    let other = appearance::set(
-        &paths,
-        &appearance::AppearanceSetArgs {
-            typography: crowbar_theme::typography::FontEdits {
-                interface_family: Some(crowbar_theme::typography::Interface::Inter),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    super::tests::notify(cx, &view, &paths);
-    keypress(cx, "ctrl-s");
-    assert_eq!(appearance::get(&paths).unwrap().revision, other.revision);
-    assert!(
-        assert_window_tree(cx)
-            .controls
-            .iter()
-            .any(|item| item.role == Role::Status
-                && item.name.contains("Interface")
-                && item.name.contains("Saved Inter"))
-    );
+    focused(cx, Role::Button, "Reset interface font");
 }

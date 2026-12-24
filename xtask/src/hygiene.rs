@@ -111,8 +111,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
 const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("active.json", "libs/crowbar-theme"),
     ("appearance.lock", "libs/crowbar-theme"),
-    ("theme-drafts", "libs/crowbar-actions"),
-    ("draft.json", "libs/crowbar-actions"),
+    ("library.json", "libs/crowbar-theme"),
     ("input.json", "libs/crowbar-actions"),
     ("spelling.json", "libs/crowbar-actions"),
     ("spelling.lock", "libs/crowbar-actions"),
@@ -1278,9 +1277,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_actions_crate_names_private_draft_and_window_storage() {
+    fn only_the_actions_crate_names_window_storage() {
         let source = r#"
-            const MANIFEST: &str = "theme-drafts/{id}/draft.json";
             const PLACEMENT: &str = "windows.json";
             const LOCK: &str = "windows.lock";
         "#;
@@ -1289,7 +1287,7 @@ mod tests {
             ("libs/crowbar-theme/src/store.rs".to_owned(), source.to_owned()),
         ];
         let errors = settings_file_name_errors(&files, SETTINGS_FILE_OWNERS);
-        let names = ["theme-drafts", "draft.json", "windows.json", "windows.lock"];
+        let names = ["windows.json", "windows.lock"];
         assert_eq!(errors.len(), names.len(), "{errors:?}");
         for name in names {
             let expected = format!(

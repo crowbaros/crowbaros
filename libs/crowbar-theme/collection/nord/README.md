@@ -126,7 +126,7 @@ cargo test --locked --all-features -p crowbar-theme --test families bundles::nor
 
 ## Static review
 
-Both variants pass all 76 [shared checks](../../src/review/mod.rs) without
+Both variants pass all 70 [shared checks](../../src/review/mod.rs) without
 validation warnings. The table gives each group's lowest contrast ratio,
 rounded down to three decimal places.
 

@@ -103,12 +103,16 @@ fn names(files: BTreeSet<&str>) -> BTreeSet<String> {
     files.into_iter().map(str::to_string).collect()
 }
 
-fn glass() -> crowbar_theme::ActiveTheme {
+const FRAMES: &str = r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
+    "background":"#11161c","agent":"#e781d2","border":1,"radius":8,"shadow":8,"opacity":100,"icons":"outline",
+    "cursor_family":"outline","cursor_size":24}"##;
+
+fn framed() -> crowbar_theme::ActiveTheme {
     let mut theme = crowbar_theme::ActiveTheme::fallback();
     theme.colors.focus = 0x49d7e8;
     theme.colors.line = 0x3b4a58;
     theme.colors.canvas = 0x11161c;
-    theme.visuals.style = crowbar_theme::style::Style::Glass;
+    theme.visuals.shadow = crowbar_theme::style::Shadow::Soft;
     theme
 }
 
@@ -182,8 +186,21 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     compositor.show_agent_workspace(THREAD).unwrap();
     compositor.return_window(THREADS_WINDOW).unwrap();
     compositor.launching().unwrap();
-    compositor.set_theme(&glass().colors).unwrap();
-    compositor.set_frames(&glass()).unwrap();
+    let theme = framed();
+    compositor.set_theme(&theme.colors).unwrap();
+    compositor.frame_capabilities().unwrap();
+    compositor
+        .set_frame_style(
+            &theme.colors,
+            Some(theme.colors.agent()),
+            crowbar_theme::style::SurfaceStyle {
+                corners: 10,
+                ..theme.visuals.resolve()
+            },
+            Some(theme.icons.treatment),
+            Some(theme.cursor),
+        )
+        .unwrap();
     compositor.start_screensaver().unwrap();
     compositor.lock(true).unwrap();
     compositor.lock(false).unwrap();
@@ -432,8 +449,8 @@ fn the_shell_asks_once_per_connection_and_falls_back_to_colors_on_old_or_unknown
             (contract!("set_theme", ".request"), &[contract!("set_theme", ".reply")]),
             (contract!("set_theme", ".request"), &[contract!("set_theme", ".reply")]),
         ]);
-        compositor.set_frames(&glass()).unwrap();
-        compositor.set_frames(&glass()).unwrap();
+        compositor.set_frames(&framed()).unwrap();
+        compositor.set_frames(&framed()).unwrap();
         peer.join().unwrap();
     }
 }
@@ -443,7 +460,7 @@ fn a_late_capability_reply_only_delays_materials_until_the_next_update() {
     let colors = contract!("set_theme", ".request");
     let probe = contract!("frame_capabilities", ".request");
     let apply = (
-        contract!("set_frame_style", ".request"),
+        FRAMES,
         &[contract!("set_frame_style", ".reply")] as &'static [&'static str],
     );
     let (compositor, peer) = scripted(vec![
@@ -460,7 +477,7 @@ fn a_late_capability_reply_only_delays_materials_until_the_next_update() {
         apply,
     ]);
     for _ in 0..3 {
-        compositor.set_frames(&glass()).unwrap();
+        compositor.set_frames(&framed()).unwrap();
     }
     peer.join().unwrap();
 }
@@ -473,59 +490,49 @@ fn a_refused_style_retries_just_colors_and_reports_a_failed_fallback() {
             contract!("frame_capabilities", ".request"),
             &[contract!("frame_capabilities", ".reply")],
         ),
-        (contract!("set_frame_style", ".request"), refused),
+        (FRAMES, refused),
         (contract!("set_theme", ".request"), &[contract!("set_theme", ".reply")]),
-        (contract!("set_frame_style", ".request"), refused),
+        (FRAMES, refused),
         (contract!("set_theme", ".request"), refused),
-        (
-            contract!("set_frame_style", ".request"),
-            &[contract!("frame_capabilities", ".reply")],
-        ),
+        (FRAMES, &[contract!("frame_capabilities", ".reply")]),
         (
             contract!("set_theme", ".request"),
             &[contract!("frame_capabilities", ".reply")],
         ),
     ]);
-    compositor.set_frames(&glass()).unwrap();
-    assert!(compositor.set_frames(&glass()).is_err());
-    assert!(compositor.set_frames(&glass()).is_err());
+    compositor.set_frames(&framed()).unwrap();
+    assert!(compositor.set_frames(&framed()).is_err());
+    assert!(compositor.set_frames(&framed()).is_err());
     peer.join().unwrap();
 }
 
 #[test]
-fn changing_glass_effects_reuses_the_connection_and_restores_shadows_without_blur() {
-    use crowbar_theme::style::Effects;
+fn changing_the_shadow_reuses_the_connection() {
+    use crowbar_theme::style::Shadow;
     let (compositor, peer) = scripted(vec![
         (
             contract!("frame_capabilities", ".request"),
             &[contract!("frame_capabilities", ".reply")],
         ),
-        (
-            contract!("set_frame_style", ".request"),
-            &[contract!("set_frame_style", ".reply")],
-        ),
+        (FRAMES, &[contract!("set_frame_style", ".reply")]),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","agent":"#e781d2","border":1,"radius":10,"shadow":0,"opacity":100,"icons":"outline",
+              "background":"#11161c","agent":"#e781d2","border":1,"radius":8,"shadow":0,"opacity":100,"icons":"outline",
               "cursor_family":"outline","cursor_size":24}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
-        (
-            contract!("set_frame_style", ".request"),
-            &[contract!("set_frame_style", ".reply")],
-        ),
+        (FRAMES, &[contract!("set_frame_style", ".reply")]),
     ]);
-    let mut theme = glass();
-    for effects in [Effects::Automatic, Effects::Minimal, Effects::Full] {
-        theme.visuals.effects = effects;
+    let mut theme = framed();
+    for shadow in [Shadow::Soft, Shadow::None, Shadow::Soft] {
+        theme.visuals.shadow = shadow;
         compositor.set_frames(&theme).unwrap();
-        assert_eq!(theme.visuals.resolve(true).opacity.choice, 90);
     }
     peer.join().unwrap();
 }
 
 #[test]
-fn the_shell_negotiates_translucency_and_shadows_independently() {
+fn the_shell_sends_no_shadow_to_a_peer_that_draws_none() {
     let (compositor, peer) = scripted(vec![
         (
             contract!("frame_capabilities", ".request"),
@@ -533,16 +540,16 @@ fn the_shell_negotiates_translucency_and_shadows_independently() {
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":90}"##,
+              "background":"#11161c","border":1,"radius":8,"shadow":0,"opacity":100}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
     ]);
-    compositor.set_frames(&glass()).unwrap();
+    compositor.set_frames(&framed()).unwrap();
     peer.join().unwrap();
 }
 
 #[test]
-fn the_shell_sends_only_the_effective_treatment_to_a_peer_that_supports_icons() {
+fn the_shell_sends_the_treatment_alone_to_a_peer_that_supports_icons() {
     use crowbar_theme::icons::{FolderColor, IconEdits, Treatment};
 
     let (compositor, peer) = scripted(vec![
@@ -552,39 +559,28 @@ fn the_shell_sends_only_the_effective_treatment_to_a_peer_that_supports_icons() 
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","agent":"#e781d2","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"duotone",
+              "background":"#11161c","agent":"#e781d2","border":1,"radius":8,"shadow":8,"opacity":100,"icons":"duotone",
               "cursor_family":"outline","cursor_size":24}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
     ]);
-    let mut theme = glass();
+    let mut theme = framed();
     IconEdits {
         folder: Some(FolderColor::Gold),
         treatment: Some(Treatment::Duotone),
-        lock: Some(true),
-        ..Default::default()
     }
     .apply(&mut theme.icons);
-    theme.icons.adjustment.treatment = Some(Treatment::Solid);
     compositor.set_frames(&theme).unwrap();
     peer.join().unwrap();
 }
 
 #[test]
-fn cursor_family_and_size_follow_their_own_locks_and_capability() {
+fn cursor_family_and_size_follow_their_own_capability() {
     use crowbar_theme::cursor::{CursorEdits, Family, Size};
-    let mut theme = glass();
+    let mut theme = framed();
     CursorEdits {
         family: Some(Family::Solid),
-        size: Some(Size::try_from(32).unwrap()),
-        lock_family: Some(true),
-        ..Default::default()
-    }
-    .apply(&mut theme.cursor);
-    CursorEdits {
-        family: Some(Family::Duotone),
         size: Some(Size::try_from(40).unwrap()),
-        ..Default::default()
     }
     .apply(&mut theme.cursor);
     for (caps, update) in [
@@ -592,14 +588,14 @@ fn cursor_family_and_size_follow_their_own_locks_and_capability() {
             &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"cursor":true}"#]
                 as &'static [&'static str],
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-                "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":100,
+                "background":"#11161c","border":1,"radius":8,"shadow":8,"opacity":100,
                 "cursor_family":"solid","cursor_size":40}"##,
         ),
         (
             &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":true}"#]
                 as &'static [&'static str],
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-                "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"outline"}"##,
+                "background":"#11161c","border":1,"radius":8,"shadow":8,"opacity":100,"icons":"outline"}"##,
         ),
     ] {
         let (compositor, peer) = scripted(vec![
@@ -612,7 +608,7 @@ fn cursor_family_and_size_follow_their_own_locks_and_capability() {
 }
 
 #[test]
-fn high_contrast_frames_keep_a_visible_border_without_shadows_or_translucency() {
+fn high_contrast_frames_keep_a_visible_border_without_shadows() {
     let (compositor, peer) = scripted(vec![
         (
             contract!("frame_capabilities", ".request"),
@@ -620,20 +616,19 @@ fn high_contrast_frames_keep_a_visible_border_without_shadows_or_translucency() 
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#fff477","unfocused":"#858585",
-             "background":"#000000","border":2,"radius":10,"shadow":0,"opacity":100}"##,
+             "background":"#000000","border":2,"radius":8,"shadow":0,"opacity":100}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-             "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":90}"##,
+             "background":"#11161c","border":1,"radius":8,"shadow":8,"opacity":100}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
     ]);
-    let mut theme = glass();
-    theme.contrast = crowbar_theme::accessibility::ContrastMode::High;
-    theme.colors = crowbar_theme::ThemeColors::high_contrast(theme.appearance, false);
+    let mut theme = crowbar_theme::ActiveTheme::from_theme(&crowbar_theme::builtin::high_contrast_dark(), None);
     theme.visuals.frame_border = crowbar_theme::style::Border::None;
+    theme.visuals.shadow = crowbar_theme::style::Shadow::Soft;
     compositor.set_frames(&theme).unwrap();
-    compositor.set_frames(&glass()).unwrap();
+    compositor.set_frames(&framed()).unwrap();
     peer.join().unwrap();
 }

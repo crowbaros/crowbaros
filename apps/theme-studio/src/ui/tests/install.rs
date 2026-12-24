@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ThemeStore, click, init, window};
+use super::{ThemeStore, click, compact, init, keys, open, window};
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, Toggled, VisualTestContext};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
-
-fn keys(cx: &mut VisualTestContext, keys: &str) {
-    cx.simulate_keystrokes(keys);
-    cx.run_until_parked();
-}
 
 fn package(dir: &tempfile::TempDir) -> PathBuf {
     let bundle = dir.path().join("package");
@@ -33,13 +28,13 @@ fn choose(cx: &mut VisualTestContext, file: &Path) {
 }
 
 #[gpui::test]
-fn reviewing_a_local_theme_keeps_the_draft_and_installation_leaves_apply_to_the_person(cx: &mut TestAppContext) {
+fn reviewing_a_local_theme_keeps_unsaved_work_and_installation_leaves_apply_to_the_person(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = package(&dir);
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
     let (studio, cx) = window(cx, store.clone(), None);
-    keys(cx, "ctrl-n b a y ctrl-shift-b");
+    keys(cx, "ctrl-n b a y ctrl-b");
     click(cx, "Install theme…");
     cx.simulate_path_prompt_response(|_| None);
     cx.run_until_parked();
@@ -66,15 +61,16 @@ fn reviewing_a_local_theme_keeps_the_draft_and_installation_leaves_apply_to_the_
     assert!(store.get_theme("harbor").is_some());
     assert!(store.saved_appearance().unwrap().is_none());
     let tree = assert_window_tree(cx);
-    assert_eq!(
-        tree.find(Role::Button, "Select Harbor").unwrap().toggled,
-        Some(Toggled::True)
-    );
+    let row = tree.find(Role::Button, "Open Harbor").unwrap();
+    assert!(row.focused);
+    assert_eq!(row.toggled, Some(Toggled::False));
     cx.update(|_, cx| {
         let s = studio.read(cx);
-        assert!(s.draft.is_dirty());
+        assert!(s.guard.is_dirty());
         assert_eq!(s.design.as_ref().unwrap().name, "bay");
     });
+    keys(cx, "enter");
+    click(cx, "Discard & open");
     click(cx, "Apply");
     assert_eq!(store.saved_appearance().unwrap().unwrap().theme_id(), "harbor");
 }
@@ -83,8 +79,8 @@ fn reviewing_a_local_theme_keeps_the_draft_and_installation_leaves_apply_to_the_
 fn compact_themes_keeps_every_toolbar_button_in_view(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-    let (_, cx) = super::suggestions::compact(cx, store);
-    keys(cx, "ctrl-shift-b");
+    let (_, cx) = compact(cx, store);
+    keys(cx, "ctrl-b");
     let scale = cx.update(|w, _| f64::from(w.scale_factor()));
     for (width, height) in [(300., 180.), (360., 200.), (420., 225.), (213., 320.), (213., 133.)] {
         cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
@@ -92,10 +88,7 @@ fn compact_themes_keeps_every_toolbar_button_in_view(cx: &mut TestAppContext) {
         let tree = assert_window_tree(cx);
         let mut left = 0.;
         let back = (height < 260.).then_some("Back to editor");
-        for title in back
-            .into_iter()
-            .chain(["Themes", "Drafts", "Install theme…", "Refresh library"])
-        {
+        for title in back.into_iter().chain(["Install theme…", "Refresh library"]) {
             let rect = tree
                 .find(Role::Button, title)
                 .unwrap()
@@ -148,8 +141,8 @@ fn compact_review_offers_a_distinct_id_and_never_silently_accepts_a_change(cx: &
     let dir = tempfile::tempdir().unwrap();
     let file = package(&dir);
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-    let (studio, cx) = super::suggestions::compact(cx, store.clone());
-    keys(cx, "ctrl-shift-b");
+    let (studio, cx) = compact(cx, store.clone());
+    keys(cx, "ctrl-b");
     click(cx, "Install theme…");
     choose(cx, &file);
     keys(cx, "end");
@@ -183,11 +176,11 @@ fn compact_review_offers_a_distinct_id_and_never_silently_accepts_a_change(cx: &
     assert_eq!(store.get_theme("harbor").unwrap(), installed);
     assert_eq!(store.get_theme("harbor-2").unwrap().name, "Harbor · harbor-2");
     assert!(store.saved_appearance().unwrap().is_none());
-    let tree = assert_window_tree(cx);
-    assert_eq!(
-        tree.find(Role::Button, "Select Harbor · harbor-2").unwrap().toggled,
-        Some(Toggled::True)
-    );
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert_eq!(s.design.as_ref().unwrap().id(), Some("harbor-2"));
+        assert!(!s.guard.is_dirty());
+    });
 }
 
 fn revise(file: &Path) {
@@ -198,13 +191,13 @@ fn revise(file: &Path) {
 }
 
 #[gpui::test]
-fn versions_are_reviewed_separately_from_apply_and_never_replace_an_unsaved_draft(cx: &mut TestAppContext) {
+fn versions_are_reviewed_separately_from_apply(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = package(&dir);
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
     let (studio, cx) = window(cx, store.clone(), None);
-    keys(cx, "ctrl-n b a y ctrl-i");
+    keys(cx, "ctrl-i");
     choose(cx, &file);
     keys(cx, "tab enter");
     click(cx, "Apply");
@@ -239,9 +232,14 @@ fn versions_are_reviewed_separately_from_apply_and_never_replace_an_unsaved_draf
     keys(cx, "end tab enter");
     assert_eq!(store.get_theme("harbor").unwrap().colors.accent, 0xffb454);
     assert_eq!(store.display_appearance().unwrap(), original);
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert_eq!(s.design.as_ref().unwrap().colors().accent, 0xffb454);
+        assert!(!s.superseded());
+    });
     click(cx, "Apply");
     let second = store.display_appearance().unwrap();
-    assert!(second.matches_theme(&store.get_theme("harbor").unwrap()));
+    assert!(second.shows_edition(&store.get_theme("harbor").unwrap()));
     assert_ne!(second.revision(), original.revision());
     keys(cx, "ctrl-u");
     click(cx, "Pin version…");
@@ -256,11 +254,35 @@ fn versions_are_reviewed_separately_from_apply_and_never_replace_an_unsaved_draf
     keys(cx, "tab enter");
     assert_eq!(store.get_theme("harbor").unwrap().colors.accent, 0x8edced);
     assert_eq!(store.display_appearance().unwrap(), second);
-    cx.update(|_, cx| {
-        let studio = studio.read(cx);
-        assert!(studio.draft.is_dirty());
-        assert_eq!(studio.design.as_ref().unwrap().name, "bay");
+}
+
+#[gpui::test]
+fn an_update_never_replaces_unsaved_edits_of_the_same_theme(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = package(&dir);
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "ctrl-i");
+    choose(cx, &file);
+    keys(cx, "tab enter");
+    keys(cx, "ctrl-4");
+    let edited = cx.update(|_, cx| studio.read(cx).design.as_ref().unwrap().colors());
+    revise(&file);
+    keys(cx, "ctrl-u");
+    click(cx, "Choose update…");
+    choose(cx, &file);
+    keys(cx, "tab enter");
+    assert_eq!(store.get_theme("harbor").unwrap().colors.accent, 0xffb454);
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.guard.is_dirty() && s.superseded());
+        assert_eq!(s.design.as_ref().unwrap().colors(), edited);
+        assert!(s.controls.get(&super::StudioControl::EditCopy).unwrap().is_focused(w));
     });
+    keys(cx, "enter m i n e ctrl-s");
+    assert_eq!(store.get_theme("mine").unwrap().colors, edited);
+    assert_eq!(store.get_theme("harbor").unwrap().colors.accent, 0xffb454);
 }
 
 #[gpui::test]
@@ -268,7 +290,7 @@ fn compact_version_controls_stay_visible_and_a_changed_package_needs_another_rev
     let dir = tempfile::tempdir().unwrap();
     let file = package(&dir);
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-    let (studio, cx) = super::suggestions::compact(cx, store.clone());
+    let (studio, cx) = compact(cx, store.clone());
     keys(cx, "ctrl-i");
     choose(cx, &file);
     keys(cx, "tab enter");
@@ -291,9 +313,8 @@ fn compact_version_controls_stay_visible_and_a_changed_package_needs_another_rev
             last = rect.x1;
         }
     };
-    visible(cx, &["Duplicate", "Apply", "Three warmer versions", "Theme versions…"]);
-    click(cx, "Theme versions…");
-    visible(cx, &["Back to themes", "Choose update…", "Pin version…"]);
+    keys(cx, "ctrl-u");
+    visible(cx, &["Back to theme", "Choose update…", "Pin version…"]);
     click(cx, "Choose update…");
     choose(cx, &file);
     visible(cx, &["Cancel", "Accept update"]);
@@ -321,7 +342,7 @@ fn compact_version_controls_stay_visible_and_a_changed_package_needs_another_rev
         .unwrap();
     let scale = cx.update(|w, _| f64::from(w.scale_factor()));
     assert!(
-        error.y0 <= 8. * scale && error.y1 < bar,
+        error.y0 <= 36. * scale && error.y1 < bar,
         "The notice should come first: {error:?}"
     );
     cx.update(|w, cx| {
@@ -329,9 +350,7 @@ fn compact_version_controls_stay_visible_and_a_changed_package_needs_another_rev
         assert_eq!(s.decision_scroll.offset().y, gpui::px(0.));
         assert!(
             s.controls
-                .get(&super::super::StudioControl::Version(
-                    super::super::versions::Command::Back
-                ))
+                .get(&super::StudioControl::Version(crate::ui::versions::Command::Back))
                 .unwrap()
                 .is_focused(w)
         );
@@ -342,7 +361,7 @@ fn compact_version_controls_stay_visible_and_a_changed_package_needs_another_rev
     choose(cx, &file);
     keys(cx, "tab enter");
     keys(cx, "ctrl-u");
-    visible(cx, &["Back to themes", "Choose update…", "Pin version…", "Roll back…"]);
+    visible(cx, &["Back to theme", "Choose update…", "Pin version…", "Roll back…"]);
     assert!(store.saved_appearance().unwrap().is_none());
 }
 
@@ -367,19 +386,12 @@ fn a_wallpaper_only_update_needs_apply_even_with_the_same_name_and_palette(cx: &
     let paths = appearance::AppearancePaths::from(&store);
     let review = install::review_local(&paths, &file).unwrap();
     install::install_reviewed(&paths, review).unwrap();
-    appearance::apply_theme(&paths, "harbor", None).unwrap();
-    let shown = store.get_theme("harbor").unwrap();
-    assert_eq!(appearance::applied_release(&paths).as_ref(), Some(&shown));
-    let saved = store.display_appearance().unwrap();
-    let before = saved.wallpaper_bytes(&store).unwrap();
     cx.update(init);
     let (studio, cx) = window(cx, store.clone(), None);
-    cx.update(|w, cx| {
-        studio.update(cx, |s, cx| {
-            s.library.reveal(super::super::Section::Themes, Some("harbor"));
-            s.browse(super::super::Section::Themes, w, cx);
-        });
-    });
+    open(&studio, cx, "harbor");
+    click(cx, "Apply");
+    let saved = store.display_appearance().unwrap();
+    let before = saved.wallpaper_bytes(&store).unwrap();
     assert!(assert_window_tree(cx).find(Role::Button, "Harbor · Active").is_some());
     picture([199, 180, 72]);
     keys(cx, "ctrl-u");
@@ -392,9 +404,6 @@ fn a_wallpaper_only_update_needs_apply_even_with_the_same_name_and_palette(cx: &
             .any(|c| c.role == Role::Status && c.name.contains("Changed wallpapers/sea.png"))
     );
     click(cx, "Accept update");
-    assert!(appearance::applied_release(&paths).is_none());
-    assert!(assert_window_tree(cx).find(Role::Button, "Select Harbor").is_some());
-    assert!(appearance::apply_listed_theme(&paths, &shown).is_err());
     assert_eq!(store.display_appearance().unwrap(), saved);
     assert_eq!(saved.wallpaper_bytes(&store).unwrap(), before);
     let pending = store.get_theme("harbor").unwrap();
@@ -416,12 +425,10 @@ fn a_wallpaper_only_update_needs_apply_even_with_the_same_name_and_palette(cx: &
     );
     assert_eq!(store.display_appearance().unwrap(), saved);
     assert_eq!(saved.wallpaper_bytes(&store).unwrap(), before);
-    assert!(appearance::applied_release(&paths).is_none());
     fs::write(&installed, accepted).unwrap();
     click(cx, "Apply");
     let now = store.display_appearance().unwrap();
     assert_ne!(now.wallpaper_bytes(&store).unwrap(), before);
-    assert_eq!(appearance::applied_release(&paths), store.get_theme("harbor"));
     assert!(assert_window_tree(cx).find(Role::Button, "Harbor · Active").is_some());
 }
 
@@ -435,25 +442,24 @@ fn release_decisions_keep_the_chosen_variant_until_it_is_removed(cx: &mut TestAp
     fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
-    let (_, cx) = window(cx, store.clone(), None);
+    let (studio, cx) = window(cx, store.clone(), None);
     keys(cx, "ctrl-i");
     choose(cx, &file);
     keys(cx, "tab enter");
-    click(cx, "Select Harbor · day");
-    let selected = |cx: &mut VisualTestContext, name| {
-        let tree = assert_window_tree(cx);
-        assert_eq!(
-            tree.find(Role::Button, name).unwrap().toggled,
-            Some(Toggled::True),
-            "{name}"
-        );
+    open(&studio, cx, "harbor-day");
+    let selected = |cx: &mut VisualTestContext, id: &str| {
+        cx.update(|_, cx| {
+            let s = studio.read(cx);
+            assert_eq!(s.design.as_ref().unwrap().id(), Some(id));
+            assert!(!s.superseded());
+        });
     };
-    selected(cx, "Select Harbor · day");
+    selected(cx, "harbor-day");
     for label in ["Pin version…", "Unpin version…"] {
         keys(cx, "ctrl-u");
         click(cx, label);
         keys(cx, "tab enter");
-        selected(cx, "Select Harbor · day");
+        selected(cx, "harbor-day");
     }
     let update = |cx: &mut VisualTestContext| {
         keys(cx, "ctrl-u");
@@ -463,16 +469,16 @@ fn release_decisions_keep_the_chosen_variant_until_it_is_removed(cx: &mut TestAp
     };
     revise(&file);
     update(cx);
-    selected(cx, "Select Harbor · day");
+    selected(cx, "harbor-day");
     keys(cx, "ctrl-u");
     click(cx, "Roll back…");
     keys(cx, "tab enter");
-    selected(cx, "Select Harbor · day");
+    selected(cx, "harbor-day");
     data["version"] = "3.0.0".into();
     data["variants"].as_object_mut().unwrap().remove("day");
     fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
     update(cx);
-    selected(cx, "Select Harbor");
+    selected(cx, "harbor");
     assert!(store.get_theme("harbor-day").is_none());
     assert!(store.saved_appearance().unwrap().is_none());
 }

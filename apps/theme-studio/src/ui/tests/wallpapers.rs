@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ThemeStore, click, init, window};
-use crowbar_actions::appearance::{AppearancePaths, drafts::open_draft};
+use super::{ThemeStore, click, init, keys, open, window};
+use crowbar_actions::appearance::{AppearancePaths, library::open_theme};
 use crowbar_theme::artwork::{Composition, Generator, Level, Recipe, Settings};
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, Toggled, VisualTestContext, px, size};
-
-fn keys(cx: &mut VisualTestContext, keys: &str) {
-    cx.simulate_keystrokes(keys);
-    cx.run_until_parked();
-}
 
 #[gpui::test]
 fn a_generated_wallpaper_reopens_at_the_same_settings_and_can_be_varied_without_replacing_it(cx: &mut TestAppContext) {
@@ -20,7 +15,7 @@ fn a_generated_wallpaper_reopens_at_the_same_settings_and_can_be_varied_without_
     let (studio, cx) = window(cx, store.clone(), None);
     cx.simulate_resize(size(px(1040.), px(710.)));
     keys(cx, "ctrl-n d u n e ctrl-s");
-    let colors = open_draft(&paths, "dune").unwrap().colors();
+    let colors = open_theme(&paths, "dune").unwrap().colors();
     keys(cx, "ctrl-shift-g");
     let tree = assert_window_tree(cx);
     for style in Generator::ALL {
@@ -60,12 +55,12 @@ fn a_generated_wallpaper_reopens_at_the_same_settings_and_can_be_varied_without_
                 .is_focused(w)
         );
         assert_eq!(d.colors(), colors);
-        assert!(s.draft.is_dirty());
+        assert!(s.guard.is_dirty());
         d.pictures()[0].preview().rgba.clone()
     });
-    assert!(open_draft(&paths, "dune").unwrap().pictures().is_empty());
-    keys(cx, "ctrl-s");
-    keys(cx, "ctrl-b home enter");
+    assert!(open_theme(&paths, "dune").unwrap().pictures().is_empty());
+    keys(cx, "ctrl-s ctrl-n");
+    open(&studio, cx, "dune");
     keys(cx, "ctrl-shift-g");
     let tree = assert_window_tree(cx);
     assert_eq!(tree.find(Role::Button, "Waves").unwrap().toggled, Some(Toggled::True));
@@ -73,11 +68,11 @@ fn a_generated_wallpaper_reopens_at_the_same_settings_and_can_be_varied_without_
     click(cx, "Next seed");
     click(cx, "Add as new");
     keys(cx, "ctrl-s");
-    let saved = open_draft(&paths, "dune").unwrap();
-    assert_eq!(saved.selected(), Some(1));
+    let saved = open_theme(&paths, "dune").unwrap();
+    assert_eq!(saved.selected(), Some(0));
     assert_eq!(saved.pictures().len(), 2);
-    assert_eq!(saved.pictures()[0].recipe(), Some(first));
-    assert_eq!(saved.pictures()[0].preview().rgba, preview);
+    assert_eq!(saved.pictures()[1].recipe(), Some(first));
+    assert_eq!(saved.pictures()[1].preview().rgba, preview);
     let second = Recipe::new(
         Settings {
             seed: 104730,
@@ -85,15 +80,15 @@ fn a_generated_wallpaper_reopens_at_the_same_settings_and_can_be_varied_without_
         },
         &colors,
     );
-    assert_eq!(saved.pictures()[1].recipe(), Some(second));
-    assert_ne!(saved.pictures()[1].preview().rgba, preview);
+    assert_eq!(saved.pictures()[0].recipe(), Some(second));
+    assert_ne!(saved.pictures()[0].preview().rgba, preview);
     keys(cx, "ctrl-shift-g");
     click(cx, "Patterns");
     click(cx, "Update wallpaper");
     keys(cx, "ctrl-s");
-    let saved = open_draft(&paths, "dune").unwrap();
+    let saved = open_theme(&paths, "dune").unwrap();
     assert_eq!(saved.pictures().len(), 2);
-    assert_eq!(saved.pictures()[0].recipe(), Some(first));
+    assert_eq!(saved.pictures()[1].recipe(), Some(first));
     let update = Recipe::new(
         Settings {
             generator: Generator::Patterns,
@@ -101,7 +96,7 @@ fn a_generated_wallpaper_reopens_at_the_same_settings_and_can_be_varied_without_
         },
         &colors,
     );
-    assert_eq!(saved.pictures()[1].recipe(), Some(update));
+    assert_eq!(saved.pictures()[0].recipe(), Some(update));
     assert_eq!(saved.colors(), colors);
     assert!(!store.active_path().exists());
 }
@@ -123,7 +118,7 @@ fn invalid_seeds_and_unaccepted_studies_do_not_escape_the_workspace(cx: &mut Tes
         }
         keys(
             cx,
-            "ctrl-enter ctrl-s ctrl-shift-s ctrl-n ctrl-e ctrl-shift-c ctrl-o ctrl-shift-o ctrl-r ctrl-l ctrl-b ctrl-shift-g",
+            "ctrl-enter ctrl-s ctrl-shift-a ctrl-n ctrl-e ctrl-d ctrl-o ctrl-shift-o ctrl-r ctrl-l ctrl-b ctrl-shift-g",
         );
         assert!(!cx.did_prompt_for_paths());
         let tree = assert_window_tree(cx);
@@ -165,7 +160,7 @@ fn invalid_seeds_and_unaccepted_studies_do_not_escape_the_workspace(cx: &mut Tes
                 .is_focused(w)
         );
         assert!(s.art.open());
-        assert!(!s.draft.is_dirty());
+        assert!(!s.guard.is_dirty());
     });
     keys(cx, "escape");
     cx.update(|w, cx| {
@@ -176,19 +171,18 @@ fn invalid_seeds_and_unaccepted_studies_do_not_escape_the_workspace(cx: &mut Tes
                 .unwrap()
                 .is_focused(w)
         );
-        assert!(!s.art.open() && !s.draft.is_dirty());
+        assert!(!s.art.open() && !s.guard.is_dirty());
         assert!(s.previews.is_empty());
     });
-    let draft = open_draft(&paths, "rill").unwrap();
-    assert_eq!(draft.revision(), 1);
-    assert!(draft.pictures().is_empty());
+    let theme = open_theme(&paths, "rill").unwrap();
+    assert!(theme.pictures().is_empty());
     assert!(!store.active_path().exists());
 }
 
 #[gpui::test]
 fn compact_wallpaper_controls_reveal_focus_and_keep_the_preview_in_view(cx: &mut TestAppContext) {
     use crate::ui::{ArtCommand, StudioControl};
-    use crowbar_theme::{accessibility::ContrastMode, typography::Weight};
+    use crowbar_theme::typography::Weight;
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
@@ -197,7 +191,6 @@ fn compact_wallpaper_controls_reveal_focus_and_keep_the_preview_in_view(cx: &mut
         studio.update(cx, |s, cx| {
             s.palette = s.palette.with_text_size(super::largest_text());
             s.palette.interface.weight = Weight::Bold;
-            s.palette.contrast = ContrastMode::High;
             cx.notify();
         });
     });
@@ -267,7 +260,7 @@ fn compact_wallpaper_controls_reveal_focus_and_keep_the_preview_in_view(cx: &mut
         );
     });
     keys(cx, "ctrl-shift-g");
-    for title in ["Back to draft", "Add as new", "Update wallpaper", "Exit full screen"] {
+    for title in ["Back to theme", "Add as new", "Update wallpaper", "Exit full screen"] {
         let tree = assert_window_tree(cx);
         let rect = tree.find(Role::Button, title).unwrap().bounds.unwrap();
         assert!(
@@ -296,7 +289,7 @@ fn a_study_keeps_its_inks_until_recolored_and_leaves_color_undo_intact(cx: &mut 
         assert_ne!(first, current);
         (first, current)
     });
-    click(cx, "Use draft colors");
+    click(cx, "Use theme colors");
     click(cx, "Use saved colors");
     assert!(
         assert_window_tree(cx)
@@ -304,7 +297,7 @@ fn a_study_keeps_its_inks_until_recolored_and_leaves_color_undo_intact(cx: &mut 
             .unwrap()
             .disabled
     );
-    click(cx, "Use draft colors");
+    click(cx, "Use theme colors");
     click(cx, "Add as new");
     let tree = assert_window_tree(cx);
     for (number, state) in [(1, Toggled::False), (2, Toggled::True)] {
@@ -325,11 +318,11 @@ fn a_study_keeps_its_inks_until_recolored_and_leaves_color_undo_intact(cx: &mut 
         assert_eq!(saved, Recipe::new(saved.settings, &d.colors()));
     });
     keys(cx, "ctrl-shift-g");
-    click(cx, "Use draft colors");
+    click(cx, "Use theme colors");
     click(cx, "Update wallpaper");
     let tree = assert_window_tree(cx);
     assert!(
-        tree.find(Role::Status, "This wallpaper is already in the draft.")
+        tree.find(Role::Status, "This wallpaper is already in the theme.")
             .is_some()
     );
     keys(cx, "escape");
@@ -344,7 +337,7 @@ fn a_study_keeps_its_inks_until_recolored_and_leaves_color_undo_intact(cx: &mut 
 
 #[gpui::test]
 fn ten_digit_seeds_and_the_selected_wallpaper_fit_above_the_compact_footer(cx: &mut TestAppContext) {
-    use crowbar_theme::{accessibility::ContrastMode, typography::Weight};
+    use crowbar_theme::typography::Weight;
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     cx.update(init);
@@ -353,7 +346,6 @@ fn ten_digit_seeds_and_the_selected_wallpaper_fit_above_the_compact_footer(cx: &
         studio.update(cx, |s, cx| {
             s.palette = s.palette.with_text_size(super::large_text());
             s.palette.interface.weight = Weight::Bold;
-            s.palette.contrast = ContrastMode::High;
             cx.notify();
         });
     });
@@ -424,4 +416,47 @@ fn a_seed_error_remains_visible_with_the_field_after_a_resize(cx: &mut TestAppCo
             );
         }
     }
+}
+
+#[gpui::test]
+async fn an_edit_previews_the_themes_picture_and_a_study_replaces_it_until_it_is_left(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::preview_fixture;
+    use std::os::unix::net::UnixListener;
+
+    cx.executor().allow_parking();
+    cx.update(init);
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let picture = dir.path().join("Sea.png");
+    image::RgbImage::from_pixel(32, 18, image::Rgb([25, 146, 184]))
+        .save(&picture)
+        .unwrap();
+    let (studio, cx) = window(cx, store.clone(), Some(picture));
+    keys(cx, "s e a ctrl-s");
+    let socket = dir.path().join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let paths = AppearancePaths::from(&store).with_launcher_socket(socket);
+    cx.update(|_, cx| studio.update(cx, |s, _| s.paths = paths));
+    let peer = preview_fixture::receive(&listener);
+    keys(cx, "ctrl-l");
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    let shown = peer.join().unwrap();
+    let (_, pixels) = crowbar_theme::wallpaper::decode(&shown.pixels).unwrap();
+    assert_eq!(pixels, [25, 146, 184, 255].repeat(32 * 18));
+    let peer = preview_fixture::receive(&listener);
+    keys(cx, "ctrl-shift-g");
+    let study = peer.join().unwrap();
+    assert_ne!(study.pixels, shown.pixels);
+    shown.assert_released();
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    let peer = preview_fixture::receive(&listener);
+    keys(cx, "escape");
+    let back = peer.join().unwrap();
+    study.assert_released();
+    let (_, pixels) = crowbar_theme::wallpaper::decode(&back.pixels).unwrap();
+    assert_eq!(pixels, [25, 146, 184, 255].repeat(32 * 18));
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    keys(cx, "ctrl-s");
+    back.assert_released();
+    assert!(store.saved_appearance().unwrap().is_none());
 }

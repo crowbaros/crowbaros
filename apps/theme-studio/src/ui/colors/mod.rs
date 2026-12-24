@@ -4,8 +4,8 @@ mod preview;
 mod view;
 use dropper::Picker;
 
-use super::{Action, Appearance, ControlSpec, Draft, Studio, StudioControl as Control, Study};
-use crowbar_actions::appearance::drafts::ColorChange;
+use super::{Action, Appearance, ControlSpec, Studio, StudioControl as Control, Study, WorkingTheme};
+use crowbar_actions::appearance::library::ColorChange;
 use crowbar_theme::{
     color::Rgb,
     editing::{ColorFormat, ColorPlan, Group, Link, Role as Ink, Swatch, Vision},
@@ -31,11 +31,9 @@ pub(super) enum Command {
     Correct,
     Accept,
     Tone(usize),
-    Lock,
     Relink,
     Undo,
     Redo,
-    Companion,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -51,28 +49,28 @@ enum Page {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Snapshot {
     plan: ColorPlan,
-    variant: Appearance,
+    appearance: Appearance,
     study: Study,
     accent: Rgb,
 }
 
-impl From<&Draft> for Snapshot {
-    fn from(draft: &Draft) -> Self {
+impl From<&WorkingTheme> for Snapshot {
+    fn from(theme: &WorkingTheme) -> Self {
         Self {
-            plan: draft.plan.clone(),
-            variant: draft.variant,
-            study: draft.study,
-            accent: draft.accent,
+            plan: theme.plan.clone(),
+            appearance: theme.appearance,
+            study: theme.study,
+            accent: theme.accent,
         }
     }
 }
 
 impl Snapshot {
-    fn restore(self, draft: &mut Draft) {
-        draft.plan = self.plan;
-        draft.variant = self.variant;
-        draft.study = self.study;
-        draft.accent = self.accent;
+    fn restore(self, theme: &mut WorkingTheme) {
+        theme.plan = self.plan;
+        theme.appearance = self.appearance;
+        theme.study = self.study;
+        theme.accent = self.accent;
     }
 }
 
@@ -175,10 +173,10 @@ impl Workspace {
         self.session.page == Page::Correction
     }
 
-    pub(super) fn preview(&self, draft: &Draft, cx: &App) -> Draft {
-        let mut preview = draft.clone();
+    pub(super) fn preview(&self, theme: &WorkingTheme, cx: &App) -> WorkingTheme {
+        let mut preview = theme.clone();
         if self.correcting() {
-            if let Some(proposal) = draft.correction() {
+            if let Some(proposal) = theme.correction() {
                 preview.plan = proposal;
             }
         } else if self.pending(cx)
@@ -224,7 +222,7 @@ impl Workspace {
         session.redo.clear();
     }
 
-    fn history(&mut self, command: Command, draft: &mut Draft) -> bool {
+    fn history(&mut self, command: Command, theme: &mut WorkingTheme) -> bool {
         let History { undo, redo } = &mut self.session.history;
         let (from, to) = if command == Command::Undo {
             (undo, redo)
@@ -232,14 +230,14 @@ impl Workspace {
             (redo, undo)
         };
         let Some(previous) = from.pop() else { return false };
-        to.push(Snapshot::from(&*draft));
-        previous.restore(draft);
+        to.push(Snapshot::from(&*theme));
+        previous.restore(theme);
         true
     }
 
-    fn sync(&mut self, draft: &Draft, w: &mut Window, cx: &mut Context<Studio>) {
+    fn sync(&mut self, theme: &WorkingTheme, w: &mut Window, cx: &mut Context<Studio>) {
         self.session.mapped = false;
-        self.original = self.format.format(self.role.rgb(&draft.colors()));
+        self.original = self.format.format(self.role.rgb(&theme.colors()));
         self.field
             .update(cx, |field, cx| field.set_value(self.original.clone(), w, cx));
     }
@@ -250,17 +248,12 @@ impl Workspace {
             field.select_all(w, cx);
         });
     }
-
-    fn locked(&self, draft: &Draft) -> bool {
-        draft.plan.link(draft.variant, self.role) == Link::Locked
-    }
 }
 
 pub(super) struct Editor<'a> {
-    pub(super) draft: &'a mut Draft,
+    pub(super) theme: &'a mut WorkingTheme,
     pub(super) colors: &'a mut Workspace,
     pub(super) palette: UiPalette,
-    pub(super) samples: super::Samples,
     pub(super) previews: &'a [Arc<RenderImage>],
     pub(super) controls: &'a mut FocusPool<Control>,
     pub(super) focus: &'a FocusHandle,
@@ -307,23 +300,21 @@ impl Editor<'_> {
             self.color_focus(Command::UseSample, w, cx);
         } else if self.colors.role_list(w) {
             self.color_focus(Command::Select(self.colors.role), w, cx);
-        } else if self.colors.locked(self.draft) {
-            self.color_focus(Command::Lock, w, cx);
         } else {
             self.colors.focus(w, cx);
         }
     }
 
     fn sync_color(&mut self, w: &mut Window, cx: &mut Context<Studio>) {
-        self.colors.sync(self.draft, w, cx);
+        self.colors.sync(self.theme, w, cx);
         self.focus_color(w, cx);
         cx.notify();
     }
 
     fn change_color(&mut self, change: ColorChange) {
-        let draft = &mut *self.draft;
-        let before = Snapshot::from(&*draft);
-        if draft.change_color(change).is_ok() && before != Snapshot::from(&*draft) {
+        let theme = &mut *self.theme;
+        let before = Snapshot::from(&*theme);
+        if theme.change_color(change).is_ok() && before != Snapshot::from(&*theme) {
             self.colors.record(before);
             self.changed = true;
         }
@@ -360,20 +351,20 @@ impl Editor<'_> {
 
     fn commit_pick(&mut self, rgb: u32, repeated: bool, w: &mut Window, cx: &mut Context<Studio>) {
         let continuing = repeated && self.colors.session.held_edit;
-        let before = Snapshot::from(&*self.draft);
+        let before = Snapshot::from(&*self.theme);
         let value = Rgb::from_color(rgb);
         let pointer = if let Some(start) = &mut self.colors.session.starting {
-            self.draft.accent = value;
+            self.theme.accent = value;
             start.preview.take().is_some()
         } else {
             let role = self.colors.role;
-            if role.rgb(&self.draft.colors()) != rgb {
-                let _ = self.draft.change_color(ColorChange::Set { role, value });
+            if role.rgb(&self.theme.colors()) != rgb {
+                let _ = self.theme.change_color(ColorChange::Set { role, value });
             }
-            self.colors.sync(self.draft, w, cx);
+            self.colors.sync(self.theme, w, cx);
             self.colors.session.before_pick.take().is_some()
         };
-        self.changed = before != Snapshot::from(&*self.draft);
+        self.changed = before != Snapshot::from(&*self.theme);
         if self.changed && !continuing {
             self.colors.record(before);
         }
@@ -382,7 +373,7 @@ impl Editor<'_> {
 
     pub(super) fn pick(&mut self, event: ColorPick, w: &mut Window, cx: &mut Context<Studio>) {
         let colors = &mut self.colors;
-        if !colors.customizing() && (!colors.open() || colors.locked(self.draft)) {
+        if !colors.customizing() && !colors.open() {
             return;
         }
         colors.session.browsing = false;
@@ -412,7 +403,7 @@ impl Editor<'_> {
         cx.notify();
     }
 
-    fn draft_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
+    fn closed_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
         match command {
             Command::Open => {
                 self.colors.session.browsing = false;
@@ -422,7 +413,7 @@ impl Editor<'_> {
             }
             Command::Custom if !self.colors.customizing() => {
                 self.colors.session.starting = Some(StartingAccent {
-                    original: self.draft.accent,
+                    original: self.theme.accent,
                     preview: None,
                     history: self.colors.session.history.clone(),
                 });
@@ -436,12 +427,12 @@ impl Editor<'_> {
                     return;
                 };
                 self.colors.session.history = start.history;
-                self.changed = self.draft.accent != start.original;
-                self.draft.accent = start.original;
+                self.changed = self.theme.accent != start.original;
+                self.theme.accent = start.original;
             }
             Command::Undo | Command::Redo => {
                 self.colors.finish_starting();
-                self.changed = self.colors.history(command, self.draft);
+                self.changed = self.colors.history(command, self.theme);
             }
             _ => return,
         }
@@ -452,17 +443,16 @@ impl Editor<'_> {
     pub(super) fn color_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
         self.colors.session.held_edit = false;
         if !self.colors.open() {
-            self.draft_command(command, w, cx);
+            self.closed_command(command, w, cx);
             return;
         }
-        let draft = &*self.draft;
+        let theme = &*self.theme;
         if !self.colors.enabled(command, cx) {
             return;
         }
         self.colors.session.browsing = false;
         self.colors.session.mapped = false;
         let role = self.colors.role;
-        let locked = self.colors.locked(draft);
         if self.colors.correcting() {
             match command {
                 Command::Back | Command::Open => (),
@@ -478,7 +468,7 @@ impl Editor<'_> {
             match command {
                 Command::Back | Command::Open => (),
                 Command::UseSample => {
-                    let value = picker.value(draft, self.palette.canvas);
+                    let value = picker.value(theme, self.palette.canvas);
                     self.change_color(ColorChange::Set {
                         role,
                         value: Rgb::from_color(value),
@@ -500,7 +490,7 @@ impl Editor<'_> {
                 return;
             }
             Command::Correct => {
-                if draft.correction().is_some() {
+                if theme.correction().is_some() {
                     self.colors.session.page = Page::Correction;
                     self.colors.session.body.set_offset(Default::default());
                     self.focus_color(w, cx);
@@ -518,7 +508,7 @@ impl Editor<'_> {
                 return;
             }
             Command::Undo | Command::Redo => {
-                if !self.colors.pending(cx) && self.colors.history(command, self.draft) {
+                if !self.colors.pending(cx) && self.colors.history(command, self.theme) {
                     self.changed = true;
                 }
                 self.colors.session.page = Page::Edit;
@@ -544,8 +534,8 @@ impl Editor<'_> {
                 cx.notify();
                 return;
             }
-            Command::Pick if !locked => {
-                self.colors.session.page = Page::Sample(Picker::new(self.draft));
+            Command::Pick => {
+                self.colors.session.page = Page::Sample(Picker::new(self.theme));
                 self.focus_color(w, cx);
                 cx.notify();
                 return;
@@ -555,15 +545,9 @@ impl Editor<'_> {
                 self.colors.session.body.set_offset(Default::default());
             }
             Command::Format(format) => self.colors.format = format,
-            Command::Lock => self.change_color(if locked {
-                ColorChange::Unlock { role }
-            } else {
-                ColorChange::Lock { role }
-            }),
             Command::Relink => self.change_color(ColorChange::Relink { role }),
-            Command::Companion => self.change_color(ColorChange::Companion {}),
-            Command::Tone(index) if !locked => {
-                if let Some(&rgb) = crowbar_theme::editing::ramp(role.rgb(&self.draft.colors())).get(index) {
+            Command::Tone(index) => {
+                if let Some(&rgb) = crowbar_theme::editing::ramp(role.rgb(&self.theme.colors())).get(index) {
                     self.change_color(ColorChange::Set {
                         role,
                         value: Rgb::from_color(rgb),
@@ -655,7 +639,7 @@ impl Editor<'_> {
             self.colors.session.page = Page::Roles;
             self.colors.role = next;
             self.colors.session.body.set_offset(Default::default());
-            self.colors.sync(self.draft, w, cx);
+            self.colors.sync(self.theme, w, cx);
             self.color_focus(Command::Select(next), w, cx);
             cx.notify();
         } else if scroll::page(

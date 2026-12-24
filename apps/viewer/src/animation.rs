@@ -285,7 +285,7 @@ fn decode_error(error: impl fmt::Display) -> String {
 }
 
 pub(crate) fn motion_allowed(saved: Option<crowbar_theme::preferences::AppearancePreferences>) -> bool {
-    !saved.unwrap_or_default().skip_transitions()
+    !saved.unwrap_or_default().reduced_motion
 }
 
 pub(crate) fn saved_motion() -> bool {
@@ -293,7 +293,7 @@ pub(crate) fn saved_motion() -> bool {
         crowbar_theme::ThemeStore::for_user()
             .ok()
             .and_then(|store| store.saved_appearance().ok().flatten())
-            .map(|saved| saved.preferences()),
+            .map(|saved| *saved.preferences()),
     )
 }
 

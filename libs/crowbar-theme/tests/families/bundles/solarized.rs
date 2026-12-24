@@ -97,7 +97,7 @@ fn both_variants_pass_the_review_and_keep_selected_status_and_code_readable() {
     for (id, variant) in &FAMILY.variants {
         let c = &variant.colors;
         let pairs = review::checks(c);
-        assert_eq!(pairs.len(), 76);
+        assert_eq!(pairs.len(), 70);
         for pair in pairs {
             assert!(pair.passes(), "{id} · {pair}");
         }
@@ -105,12 +105,6 @@ fn both_variants_pass_the_review_and_keep_selected_status_and_code_readable() {
         for (a, b) in [(c.danger, c.warning), (c.warning, c.success), (c.success, c.danger)] {
             let delta = (rgb_to_hsl(a).0 - rgb_to_hsl(b).0).abs();
             assert!(delta.min(360.0 - delta) >= 40.0, "{id} · {} and {}", hex(a), hex(b));
-        }
-        let [_, motion, effects, blur, contrast] = review::overlays(c);
-        assert!(motion.instant && effects.instant && contrast.instant);
-        for fallback in [effects, blur, contrast] {
-            assert!(fallback.opaque);
-            assert_eq!(fallback.on_light.background, fallback.on_dark.background);
         }
         for ground in [c.canvas, c.surface, c.surface_elevated] {
             let selected = review::selection(c, ground);

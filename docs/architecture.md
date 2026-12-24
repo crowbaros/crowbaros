@@ -587,7 +587,7 @@ immediately.
 
 Text size is the person's and not a display's, so Fulcrum has no part in
 it. It is a field of the [saved appearance](../libs/crowbar-theme/README.md#text-size)
-beside reduced motion, with the same history. Studio Settings and the
+beside reduced motion, and the same Undo reverses it. Studio Settings and the
 `crowbar` command write it through `crowbar-actions`. The shell, which cannot
 write the person's files, asks Base's launcher with `set_text_size`, and its
 Quick Settings row and launcher command share the queue that orders its
@@ -1298,10 +1298,10 @@ the current choice in each process and redraws its windows on a change.
 ## Appearance
 
 The [Appearance plan](appearance/architecture.md) gives the person's
-saved choices one owner in `crowbar-theme`. It resolves a theme and the
-person's adjustments into the values programs draw. A preview is temporary.
-Only an explicit commit changes the saved revision. Generated app settings
-follow that revision.
+desktop one owner in `crowbar-theme`. It keeps a copy of the applied theme,
+its wallpaper and the person's preferences in one record. A preview is
+temporary. Only an explicit choice changes the saved record. Generated app
+settings follow that record.
 
 Appearance changes go through `crowbar-actions`. The shell reaches personal
 state through the launcher service. Fulcrum receives bounded frame settings
@@ -1309,49 +1309,27 @@ and retains control of trusted surfaces. Lever discovers the actions in
 the ordinary catalog. [A fresh account](appearance/architecture.md#storage-and-first-save)
 uses the embedded defaults until the first save.
 
-The [field resolver](appearance/architecture.md#which-value-wins) keeps
-the chosen and displayed values with their sources. Studio Settings and
-the action query use the same explanation. Each theme can have a personal
-accent. A cross-theme lock takes priority. Studio Mode and contrast
-requirements preserve the underlying choices. The catalog fingerprint
-continues to describe the author's design.
-
-[App preferences](appearance/architecture.md#which-value-wins) share
-that resolver and revision. Editor subscribes to its resolved palette.
-Foot and Ghostty receive managed files after commit unless the person
-opts out. Personal configuration and edited palettes stay untouched.
+[Colors belong to a theme and every other choice to the person](appearance/architecture.md#which-value-wins).
+Style, density, fonts, text size, icons, cursor and reduced motion hold for
+every theme, so nothing has to be kept per theme or locked. High contrast
+is a pair of themes. Editor subscribes to the desktop's palette. Foot and
+Ghostty receive managed files after a change. Personal configuration and
+edited palettes stay untouched.
 
 [Display color resolution](../libs/crowbar-theme/src/accessibility.rs)
 checks the ink on ordinary and selected surfaces. It can repair a role or
-use the embedded palette for the same tone. High contrast supplies its
-own colors and opaque materials after Studio Mode. Either high contrast
-or reduced motion suppresses transitions. The shell, native apps and
+use the embedded palette for the same tone. Reduced motion or a high
+contrast theme suppresses transitions. The shell, native apps and
 generated app settings share these decisions. The [Settings portal](../base/portal/README.md)
-reads the saved color scheme and contrast preference together.
+reads the color scheme and contrast from the same record.
 
-The [appearance actions](../libs/crowbar-actions/README.md#concurrent-edits)
-serialize catalog, Settings and Viewer writes with one per-person lock.
-An editor keeps a revision with its draft. At commit the action rechecks
-the edited fields and any staged catalog image, merges unrelated changes,
-and reports conflicts with the latest revision. The store stages immutable
-pixels and a record with a link to its predecessor. On first save it
-publishes the complete private directory with one rename. Each later
-save atomically replaces `appearance/active.json`. Reads take no lock.
-An interrupted save leaves the last published choice in effect.
-
-[Local history](../libs/crowbar-theme/README.md#local-history) keeps the
-last 30 choices plus pins in that same store. Each record carries the
-previous values needed to reverse its edit, even after its predecessor
-expires. Pinning and removal update the active reference without changing
-the selection. A removed entry's link to its predecessor stays in the
-reference until the entry leaves the recent window. Settings draws the
-[comparison](../apps/studio-settings/README.md#appearance-history) from
-saved colors and sample windows. A [dated search](appearance/architecture.md#action-contracts)
-counts the entire retained set under one committed reference. Search
-and Undo review can run while the appearance writer is busy. Settings,
-the CLI and the Agent use the same Undo planner. Restore and selective
-Undo publish through the usual writer. A decision about overlapping
-fields applies only to the source edit and desktop revision reviewed.
+Every change is one call of the [appearance actions](../libs/crowbar-actions/README.md#concurrent-edits),
+which takes a theme, a wallpaper, preferences or any of them and merges it
+with the latest desktop under one per-person lock. A caller that must not
+act on a desktop the person has not seen passes the revision it read. Reads
+take no lock. The record also holds the desktop before the last change, so
+[Undo](../libs/crowbar-actions/README.md#undo) is one more save. An
+interrupted save leaves the last published desktop in effect.
 
 Clients subscribe before reading the initial choice. On the person's
 account the [theme watcher](../libs/crowbar-theme/src/store/watch.rs)
@@ -1359,62 +1337,41 @@ uses directory notifications to follow the first publication and later
 replacements. A worker takes one fresh snapshot after a burst or a queue
 overflow. The portal signals changes to the color scheme and contrast
 independently. Views in a native app share a subscription.
-[Studio Settings](../apps/studio-settings/README.md#appearance)
-also watches the catalog. Its [preview](appearance/architecture.md#apply-preview-and-recovery)
-keeps the saved design distinct from the draft even when both use the
-same name. The shell and participating apps show the draft while the
-editor holds a desktop preview. Opening Theme Studio releases the
-preview and keeps the draft in Settings. Reset theme affects only the
-draft and keeps global settings. Saving a catalog choice, wallpaper,
-accent edits and switches together publishes one revision.
 
-[Theme Studio](../apps/theme-studio/README.md) and the
-[theme draft actions](../libs/crowbar-actions/README.md#editable-theme-drafts)
-share a private, revisioned design store. Drafts have no active desktop
-reference. The Files context action uses the normal app launcher with
-one local file. The editor takes that path, a file drop or a picker
-result through the same bounded decoder. For [color imports](appearance/architecture.md#local-color-imports)
+[The library](appearance/architecture.md#the-library) lists each theme once
+by its ID, whether CrowbarOS ships it, the person installed it or they made
+it. Every theme is edited in its place. The person's edit of a shipped or
+installed one is a folder of its own over the untouched original, which a
+reset uncovers. [Theme Studio](../apps/theme-studio/README.md) and the
+[theme actions](../libs/crowbar-actions/README.md#make-and-edit-themes)
+open a theme in memory and save it against the version they read. Saving
+never changes the desktop. Applying is a separate choice.
+
+For [color imports](appearance/architecture.md#local-color-imports)
 the editor and `theme create` use the reader in `crowbar-actions`.
 The reader applies the same conversion and image checks to local themes
-and public Omarchy themes from GitHub. It returns the editable palette,
-verified pictures and a report for
-review. The color editor samples the local preview or the draft's own
-palette. [Color plans](../libs/crowbar-theme/src/editing/)
-resolve role links, locks, companion tones and correction proposals in
-`crowbar-theme`. The desktop and Editor draw the shared readable colors.
+and public Omarchy themes from GitHub. It returns the palette, verified
+pictures and a report for review. [Color plans](../libs/crowbar-theme/src/editing/)
+resolve role links, opposite tones and corrections in `crowbar-theme`.
 [Generated wallpapers](appearance/theme-spec.md#wallpaper-recipes) keep
-a versioned recipe with the settings and source colors. Theme Studio
-draws previews on a worker. The appearance actions prepare static pixels
-for a trial or Apply. The shell uses the usual bounded wallpaper transfer.
-The [draft simulator](../apps/theme-studio/README.md#compare-drafts)
-renders the shared review scenes with two palettes. Browsing the scenes
-works without a running desktop. Compare can request a desktop trial of
-a verified, saved draft and tone. Outside Compare, the editor previews
-unsaved colors and wallpaper studies as the person works. Neither path
-acquires the appearance writer. Saving a private draft ends the preview.
-The [suggestion action](appearance/architecture.md#warmer-suggestions)
-prepares three editable drafts from a palette without reading pictures
-or changing the desktop. [Agent artwork](appearance/architecture.md#agent-artwork)
+a versioned recipe with the settings and source colors. The appearance
+actions prepare static pixels for a trial or Apply. The shell uses the
+usual bounded wallpaper transfer. [Agent artwork](appearance/architecture.md#agent-artwork)
 checks Lever's image generation capability without reading thread history.
 Theme Studio and the terminal can request a wallpaper directly from the
 displayed destination. The Agent uses its thread's generator and returns
-one result. Both paths use the same bounded import and private review.
-The person keeps the draft before trying it on the desktop or applying it.
-A catalog save leaves activation separate.
-Applying a chosen draft checks its saved design and the reviewed desktop
-revision under the same writer lock, then installs the personal theme and
-publishes one appearance change. See [editable drafts](appearance/architecture.md#editable-drafts).
+one result, which becomes a new theme in the library.
 
 [Portable export](appearance/architecture.md#portable-export) uses
 `crowbar-theme` for resolving local parents, flattening palettes and
 checking the standalone result. The shared `theme export` action owns
 the review, confirmation and creation of a new local directory. Theme
 Studio gets the proposed name from Files. The CLI follows the same
-review and verification steps. Export leaves the appearance store and
-catalog alone.
+review and verification steps. Export leaves the desktop and the library
+alone.
 
 [Theme installation](appearance/architecture.md#installed-releases)
-keeps downloads, author releases and personal themes separate.
+keeps downloads, author releases and the person's own themes separate.
 `crowbar-actions` checks the package inventory, digests and catalog IDs
 and publishes a complete family under the appearance writer lock.
 `crowbar-theme` resolves local dependencies, verifies palettes and
@@ -1426,52 +1383,49 @@ One atomic selection names the current and previous immutable releases.
 A separate Apply chooses a variant for the desktop.
 
 The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)
-for appearance and catalog changes. It fetches preferences, active colors,
-catalog and wallpaper header together on a separate request. The launcher
-reserves a separate slot for the subscription. A sequence gap or reconnect
-prompts a new snapshot. Idle clients do no timed checks of the saved theme.
+for appearance and library changes. It fetches preferences, active colors,
+the library and the wallpaper header together on a separate request. The
+launcher reserves a separate slot for the subscription. A sequence gap or
+reconnect prompts a new snapshot. Idle clients do no timed checks of the
+saved theme.
 
 The launcher holds [desktop previews](appearance/architecture.md#apply-preview-and-recovery)
 in memory. It identifies the owner from the socket peer and reserves a
-sequence before staging pixels. A catalog trial ID can keep only the
-reviewed choice. Private drafts and unsaved edits have no Keep action.
-A lock, loss of the shell connection, expiry or loss of a connected
-owner clears the overlay. A new saved revision also invalidates edits
-based on the old one. The shell applies the displayed palette and style
-to [ordinary frames](#window-frames). When a
+sequence before staging pixels. A trial ID can keep only the reviewed
+choice. Unsaved edits have no Keep action. A lock, loss of the shell
+connection, expiry, loss of a connected owner or a new saved theme or
+wallpaper clears the overlay. The shell applies the displayed palette and
+style to [ordinary frames](#window-frames). When a
 [protected ask](../DESIGN.md#trusted-surfaces) first opens, Fulcrum
 classifies the canvas as light, neutral dark or dark. Only that choice
 reaches the card. The three palettes, authority mark, text, layout and
 input rules belong to Fulcrum. The choice stays with the question through
 a theme change or a return to the queue. The portal and generated app
-settings follow only published revisions.
+settings follow only saved revisions.
 
 On an unlocked desktop without a protected ask, Fulcrum sends
 `theme_switcher`, `background_switcher` or `appearance_settings` to the
 shell for Super+Shift+T, Super+Shift+B or Super+Shift+A. The
 [Quick Theme Switcher](../apps/shell/README.md#quick-theme-switcher)
-reads bounded thumbnails and catalog details from the launcher. Favorites
-are private to the account and independent of appearance history.
-Enter keeps the displayed connected trial. Customize invites Studio
-Settings to take ownership through the person's launcher socket. The
-launcher keeps the same staged pixels and expiry and retires the shell
-receipt.
+reads bounded thumbnails and theme details from the launcher. Favorites
+are private to the account and separate from the desktop. Enter keeps the
+displayed connected trial. Customize ends it and opens the theme in Theme
+Studio.
 
 Fulcrum owns [Super+Ctrl+Shift+R](../compositor/README.md). The entire
 chord must come from the person on an unlocked desktop with no live ask.
 Fulcrum immediately restores its default frame and colors. The
 `reset_appearance` event tells the shell to draw the embedded defaults
 and ask the launcher for the same [recovery action](../libs/crowbar-actions/README.md#recover-a-readable-desktop)
-the person can run from a terminal. The action verifies the head and
-retains history, high contrast and reduced motion without needing the
-previous picture or the catalog.
-Each later record keeps the latest reset number. A preview or draft
-from before that revision cannot overwrite recovery.
+the person can run from a terminal. The action keeps reduced motion and
+needs neither a readable record, the previous picture nor the library.
+Each later record keeps the latest reset number. A preview from before
+that revision cannot overwrite recovery.
 
-The catalog ID and background identify the selected design. The
+The theme ID and background identify the selected design. The
 [wallpaper header](../libs/crowbar-theme/README.md) identifies the source
-of the displayed pixels. Viewer marks a personal picture and the catalog
-marks a bundled image. Catalog apply saves the bundled image's revision
+of the displayed pixels. Viewer marks a personal picture and the library
+marks a bundled image. Applying a theme saves the bundled image's revision
 as the optional `background_revision` in the record. A bundled background
 is selected only while that revision matches the pixels.
 When there are no separate pixels, the launcher reports which background
@@ -2205,8 +2159,8 @@ today from the deliveries that establish these guarantees.
 - **Project definitions belong to Lever.** The person's
   [project operations](../lever/README.md#list-projects-and-update-project)
   and the Agent's tools share the same project record and validation.
-  Schema 36 adds the pin, named actions and local setup grants to the
-  project. A revision covers the registered folders, preferences, actions
+  The record holds the pin, icon, named actions and local setup grants.
+  A revision covers the registered folders, preferences, actions
   and grants. Check the revision on replacement and compare the whole
   record in the write transaction. A folder check runs off the loop and
   covers the caller and each affected destination, including enclosing
@@ -2232,7 +2186,7 @@ today from the deliveries that establish these guarantees.
   on the complete launch request. Run the matching actions in order in
   the reserved thread's group. Recheck the caller, project, catalog,
   access, source, copy and branch before each step and before starting
-  the thread. Schema 36 records the review, attempted run and first use
+  the thread. Record the review, attempted run and first use
   on the copy. Reserve a supplied request ID and record each attempt
   before starting its worker. An attempt blocks direct starts in that
   copy even without a request ID. Mark the copy used in the same
@@ -2245,8 +2199,8 @@ today from the deliveries that establish these guarantees.
   [`update-project`](../lever/README.md#list-projects-and-update-project)
   operation. The person's label edits skip the folder check when sent
   without actions, setup trust or new starting choices, so a missing
-  folder never blocks them. Schema 39 adds the icon. Only the person
-  chooses it, and the revision leaves it out. A label change leaves
+  folder never blocks them. Only the person
+  chooses the icon, and the revision leaves it out. A label change leaves
   folder identity, membership and access intact. Refresh the label on
   an open draft without replacing its destination.
 - **The local record serves navigation.** The shell writes independent
@@ -3096,6 +3050,17 @@ record.
 - **Lever reaches the actions through the `crowbar` command.** It may not link `crowbar-actions`. The cost: a
   process for each call, and a catalog read at run time. What it buys: Lever
   writes no tool for an action by hand.
+- **Lever reads one version of its database.** [The file's
+  name](../lever/README.md#which-databases-lever-opens) holds
+  `SCHEMA_VERSION` and a fingerprint of the schema's text. With any change to
+  either, Lever starts an empty database and leaves the others alone. Raise
+  `SCHEMA_VERSION` when the format or meaning of a saved value changes while
+  the tables don't, as with the JSON in a column or an encoded folder identity.
+  Otherwise an old value reaches a reader that doesn't know it. The cost: the
+  person's threads and projects are not in the new one, though the old file and
+  every work folder stay. A session its harness still lists can come back as a
+  new thread, without its project or the access it had. What it buys: the schema
+  is one statement of what is there, and no reader has to know an earlier one.
 - **Some outside programs are driven by reading what they print.** XBPS's
   tools, `wpctl`, `pw-mon`, and `sv status` have no interface but their
   text, so one module reads each. `crowbar_actions::software` holds XBPS's
@@ -3398,8 +3363,8 @@ check decides it that way.
   Browser Drop over a private socket pair. Studio Settings and Theme Studio enable `test-support` on
   their `crowbar-actions` dev-dependency. Both use `preview_fixture` to
   receive a desktop preview and check when the editor releases it.
-  Theme Studio also uses `artwork_for_test` to stage a returned picture
-  without contacting a harness.
+  Theme Studio also uses `artwork_fixture` to stand in for Lever's image
+  generation without contacting a harness.
   `crowbar-vendor-apps` has it for the points a test stops an
   install at, and the `crowbar` command's turns that on. No dev-dependency
   turns the command's on, so the tests that need it run with every feature
@@ -3428,15 +3393,15 @@ the programs a crate starts is
 - **Runtime names.** A runtime path under `/run/crowbar` or an environment
   name that starts `CROWBAR_` is spelled in one crate.
 - **Settings files.** The test holds each file the person's settings are kept
-  in (`active.json`, `appearance.lock`, `draft.json`, `input.json`,
+  in (`active.json`, `appearance.lock`, `library.json`, `input.json`,
   `spelling.json`, `spelling.lock`, `time-format.json`, `time-format.lock`, `power.json`, `windows.json`, `windows.lock`, `zone-suggestions.json`, `drawer.json`,
   `lever.json`, `transfer.json`, `dock.json`, `files.json`) to one crate that names it. Any
   other crate that spells the name outside tests, as a whole part of any
   path, fails the test.
 - **Folders.** The person's settings folder (`.config/crowbaros`, named by
   `crowbar-fs`), the system's themes folder and the shell's assets folder
-  (named by `crowbar-theme`), the shipped recipes and private `theme-drafts`
-  folders (named by `crowbar-actions`) and the spelling dictionary folder
+  (named by `crowbar-theme`), the shipped recipes folder
+  (named by `crowbar-actions`) and the spelling dictionary folder
   (named by `crowbar-spelling`) are held the same way.
 - **Words that carry a meaning between programs**: the words the root helper
   reports a no at Fulcrum's ask with, which only `crowbar-ipc` writes and

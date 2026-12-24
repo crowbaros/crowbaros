@@ -26,12 +26,10 @@ enum Reply {
     Conflict,
     RefuseSecond,
     RefuseKeep,
-    RefuseCustomize,
+    RefuseLaunch,
     Withhold,
     WithholdSecond,
     Unavailable,
-    LockedAccent,
-    LocalAccent,
 }
 
 struct Switcher {
@@ -63,9 +61,7 @@ impl Switcher {
             .map(|(index, theme)| {
                 json!({
                     "id":theme.id, "design":catalog_fingerprint(theme).unwrap(), "background":theme.backgrounds.first(),
-                    "personal_theme":false, "favorite":index == 2, "recent_rank":([2,1,3][index]),
-                    "accent": (scenario == Reply::LockedAccent || scenario == Reply::LocalAccent && index == 0)
-                        .then_some(json!({"rgb": [255, 140, 66], "locked": scenario == Reply::LockedAccent}))
+                    "favorite":index == 2, "recent_rank":([2,1,3][index])
                 })
             })
             .collect::<Vec<_>>();
@@ -114,7 +110,7 @@ impl Switcher {
                         "width":1,"height":1,"rgba":"AQID/w==","digest":([17u8;32].to_vec())
                     }),
                     "favorite_theme" => {
-                        json!({"ok":true,"id":request["id"],"personal_theme":false,"favorite":request["favorite"]})
+                        json!({"ok":true,"id":request["id"],"favorite":request["favorite"]})
                     }
                     "follow_theme_wallpaper" => {
                         revision = 4;
@@ -143,10 +139,8 @@ impl Switcher {
                         saved.selected_background = command["background"].as_str().map(String::from);
                         json!({"ok":true,"appearance":saved,"applications":report})
                     }
-                    "customize_theme" if scenario == Reply::RefuseCustomize => {
-                        json!({"ok":false,"error":"Preview refused"})
-                    }
-                    "launch" | "customize_theme" => json!({"ok":true}),
+                    "launch" if scenario == Reply::RefuseLaunch => json!({"ok":false,"error":"Launch refused"}),
+                    "launch" => json!({"ok":true}),
                     _ => json!({"ok":false,"error":"Unexpected operation"}),
                 };
                 let _ = write_json_line(&mut stream, &reply);
@@ -225,6 +219,16 @@ impl Switcher {
             .collect()
     }
 
+    fn assert_customized(&self, id: &str) {
+        assert_eq!(
+            self.calls("launch"),
+            [json!({
+                "op":"launch", "desktop":crowbar_protocol::launcher::THEME_STUDIO_DESKTOP,
+                "args":[crowbar_protocol::launcher::theme_link(id)]
+            })]
+        );
+    }
+
     fn trials(&self) -> Vec<Value> {
         self.calls("theme_trial")
             .into_iter()
@@ -239,11 +243,7 @@ impl Switcher {
                 m.trial_sequence = Some(sequence);
                 let catalog = m.themes.as_mut().unwrap();
                 let theme = catalog.themes.iter().find(|t| t.id == command["id"]).unwrap();
-                catalog.active = crowbar_theme::ActiveTheme::from_theme(
-                    theme.clone(),
-                    false,
-                    command["background"].as_str().map(String::from),
-                );
+                catalog.active = crowbar_theme::ActiveTheme::from_theme(theme, command["background"].as_str());
             });
             cx.refresh_windows();
         });
@@ -330,7 +330,7 @@ fn escape_drops_the_trial_even_when_the_search_has_no_results(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn control_shortcuts_filter_without_writing_and_customize_hands_off_the_owned_trial(cx: &mut TestAppContext) {
+fn control_shortcuts_filter_without_writing_and_customize_ends_the_owned_trial(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(true, cx);
     ui.keys("ctrl-2 right");
     assert_eq!(ui.trials().len(), 1);
@@ -346,10 +346,7 @@ fn control_shortcuts_filter_without_writing_and_customize_hands_off_the_owned_tr
     assert_eq!(ui.trials().last().unwrap()["id"], "nullkeel-light");
     ui.observe(2);
     ui.keys("ctrl-e");
-    assert_eq!(
-        ui.calls("customize_theme"),
-        [json!({"op":"customize_theme","trial_id":format!("{:032x}",2)})]
-    );
+    ui.assert_customized("nullkeel-light");
     assert!(ui.calls("follow_theme_wallpaper").is_empty());
     assert_eq!(ui.trials().len(), 2);
     ui.assert_disconnected();
@@ -359,10 +356,9 @@ fn control_shortcuts_filter_without_writing_and_customize_hands_off_the_owned_tr
 fn the_existing_create_theme_gesture_still_launches_studio_without_starting_a_trial(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     ui.keys("shift-tab enter");
-    assert_eq!(ui.calls("launch").len(), 1);
     assert_eq!(
-        ui.calls("launch")[0]["desktop"],
-        crate::launcher_client::THEME_STUDIO_DESKTOP
+        ui.calls("launch"),
+        [json!({"op":"launch","desktop":crowbar_protocol::launcher::THEME_STUDIO_DESKTOP})]
     );
     assert!(ui.trials().is_empty());
 }
@@ -598,93 +594,67 @@ fn the_bottom_gallery_names_each_strip_and_an_outside_click_relinquishes_the_key
 }
 
 #[gpui::test]
-fn theme_cards_show_the_adjusted_lock_and_compare_author_colors_without_a_trial(cx: &mut TestAppContext) {
-    use gpui::{Role, px, size};
-    let mut ui = Switcher::fixture(false, Reply::LockedAccent, cx);
-    ui.window.simulate_resize(size(px(800.), px(640.)));
+fn theme_cards_name_the_id_the_state_and_a_favorite(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_resize(gpui::size(gpui::px(800.), gpui::px(640.)));
     ui.window.run_until_parked();
-    for (title, personal) in [("See theme defaults", true), ("Show my choices", false)] {
-        let report = crowbar_ui::assert_window_tree(&mut ui.window);
-        let card = |id: &str| {
-            &report
-                .controls
-                .iter()
-                .find(|c| c.role == Role::RadioButton && c.name.contains(id))
-                .unwrap()
-                .name
-        };
-        assert!(card("· nord ·").contains("Favorite"));
-        assert!(!card("nullkeel-dark").contains("Favorite"));
-        assert_eq!(
-            card("nullkeel-dark").contains("Accent: #ff8c42 · Locked across themes"),
-            personal
-        );
-        assert_eq!(
-            card("· nord ·").contains("Accent: #ff9149 · Adjusted for contrast (keeps #ff8c42 · Locked across themes)"),
-            personal
-        );
-        ui.window.update(|w, _| {
-            let quads = w.painted_quads();
-            let has = |color| {
-                quads
-                    .iter()
-                    .any(|q| q.background.as_solid() == Some(gpui::rgb(color).into()))
-            };
-            assert_eq!(has(0xff9149), personal);
-            assert_eq!(has(nord().colors.accent), !personal);
-        });
-        ui.click_button("Theme options");
-        ui.click_button(title);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    for name in [
+        "Theme: Nullkeel Dark · nullkeel-dark · Saved",
+        "Theme: Nullkeel Light · nullkeel-light",
+        "Theme: Nord · nord · Favorite",
+    ] {
+        assert!(report.find(gpui::Role::RadioButton, name).is_some(), "{name}");
     }
-    let report = crowbar_ui::assert_window_tree(&mut ui.window);
-    assert_eq!(
-        report
-            .controls
-            .iter()
-            .filter(|c| c.role == Role::RadioButton && c.name.contains("Locked across themes"))
-            .count(),
-        3
-    );
-    ui.window.update(|_, cx| {
-        ui.model.update(cx, |model, _| {
-            model.preferences.studio = true;
-            model.themes.as_mut().unwrap().active.colors = crowbar_theme::ThemeColors::studio_neutral();
-        });
-        cx.refresh_windows();
-    });
-    ui.window.run_until_parked();
-    let report = crowbar_ui::assert_window_tree(&mut ui.window);
-    assert_eq!(
-        report
-            .controls
-            .iter()
-            .filter(|c| c.role == Role::RadioButton
-                && c.name.contains("Studio Mode (keeps #ff8c42 · Locked across themes)"))
-            .count(),
-        3
-    );
-    ui.window.update(|w, _| {
-        assert!(
-            !w.painted_quads()
-                .iter()
-                .any(|q| q.background.as_solid() == Some(gpui::rgb(0xff9149).into()))
-        );
-    });
-    assert!(ui.trials().is_empty());
 }
 
 #[gpui::test]
-fn a_search_result_never_lends_its_accent_to_the_live_desktop(cx: &mut TestAppContext) {
-    let mut ui = Switcher::fixture(false, Reply::LocalAccent, cx);
+fn an_edited_theme_can_be_previewed_and_kept_over_its_applied_colors(cx: &mut TestAppContext) {
+    previews_and_keeps_an_edited_theme(|applied| applied.colors.accent = 0x7ec8e3, cx);
+}
+
+#[gpui::test]
+fn a_theme_that_lost_the_picture_on_screen_can_be_previewed_and_kept(cx: &mut TestAppContext) {
+    previews_and_keeps_an_edited_theme(|applied| applied.background = Some("removed.png".into()), cx);
+}
+
+fn previews_and_keeps_an_edited_theme(edited_since: fn(&mut crowbar_theme::ActiveTheme), cx: &mut TestAppContext) {
+    use gpui::Role;
+    let mut ui = Switcher::open(false, cx);
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            edited_since(&mut m.themes.as_mut().unwrap().active);
+        });
+        toggle(ui.model.clone(), cx);
+        toggle(ui.model.clone(), cx);
+    });
+    cx.run_until_parked();
+    let handle = ui.model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+    ui.window = VisualTestContext::from_window(*handle, cx);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    let card = report
+        .find(Role::RadioButton, "Theme: Nullkeel Dark · nullkeel-dark · Edited")
+        .unwrap();
+    assert_eq!(card.toggled, Some(gpui::Toggled::True));
+    let hint = "This theme was edited. Press Enter to preview the changes.";
+    assert!(report.find(Role::Status, hint).is_some());
+    ui.keys("enter");
+    let trials = ui.trials();
+    assert_eq!(trials.len(), 1);
+    assert_eq!(trials[0]["id"], "nullkeel-dark");
+    assert_eq!(trials[0]["review"]["wallpaper_only"], false);
+    ui.observe(1);
+    ui.keys("enter");
+    assert_eq!(ui.trials()[1]["action"], "apply");
+}
+
+#[gpui::test]
+fn a_search_result_leaves_the_live_preview_ready_to_keep(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
     ui.keys("right");
     ui.observe(1);
     ui.keys("d a r k");
     let report = crowbar_ui::assert_window_tree(&mut ui.window);
-    assert!(
-        report
-            .find(gpui::Role::Status, "Accent: #ff8c42 · This theme")
-            .is_none()
-    );
     assert!(
         report
             .find(gpui::Role::Status, "Press Enter to preview Nullkeel Dark")
@@ -695,50 +665,16 @@ fn a_search_result_never_lends_its_accent_to_the_live_desktop(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_local_accent_only_changes_its_own_card(cx: &mut TestAppContext) {
-    let mut ui = Switcher::fixture(false, Reply::LocalAccent, cx);
-    let report = crowbar_ui::assert_window_tree(&mut ui.window);
-    assert!(
-        report
-            .find(gpui::Role::Status, "Accent: #ff8c42 · This theme")
-            .is_some()
-    );
-    let cards: Vec<_> = report
-        .controls
-        .iter()
-        .filter(|c| c.role == gpui::Role::RadioButton && c.name.contains("Accent:"))
-        .collect();
-    assert_eq!(cards.len(), 1);
-    assert!(cards[0].name.contains("nullkeel-dark"));
-    assert!(cards[0].name.contains("#ff8c42 · This theme"));
-    assert!(ui.trials().is_empty());
-}
-
-#[gpui::test]
-fn comparing_the_author_art_does_not_replace_a_pinned_picture_or_the_trial(cx: &mut TestAppContext) {
-    use gpui::{Role, px, size};
+fn a_preview_under_a_pinned_picture_loads_no_theme_art(cx: &mut TestAppContext) {
+    use gpui::Role;
     let mut ui = Switcher::open(true, cx);
-    ui.window.simulate_resize(size(px(800.), px(640.)));
     ui.keys("right");
     ui.observe(1);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(report.find(Role::Button, "Follow theme wallpaper").unwrap().disabled);
+    assert!(report.find(Role::RadioGroup, "Wallpapers").is_none());
     assert!(ui.calls("theme_thumbnail").is_empty());
-    for title in ["See theme defaults", "Show my choices"] {
-        let report = crowbar_ui::assert_window_tree(&mut ui.window);
-        assert!(report.find(Role::Button, "Follow theme wallpaper").unwrap().disabled);
-        assert!(report.find(Role::RadioGroup, "Wallpapers").is_none());
-        ui.click_button("Theme options");
-        ui.click_button(title);
-        ui.window.update(|w, cx| {
-            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-            let state = view.read(cx);
-            assert_eq!(state.browser.defaults, title == "See theme defaults");
-            assert!(state.browser.pin.is_some());
-            assert!(state.displayed(cx).is_some());
-        });
-    }
-    assert_eq!(ui.calls("theme_thumbnail").len(), 3);
     assert!(ui.calls("follow_theme_wallpaper").is_empty());
-    assert_eq!(ui.trials().len(), 1);
     ui.keys("escape");
     ui.assert_disconnected();
 }
@@ -751,7 +687,7 @@ fn a_switcher_opened_during_another_preview_recovers_the_saved_wallpaper_row(cx:
         toggle(ui.model.clone(), cx);
         ui.model.update(cx, |m, _| {
             m.trial_sequence = Some(71);
-            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(&nord(), None);
         });
         super::open_backgrounds(ui.model.clone(), cx);
     });
@@ -838,7 +774,7 @@ fn choosing_favorites_while_the_catalog_loads_keeps_the_row_navigable(cx: &mut T
 }
 
 #[gpui::test]
-fn the_saved_choice_uses_its_committed_pixels_until_the_person_compares_author_art(cx: &mut TestAppContext) {
+fn the_saved_choice_uses_its_committed_pixels(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     let handle = cx.update(|cx| {
         toggle(ui.model.clone(), cx);
@@ -869,9 +805,6 @@ fn the_saved_choice_uses_its_committed_pixels_until_the_person_compares_author_a
     ui.window.run_until_parked();
     let authored = |request: &Value| request["id"] == "nullkeel-dark" && request["background"] == "signal-feather.png";
     assert!(!ui.calls("theme_thumbnail").iter().any(authored));
-    ui.click_button("Theme options");
-    ui.click_button("See theme defaults");
-    assert!(ui.calls("theme_thumbnail").iter().any(authored));
     assert!(ui.trials().is_empty());
 }
 
@@ -1239,7 +1172,7 @@ fn the_display_deadline_accepts_a_matching_desktop_before_the_next_draw(cx: &mut
     ui.window.update(|_, cx| {
         ui.model.update(cx, |m, _| {
             m.trial_sequence = Some(1);
-            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(nullkeel_light(), false, None);
+            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(&nullkeel_light(), None);
         });
     });
     ui.window.executor().advance_clock(Duration::from_secs(11));
@@ -1482,7 +1415,7 @@ fn open_ready_backgrounds(ui: &Switcher, cx: &mut TestAppContext) {
         cx.fetch_asset::<gpui::ImgResourceLoader>(&resource);
     });
     cx.run_until_parked();
-    let saved = ui.model.read_with(cx, |m, _| m.preferences.wallpaper);
+    let saved = ui.model.read_with(cx, |m, _| m.builtin_wallpaper());
     ready_picture(saved, cx);
     ready_picture(crate::theme::Wallpaper::Nightwatch, cx);
 }
@@ -1508,11 +1441,11 @@ fn a_refused_arrow_burst_cannot_suppress_a_later_preview_elsewhere(cx: &mut Test
 
 fn expect_settled_preview(ui: &Switcher, cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(2));
-    let mut studio = theme_catalog::fallback(false, None);
-    studio.saved.revision = 3;
-    studio.saved.trial_sequence = Some(4);
-    studio.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
-    cx.update(|cx| crate::apply_appearance(&ui.model, studio, cx));
+    let mut elsewhere = theme_catalog::fallback(false, None);
+    elsewhere.saved.revision = 3;
+    elsewhere.saved.trial_sequence = Some(4);
+    elsewhere.saved.catalog.active.builtin_wallpaper = crate::theme::Wallpaper::Nightwatch;
+    cx.update(|cx| crate::apply_appearance(&ui.model, elsewhere, cx));
     assert!(ui.model.read_with(cx, |m, _| m.motion.fading.is_some()));
 }
 
@@ -1528,13 +1461,13 @@ fn coalesced_arrows_skip_motion_even_when_the_last_picture_takes_time(cx: &mut T
     last.saved.revision = 3;
     last.saved.trial_sequence = Some(1);
     last.saved.requires_receipt = true;
-    last.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
-    last.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+    last.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(&nord(), None);
+    last.saved.catalog.active.builtin_wallpaper = crate::theme::Wallpaper::Nightwatch;
     cx.update(|cx| crate::apply_appearance(&ui.model, last, cx));
     ui.model.read_with(cx, |m, _| {
         assert!(m.motion.fading.is_none());
         assert_eq!(m.trial_sequence, Some(1));
-        assert_eq!(m.preferences.wallpaper, crate::theme::Wallpaper::Nightwatch);
+        assert_eq!(m.builtin_wallpaper(), crate::theme::Wallpaper::Nightwatch);
         assert_eq!(m.themes.as_ref().unwrap().active.theme_id, "nord");
     });
 }
@@ -1543,13 +1476,13 @@ fn first_arrow_picture(ui: &Switcher, cx: &mut TestAppContext) -> theme_catalog:
     use crowbar_theme::wallpaper::{Info, Origin};
     let design = nullkeel_light();
     assert_eq!(ui.trials()[0]["id"], design.id);
-    let background = design.backgrounds.first().cloned();
+    let background = design.backgrounds.first().map(String::as_str);
     let mut first = theme_catalog::fallback(false, None);
     first.saved.revision = 3;
     first.saved.trial_sequence = Some(1);
     first.saved.requires_receipt = true;
     first.saved.catalog = ui.model.read_with(cx, |m, _| m.themes.clone().unwrap());
-    first.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(design, false, background);
+    first.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(&design, background);
     let pixels = crate::wallpaper::CustomWallpaper {
         info: Info {
             revision: "ab".repeat(16),
@@ -1633,8 +1566,8 @@ fn an_arrow_burst_ends_an_existing_fade_before_the_next_picture_arrives(cx: &mut
     next.saved.revision = 3;
     next.saved.trial_sequence = Some(2);
     next.saved.requires_receipt = true;
-    next.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
-    next.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+    next.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(&nord(), None);
+    next.saved.catalog.active.builtin_wallpaper = crate::theme::Wallpaper::Nightwatch;
     cx.update(|cx| crate::apply_appearance(&ui.model, next, cx));
     ui.model.read_with(cx, |m, _| {
         assert_eq!(m.trial_sequence, Some(2));
@@ -1672,9 +1605,9 @@ fn assert_saved_after_queued_picture(ui: &Switcher, earlier: theme_catalog::Upda
     let (catalog, preferences) = ui.model.read_with(cx, |m, _| {
         assert!(m.trial_sequence.is_none());
         assert!(m.wallpaper_info.is_none());
-        (m.themes.clone(), m.preferences.clone())
+        (m.themes.clone(), m.preferences)
     });
-    let original = ready_picture(preferences.wallpaper, cx);
+    let original = ready_picture(ui.model.read_with(cx, |m, _| m.builtin_wallpaper()), cx);
     let changed = cx.update(|cx| {
         let changed = crate::apply_appearance(&ui.model, earlier, cx);
         cx.refresh_windows();
@@ -1803,9 +1736,9 @@ fn an_arrow_burst_cannot_suppress_a_reused_sequence_on_a_new_watch(cx: &mut Test
     let mut fresh = theme_catalog::fallback(false, None);
     fresh.saved.revision = 3;
     fresh.saved.trial_sequence = Some(1);
-    fresh.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
     fresh.saved.catalog = ui.model.read_with(cx, |m, _| m.themes.clone().unwrap());
-    fresh.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+    fresh.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(&nord(), None);
+    fresh.saved.catalog.active.builtin_wallpaper = crate::theme::Wallpaper::Nightwatch;
     cx.update(|cx| {
         cx.set_global(theme_catalog::Recovery::default());
         assert!(crate::apply_appearance(&ui.model, fresh, cx));
@@ -1872,7 +1805,7 @@ fn cancel_before_draw(
 ) {
     use gpui::AppContext;
     let image = trial.image.as_ref().unwrap().image.clone();
-    let initial = ui.model.read_with(cx, |m, _| (m.preferences.clone(), m.themes.clone()));
+    let initial = ui.model.read_with(cx, |m, _| (m.preferences, m.themes.clone()));
     let layer = wallpaper_layer(cx);
     assert!(cx.update(|cx| crate::apply_appearance(&ui.model, trial.clone(), cx)));
     assert!(ui.model.read_with(cx, |m, _| m.trial_sequence == Some(1)));
@@ -1978,14 +1911,13 @@ fn an_arrow_burst_must_not_restore_an_older_commit_if_the_saved_revision_has_adv
     ui.keys("right");
     let mut trial = first_arrow_picture(&ui, cx);
     trial.saved.revision = 4;
-    trial.saved.preferences.studio = true;
     trial.saved.preferences.reduced_motion = true;
     assert!(cx.update(|cx| crate::apply_appearance(&ui.model, trial, cx)));
     ui.keys("escape");
     ui.assert_disconnected();
     ui.model.read_with(cx, |m, _| {
         assert_eq!(m.appearance_revision, 4);
-        assert!(m.preferences.studio && m.preferences.reduced_motion);
+        assert!(m.preferences.reduced_motion);
         assert!(m.trial_sequence.is_none());
         assert!(m.wallpaper.is_none());
         assert!(m.motion.fading.is_none());
@@ -1993,31 +1925,23 @@ fn an_arrow_burst_must_not_restore_an_older_commit_if_the_saved_revision_has_adv
 }
 
 #[gpui::test]
-fn an_arrow_burst_accept_or_customize_keeps_the_installed_choice_until_the_launcher_follows_up(
-    cx: &mut TestAppContext,
-) {
-    for key in ["enter", "ctrl-e"] {
-        let mut ui = Switcher::open(false, cx);
-        ui.keys("right");
-        let first = first_arrow_picture(&ui, cx);
-        assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first.clone(), cx)));
-        ui.keys(key);
-        ui.assert_disconnected();
-        if key == "enter" {
-            assert_eq!(ui.trials()[1]["action"], "apply");
-        } else {
-            assert_eq!(ui.calls("customize_theme").len(), 1);
-        }
-        ui.model.read_with(cx, |m, _| {
-            assert!(m.active_popover.is_none());
-            assert_eq!(m.trial_sequence, Some(1));
-            assert_eq!(m.themes.as_ref(), Some(&first.saved.catalog));
-            assert_eq!(
-                m.wallpaper.as_ref().unwrap().image.id,
-                first.image.as_ref().unwrap().image.id
-            );
-        });
-    }
+fn keeping_an_arrow_burst_leaves_the_installed_choice_until_the_launcher_follows_up(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    let first = first_arrow_picture(&ui, cx);
+    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first.clone(), cx)));
+    ui.keys("enter");
+    ui.assert_disconnected();
+    assert_eq!(ui.trials()[1]["action"], "apply");
+    ui.model.read_with(cx, |m, _| {
+        assert!(m.active_popover.is_none());
+        assert_eq!(m.trial_sequence, Some(1));
+        assert_eq!(m.themes.as_ref(), Some(&first.saved.catalog));
+        assert_eq!(
+            m.wallpaper.as_ref().unwrap().image.id,
+            first.image.as_ref().unwrap().image.id
+        );
+    });
 }
 
 #[gpui::test]
@@ -2028,10 +1952,10 @@ fn cancelling_an_arrow_burst_cannot_replace_a_newer_commit_or_an_external_trial(
         let first = first_arrow_picture(&ui, cx);
         assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first.clone(), cx)));
         let mut current = theme_catalog::fallback(true, Some(&first.saved.catalog));
-        current.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+        current.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(&nord(), None);
         current.saved.trial_sequence = sequence;
         current.saved.revision = if sequence.is_none() { 4 } else { 3 };
-        current.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+        current.saved.catalog.active.builtin_wallpaper = crate::theme::Wallpaper::Nightwatch;
         assert!(cx.update(|cx| crate::apply_appearance(&ui.model, current.clone(), cx)));
         ui.keys("escape");
         ui.assert_disconnected();
@@ -2110,8 +2034,8 @@ fn an_external_preview_of_the_queued_tile_does_not_inherit_an_arrow_burst(cx: &m
     let mut external = theme_catalog::fallback(false, None);
     external.saved.revision = 3;
     external.saved.trial_sequence = Some(1);
-    external.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
-    external.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+    external.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(&nord(), None);
+    external.saved.catalog.active.builtin_wallpaper = crate::theme::Wallpaper::Nightwatch;
     assert!(cx.update(|cx| crate::apply_appearance(&ui.model, external, cx)));
     assert!(ui.model.read_with(cx, |m, _| m.motion.fading.is_some()));
 }
@@ -2149,9 +2073,9 @@ fn cancelling_an_arrow_burst_uses_a_newer_commit_waiting_in_the_delivery_queue(c
     let first = first_arrow_picture(&ui, cx);
     assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first.clone(), cx)));
     let mut current = theme_catalog::fallback(true, Some(&first.saved.catalog));
-    current.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+    current.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(&nord(), None);
     current.saved.revision = 4;
-    current.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+    current.saved.catalog.active.builtin_wallpaper = crate::theme::Wallpaper::Nightwatch;
     cx.update(|cx| cx.global::<theme_catalog::Recovery>().remember(&current));
     ui.keys("escape");
     ui.assert_disconnected();
@@ -2231,38 +2155,32 @@ fn dismiss_during_keep(scenario: Reply, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn dismissing_the_switcher_during_customize_keeps_the_owner_connected_until_settings_replies(cx: &mut TestAppContext) {
-    use crate::model::Popover;
-    let mut ui = Switcher::open(false, cx);
-    ui.keys("right");
-    let trial = first_arrow_picture(&ui, cx);
-    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, trial.clone(), cx)));
-    ui.window.update(|w, cx| {
-        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-        view.update(cx, |this, cx| {
-            this.activate(super::SwitcherControl::Customize, w, cx);
-            assert!(this.browser.busy);
-            this.close(w, cx);
-            let mut owners = ui.owners.lock().unwrap();
-            let owner = &mut owners[0];
-            owner.set_nonblocking(true).unwrap();
-            let result = owner.read(&mut [0]);
-            owner.set_nonblocking(false).unwrap();
-            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+fn customize_ends_the_preview_before_theme_studio_opens_and_says_when_it_could_not(cx: &mut TestAppContext) {
+    use gpui::Role;
+    for reply in [Reply::Ready, Reply::RefuseLaunch] {
+        let mut ui = Switcher::fixture(false, reply, cx);
+        ui.keys("right");
+        let trial = first_arrow_picture(&ui, cx);
+        assert!(cx.update(|cx| crate::apply_appearance(&ui.model, trial, cx)));
+        ui.window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            view.update(cx, |this, cx| this.activate(super::SwitcherControl::Customize, w, cx));
         });
-    });
-    cx.run_until_parked();
-    assert_eq!(ui.calls("customize_theme").len(), 1);
-    ui.assert_disconnected();
-    ui.model.read_with(cx, |m, _| {
-        assert!(m.active_popover.is_none());
-        assert_eq!(m.trial_sequence, Some(1));
-        assert_eq!(m.themes.as_ref(), Some(&trial.saved.catalog));
-        assert_eq!(
-            m.wallpaper.as_ref().unwrap().image.id,
-            trial.image.as_ref().unwrap().image.id
-        );
-    });
+        ui.assert_disconnected();
+        assert!(ui.model.read_with(cx, |m, _| m.trial_sequence.is_none()));
+        cx.run_until_parked();
+        ui.assert_customized("nullkeel-light");
+        ui.model.read_with(cx, |m, _| {
+            assert_eq!(m.themes.as_ref().unwrap().active.theme_id, "nullkeel-dark");
+            assert_eq!(m.active_popover.is_none(), reply == Reply::Ready);
+        });
+        if reply == Reply::RefuseLaunch {
+            let report = crowbar_ui::assert_window_tree(&mut ui.window);
+            let failure = "Could not open Theme Studio. Try again.";
+            assert!(report.find(Role::Status, failure).is_some());
+            ui.keys("escape");
+        }
+    }
 }
 
 #[gpui::test]
@@ -2290,7 +2208,7 @@ fn an_arrow_burst_replacing_a_live_trial_before_its_first_draw_never_paints_its_
     earlier.saved.preferences.reduced_motion = true;
     let image = earlier.image.as_ref().unwrap().image.clone();
     let layer = wallpaper_layer(cx);
-    let saved = ui.model.read_with(cx, |m, _| m.preferences.wallpaper);
+    let saved = ui.model.read_with(cx, |m, _| m.builtin_wallpaper());
     let original = ready_picture(saved, cx);
     assert!(cx.update(|cx| crate::apply_appearance(&ui.model, earlier.clone(), cx)));
     ui.window.update(|w, cx| {
@@ -2402,7 +2320,7 @@ fn the_switcher_leaves_the_desktop_visible_and_only_offers_relevant_actions(cx: 
 }
 
 #[gpui::test]
-fn theme_cards_compare_the_saved_desktop_style_with_the_original_designs(cx: &mut TestAppContext) {
+fn theme_cards_show_the_saved_desktop_style(cx: &mut TestAppContext) {
     use crowbar_theme::style::Style;
     use gpui::{px, size};
 
@@ -2413,77 +2331,18 @@ fn theme_cards_compare_the_saved_desktop_style_with_the_original_designs(cx: &mu
     });
     ui.window.simulate_resize(size(px(800.), px(640.)));
     ui.window.run_until_parked();
-    for (action, radius) in [
-        (None, 7.),
-        (Some("See theme defaults"), 4.),
-        (Some("Show my choices"), 7.),
-    ] {
-        if let Some(name) = action {
-            ui.click_button("Theme options");
-            ui.click_button(name);
-        }
-        ui.window.update(|w, _| {
-            let scale = w.scale_factor();
-            let samples = w
-                .painted_quads()
-                .into_iter()
-                .filter(|q| {
-                    q.bounds.size == size(px(78.), px(42.)).scale(scale)
-                        && (q.corner_radii.top_left.0 - radius * scale).abs() < 0.01
-                })
-                .map(|q| q.bounds.left().0.to_bits())
-                .collect::<std::collections::HashSet<_>>();
-            assert_eq!(samples.len(), 3, "{action:?}");
-        });
-    }
-    assert!(ui.trials().is_empty());
-}
-
-#[gpui::test]
-fn high_contrast_stays_above_theme_defaults_and_accent_locks_in_the_switcher(cx: &mut TestAppContext) {
-    use crowbar_theme::{ThemeColors, accessibility::ContrastMode};
-    use gpui::{Role, px, size};
-    let mut ui = Switcher::fixture(false, Reply::LockedAccent, cx);
-    ui.window.simulate_resize(size(px(984.), px(640.)));
-    ui.window.update(|_, cx| {
-        ui.model.update(cx, |m, _| {
-            m.preferences.high_contrast = true;
-            let active = &mut m.themes.as_mut().unwrap().active;
-            active.contrast = ContrastMode::High;
-            active.colors = ThemeColors::high_contrast(active.appearance, false);
-        });
-        cx.refresh_windows();
+    ui.window.update(|w, _| {
+        let scale = w.scale_factor();
+        let samples = w
+            .painted_quads()
+            .into_iter()
+            .filter(|q| {
+                q.bounds.size == size(px(78.), px(42.)).scale(scale)
+                    && (q.corner_radii.top_left.0 - 7. * scale).abs() < 0.01
+            })
+            .map(|q| q.bounds.left().0.to_bits())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(samples.len(), 3);
     });
-    ui.window.run_until_parked();
-    for personal in [true, false] {
-        let report = crowbar_ui::assert_window_tree(&mut ui.window);
-        assert!(
-            report
-                .controls
-                .iter()
-                .any(|c| c.role == Role::Status && c.name.contains("High contrast"))
-        );
-        assert_eq!(
-            report.controls.iter().any(|c| c.role == Role::RadioButton
-                && c.name
-                    .contains("#85f5ff · Adjusted for contrast (keeps #ff8c42 · Locked across themes)")),
-            personal
-        );
-        ui.window.update(|w, _| {
-            let quads = w.painted_quads();
-            let has = |color| {
-                quads
-                    .iter()
-                    .any(|q| q.background.as_solid() == Some(gpui::rgb(color).into()))
-            };
-            assert!(!has(0xff9149));
-            assert!(!has(nord().colors.accent));
-            assert!(has(0x003545));
-        });
-        if personal {
-            ui.click_button("Theme options");
-            ui.click_button("See theme defaults");
-        }
-    }
     assert!(ui.trials().is_empty());
 }

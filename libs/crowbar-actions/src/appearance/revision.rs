@@ -1,29 +1,18 @@
 // SPDX-License-Identifier: MIT
 
-use super::types::{AppearancePaths, AppearancePreferences};
-use crate::error::{ActionError, ErrorKind};
-pub use crowbar_theme::store::AppearanceField;
+use super::types::AppearancePaths;
+use crate::error::ActionError;
 use crowbar_theme::{
-    ActiveTheme, ThemeStore,
+    ActiveTheme, Theme, ThemeStore,
     store::{AppearanceLock, SavedAppearance},
 };
-use std::{fmt, io};
+use sha2::{Digest, Sha256};
+use std::io;
 
-/// Fingerprint a catalog entry including its origin and excluding its filesystem location.
-pub fn catalog_fingerprint(design: &crowbar_theme::Theme) -> Result<[u8; 32], ActionError> {
-    use sha2::{Digest, Sha256};
-    let data = serde_json::to_vec(&(design.builtin, design))
-        .map_err(|_| ActionError::internal("Cannot identify the selected theme."))?;
+/// Fingerprint the edition of a theme shown to the person, without its location on disk.
+pub fn catalog_fingerprint(theme: &Theme) -> Result<[u8; 32], ActionError> {
+    let data = serde_json::to_vec(theme).map_err(|_| ActionError::internal("Cannot identify the selected theme."))?;
     Ok(Sha256::digest(data).into())
-}
-
-/// Read the committed preferences, or `None` before the first save.
-pub fn load_preferences(paths: &AppearancePaths) -> Result<Option<AppearancePreferences>, ActionError> {
-    paths
-        .theme_store()
-        .saved_appearance()
-        .map(|saved| saved.map(|choice| choice.preferences()))
-        .map_err(store_error)
 }
 
 pub(super) fn store_error(error: io::Error) -> ActionError {
@@ -33,7 +22,7 @@ pub(super) fn store_error(error: io::Error) -> ActionError {
         }
         io::ErrorKind::InvalidInput => ActionError::invalid_input(error.to_string()),
         io::ErrorKind::PermissionDenied => ActionError::permission_denied(error.to_string()),
-        io::ErrorKind::WouldBlock => ActionError::conflict(error.to_string()),
+        io::ErrorKind::WouldBlock | io::ErrorKind::AlreadyExists => ActionError::conflict(error.to_string()),
         _ => ActionError::io(error.to_string()),
     }
 }
@@ -59,46 +48,32 @@ pub(super) fn check_revision(current: &SavedAppearance, expected: Option<u64>) -
     Ok(())
 }
 
-/// A path-free snapshot of the values a draft started from, including the
-/// catalog choice and the revision of the displayed picture.
+/// Whether both show the same theme and wallpaper, with no reset between them.
+pub(super) fn same_look(a: &SavedAppearance, b: &SavedAppearance) -> bool {
+    a.last_reset() == b.last_reset()
+        && a.theme_id() == b.theme_id()
+        && a.theme_name() == b.theme_name()
+        && a.appearance() == b.appearance()
+        && a.colors() == b.colors()
+        && a.background() == b.background()
+        && a.builtin_wallpaper() == b.builtin_wallpaper()
+        && a.wallpaper_info() == b.wallpaper_info()
+}
+
+/// The saved desktop an edit starts from, and which of the theme's pictures it shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearanceRevision {
-    preferences: AppearancePreferences,
     choice: SavedAppearance,
-    app_support: std::collections::BTreeMap<crowbar_theme::applications::Application, crowbar_theme::store::AppSupport>,
-    builtin_wallpaper: bool,
     selected_background: Option<String>,
+    builtin_wallpaper: bool,
 }
 
 impl AppearanceRevision {
-    pub fn app_support(&self, app: crowbar_theme::applications::Application) -> crowbar_theme::store::AppSupport {
-        self.app_support
-            .get(&app)
-            .copied()
-            .unwrap_or(crowbar_theme::store::AppSupport::Unavailable)
-    }
-
-    pub fn preferences(&self) -> &AppearancePreferences {
-        &self.preferences
-    }
-
-    pub fn saved(&self) -> Option<&AppearancePreferences> {
-        (self.choice.revision() != 0).then_some(&self.preferences)
-    }
-
-    pub fn theme_id(&self) -> &str {
-        self.choice.theme_id()
-    }
-
     pub fn choice(&self) -> &SavedAppearance {
         &self.choice
     }
 
-    pub fn uses_builtin_theme(&self) -> bool {
-        self.choice.matches_theme(&self.preferences.theme.builtin())
-    }
-
-    /// The catalog picture to highlight, excluding personal or unrelated pixels.
+    /// The theme's picture to highlight, excluding personal or unrelated pixels.
     pub fn selected_background(&self) -> Option<&str> {
         self.selected_background.as_deref()
     }
@@ -107,176 +82,27 @@ impl AppearanceRevision {
         self.builtin_wallpaper
     }
 
-    pub(super) fn stage_edits(
-        &self,
-        lock: &mut AppearanceLock,
-        current: &Self,
-        edits: Option<&crowbar_theme::store::PersonalizationDraft>,
-    ) -> Result<(), AppearanceError> {
-        let Some(draft) = edits else { return Ok(()) };
-        lock.stage_personalization(self.choice(), draft).map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
-                AppearanceError::Conflict {
-                    fields: draft.conflicting_fields(self.choice(), current.choice()),
-                    latest: Box::new(current.clone()),
-                }
-            } else {
-                store_error(error).into()
-            }
-        })
-    }
-
-    pub(super) fn check(&self, current: &Self, fields: &[AppearanceField]) -> Result<(), AppearanceError> {
-        if !fields.is_empty() && self.choice.last_reset() != current.choice.last_reset() {
-            return Err(AppearanceError::Conflict {
-                fields: fields.to_vec(),
-                latest: Box::new(current.clone()),
-            });
-        }
-        let fields = fields
-            .iter()
-            .copied()
-            .filter(|field| match field {
-                AppearanceField::App(app) => !self
-                    .choice
-                    .personalization()
-                    .same_app(*app, current.choice.personalization()),
-                AppearanceField::Theme => !self.choice.same_design(&current.choice),
-                AppearanceField::Accent => self.choice.accents() != current.choice.accents(),
-                AppearanceField::InterfaceFont => {
-                    let (before, after) = (self.choice.typography(), current.choice.typography());
-                    before.adjustment.interface != after.adjustment.interface
-                        || before.locked.interface != after.locked.interface
-                }
-                AppearanceField::MonospaceFont => {
-                    let (before, after) = (self.choice.typography(), current.choice.typography());
-                    before.adjustment.monospace != after.adjustment.monospace
-                        || before.locked.monospace != after.locked.monospace
-                }
-                AppearanceField::IconTreatment => {
-                    self.choice.icons().adjustment.treatment != current.choice.icons().adjustment.treatment
-                }
-                AppearanceField::FolderColor => {
-                    self.choice.icons().adjustment.folder != current.choice.icons().adjustment.folder
-                }
-                AppearanceField::IconLock => self.choice.icons().locked != current.choice.icons().locked,
-                AppearanceField::CursorFamily => {
-                    let (before, after) = (self.choice.cursor(), current.choice.cursor());
-                    before.adjustment.family != after.adjustment.family || before.locked.family != after.locked.family
-                }
-                AppearanceField::CursorSize => {
-                    let (before, after) = (self.choice.cursor(), current.choice.cursor());
-                    before.adjustment.size != after.adjustment.size || before.locked.size != after.locked.size
-                }
-                AppearanceField::Visual(field) => {
-                    field.value(self.choice.personalization().visuals)
-                        != field.value(current.choice.personalization().visuals)
-                }
-                AppearanceField::Wallpaper => {
-                    self.choice.wallpaper_info() != current.choice.wallpaper_info()
-                        || self.preferences.wallpaper != current.preferences.wallpaper
-                        || (self.theme_id() == current.theme_id()
-                            && self.choice.background() != current.choice.background())
-                }
-                AppearanceField::Studio => self.preferences.studio != current.preferences.studio,
-                AppearanceField::ReducedMotion => self.preferences.reduced_motion != current.preferences.reduced_motion,
-                AppearanceField::HighContrast => self.preferences.high_contrast != current.preferences.high_contrast,
-                AppearanceField::TextSize => self.preferences.text_size != current.preferences.text_size,
-            })
-            .collect::<Vec<_>>();
-        if fields.is_empty() {
-            Ok(())
-        } else {
-            Err(AppearanceError::Conflict {
-                fields,
-                latest: Box::new(current.clone()),
-            })
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AppearanceError {
-    Conflict {
-        fields: Vec<AppearanceField>,
-        latest: Box<AppearanceRevision>,
-    },
-    ApplicationSync(super::AppReport),
-    Failed(ActionError),
-}
-
-impl AppearanceError {
-    pub fn kind(&self) -> ErrorKind {
-        match self {
-            Self::Conflict { .. } => ErrorKind::Conflict,
-            Self::ApplicationSync(_) => ErrorKind::IoError,
-            Self::Failed(error) => error.kind,
-        }
-    }
-}
-
-impl From<ActionError> for AppearanceError {
-    fn from(error: ActionError) -> Self {
-        Self::Failed(error)
-    }
-}
-
-impl fmt::Display for AppearanceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Conflict { fields, .. } => {
-                let names = fields.iter().map(|field| field.label()).collect::<Vec<_>>().join(", ");
-                write!(
-                    f,
-                    "Another change affects {names}. Review the latest settings before saving."
-                )
-            }
-            Self::ApplicationSync(report) => {
-                write!(
-                    f,
-                    "Theme applied. Check application files. {}",
-                    report.warning().unwrap_or_default()
-                )
-            }
-            Self::Failed(error) => error.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for AppearanceError {}
-
-pub(super) fn snapshot(store: &ThemeStore, choice: SavedAppearance) -> (AppearanceRevision, ActiveTheme) {
-    let active = choice.active(store);
-    let preferences = choice.preferences();
-    let shipped = choice.shipped_backgrounds(store);
-    let identity = preferences.identity(&active, choice.wallpaper_info(), &shipped);
-    let selected_background = identity.selected_background().map(str::to_owned);
-    let builtin_wallpaper = choice.wallpaper_info().is_none()
-        || (selected_background.as_deref() == Some(preferences.wallpaper.background_filename())
-            && shipped.iter().any(|name| Some(name) == selected_background.as_ref()));
-    (
-        AppearanceRevision {
-            app_support: crowbar_theme::applications::Application::ALL
-                .map(|app| (app, crowbar_theme::store::AppSupport::inspect(store, &choice, app)))
-                .into(),
+    pub(super) fn of(store: &ThemeStore, choice: SavedAppearance) -> Self {
+        let shipped = choice.shipped_backgrounds(store);
+        let identity = choice.active_without_path().identity(choice.wallpaper_info(), &shipped);
+        let selected_background = identity.selected_background().map(str::to_owned);
+        let builtin_wallpaper = choice.wallpaper_info().is_none()
+            || (selected_background.as_deref() == Some(choice.builtin_wallpaper().background_filename())
+                && shipped.iter().any(|name| Some(name) == selected_background.as_ref()));
+        Self {
             choice,
-            preferences,
-            builtin_wallpaper,
             selected_background,
-        },
-        active,
-    )
+            builtin_wallpaper,
+        }
+    }
 }
 
-pub(super) fn read_locked(paths: &AppearancePaths, lock: &AppearanceLock) -> (AppearanceRevision, ActiveTheme) {
-    snapshot(&paths.theme_store(), lock.current().clone())
-}
-
-/// Read a draft and its active theme from one revision or the unsaved defaults.
+/// Read the saved desktop and what it shows, or the defaults before the first save.
 pub fn load_for_edit(paths: &AppearancePaths) -> Result<(AppearanceRevision, ActiveTheme), ActionError> {
     let store = paths.theme_store();
     let saved = store.display_appearance().map_err(store_error)?;
-    Ok(snapshot(&store, saved))
+    let active = saved.active(&store);
+    Ok((AppearanceRevision::of(&store, saved), active))
 }
 
 /// Start a wallpaper edit only if the source shown to the person is still current.

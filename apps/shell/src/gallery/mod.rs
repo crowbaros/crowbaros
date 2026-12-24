@@ -24,6 +24,7 @@
 
 use anyhow::{Context as _, bail};
 use crowbar_protocol::lever::GeneratedImageLaunchStatus;
+use crowbar_theme::{Theme, builtin::nullkeel_dark};
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
@@ -46,7 +47,6 @@ use crate::{
     events,
     launcher_client::LauncherClient,
     model::{Model, ModelInit},
-    theme::{Preferences, Theme},
     ui::{self, Assets, BAR_HEIGHT, layer, with_margin},
     unlock::UnlockClient,
 };
@@ -73,7 +73,7 @@ impl Render for Nothing {
 pub(crate) use bar::run_bar;
 /// The scenes, by name.
 #[cfg(test)]
-use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
+use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog, built_in_theme};
 pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
@@ -306,7 +306,7 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
     }
     let mut out = Options {
         scene,
-        theme: Theme::Dark,
+        theme: nullkeel_dark(),
         large_text: false,
         display_width: 1280.,
         top: false,
@@ -316,14 +316,7 @@ fn options(args: Vec<String>) -> anyhow::Result<Options> {
     while let Some(flag) = args.next() {
         let value = args.next().with_context(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
-            "--theme" => {
-                out.theme = match value.as_str() {
-                    "dark" => Theme::Dark,
-                    "light" => Theme::Light,
-                    "warm-paper" => Theme::WarmPaper,
-                    other => bail!("No theme {other}: dark, light, or warm-paper"),
-                }
-            }
+            "--theme" => out.theme = bar::built_in_theme(&value)?,
             "--display-width" => out.display_width = value.parse().context("--display-width takes pixels")?,
             "--width" => out.width = Some(value.parse().context("--width takes pixels")?),
             "--text" => {
@@ -416,13 +409,10 @@ fn answer_viewed_images(model: &Entity<Model>, cx: &mut App) {
 pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
     let options = options(args)?;
     let scene = scenes::scene(&options.scene);
-    let themes = if options.large_text {
-        let mut catalog = bar::bar_theme_catalog(options.theme)?;
-        catalog.active.text_size = crowbar_theme::typography::TextSize::STOPS[7];
-        Some(catalog)
-    } else {
-        None
-    };
+    let mut themes = bar::bar_theme_catalog(&options.theme);
+    if options.large_text {
+        themes.active.text_size = crowbar_theme::typography::TextSize::STOPS[7];
+    }
     let (tx, _rx) = events::channel();
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
@@ -435,13 +425,8 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
             state: controller.state().clone(),
             ..Default::default()
         }));
-        let preferences = Preferences {
-            theme: options.theme,
-            ..crate::theme::before_any_is_read()
-        };
         let model = cx.new(|_| {
             Model::new(ModelInit {
-                preferences,
                 agent: controller,
                 agent_tx: None,
                 agent_view,
@@ -455,7 +440,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
             })
         });
         model.update(cx, |m, _| {
-            m.themes = themes;
+            m.themes = Some(themes);
             // The apps Base ships, not the ones on the machine drawing.
             m.apps = vec![AppEntry {
                 id: "chromium.desktop".into(),
@@ -723,15 +708,12 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
 mod tests {
     use super::scenes::scene;
     use super::{
-        BAR_SCENES, DOCK_SCENES, SCENES, Then, bar_options, bar_snapshot, bar_theme_catalog, dock_apps, dock_options,
-        dock_snapshot, options,
+        BAR_SCENES, DOCK_SCENES, SCENES, Then, bar_options, bar_snapshot, bar_theme_catalog, built_in_theme, dock_apps,
+        dock_options, dock_snapshot, options,
     };
-    use crate::{
-        agent::{
-            AgentController, AgentIntent, ThreadAction, TimelineItem,
-            types::{ImageLaunch, pictures_of_run},
-        },
-        theme::Theme,
+    use crate::agent::{
+        AgentController, AgentIntent, ThreadAction, TimelineItem,
+        types::{ImageLaunch, pictures_of_run},
     };
     use crowbar_protocol::lever::{ViewedImageCopy, ViewedImageRequest};
 
@@ -1381,7 +1363,7 @@ mod tests {
         for name in BAR_SCENES {
             let ok = bar_options(vec![name.into(), "--theme".into(), "light".into()]).unwrap();
             assert_eq!(ok.scene, name);
-            assert_eq!(ok.theme, Theme::Light);
+            assert_eq!(ok.theme.id, "nullkeel-light");
             let snapshot = bar_snapshot(name);
             let expected_title = if name == "minimized" { "" } else { "foot — ~/src" };
             assert_eq!(snapshot.active.title, expected_title, "{name}");
@@ -1398,11 +1380,11 @@ mod tests {
     #[test]
     fn the_bar_knows_the_built_in_themes_with_the_chosen_one_active() {
         for (theme, id) in [
-            (Theme::Dark, "nullkeel-dark"),
-            (Theme::Light, "nullkeel-light"),
-            (Theme::WarmPaper, "warm-paper"),
+            ("dark", "nullkeel-dark"),
+            ("light", "nullkeel-light"),
+            ("warm-paper", "warm-paper"),
         ] {
-            let catalog = bar_theme_catalog(theme).unwrap();
+            let catalog = bar_theme_catalog(&built_in_theme(theme).unwrap());
             assert_eq!(catalog.themes.len(), crowbar_theme::BUILTIN_THEME_IDS.len());
             assert_eq!(catalog.active.theme_id, id);
             assert_eq!(catalog.active.background.as_deref(), Some("signal-feather.png"));
@@ -1418,7 +1400,7 @@ mod tests {
         for name in DOCK_SCENES {
             let ok = dock_options(vec![name.into(), "--theme".into(), "light".into()]).unwrap();
             assert_eq!(ok.scene, name);
-            assert_eq!(ok.theme, Theme::Light);
+            assert_eq!(ok.theme.id, "nullkeel-light");
             let snapshot = dock_snapshot(name);
             let apps = dock_apps();
             let mut dock = crate::dock::Dock::default();
@@ -1445,6 +1427,6 @@ mod tests {
                 .large_text
         );
         let ok = options(vec!["thread".into(), "--theme".into(), "light".into()]).unwrap();
-        assert_eq!(ok.theme, Theme::Light);
+        assert_eq!(ok.theme.id, "nullkeel-light");
     }
 }

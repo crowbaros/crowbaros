@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use crate::{ThemeColors, builtin, store::WallpaperEdit};
+use crate::builtin;
 use std::fs;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -21,7 +21,7 @@ fn changes_before_delivery_coalesce_to_the_newest_revision_and_survive_restart()
     assert_eq!(subscription.revision(), Some(0));
     assert!(!store.config_dir().exists());
     for id in ["tokyo-night", "nord", "warm-paper"] {
-        store.apply_theme(id, None, None).unwrap();
+        store.apply_theme(id, None).unwrap();
     }
     let (tx, rx) = mpsc::channel();
     let watch = subscription.spawn_with(move |theme| tx.send(theme).is_ok()).unwrap();
@@ -39,24 +39,33 @@ fn changes_before_delivery_coalesce_to_the_newest_revision_and_survive_restart()
 }
 
 #[test]
-fn reduced_motion_only_saves_advance_the_revision_without_a_palette_generation() {
+fn every_save_reaches_the_display_with_its_revision_and_an_unchanged_choice_does_not() {
     let (_root, store) = temp_store();
-    store.apply_theme("nord", None, None).unwrap();
+    store.apply_theme("nord", None).unwrap();
     let mut watcher = ThemeSubscription::new(store.clone()).unwrap();
     let before = watcher.current();
     let mut lock = store.lock_appearance().unwrap();
-    let mut prefs = lock.current().preferences();
-    prefs.reduced_motion = !prefs.reduced_motion;
-    lock.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
-    assert_eq!(watcher.drain().unwrap(), Some(before));
+    let motion = !lock.current().preferences().reduced_motion;
+    for changed in [true, false] {
+        let saved = lock
+            .save_preferences(|choices| choices.reduced_motion = motion)
+            .unwrap();
+        assert_eq!(saved, changed);
+        let expected = changed.then(|| ActiveTheme {
+            generation: 2,
+            ..before.clone()
+        });
+        assert_eq!(watcher.drain().unwrap(), expected);
+    }
     assert_eq!(watcher.revision(), Some(2));
-    assert!(watcher.drain().unwrap().is_none());
+    lock.undo().unwrap();
+    assert_eq!(watcher.drain().unwrap().unwrap().generation, 3);
 }
 
 #[test]
-fn a_personal_override_with_the_same_id_survives_studio_mode() {
+fn an_edited_theme_reaches_the_display_only_when_it_is_applied() {
     let (_root, store) = temp_store();
-    store.apply_theme("nullkeel-dark", None, Some(true)).unwrap();
+    store.apply_theme("nullkeel-dark", None).unwrap();
     let mut watcher = ThemeSubscription::new(store.clone()).unwrap();
     let mut theme = builtin::nullkeel_dark();
     theme.colors.accent = 0xffcc11;
@@ -64,23 +73,19 @@ fn a_personal_override_with_the_same_id_survives_studio_mode() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
     assert!(watcher.drain().unwrap().is_none());
-    store.apply_theme(&theme.id, None, Some(true)).unwrap();
-    let masked = watcher.drain().unwrap().unwrap();
-    assert_eq!(masked.colors, ThemeColors::studio_neutral());
-    let choice = watcher.saved.as_ref().unwrap();
-    assert!(choice.personal_theme());
-    assert_eq!(choice.colors(), &theme.colors);
-    store.apply_theme(&theme.id, None, Some(false)).unwrap();
+    let shown = watcher.saved().unwrap();
+    assert!(shown.is_theme(&theme) && !shown.shows_edition(&theme));
+    store.apply_theme(&theme.id, None).unwrap();
     assert_eq!(watcher.drain().unwrap().unwrap().colors, theme.colors);
 }
 
 #[test]
 fn damage_and_repair_of_the_same_revision_each_reach_the_display_once() {
     let (_root, store) = temp_store();
-    store.apply_theme("nord", None, None).unwrap();
+    store.apply_theme("nord", None).unwrap();
     let head = store.active_path();
     let old = fs::read(&head).unwrap();
-    let saved = store.apply_theme("warm-paper", None, None).unwrap();
+    let saved = store.apply_theme("warm-paper", None).unwrap();
     let mut watcher = ThemeSubscription::new(store.clone()).unwrap();
     let original = fs::read(&head).unwrap();
     fs::write(&head, "broken").unwrap();
@@ -110,9 +115,9 @@ fn overflow_during_first_publication_rereads_and_rearms_the_active_reference() {
     for index in 0..=limit {
         fs::File::create(root.path().join(format!("noise-{index}"))).unwrap();
     }
-    store.apply_theme("nord", None, None).unwrap();
+    store.apply_theme("nord", None).unwrap();
     assert_eq!(watcher.drain().unwrap().unwrap().theme_id, "nord");
-    store.apply_theme("tokyo-night", None, None).unwrap();
+    store.apply_theme("tokyo-night", None).unwrap();
     assert_eq!(watcher.drain().unwrap().unwrap().theme_id, "tokyo-night");
     assert!(watcher.drain().unwrap().is_none());
 }
@@ -189,7 +194,7 @@ fn an_unreadable_optional_catalog_cannot_silence_saved_appearance_changes() {
     let catalog = store.user_themes_dir();
     fs::write(&catalog, "not a directory").unwrap();
     let mut watcher = ThemeWatcher::with_catalog(store.clone()).unwrap();
-    store.apply_theme("nord", None, None).unwrap();
+    store.apply_theme("nord", None).unwrap();
     assert!(watcher.drain_changed().unwrap());
     assert!(watcher.observe(&store.display_appearance().unwrap()));
     fs::remove_file(&catalog).unwrap();
@@ -200,7 +205,7 @@ fn an_unreadable_optional_catalog_cannot_silence_saved_appearance_changes() {
     assert!(watcher.drain_changed().unwrap());
     fs::remove_dir_all(&catalog).unwrap();
     fs::write(&catalog, "broken again").unwrap();
-    store.apply_theme("warm-paper", None, None).unwrap();
+    store.apply_theme("warm-paper", None).unwrap();
     assert!(watcher.drain_changed().unwrap());
     assert_eq!(store.display_appearance().unwrap().revision(), 2);
     assert!(!watcher.drain_changed().unwrap());
@@ -215,9 +220,9 @@ fn a_refused_attempt_followed_by_a_complete_placement_keeps_delivering_saves() {
         error: io::ErrorKind::NotFound.into(),
     };
     check_placement(&subscription.watcher.files, vec![prior], &store).unwrap();
-    store.apply_theme("nord", None, None).unwrap();
+    store.apply_theme("nord", None).unwrap();
     assert_eq!(subscription.drain().unwrap().unwrap().theme_id, "nord");
-    store.apply_theme("warm-paper", None, None).unwrap();
+    store.apply_theme("warm-paper", None).unwrap();
     assert_eq!(subscription.drain().unwrap().unwrap().theme_id, "warm-paper");
 }
 
@@ -226,7 +231,7 @@ fn an_interrupted_subscription_recovers_after_the_directory_is_readable_again() 
     use std::os::unix::fs::DirBuilderExt;
 
     let (root, store) = temp_store();
-    store.apply_theme("nord", None, None).unwrap();
+    store.apply_theme("nord", None).unwrap();
     let subscription = ThemeSubscription::new(store.clone()).unwrap();
     let original = root.path().join("original");
     let directory = store.appearance_directory();
@@ -242,9 +247,9 @@ fn an_interrupted_subscription_recovers_after_the_directory_is_readable_again() 
         Err(RecvTimeoutError::Timeout)
     );
     fs::rename(&original, &directory).unwrap();
-    store.apply_theme("warm-paper", None, None).unwrap();
+    store.apply_theme("warm-paper", None).unwrap();
     assert_eq!(rx.recv_timeout(DEADLINE).unwrap().theme_id, "warm-paper");
-    store.apply_theme("tokyo-night", None, None).unwrap();
+    store.apply_theme("tokyo-night", None).unwrap();
     assert_eq!(rx.recv_timeout(DEADLINE).unwrap().theme_id, "tokyo-night");
 }
 

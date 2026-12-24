@@ -233,9 +233,7 @@ impl AssetSource for Assets {
             "wrench" => include_bytes!("../assets/wrench.svg"),
             "mark-micro" => include_bytes!("../assets/mark-micro.png"),
             "mark-dark" => include_bytes!("../assets/mark-dark.png"),
-            "mark-frost" => include_bytes!("../assets/mark-frost.png"),
             "logo-horizontal-primary" => include_bytes!("../assets/logo-horizontal-primary.png"),
-            "logo-horizontal-frost" => include_bytes!("../assets/logo-horizontal-frost.png"),
             _ => return Ok(crowbar_ui::harness_marks::load(path).map(Cow::Borrowed)),
         })))
     }

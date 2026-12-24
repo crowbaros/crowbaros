@@ -84,7 +84,7 @@ def run_appearance(session, built):
                                     'crowbar-launcher', 'crowbar'),
                    'Studio Settings, shell, Fulcrum, launcher service and crowbar match the build')
     settings = apps.launch_settings(session, 'Dark', shortcut=True)
-    apps.appearance_drafts(session, settings, review=True)
+    apps.appearance_choices(session, settings, review=True)
 
 
 def run_windows(session, built):

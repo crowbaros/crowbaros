@@ -54,17 +54,12 @@ actions!(
         Reload,
         Quit,
         CancelClose,
-        AppearanceHistory,
-        AppearanceProfiles,
-        ApplyProfile,
         SearchThemes,
         InspectTheme,
         EditStyle,
         EditTypography,
         EditIcons,
         EditCursor,
-        EditApplications,
-        ResetTheme,
         PinWallpaper,
         FollowThemeWallpaper,
         OpenStudio
@@ -123,46 +118,29 @@ impl Settings {
         .detach();
         let (tx, rx) = async_channel::bounded(1);
         let watch_settings = backends.watch_settings;
-        let invitation = backends.trial_invitation.clone();
-        let open_paths = paths.clone();
+        let watched = paths.clone();
         let open = cx.background_executor().spawn(async move {
-            let handle = watch_settings
-                .then(|| {
-                    let catalog_paths = open_paths.clone();
-                    AppearanceWatcher::spawn_with_catalog(open_paths.clone(), move |snapshot| {
-                        let themes = appearance::theme_catalog(&catalog_paths);
-                        tx.force_send((snapshot, themes)).is_ok()
-                    })
-                })
-                .transpose();
-            let mut state = pages::appearance::AppearanceState::load(open_paths);
-            let preview_end = invitation.and_then(|key| state.accept_preview(&key));
-            (handle, state, preview_end)
+            watch_settings
+                .then(|| AppearanceWatcher::spawn_with_catalog(watched, move |_| tx.force_send(()).is_ok()))
+                .transpose()
         });
         cx.spawn(async move |this, cx| {
-            let (handle, state, preview_end) = open.await;
-            if this
-                .update(cx, |this, cx| {
-                    match handle {
-                        Ok(handle) => this.appearance_watch = handle,
-                        Err(err) => log::warn!("STUDIO event=appearance-watch-failed {err}"),
-                    }
-                    this.pages.appearance.finish_open(state, preview_end, cx);
-                    if this.page != PageId::Appearance {
-                        this.pages.appearance.on_leave(cx);
-                    }
-                    cx.notify();
-                })
-                .is_err()
-            {
+            let handle = open.await;
+            let opened = this.update(cx, |this, cx| {
+                match handle {
+                    Ok(handle) => this.appearance_watch = handle,
+                    Err(err) => log::warn!("STUDIO event=appearance-watch-failed {err}"),
+                }
+                this.pages.appearance.read_store(cx);
+            });
+            if opened.is_err() {
                 return;
             }
-            while let Ok((snapshot, themes)) = rx.recv().await {
-                let updated = this.update(cx, |this, cx| {
-                    this.pages.appearance.observe(snapshot, themes, cx);
-                    cx.notify();
-                });
-                if updated.is_err() {
+            while rx.recv().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| this.pages.appearance.read_store(cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -218,10 +196,7 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ControlReply {
-        let ControlRequest::Navigate {
-            target,
-            trial_invitation,
-        } = request;
+        let ControlRequest::Navigate { target, .. } = request;
         let pick_time_zone = target.as_deref().is_some_and(asks_for_time_zone_picker);
         let requested_page = match target.as_deref() {
             Some(raw) => match PageId::from_arg(raw) {
@@ -232,7 +207,7 @@ impl Settings {
                     };
                 }
             },
-            None => trial_invitation.as_ref().map(|_| PageId::Appearance),
+            None => None,
         };
 
         window.activate_window();
@@ -244,19 +219,6 @@ impl Settings {
             cx.notify();
             return ControlReply::Ok {
                 outcome: NavigateOutcome::BlockedByDraft,
-            };
-        }
-
-        if let Some(invitation) = trial_invitation {
-            if self.pages.has_unsaved_edits() || self.pages.displays.has_pending_mode_confirm() {
-                return self.keep_draft(window, cx);
-            }
-            self.pages.appearance.leave_library(cx);
-            self.select_page(PageId::Appearance, window, cx);
-            self.pages.appearance.accept_trial_invitation(invitation, cx);
-            cx.notify();
-            return ControlReply::Ok {
-                outcome: NavigateOutcome::Navigated,
             };
         }
 
@@ -393,9 +355,7 @@ impl Settings {
     }
 
     fn editing_appearance(&self) -> bool {
-        self.page == PageId::Appearance
-            && !self.close_guard.confirming_close
-            && !self.pages.appearance.browsing_library()
+        self.page == PageId::Appearance && !self.close_guard.confirming_close
     }
 
     fn select_page(&mut self, next: PageId, window: &mut Window, cx: &mut Context<Self>) {
@@ -443,10 +403,8 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        if self.page == PageId::Appearance && self.pages.appearance.browsing_profiles() {
-            if !self.close_guard.confirming_close {
-                self.pages.appearance.undo_profile(window, cx);
-            }
+        let discarding = self.pages.active(self.page).has_unsaved_edits();
+        if self.close_guard.confirming_close && !discarding {
             return;
         }
         if self.pages.active_mut(self.page).undo(cx) {
@@ -454,7 +412,7 @@ impl Settings {
             if self.close_guard.confirming_close {
                 self.dismiss_close_confirmation(window, cx);
             }
-            if self.page == PageId::Appearance {
+            if self.page == PageId::Appearance && discarding {
                 self.pages.appearance.reveal_saved(window, cx);
             }
         }
@@ -503,7 +461,6 @@ impl Settings {
             return false;
         }
         self.pages.windows.dismiss_guide(cx);
-        self.pages.appearance.cancel_accent_drag(cx);
         if !self.close_guard.request_close_if(self.pages.has_unsaved_edits()) {
             window.focus(&self.keep_editing_focus, cx);
             cx.notify();
@@ -597,22 +554,6 @@ impl Settings {
                     d.on_action(cx.listener(Self::save))
                         .on_action(cx.listener(Self::undo))
                         .on_action(cx.listener(Self::reload))
-                        .on_action(cx.listener(|this, _: &AppearanceProfiles, window, cx| {
-                            if this.page == PageId::Appearance
-                                && !this.close_guard.confirming_close
-                                && !this.pages.any_save_busy()
-                            {
-                                this.pages.appearance.toggle_profiles(window, cx);
-                            }
-                        }))
-                        .on_action(cx.listener(|this, _: &AppearanceHistory, window, cx| {
-                            if this.page == PageId::Appearance
-                                && !this.close_guard.confirming_close
-                                && !this.pages.any_save_busy()
-                            {
-                                this.pages.appearance.toggle_history(window, cx);
-                            }
-                        }))
                         .on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
                             if this.editing_appearance() {
                                 this.pages.appearance.focus_search(window, cx);
@@ -627,7 +568,7 @@ impl Settings {
                             if this.editing_appearance() {
                                 this.pages
                                     .appearance
-                                    .focus_section(pages::appearance::Section::Style, window, cx);
+                                    .focus_section(pages::appearance::Section::Desktop, window, cx);
                                 this.navigation.reveal = true;
                             }
                         }))
@@ -655,29 +596,14 @@ impl Settings {
                                 this.navigation.reveal = true;
                             }
                         }))
-                        .on_action(cx.listener(|this, _: &EditApplications, window, cx| {
-                            if this.editing_appearance() {
-                                this.pages.appearance.focus_section(
-                                    pages::appearance::Section::Applications,
-                                    window,
-                                    cx,
-                                );
-                                this.navigation.reveal = true;
-                            }
-                        }))
-                        .on_action(cx.listener(|this, _: &ResetTheme, _, cx| {
-                            if this.editing_appearance() {
-                                this.pages.appearance.reset_theme(cx);
-                            }
-                        }))
                         .on_action(cx.listener(|this, _: &PinWallpaper, window, cx| {
                             if this.editing_appearance() {
-                                this.pages.appearance.change_picture(false, window, cx);
+                                this.pages.appearance.pin_wallpaper(window, cx);
                             }
                         }))
                         .on_action(cx.listener(|this, _: &FollowThemeWallpaper, window, cx| {
                             if this.editing_appearance() {
-                                this.pages.appearance.change_picture(true, window, cx);
+                                this.pages.appearance.unpin_wallpaper(window, cx);
                             }
                         }))
                         .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
@@ -738,9 +664,6 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = Layout::fit(window);
         self.prepare_frame(layout, window, cx);
-        if layout == Layout::SingleRow || self.navigation.panel.is_some() {
-            self.pages.appearance.cancel_accent_drag(cx);
-        }
         let compact = layout != Layout::Sidebar;
         let (p, preview) = self.pages.appearance.palettes(&FontBook::current(cx));
         let content_palette = if self.page == PageId::Appearance { preview } else { p };
@@ -769,8 +692,7 @@ impl Render for Settings {
         }
         if self.page == PageId::Appearance {
             let page = &mut self.pages.appearance;
-            if !page.browsing_library()
-                && !page.has_unsaved_edits()
+            if !page.has_unsaved_edits()
                 && !page.blocks_close()
                 && (self.save_focus.is_focused(window) || self.undo_focus.is_focused(window))
             {
@@ -799,16 +721,6 @@ impl Render for Settings {
                 window.focus(&self.undo_focus, cx);
             }
         }
-        let live_comparison = if self.page == PageId::Appearance && self.appearance_watch.is_some() {
-            self.pages.appearance.ready_comparison()
-        } else {
-            None
-        };
-        if self.footer_refresh_focus.is_focused(window)
-            && let Some(comparison) = live_comparison
-        {
-            window.focus(comparison, cx);
-        }
         let active_dirty = active.dirty();
         let can_primary = active.can_primary();
         let primary_label = active.primary_label();
@@ -822,11 +734,7 @@ impl Render for Settings {
         let show_footer = (compact && active_error.is_some())
             || self.page != PageId::Appearance
             || self.close_guard.confirming_close
-            || if compact && self.pages.appearance.browsing_history() {
-                save_busy || (footer_mode == FooterMode::Refresh && live_comparison.is_none())
-            } else {
-                self.pages.appearance.needs_footer()
-            };
+            || self.pages.appearance.needs_footer();
         let inset = if self.page == PageId::Appearance {
             ((f32::from(window.viewport_size().width)
                 - layout.sidebar(p.text_size())
@@ -868,8 +776,7 @@ impl Render for Settings {
                         && compact
                         && self.pages.appearance.state.preview_scope().is_some());
         let reader = (self.page != PageId::Appearance).then_some(&self.navigation.reader);
-        let fallback = reader.or_else(|| self.pages.appearance.question_fallback(window));
-        let content = scroll::follow(content, handle, reveal, fallback)
+        let content = scroll::follow(content, handle, reveal, reader)
             .id(id)
             .track_scroll(handle)
             .when_some(reader, |d, focus| {
@@ -911,14 +818,6 @@ impl Render for Settings {
                     .when(framed && !compact, |d| d.pt(px(vertical_inset - 4.))),
             )
             .child(scroll::bar(handle, content_palette));
-        let viewport = if self.page == PageId::Appearance {
-            self.pages
-                .appearance
-                .profile_frame(viewport, content_palette, inset, window, cx)
-        } else {
-            viewport
-        };
-
         let roomy = Layout::sidebar_has_room(PageId::ALL.len(), p, window);
         let mut nav = sidebar(layout.sidebar(p.text_size()), p)
             .border_r_0()
@@ -980,24 +879,18 @@ impl Render for Settings {
         } else {
             let footer_text =
                 (!compact && self.page != PageId::Appearance && !status.trim().is_empty()).then(|| status.clone());
-            let hints = (self.page == PageId::Appearance && !compact)
-                .then(|| self.pages.appearance.history_footer(p, window))
-                .flatten();
-            hints
-                .unwrap_or_else(|| {
-                    if compact && let Some(message) = &active_error {
-                        self.error_action(message.clone(), p, window, cx)
-                    } else if compact {
-                        self.compact_status(status, p, window)
-                    } else if self.page == PageId::Appearance {
-                        pages::appearance::AppearancePage::status_line(status, p)
-                    } else {
-                        status_footer(status, p)
-                    }
-                })
-                .id("settings-footer")
+            let line = if compact && let Some(message) = &active_error {
+                self.error_action(message.clone(), p, window, cx)
+            } else if compact {
+                self.compact_status(status, p, window)
+            } else if self.page == PageId::Appearance {
+                pages::appearance::AppearancePage::status_line(status, p)
+            } else {
+                status_footer(status, p)
+            };
+            line.id("settings-footer")
                 .when_some(footer_text, |d, text| d.role(Role::Status).aria_label(text))
-                .when(footer_mode == FooterMode::Refresh && live_comparison.is_none(), |d| {
+                .when(footer_mode == FooterMode::Refresh, |d| {
                     d.child(
                         page_action_button(
                             PageAction {
@@ -1188,11 +1081,6 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("f11", FullScreen, Some("StudioSettings")),
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
-        KeyBinding::new("ctrl-p", AppearanceProfiles, Some("StudioSettings")),
-        KeyBinding::new("ctrl-enter", ApplyProfile, Some("AppearanceProfiles")),
-        KeyBinding::new("f5", Reload, Some("AppearanceProfiles")),
-        KeyBinding::new("ctrl-h", AppearanceHistory, Some("StudioSettings")),
-        KeyBinding::new("f5", Reload, Some("AppearanceHistory")),
         KeyBinding::new("f5", Reload, Some("SystemPage")),
         KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
         KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
@@ -1200,8 +1088,6 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-t", EditTypography, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-o", EditIcons, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-p", EditCursor, Some("StudioSettings")),
-        KeyBinding::new("ctrl-shift-a", EditApplications, Some("StudioSettings")),
-        KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-w", PinWallpaper, Some("StudioSettings")),
         KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("StudioSettings")),
@@ -1285,14 +1171,14 @@ fn main() -> std::process::ExitCode {
                     return std::process::ExitCode::FAILURE;
                 }
             };
-            let prefs = match appearance::load_preferences(&paths) {
-                Ok(prefs) => prefs.unwrap_or_default(),
+            let saved = match appearance::get(&paths) {
+                Ok(saved) => saved,
                 Err(e) => {
                     eprintln!("Studio Settings: {}", e.message);
                     return std::process::ExitCode::FAILURE;
                 }
             };
-            match serde_json::to_string_pretty(&prefs) {
+            match serde_json::to_string_pretty(&saved) {
                 Ok(text) => println!("{text}"),
                 Err(e) => {
                     eprintln!("Studio Settings: {e}");
@@ -1308,14 +1194,12 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    let trial_invitation = std::env::var(crowbar_actions::appearance::TRIAL_INVITATION_ENV).ok();
     let nav_request = ControlRequest::Navigate {
         target: if pick_time_zone {
             Some(TIME_ZONE_PICKER.uri.to_owned())
         } else {
             requested_page.map(|page| page.to_protocol().uri().to_owned())
         },
-        trial_invitation,
     };
     let (_instance_guard, navigation) = match acquire_or_forward(
         &SettingsApp::StudioSettings.control_socket_for_current_user(),

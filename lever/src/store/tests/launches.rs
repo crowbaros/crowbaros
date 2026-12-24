@@ -64,29 +64,7 @@ fn a_copy_prepared_after_its_caller_was_deleted_cannot_reserve_the_copy_or_reque
     std::fs::remove_dir_all(state).unwrap();
 }
 
-#[test]
-fn upgrading_version_29_preserves_projects_copies_and_catalogs_without_inventing_preferences() {
-    check_launch_upgrade(29);
-}
-
-#[test]
-fn upgrading_version_30_keeps_delivered_and_closed_draft_receipts_separate_from_launch_requests() {
-    check_launch_upgrade(30);
-}
-
-#[test]
-fn upgrading_version_31_keeps_the_recorded_changes_on_the_original_turn() {
-    check_launch_upgrade(31);
-}
-
-fn prepare_changes(store: &Store, project: &str, version: u32) {
-    if version < 31 {
-        store
-            .conn
-            .execute_batch("DROP TABLE turn_diffs; DROP TABLE turn_changes; DROP INDEX folders_by_path;")
-            .unwrap();
-        return;
-    }
+fn save_changes(store: &Store, project: &str) {
     store.conn.execute(
         "INSERT INTO turn_changes(turn_id,project,file_count,incomplete) SELECT id,?1,1,0 FROM turns WHERE thread_id='t-sent'",
         [project],
@@ -98,52 +76,6 @@ fn prepare_changes(store: &Store, project: &str, version: u32) {
             [],
         )
         .unwrap();
-}
-
-#[test]
-fn upgrading_version_35_does_not_offer_setup_again_on_a_copy_already_assigned_to_a_thread() {
-    check_setup_upgrade(false);
-}
-
-#[test]
-fn upgrading_version_35_preserves_a_used_copy_after_its_thread_was_deleted() {
-    check_setup_upgrade(true);
-}
-
-fn check_setup_upgrade(delete: bool) {
-    use crate::project::actions::CopySetup;
-    let store = store_in_temp("setup-upgrade");
-    let db = store.path().to_owned();
-    let folder = Folder {
-        path: "/work/Book".into(),
-        identity: "1:2:3".into(),
-        device: None,
-    };
-    let project = store.open_project(&folder, None).unwrap();
-    save_draft_receipts(&store, &folder, &project);
-    save_copy(&store, &folder, &project);
-    store
-        .conn
-        .execute_batch(
-            "UPDATE threads SET copy_id='copy-1' WHERE id='t-sent';
-         ALTER TABLE project_copies DROP COLUMN setup;
-         UPDATE meta SET value='35' WHERE key='schema_version';",
-        )
-        .unwrap();
-    if delete {
-        store.conn.execute("DELETE FROM threads WHERE id='t-sent'", []).unwrap();
-    }
-    store.close().unwrap();
-    for now in [2, 3] {
-        let store = Store::open(&db, now).unwrap();
-        let saved: String = store
-            .conn
-            .query_row("SELECT setup FROM project_copies WHERE id='copy-1'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(serde_json::from_str::<CopySetup>(&saved).unwrap(), CopySetup::Used);
-        store.close().unwrap();
-    }
-    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
 }
 
 fn save_draft_receipts(store: &Store, folder: &Folder, project: &str) {
@@ -181,8 +113,9 @@ fn save_copy(store: &Store, folder: &Folder, project: &str) {
         .unwrap();
 }
 
-fn check_launch_upgrade(version: u32) {
-    let store = store_in_temp("launch-upgrade");
+#[test]
+fn a_restart_keeps_projects_copies_catalogs_changes_and_draft_receipts_apart_from_launch_requests() {
+    let store = store_in_temp("launch-restart");
     let db = store.path().to_owned();
     let folder = Folder {
         path: "/work/Book".into(),
@@ -191,75 +124,39 @@ fn check_launch_upgrade(version: u32) {
     };
     let project = store.open_project(&folder, None).unwrap();
     let projects = store.projects().unwrap();
-    if version == 29 {
-        store.conn.execute_batch("DROP TABLE draft_sends;").unwrap();
-    } else {
-        save_draft_receipts(&store, &folder, &project);
-    }
-    prepare_changes(&store, &project, version);
+    save_draft_receipts(&store, &folder, &project);
+    save_changes(&store, &project);
     store
         .catalogs()
         .save("desk", &folder.path, &[3; 32], b"offers")
         .unwrap();
     save_copy(&store, &folder, &project);
-    store
-        .conn
-        .execute_batch(
-            "DROP TABLE launch_requests;
-         DROP TABLE thread_launches;
-         DROP INDEX copy_owner;
-         DROP INDEX thread_working_folder;
-         ALTER TABLE threads DROP COLUMN copy_id;
-         ALTER TABLE queued DROP COLUMN requires_caller;
-         ALTER TABLE projects DROP COLUMN default_instance;
-         ALTER TABLE projects DROP COLUMN default_model;
-         ALTER TABLE projects DROP COLUMN default_effort;
-         ALTER TABLE projects DROP COLUMN default_mode;
-         ALTER TABLE projects DROP COLUMN default_workspace;",
-        )
-        .unwrap();
-    store
-        .conn
-        .execute(
-            "UPDATE meta SET value=?1 WHERE key='schema_version'",
-            [version.to_string()],
-        )
-        .unwrap();
     store.close().unwrap();
     for now in [2, 3] {
         let store = Store::open(&db, now).unwrap();
         assert_eq!(store.projects().unwrap(), projects);
-        let (upgraded, branch): (u32, String) = store
+        let branch: String = store
             .conn
             .query_row(
-                "SELECT CAST(value AS INTEGER), branch FROM meta, project_copies
-             WHERE key='schema_version' AND id='copy-1' AND project=?1 AND source_identity=?2",
+                "SELECT branch FROM project_copies WHERE id='copy-1' AND project=?1 AND source_identity=?2",
                 params![project, folder.identity],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .unwrap();
-        assert!(upgraded >= 32);
-        assert_eq!(upgraded, schema::SCHEMA_VERSION);
-        if version == 31 {
-            let diff: String = store
-                .conn
-                .query_row(
-                    "SELECT d.diff FROM turn_diffs d JOIN turn_changes c USING(turn_id)
+        let diff: String = store
+            .conn
+            .query_row(
+                "SELECT d.diff FROM turn_diffs d JOIN turn_changes c USING(turn_id)
                  JOIN turns t ON t.id=c.turn_id WHERE t.thread_id='t-sent' AND c.project=?1 AND d.file=0",
-                    [&project],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(diff, "+Chapter");
-        }
-        if version >= 30 {
-            assert!(store.draft_settled("closed").unwrap());
-            assert_eq!(store.resolve_draft("closed").unwrap(), None);
-            assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));
-            assert_eq!(store.get_thread("t-sent").unwrap().unwrap().turns.len(), 1);
-        } else {
-            assert!(!store.draft_settled("one").unwrap());
-        }
+                [&project],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(diff, "+Chapter");
+        assert!(store.draft_settled("closed").unwrap());
+        assert_eq!(store.resolve_draft("closed").unwrap(), None);
+        assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));
+        assert_eq!(store.get_thread("t-sent").unwrap().unwrap().turns.len(), 1);
         assert_eq!(branch, "chapter");
         let mut catalogs = Vec::new();
         store
@@ -499,16 +396,10 @@ fn only_a_current_verified_root_confers_project_membership() {
 }
 
 #[test]
-fn upgrading_versions_32_through_34_keeps_catalogs_root_receipts_and_project_choices() {
-    for version in 32..=34 {
-        upgrade_launch_schema(version);
-    }
-}
-
-fn upgrade_launch_schema(version: u32) {
+fn a_restart_keeps_a_root_launch_its_receipt_and_the_projects_choices() {
     use crowbar_protocol::lever::{ProjectStart, SetProjectStart};
 
-    let store = store_in_temp("project-start-upgrade");
+    let store = store_in_temp("project-start-restart");
     let db = store.path().to_owned();
     let folder = Folder {
         path: "/work/Book".into(),
@@ -545,7 +436,7 @@ fn upgrade_launch_schema(version: u32) {
         state: ThreadState::Idle,
         turn: None,
     };
-    let project_baseline = (version >= 33).then_some("workspace-write");
+    let project_baseline = Some("workspace-write");
     store
         .begin_launch(
             LaunchRecord {
@@ -560,35 +451,12 @@ fn upgrade_launch_schema(version: u32) {
             2,
         )
         .unwrap();
-    if version == 32 {
-        store
-            .conn
-            .execute_batch("ALTER TABLE thread_launches DROP COLUMN project_baseline;")
-            .unwrap();
-    }
-    if version < 34 {
-        store
-            .conn
-            .execute_batch("ALTER TABLE queued DROP COLUMN requires_caller;")
-            .unwrap();
-    }
     store
         .conn
         .execute_batch(
-            "DROP INDEX copy_owner;
-             DROP INDEX copy_reservation;
-             DROP INDEX thread_working_folder;
-             ALTER TABLE threads DROP COLUMN copy_id;
-             ALTER TABLE launch_requests DROP COLUMN preparing_copy;
-             ALTER TABLE threads DROP COLUMN switches;
-             ALTER TABLE projects DROP COLUMN default_switches;
-             UPDATE projects SET default_instance='desk', default_model='writer', default_effort='high',
+            "UPDATE projects SET default_instance='desk', default_model='writer', default_effort='high',
                default_mode='workspace-write', default_workspace='copy';",
         )
-        .unwrap();
-    store
-        .conn
-        .execute("UPDATE meta SET value=?1 WHERE key='schema_version'", [version])
         .unwrap();
     store.close().unwrap();
     let mut start = ProjectStart {
@@ -600,15 +468,6 @@ fn upgrade_launch_schema(version: u32) {
     };
     for now in [3, 4] {
         let store = Store::open(&db, now).unwrap();
-        let version: String = store
-            .conn
-            .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        let version = version.parse::<u32>().unwrap();
-        assert_eq!(version, schema::SCHEMA_VERSION);
-        assert!(version >= 36);
         assert!(store.draft_settled("closed").unwrap());
         assert_eq!(store.resolve_draft("closed").unwrap(), None);
         assert_eq!(store.resolve_draft("one").unwrap().as_deref(), Some("t-sent"));

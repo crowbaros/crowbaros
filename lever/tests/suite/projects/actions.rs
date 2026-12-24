@@ -232,7 +232,7 @@ fn the_persons_label_edits_sent_together_all_apply() {
 }
 
 #[test]
-fn migration_and_independent_preference_saves_preserve_each_other_and_reject_stale_edits() {
+fn independent_preference_saves_preserve_each_other_and_reject_stale_edits() {
     let dir = TempDir::new();
     let book = dir.0.join("Book");
     fs::create_dir(&book).unwrap();
@@ -258,16 +258,6 @@ fn migration_and_independent_preference_saves_preserve_each_other_and_reject_sta
     );
     lever.signal(libc::SIGTERM);
     assert!(lever.wait().success());
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
-    db.execute_batch(
-        "ALTER TABLE projects DROP COLUMN pinned;
-                      ALTER TABLE projects DROP COLUMN scripts;
-                      ALTER TABLE projects DROP COLUMN trusted_setup;
-                      ALTER TABLE project_copies DROP COLUMN setup;
-                      UPDATE meta SET value='35' WHERE key='schema_version';",
-    )
-    .unwrap();
-    drop(db);
     let lever = start();
     let mut peer = handshake(&lever.person);
     let original = &list(&mut peer)[0];

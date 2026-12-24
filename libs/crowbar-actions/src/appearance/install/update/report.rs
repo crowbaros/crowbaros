@@ -135,7 +135,7 @@ impl UpdateReport {
         }
         if old.default_variant != new.default_variant {
             self.conflicts.push(format!(
-                "The default changes from {} to {}. Install separately to protect personal settings.",
+                "The default changes from {} to {}. Install separately to keep your choices.",
                 old.default_variant, new.default_variant
             ));
         }
@@ -160,8 +160,10 @@ impl UpdateReport {
             if let Some(next) = new.variants.get(key) {
                 self.variant(previous, next);
             } else {
-                self.missing
-                    .push(format!("Variant {}. Its personal settings stay saved.", previous.id));
+                self.missing.push(format!(
+                    "Variant {}. Your own edits of it stay in the library.",
+                    previous.id
+                ));
             }
         }
         for (key, next) in &new.variants {
@@ -224,36 +226,16 @@ impl UpdateReport {
     ) {
         let mut departing = std::mem::take(&mut selection.backgrounds);
         for theme in old.variants.values() {
-            let mut design = theme.clone();
-            design.builtin = true;
-            if let Some(name) = saved.background_for(&design) {
-                departing.insert(design.id, name.to_owned());
+            if let Some(name) = saved.background_for(theme) {
+                departing.insert(theme.id.clone(), name.to_owned());
             }
         }
-        let choices = saved.personalization();
         for next in new.variants.values() {
-            let mut design = next.clone();
-            design.builtin = true;
-            let id = &design.id;
-            let adjustments = [
-                ("accent", choices.accents(&design).adjustment.is_some()),
-                ("fonts", choices.typography(&design).adjustment != Default::default()),
-                ("icons", choices.icons(&design).adjustment != Default::default()),
-                ("cursor", choices.cursor(&design).adjustment != Default::default()),
-            ];
-            let keep = adjustments
-                .iter()
-                .filter_map(|(name, present)| present.then_some(*name))
-                .collect::<Vec<_>>();
-            if !keep.is_empty() {
-                self.changes.push(format!("{id} · Keep personal {}.", keep.join(", ")));
-            }
+            let id = &next.id;
             let previous = selection.previous_backgrounds.get(id).map(String::as_str);
-            let active = saved
-                .background()
-                .filter(|_| !saved.personal_theme() && saved.theme_id() == id);
+            let active = saved.background().filter(|_| saved.theme_id() == id);
             if let Some(name) = saved
-                .background_for(&design)
+                .background_for(next)
                 .or(previous.filter(|_| self.operation == Operation::Rollback))
                 .or_else(|| departing.get(id).map(String::as_str))
                 .or(active)

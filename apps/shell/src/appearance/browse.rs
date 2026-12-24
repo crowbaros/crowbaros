@@ -6,11 +6,7 @@ use self::preview::{Live, Pending};
 use crate::{launcher_client::switcher::PictureKey, model::Model};
 use crowbar_actions::appearance::catalog_fingerprint;
 use crowbar_protocol::launcher::{ThemeGuide, ThemeHint};
-use crowbar_theme::{
-    Theme,
-    personalization::{Accent, Accents},
-    wallpaper::Info,
-};
+use crowbar_theme::{ActiveTheme, Theme, wallpaper::Info};
 use gpui::{App, Entity, Task};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,13 +46,13 @@ pub(crate) struct Browser {
     pub saved_id: String,
     pub saved_name: Option<String>,
     pub active: Option<usize>,
+    pub edited: bool,
     pub saved_picture: Option<String>,
     pub pin: Option<Info>,
     pub filter: Filter,
     pub query: String,
     pub cursor: Option<Choice>,
     pub wallpapers: bool,
-    pub defaults: bool,
     hints: Vec<Option<ThemeHint>>,
 }
 
@@ -89,9 +85,8 @@ impl Browser {
             .filter(|_| model.trial_sequence.is_none())
             .map(|c| c.active.theme_name.clone());
         let saved_picture = catalog.and_then(|c| {
-            model
-                .preferences
-                .identity(&c.active, model.wallpaper_info.as_ref(), &c.shipped_backgrounds)
+            c.active
+                .identity(model.wallpaper_info.as_ref(), &c.shipped_backgrounds)
                 .selected_background()
                 .map(str::to_owned)
         });
@@ -101,6 +96,18 @@ impl Browser {
             .as_ref()
             .filter(|info| info.origin.pinned())
             .cloned();
+        let edited = catalog.zip(active).is_some_and(|(c, index)| {
+            let edition = ActiveTheme::from_theme(&themes[index], None);
+            let listed = &themes[index].backgrounds;
+            let shows_its_picture = pin.is_some()
+                || c.active
+                    .background
+                    .as_ref()
+                    .map_or(listed.is_empty(), |name| listed.contains(name));
+            !shows_its_picture
+                || (&edition.theme_name, edition.appearance, &edition.colors)
+                    != (&c.active.theme_name, c.active.appearance, &c.active.colors)
+        });
         let cursor = active.or_else(|| (!themes.is_empty()).then_some(0)).map(Choice::theme);
         Self {
             model: shared,
@@ -116,6 +123,7 @@ impl Browser {
             saved_id,
             saved_name,
             active,
+            edited,
             saved_picture,
             pin,
             themes,
@@ -123,7 +131,6 @@ impl Browser {
             query: String::new(),
             cursor,
             wallpapers,
-            defaults: false,
             hints: Vec::new(),
         }
     }
@@ -137,9 +144,7 @@ impl Browser {
             .iter()
             .map(|theme| {
                 let hint = guide.choices.iter().find(|entry| entry.id == theme.id)?;
-                let mut checked = theme.clone();
-                checked.builtin = !hint.personal_theme;
-                if catalog_fingerprint(&checked).ok()? != hint.design
+                if catalog_fingerprint(theme).ok()? != hint.design
                     || hint
                         .background
                         .as_ref()
@@ -157,21 +162,8 @@ impl Browser {
         self.hints.get(index)?.as_ref()
     }
 
-    pub(crate) fn accents(&self, index: usize) -> Option<Accents> {
-        if self.defaults {
-            return None;
-        }
-        let hint = self.hint(index)?.accent?;
-        let [r, g, b] = hint.rgb;
-        let color = Accent::from_rgb(r, g, b);
-        Some(Accents {
-            locked: hint.locked.then_some(color),
-            adjustment: (!hint.locked).then_some(color),
-        })
-    }
-
-    pub(crate) fn mark(&mut self, hint: &ThemeHint, favorite: bool) {
-        if let Some(item) = self.hints.iter_mut().flatten().find(|item| item.design == hint.design) {
+    pub(crate) fn mark(&mut self, id: &str, favorite: bool) {
+        if let Some(item) = self.hints.iter_mut().flatten().find(|item| item.id == id) {
             item.favorite = Some(favorite);
         }
     }
@@ -248,19 +240,20 @@ impl Browser {
     }
 
     pub(crate) fn tile_key(&self, index: usize) -> Option<PictureKey> {
-        let name = if self.defaults {
-            self.themes.get(index)?.backgrounds.first()?.as_str()
-        } else {
-            if self.pin.is_some() {
-                return None;
-            }
-            self.background(index)?
-        };
-        self.key(index, name)
+        if self.pin.is_some() {
+            return None;
+        }
+        self.key(index, self.background(index)?)
+    }
+
+    pub(crate) fn saved_mark(&self) -> &'static str {
+        if self.edited { "Edited" } else { "Saved" }
     }
 
     pub(crate) fn is_saved(&self, choice: &Choice) -> bool {
-        self.active == Some(choice.index) && (choice.background.is_none() || choice.background == self.saved_picture)
+        self.active == Some(choice.index)
+            && !self.edited
+            && (choice.background.is_none() || choice.background == self.saved_picture)
     }
 }
 

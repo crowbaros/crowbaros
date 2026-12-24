@@ -1253,7 +1253,6 @@ fn the_quote_window_follows_the_text_size_without_overlap_or_clipping(cx: &mut T
         let model = with_draft(cx);
         model.update(cx, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = text;
             m.themes = Some(catalog);
         });

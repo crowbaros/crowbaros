@@ -1,4 +1,4 @@
-//! Lever's SQLite state store (`lever.sqlite`), kept in the person's home and
+//! Lever's SQLite state store ([`database_in`]), kept in the person's home and
 //! readable by the person alone.
 //!
 //! Keeps every thread, its turns, its acts, its requests, its subagents, its
@@ -36,6 +36,13 @@ use std::borrow::Cow;
 use std::fs::OpenOptions;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+/// Where the state folder `state` keeps the database this Lever opens. The
+/// name holds the version of its schema and a fingerprint of the schema's
+/// text, so a database with any other is another file, which Lever never opens.
+pub fn database_in(state: &Path) -> PathBuf {
+    state.join(schema::file_name(schema::SCHEMA_VERSION, schema::SCHEMA))
+}
 
 fn generated_image(
     store: &Store,
@@ -531,9 +538,6 @@ impl Store {
             .map_err(|e| format!("could not read state directory {}: {e}", state.display()))?;
         let database = state.join(name);
         let path = database.as_path();
-        if path.exists() {
-            schema::refuse_newer(path)?;
-        }
         let file = OpenOptions::new()
             .create(true)
             .write(true)

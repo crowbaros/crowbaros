@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Command, Draft, Ink, Studio};
+use super::{Command, Ink, Studio, WorkingTheme};
 use crowbar_theme::{
     ThemeColors,
     editing::{Vision, measurements},
@@ -164,7 +164,13 @@ impl Example {
 }
 
 impl super::Editor<'_> {
-    pub(super) fn color_example(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
+    pub(super) fn color_example(
+        &mut self,
+        theme: &WorkingTheme,
+        width: f32,
+        w: &Window,
+        cx: &mut Context<Studio>,
+    ) -> Div {
         let p = self.palette;
         let vision = if self.colors.correcting() {
             Vision::Standard
@@ -173,7 +179,7 @@ impl super::Editor<'_> {
         };
         let role = self.colors.role;
         let example = Example {
-            colors: self.samples.draft(self.palette, draft).colors,
+            colors: crate::ui::display(theme).colors,
             role,
             vision,
             p,
@@ -211,7 +217,7 @@ impl super::Editor<'_> {
                 .aria_label(label)
                 .aria_value(format!(
                     "{} · {} · {}",
-                    draft.variant.label(),
+                    theme.appearance.label(),
                     vision.label(),
                     role.label()
                 ))
@@ -267,7 +273,13 @@ fn measurement(p: UiPalette, contrast: Contrast, index: usize, small: bool) -> S
 }
 
 impl super::Editor<'_> {
-    pub(super) fn color_checks(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
+    pub(super) fn color_checks(
+        &mut self,
+        theme: &WorkingTheme,
+        width: f32,
+        w: &Window,
+        cx: &mut Context<Studio>,
+    ) -> Div {
         let p = self.palette;
         let role = self.colors.role;
         let correcting = self.colors.correcting();
@@ -276,7 +288,7 @@ impl super::Editor<'_> {
         } else {
             self.colors.session.vision
         };
-        let colors = draft.colors();
+        let colors = theme.colors();
         let pairs = measurements(&colors);
         let count = pairs.len();
         let mut failures = 0;
@@ -299,7 +311,7 @@ impl super::Editor<'_> {
         };
         let title = if original { "Contrast" } else { "Simulated contrast" };
         let preview = original && !correcting && failures > 0;
-        let repair = preview && draft.correction().is_some();
+        let repair = preview && theme.correction().is_some();
         let columns = width >= p.text_size().grow(650.);
         let small = width < p.text_size().grow(320.);
         let header = div()
@@ -319,11 +331,11 @@ impl super::Editor<'_> {
             .when(repair, |d| {
                 d.child(div().flex_1()).child(
                     self.color_button(Command::Correct, "Preview correction", w, cx)
-                        .tooltip(|w, cx| Tooltip::new("Review a correction that keeps your locks").build(w, cx)),
+                        .tooltip(|w, cx| Tooltip::new("Compare the corrected colors before using them").build(w, cx)),
                 )
             });
         let hint = if preview && !repair {
-            "No automatic correction available. Check locked colors."
+            "No automatic correction available."
         } else if original {
             "Selected role and failing pairs · Measured / target"
         } else {
@@ -355,10 +367,10 @@ impl super::Editor<'_> {
             )
     }
 
-    pub(super) fn color_changes(&self, proposal: &Draft, width: f32) -> Div {
-        let draft = &*self.draft;
+    pub(super) fn color_changes(&self, proposal: &WorkingTheme, width: f32) -> Div {
+        let theme = &*self.theme;
         let p = self.palette;
-        let old = draft.colors();
+        let old = theme.colors();
         let new = proposal.colors();
         let summary = format!("{} below target → {}", below(&old), below(&new));
         let pairs = Ink::ALL.iter().filter_map(|&role| {
@@ -368,7 +380,7 @@ impl super::Editor<'_> {
                 return None;
             }
             let name = role.label();
-            let link = proposal.plan.link(proposal.variant, role).label();
+            let link = proposal.plan.link(role).label();
             let chip = |v| {
                 div()
                     .flex()
@@ -422,7 +434,7 @@ impl super::Editor<'_> {
             .child(
                 div()
                     .text_color(rgb(p.muted))
-                    .child("Locked colors stay fixed. Undo restores all the changes together."),
+                    .child("Undo restores all the changes together."),
             )
             .children(pairs)
     }

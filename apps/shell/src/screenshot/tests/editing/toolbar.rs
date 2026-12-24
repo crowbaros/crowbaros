@@ -24,14 +24,14 @@ fn the_wide_toolbar_keeps_every_tool_and_the_longest_style_row_in_reach() {
     let model = test_model(LauncherClient::default(), &mut cx);
     model.update(&mut cx, |m, _| {
         let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
-        catalog.active.typography.locked.interface = Some(Font {
+        catalog.active.typography.interface = Font {
             weight: Weight::Bold,
             ..Default::default()
-        });
-        catalog.active.typography.locked.monospace = Some(Font {
+        };
+        catalog.active.typography.monospace = Font {
             weight: Weight::Bold,
             ..Default::default()
-        });
+        };
         m.themes = Some(catalog);
     });
     let mut win = show(&model, &mut cx);

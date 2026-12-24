@@ -199,10 +199,8 @@ fn state_is_private_database_is_wal_and_clean_stop_removes_sockets() {
         assert_eq!(meta.uid(), uid);
         names.push(entry.file_name().to_string_lossy().into_owned());
     }
-    assert!(
-        names.iter().any(|n| n == "lever.sqlite"),
-        "missing lever.sqlite in {names:?}"
-    );
+    let database = lever.database().file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(names.contains(&database), "missing {database} in {names:?}");
     assert!(names.iter().any(|n| n == "lever.log"), "missing lever.log in {names:?}");
     assert!(
         names.iter().any(|n| n == "running"),
@@ -244,7 +242,7 @@ fn state_is_private_database_is_wal_and_clean_stop_removes_sockets() {
     assert!(log.contains("stop: SIGTERM"), "missing stop event: {log}");
     assert!(!log.contains("restart:"), "clean start should not log restart: {log}");
 
-    let conn = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let conn = rusqlite::Connection::open(lever.database()).unwrap();
     let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
     assert_eq!(mode.to_ascii_lowercase(), "wal");
 }

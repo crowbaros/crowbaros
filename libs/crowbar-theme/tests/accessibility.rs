@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
+#![cfg(test)]
 
-use crowbar_theme::{Appearance, ThemeColors, ThemeStore, builtin, contrast_ratio, review};
+use crowbar_theme::{
+    Appearance, ThemeColors, ThemeStore,
+    accessibility::{ContrastMode, display_colors},
+    builtin, contrast_ratio, review,
+    style::{Border, StyleSettings},
+};
+use proptest::prelude::*;
 
 fn store(root: &tempfile::TempDir) -> ThemeStore {
     ThemeStore::new(root.path().join("crowbaros"), root.path().join("system"))
@@ -35,11 +42,11 @@ fn a_private_experiment_keeps_its_source_but_cannot_hide_the_controls_to_get_bac
         colors.focus = colors.canvas;
         colors.on_accent = colors.accent;
         let design = store.save_custom_theme(name, colors.clone(), tone, &[]).unwrap();
-        let active = store.apply_theme(&design.id, None, None).unwrap();
+        let active = store.apply_theme(&design.id, None).unwrap();
         let saved = store.display_appearance().unwrap();
-        assert!(saved.matches_theme(&design));
+        assert!(saved.shows_edition(&design));
         assert_eq!(*saved.colors(), colors);
-        assert_eq!(active.colors, saved.effective_colors());
+        assert_eq!(active.colors, saved.display_colors().colors);
         readable(&active.colors);
         assert_eq!(store.load_active(), active);
         assert_eq!(store.get_theme(&design.id).unwrap().colors, colors);
@@ -48,192 +55,26 @@ fn a_private_experiment_keeps_its_source_but_cannot_hide_the_controls_to_get_bac
 
 #[test]
 fn a_private_muted_label_is_checked_on_the_selected_row_after_compositing() {
-    let root = tempfile::tempdir().unwrap();
-    let store = store(&root);
     let mut colors = builtin::nullkeel_dark().colors;
     colors.muted = 0x939393;
     assert!(contrast_ratio(colors.muted, colors.surface_elevated) >= 4.5);
     assert!(contrast_ratio(colors.muted, review::selection(&colors, colors.surface_elevated)) < 4.5);
-    let design = store
-        .save_custom_theme("Selected", colors.clone(), Appearance::Dark, &[])
-        .unwrap();
-    let active = store.apply_theme(&design.id, None, None).unwrap();
-    readable(&active.colors);
-    assert_ne!(colors.muted, active.colors.muted);
-    colors.muted = active.colors.muted;
-    assert_eq!(active.colors, colors);
-}
-
-#[test]
-fn saving_high_contrast_keeps_the_design_and_adjustments_through_switches_and_recovery() {
-    use crowbar_theme::{
-        accessibility::ContrastMode,
-        personalization::Source,
-        store::{AppearanceField, WallpaperEdit},
-        style::{Border, Effects, Opacity, Style, StyleSettings},
-    };
-
-    let root = tempfile::tempdir().unwrap();
-    let store = store(&root);
-    let theme = store
-        .save_custom_theme("Aurora", builtin::nord().colors, Appearance::Dark, &[])
-        .unwrap();
-    store.apply_theme(&theme.id, None, Some(false)).unwrap();
-    let mut edit = store.lock_appearance().unwrap();
-    let original = edit.current().clone();
-    let mut draft = original.personalization().draft();
-    let locked = "#ff8c42".parse().unwrap();
-    draft.values.locked_accent = Some(locked);
-    draft.values.visuals = StyleSettings {
-        style: Style::Glass,
-        opacity: Opacity::Glass,
-        frame_border: Border::None,
-        effects: Effects::Full,
-        ..Default::default()
-    };
-    edit.stage_personalization(&original, &draft).unwrap();
-    let mut prefs = original.preferences();
-    prefs.reduced_motion = false;
-    edit.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
-    let normal = edit.current().active_without_path();
-    prefs.high_contrast = true;
-    edit.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
-    let high = edit.current().active_without_path();
-    assert!(edit.current().matches_theme(&theme));
-    assert_eq!(high.contrast, ContrastMode::High);
-    assert_eq!(high.colors.canvas, 0);
-    assert_eq!(high.colors.text, 0xffffff);
-    assert_eq!(high.visuals, normal.visuals);
-    assert_eq!(edit.current().accent().choice, locked);
-    assert_eq!(edit.current().accent().source, Source::Accessibility);
-    assert_eq!(edit.current().accent().value.rgb(), high.colors.accent);
-    for translucent in [false, true] {
-        let style = high.contrast.surface_style(high.visuals, translucent);
-        assert_eq!((style.opacity.value, style.opacity.choice), (100, 90));
-        assert_eq!(style.opacity.source, Source::Accessibility);
-        assert_eq!((style.frame_border, style.shadow), (2, 0));
-    }
-    let undo = edit.prepare_undo(3).unwrap();
-    assert_eq!(undo.fields(), [AppearanceField::HighContrast]);
-    edit.apply_history(undo).unwrap();
-    assert!(!edit.current().preferences().high_contrast);
-    assert_eq!(edit.current().effective_colors(), normal.colors);
-    let restore = edit.prepare_restore(3).unwrap();
-    edit.apply_history(restore).unwrap();
-    assert_eq!(edit.current().effective_colors(), high.colors);
-    assert!(
-        edit.prepare_undo(4)
-            .unwrap()
-            .conflicts()
-            .contains(&AppearanceField::HighContrast)
-    );
-    drop(edit);
-
-    let paper = store.apply_theme("warm-paper", None, Some(false)).unwrap();
-    assert_eq!(paper.colors.canvas, 0xffffff);
-    assert_eq!(paper.colors.text, 0);
-    let neutral = store.apply_theme("warm-paper", None, Some(true)).unwrap();
-    assert_eq!(neutral.colors.canvas, 0);
-    assert_eq!(neutral.colors.accent, neutral.colors.text);
-    store.reset_appearance(false).unwrap();
-    let reset = store.display_appearance().unwrap();
-    assert!(reset.preferences().high_contrast);
-    assert!(!reset.preferences().reduced_motion);
-    assert_eq!(reset.active_without_path().contrast, ContrastMode::High);
-    assert_eq!(reset.colors(), &builtin::nullkeel_dark().colors);
-    assert_eq!(store.get_theme(&theme.id).unwrap().colors, theme.colors);
-}
-
-#[test]
-fn a_theme_or_app_request_cannot_reenable_motion_or_replace_high_contrast_ink() {
-    use crowbar_theme::{
-        personalization::{Field, Source},
-        preferences::AppearancePreferences,
-    };
-
-    let mut prefs = AppearancePreferences::default();
-    let mut motion = Field {
-        app: Some(true),
-        profile: Some(true),
-        author: Some(true),
-        ..Default::default()
-    };
-    let mut ink = Field {
-        app: Some("#ffc370".parse().unwrap()),
-        profile: Some("#b9caff".parse().unwrap()),
-        author: Some("#ffbbbb".parse().unwrap()),
-        ..Default::default()
-    };
-    for source in [Source::App, Source::Profile, Source::Author] {
-        for high in [false, true] {
-            for reduced in [true, false] {
-                prefs.high_contrast = high;
-                prefs.reduced_motion = reduced;
-                let value = prefs.motion(motion.clone());
-                assert_eq!(value.value, !(reduced || high));
-                assert_eq!(value.choice_source, source);
-                assert!(value.choice);
-                let shown = prefs.display_colors(Appearance::Dark, &builtin::nord().colors, ink.clone());
-                assert_eq!(shown.accent.choice_source, source);
-                if high {
-                    assert_eq!(shown.accent.source, Source::Accessibility);
-                    assert_ne!(shown.accent.value, shown.accent.choice);
-                    assert_eq!(shown.accent.value.rgb(), shown.colors.accent);
-                } else {
-                    assert_eq!(shown.accent.value, shown.accent.choice);
-                }
-            }
-        }
-        if source == Source::App {
-            motion.app = None;
-            ink.app = None;
-        } else {
-            motion.profile = None;
-            ink.profile = None;
-        }
-    }
-}
-
-#[test]
-fn high_contrast_has_readable_selections_and_boundaries_in_every_tone() {
-    use crowbar_theme::{accessibility::ContrastMode, preferences::AppearancePreferences};
-
-    for studio in [false, true] {
-        let prefs = AppearancePreferences {
-            studio,
-            high_contrast: true,
-            ..Default::default()
-        };
-        for tone in Appearance::ALL {
-            let view = prefs.display_colors(tone, &builtin::nord().colors, Default::default());
-            let c = view.colors;
-            assert_eq!(view.contrast, ContrastMode::High);
-            readable(&c);
-            for ground in [c.canvas, c.surface, c.surface_elevated] {
-                for row in [ground, review::selection(&c, ground)] {
-                    for ink in [c.text, c.muted, c.focus] {
-                        assert!(contrast_ratio(ink, row) >= 7., "{ink:06x} on {row:06x}");
-                    }
-                    assert!(contrast_ratio(c.line, row) >= 3.);
-                }
-            }
-            for pair in review::checks(&c) {
-                assert!(pair.passes(), "{pair}");
-            }
-        }
-    }
+    let shown = display_colors(Appearance::Dark, &colors).colors;
+    readable(&shown);
+    assert_ne!(colors.muted, shown.muted);
+    colors.muted = shown.muted;
+    assert_eq!(shown, colors);
 }
 
 #[test]
 fn a_dim_focus_on_a_selected_row_can_be_repaired_without_replacing_the_private_design() {
-    use crowbar_theme::{accessibility::ContrastMode, preferences::AppearancePreferences};
     let mut colors = builtin::nullkeel_dark().colors;
     colors.canvas = 0x130d10;
     colors.focus = 0x939393;
     let bg = colors.surface_elevated;
     assert!(contrast_ratio(colors.focus, bg) >= 4.5);
     assert!(contrast_ratio(colors.focus, review::selection(&colors, bg)) < 4.5);
-    let live = AppearancePreferences::default().display_colors(Appearance::Dark, &colors, Default::default());
+    let live = display_colors(Appearance::Dark, &colors);
     assert_eq!(live.contrast, ContrastMode::Adjusted);
     assert_eq!(live.colors.canvas, colors.canvas);
     assert_ne!(live.colors.focus, colors.focus);
@@ -245,97 +86,168 @@ fn a_dim_focus_on_a_selected_row_can_be_repaired_without_replacing_the_private_d
 }
 
 #[test]
-fn a_protected_value_outranks_high_contrast_and_keeps_the_lower_choice() {
-    use crowbar_theme::{
-        personalization::{Field, Source},
-        preferences::AppearancePreferences,
-    };
-    let prefs = AppearancePreferences {
-        high_contrast: true,
-        studio: true,
-        ..Default::default()
-    };
-    let accent = Field {
-        protected: Some("#ffeeaa".parse().unwrap()),
-        locked: Some("#91d2ff".parse().unwrap()),
-        ..Default::default()
-    };
-    let displayed = prefs.display_colors(Appearance::Light, &builtin::nord().colors, accent);
-    assert_eq!(displayed.accent.choice_source, Source::Locked);
-    assert_eq!(displayed.accent.source, Source::Protected);
-    assert_eq!(displayed.colors.accent, 0xffeeaa);
-    assert_eq!(displayed.accent.choice.rgb(), 0x91d2ff);
-    readable(&displayed.colors);
-    let motion = prefs.motion(Field {
-        protected: Some(false),
-        app: Some(true),
-        ..Default::default()
-    });
-    assert_eq!(motion.source, Source::Protected);
-    assert!(!motion.value && motion.choice);
+fn an_unreadable_palette_uses_the_defaults_of_the_same_tone() {
+    for palette in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
+        for fill in [0, 0xffffff] {
+            let source = ThemeColors {
+                details: crowbar_theme::details::Details::LINKED,
+                canvas: fill,
+                surface: fill,
+                surface_elevated: fill,
+                text: fill,
+                muted: fill,
+                line: fill,
+                accent: fill,
+                on_accent: fill,
+                focus: fill,
+                danger: fill,
+                warning: fill,
+                success: fill,
+                ansi: [fill; 16],
+            };
+            let live = display_colors(palette.appearance, &source);
+            assert_eq!(live.contrast, ContrastMode::Adjusted);
+            assert_eq!(live.colors, palette.colors);
+            readable(&live.colors);
+        }
+    }
+}
+
+const SURFACES: fn(&ThemeColors) -> [u32; 3] = |c| [c.canvas, c.surface, c.surface_elevated];
+
+fn weakest(c: &ThemeColors, inks: &[u32], grounds: [u32; 3]) -> f64 {
+    inks.iter()
+        .flat_map(|&ink| grounds.map(|ground| contrast_ratio(ink, ground)))
+        .fold(21., f64::min)
+        .min(if inks.is_empty() {
+            contrast_ratio(c.text, c.canvas)
+        } else {
+            21.
+        })
 }
 
 #[test]
-fn an_unreadable_palette_uses_same_tone_defaults_without_losing_the_author_or_locked_accent() {
-    use crowbar_theme::{
-        accessibility::ContrastMode,
-        personalization::{Field, Source},
-        preferences::AppearancePreferences,
+fn the_high_contrast_themes_meet_their_ratios_without_any_repair() {
+    for (theme, [text, inks, line, label, terminal, row, status]) in [
+        (builtin::high_contrast_dark(), [17.58, 9.49, 4.76, 16.50, 7.37, 9., 6.2]),
+        (
+            builtin::high_contrast_light(),
+            [18.43, 10.53, 4.75, 13.16, 7.57, 8.4, 7.7],
+        ),
+    ] {
+        let c = &theme.colors;
+        let shown = display_colors(theme.appearance, c);
+        assert_eq!((&shown.colors, shown.contrast), (c, ContrastMode::High));
+        let rows = SURFACES(c).map(|ground| review::selection(c, ground));
+        let states = [c.danger, c.warning, c.success];
+        let every = [c.text, c.muted, c.accent, c.focus, c.danger, c.warning, c.success];
+        for (what, measured, stated) in [
+            ("text", weakest(c, &[c.text], SURFACES(c)), text),
+            ("inks", weakest(c, &every, SURFACES(c)), inks),
+            ("line", weakest(c, &[c.line], SURFACES(c)), line),
+            ("label", contrast_ratio(c.on_accent, c.accent), label),
+            ("terminal", weakest(c, &c.ansi, [c.canvas; 3]), terminal),
+            (
+                "selected row",
+                weakest(c, &[c.text, c.muted, c.focus, c.accent], rows),
+                row,
+            ),
+            ("selected status", weakest(c, &states, rows), status),
+        ] {
+            let rounded = (measured * 100.).round() / 100.;
+            assert!(rounded >= stated, "{} {what}: {measured:.3}", theme.name);
+        }
+        for pair in review::checks(c) {
+            assert!(pair.passes(), "{} {pair}", theme.name);
+        }
+    }
+}
+
+#[test]
+fn only_the_high_contrast_themes_get_the_stronger_frame_and_a_copy_keeps_it() {
+    let settings = StyleSettings {
+        frame_border: Border::None,
+        style: crowbar_theme::style::Style::Soft,
+        ..Default::default()
     };
-
-    let prefs = AppearancePreferences::default();
-    for palette in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
-        let tone = palette.appearance;
-        let fill = if tone.is_dark() { 0 } else { 0xffffff };
-        let solid = |fill| ThemeColors {
-            details: crowbar_theme::details::Details::LINKED,
-            canvas: fill,
-            surface: fill,
-            surface_elevated: fill,
-            text: fill,
-            muted: fill,
-            line: fill,
-            accent: fill,
-            on_accent: fill,
-            focus: fill,
-            danger: fill,
-            warning: fill,
-            success: fill,
-            ansi: [fill; 16],
+    for theme in builtin::builtin_themes() {
+        let high = theme.id.starts_with("high-contrast-");
+        let shown = display_colors(theme.appearance, &theme.colors);
+        let expected = if high {
+            ContrastMode::High
+        } else {
+            ContrastMode::Standard
         };
-        let source = solid(fill);
-        let live = prefs.display_colors(tone, &source, Field::default());
-        assert_eq!(live.contrast, ContrastMode::Adjusted);
-        assert_eq!(live.colors, palette.colors);
-        readable(&live.colors);
-        assert!(contrast_ratio(live.colors.text, live.colors.canvas) >= 7.);
-        assert_eq!(live.accent.choice_source, Source::Author);
-        assert_eq!(live.accent.choice.rgb(), fill);
-        assert_eq!(live.accent.source, Source::Accessibility);
-        assert_eq!(live.accent.value.rgb(), live.colors.accent);
+        assert_eq!(shown.contrast, expected, "{}", theme.id);
+        assert_eq!(shown.contrast.notice(), None);
+        let style = shown.contrast.surface_style(settings);
+        assert_eq!((style.frame_border, style.shadow), if high { (2, 0) } else { (0, 12) });
+        assert_eq!(style.corners, settings.resolve().corners);
+    }
+    assert_eq!(ContrastMode::Adjusted.notice(), Some("Contrast adjusted"));
+    let root = tempfile::tempdir().unwrap();
+    let store = store(&root);
+    let mut colors = builtin::high_contrast_dark().colors;
+    colors.accent = 0xffc0ee;
+    let copy = store
+        .save_custom_theme("My contrast", colors, Appearance::Dark, &[])
+        .unwrap();
+    assert_eq!(store.apply_theme(&copy.id, None).unwrap().contrast, ContrastMode::High);
+}
 
-        let locked = if tone.is_dark() { "#ffbf55" } else { "#6a083a" }.parse().unwrap();
-        let custom = prefs.display_colors(
-            tone,
-            &source,
-            Field {
-                locked: Some(locked),
-                ..Default::default()
-            },
-        );
-        assert_eq!(custom.colors.canvas, palette.colors.canvas);
-        assert_eq!(custom.accent.choice_source, Source::Locked);
-        assert_eq!(custom.colors.accent, locked.rgb());
-        readable(&custom.colors);
-        assert_eq!(custom.accent.source, Source::Locked);
-        let opposite = prefs.display_colors(
-            tone,
-            &solid(0xffffff - fill),
-            Field {
-                locked: Some(locked),
-                ..Default::default()
-            },
-        );
-        assert_eq!(opposite, custom);
+fn palette() -> impl Strategy<Value = ThemeColors> {
+    let gray = |range: std::ops::RangeInclusive<u32>| range.prop_map(|value| value * 0x010101);
+    let near = (
+        any::<bool>(),
+        proptest::array::uniform3(gray(0..=40)),
+        proptest::array::uniform7(gray(120..=255)),
+        gray(90..=200),
+    );
+    let wild = proptest::collection::vec(0..=0xffffff_u32, 11);
+    let of = |grounds: [u32; 3], inks: [u32; 7], line| {
+        let [canvas, surface, surface_elevated] = grounds;
+        let [text, muted, accent, focus, danger, warning, success] = inks;
+        ThemeColors {
+            canvas,
+            surface,
+            surface_elevated,
+            text,
+            muted,
+            accent,
+            focus,
+            danger,
+            warning,
+            success,
+            line,
+            ..builtin::nullkeel_dark().colors
+        }
+    };
+    prop_oneof![
+        near.prop_map(move |(light, grounds, inks, line)| {
+            let turn = |value: u32| if light { 0xffffff - value } else { value };
+            of(grounds.map(turn), inks.map(turn), turn(line))
+        }),
+        wild.prop_map(move |v| of([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6], v[7], v[8], v[9]], v[10])),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn high_contrast_is_exactly_what_the_colors_on_screen_reach(colors in palette(), dark in any::<bool>()) {
+        let tone = if dark { Appearance::Dark } else { Appearance::Light };
+        let meets = |c: &ThemeColors| {
+            let inks = [c.text, c.muted, c.accent, c.focus, c.danger, c.warning, c.success];
+            weakest(c, &inks, SURFACES(c)) >= 7. && weakest(c, &[c.line], SURFACES(c)) >= 4.5
+        };
+        let shown = display_colors(tone, &colors);
+        readable(&shown.colors);
+        prop_assert_eq!(shown.contrast == ContrastMode::High, meets(&shown.colors));
+        prop_assert!(!meets(&colors) || shown.contrast == ContrastMode::High);
+        prop_assert_eq!(shown.contrast == ContrastMode::Standard, shown.colors == colors && !meets(&colors));
+        let again = display_colors(tone, &shown.colors);
+        prop_assert_eq!(&again.colors, &shown.colors);
+        prop_assert_eq!(again.contrast == ContrastMode::High, shown.contrast == ContrastMode::High);
     }
 }

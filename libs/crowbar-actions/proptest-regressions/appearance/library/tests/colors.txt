@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc df4173ce669062e7eec5828a6a170eec5fefeb5fe243c7ce2acccb8d482bccbe # shrinks to (together, one_by_one) = ([(Accent, 7135704), (Ansi0, 2328593), (Ansi4, 3484746), (Danger, 12481192), (Keyword, 137618), (Ansi2, 15936666), (Ansi12, 14609151), (Canvas, 406879), (Muted, 208279), (Ansi7, 9918651), (Ansi13, 7247833), (String, 6533805), (Hover, 11303040)], [(Accent, 7135704), (Ansi0, 2328593), (Ansi4, 3484746), (Danger, 12481192), (Keyword, 137618), (Ansi2, 15936666), (Ansi12, 14609151), (Canvas, 406879), (Muted, 208279), (Ansi7, 9918651), (Ansi13, 7247833), (String, 6533805), (Hover, 11303040)])
+cc 3cec43d051823daa9c6a1fdd90dc9c464552538e17560a448b273489bdd9ec6e # shrinks to colors = [(Danger, 0), (Warning, 51), (Elevated, 16296705), (OnAccent, 2251381), (Accent, 2803751), (Text, 14874665), (Ansi0, 3191584), (Pressed, 12909602), (Ansi5, 15364034), (Ansi8, 2571081), (Hover, 2230387), (Ansi15, 6502691), (Ansi14, 4279000), (Number, 11130697), (Ansi11, 14789751), (Keyword, 2840267)], copied = false, appearance = Some(Light), study = Some(Monochrome), accent = Some(5975177)
