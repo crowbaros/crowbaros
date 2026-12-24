@@ -30,7 +30,7 @@ fn embedded_tokyo_night_uses_the_reviewed_palette_with_both_shell_backgrounds() 
     let temp = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(temp.path().join("config"), temp.path().join("system"));
     for (choice, expected) in [(None, "signal-feather.png"), (Some("nightwatch.png"), "nightwatch.png")] {
-        store.apply_theme("tokyo-night", choice, Some(false)).unwrap();
+        store.apply_theme("tokyo-night", choice).unwrap();
         let saved = store.load_active();
         assert_eq!(saved.theme_id, "tokyo-night");
         assert_eq!(saved.colors, embedded.colors);
@@ -144,7 +144,7 @@ fn syntax_focus_and_terminal_text_pass_the_shared_review_in_each_tone() {
         let c = &variant.colors;
         assert_ne!(c.accent, c.focus);
         let pairs = review::checks(c);
-        assert_eq!(pairs.len(), 76);
+        assert_eq!(pairs.len(), 70);
         for pair in pairs {
             assert!(pair.passes(), "{id} · {pair}");
         }
@@ -162,12 +162,6 @@ fn syntax_focus_and_terminal_text_pass_the_shared_review_in_each_tone() {
                 let ratio = contrast_ratio(ink, row);
                 assert!(ratio >= 4.5, "{id} · {role} on selected #{ground:06x} · {ratio}");
             }
-        }
-        let [_, motion, effects, blur, high] = review::overlays(c);
-        assert!(motion.instant && effects.instant && high.instant);
-        for fallback in [effects, blur, high] {
-            assert!(fallback.opaque);
-            assert_eq!(fallback.on_dark.background, fallback.on_light.background);
         }
     }
 }

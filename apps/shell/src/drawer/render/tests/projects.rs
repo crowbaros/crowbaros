@@ -21,6 +21,7 @@ use crate::{
     drawer::{AgentSurface, ProjectStep, style},
 };
 use crowbar_actions::time_format::TimeFormat;
+use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
@@ -2370,7 +2371,6 @@ fn the_activity_chooser_scales_its_heading_and_both_lines_of_each_choice(cx: &mu
         let model = new_thread_before_inventory(cx);
         model.update(cx, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
         });
@@ -3030,9 +3030,9 @@ pub(super) fn focus_outline(view: &Entity<AgentSurface>, win: &mut VisualTestCon
 #[gpui::test]
 fn focus_uses_the_same_stroke_on_rows_and_their_buttons(cx: &mut TestAppContext) {
     bind(cx);
-    for theme in [crate::theme::Theme::Dark, crate::theme::Theme::Light] {
+    for theme in [nullkeel_dark(), nullkeel_light()] {
         let model = new_thread_before_inventory(cx);
-        model.update(cx, |m, _| m.preferences.theme = theme);
+        model.update(cx, |m, _| m.themes = Some(crate::theme_catalog::showing(&theme)));
         let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
         win.simulate_resize(size(px(360.), px(640.)));
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
@@ -3059,17 +3059,14 @@ fn focus_uses_the_same_stroke_on_rows_and_their_buttons(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_theme(cx: &mut TestAppContext) {
-    use crate::theme::Theme;
     bind(cx);
     let name = "The manuscript from the other side of the river, with a long title";
     let title = "Check the chapter about the bridge and the footpath through the old town";
-    for theme in [Theme::Light, Theme::Dark] {
+    for theme in [nullkeel_light(), nullkeel_dark()] {
         for (width, popped) in [(360., false), (760., false), (1024., true)] {
             let model = new_thread_before_inventory(cx);
             model.update(cx, |m, _| {
-                m.preferences.theme = theme;
-                let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-                catalog.active = crate::theme::embedded(&m.preferences);
+                let mut catalog = crate::theme_catalog::showing(&theme);
                 catalog.active.text_size = super::text_size(20);
                 m.themes = Some(catalog);
                 m.drawer_columns.threads = std::num::NonZeroU16::new(224);
@@ -3957,7 +3954,6 @@ fn a_draft_can_recover_its_saved_folder_from_the_warning_without_sending(cx: &mu
     for scale in [11, 13, 20] {
         model.update(win, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
         });
@@ -4175,7 +4171,6 @@ fn an_unavailable_project_folder_offers_a_recheck_and_keeps_the_draft(cx: &mut T
     for scale in [11, 13, 20] {
         model.update(win, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = super::text_size(scale);
             m.themes = Some(catalog);
         });

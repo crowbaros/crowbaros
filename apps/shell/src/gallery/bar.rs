@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context as _, bail};
+use crowbar_theme::{ActiveTheme, Theme, builtin::nullkeel_dark, builtin_theme, builtin_themes};
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +13,7 @@ use crate::{
     events,
     launcher_client::LauncherClient,
     model::{Model, ModelInit},
-    theme::{Preferences, Theme, Wallpaper},
+    theme::{ThemeCatalog, Wallpaper},
     ui::{self, Assets, BAR_HEIGHT, layer},
     unlock::UnlockClient,
 };
@@ -34,6 +35,15 @@ pub(super) struct BarOptions {
     pub(super) theme: Theme,
 }
 
+pub(super) fn built_in_theme(name: &str) -> anyhow::Result<Theme> {
+    let id = match name {
+        "dark" => "nullkeel-dark",
+        "light" => "nullkeel-light",
+        id => id,
+    };
+    builtin_theme(id).with_context(|| format!("No theme {name}: dark, light, or a built-in theme's ID"))
+}
+
 pub(super) fn bar_options(args: Vec<String>) -> anyhow::Result<BarOptions> {
     let mut args = args.into_iter();
     let scene = args
@@ -44,19 +54,12 @@ pub(super) fn bar_options(args: Vec<String>) -> anyhow::Result<BarOptions> {
     }
     let mut out = BarOptions {
         scene,
-        theme: Theme::Dark,
+        theme: nullkeel_dark(),
     };
     while let Some(flag) = args.next() {
         let value = args.next().with_context(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
-            "--theme" => {
-                out.theme = match value.as_str() {
-                    "dark" => Theme::Dark,
-                    "light" => Theme::Light,
-                    "warm-paper" => Theme::WarmPaper,
-                    other => bail!("No theme {other}: dark, light, or warm-paper"),
-                }
-            }
+            "--theme" => out.theme = built_in_theme(&value)?,
             // Accept and ignore --display-width so capture scripts can share flags between bar and drawer.
             "--display-width" => {
                 let _: f32 = value.parse().context("--display-width takes pixels")?;
@@ -151,33 +154,25 @@ pub(super) fn bar_threads() -> AgentEvent {
 
 /// The installed themes a bar scene knows of: the built-ins, with the one
 /// matching `theme` active on the gallery’s default wallpaper.
-pub(super) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate::theme::ThemeCatalog> {
-    let id = theme.theme_id();
-    let active = crowbar_theme::builtin_theme(id).ok_or_else(|| anyhow::anyhow!("Unknown built-in theme: {id}"))?;
-    let background = Some(Wallpaper::default().background_filename().to_owned());
+pub(super) fn bar_theme_catalog(theme: &Theme) -> ThemeCatalog {
     let shipped_backgrounds = Wallpaper::ALL
         .into_iter()
         .map(Wallpaper::background_filename)
-        .filter(|name| active.backgrounds.iter().any(|bg| bg == name))
+        .filter(|name| theme.backgrounds.iter().any(|bg| bg == name))
         .map(str::to_owned)
         .collect();
-    Ok(crate::theme::ThemeCatalog {
+    ThemeCatalog {
         active_in_catalog: true,
         shipped_backgrounds,
         original_family: None,
-        active: crowbar_theme::ActiveTheme::from_theme(active, false, background),
-        themes: crowbar_theme::builtin_themes(),
-    })
+        active: ActiveTheme::from_theme(theme, Some(Wallpaper::default().background_filename())),
+        themes: builtin_themes(),
+    }
 }
 
 /// Shows the bar in a scene: `--bar-gallery <scene>`.
 pub(crate) fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
     let options = bar_options(args)?;
-    let initial_themes = if options.scene == "themes" {
-        Some(bar_theme_catalog(options.theme)?)
-    } else {
-        None
-    };
     let (tx, _rx) = events::channel();
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
@@ -187,13 +182,8 @@ pub(crate) fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
             state: controller.state().clone(),
             ..Default::default()
         }));
-        let preferences = Preferences {
-            theme: options.theme,
-            ..crate::theme::before_any_is_read()
-        };
         let model = cx.new(|_| {
             Model::new(ModelInit {
-                preferences,
                 agent: controller,
                 agent_tx: None,
                 agent_view,
@@ -210,9 +200,7 @@ pub(crate) fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
         model.update(cx, |m, _| {
             m.snapshot = bar_snapshot(&scene);
             m.clock = "Fri, Dec 4 · 9:15 AM".into();
-            if let Some(themes) = initial_themes {
-                m.themes = Some(themes);
-            }
+            m.themes = Some(bar_theme_catalog(&options.theme));
         });
         if scene != "plain" {
             handle_agent_event(&model, bar_threads(), cx);

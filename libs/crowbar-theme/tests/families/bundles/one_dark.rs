@@ -89,7 +89,7 @@ fn both_palettes_pass_review_and_keep_code_readable_on_selected_rows() {
     for (id, variant) in &family.variants {
         let c = &variant.colors;
         let checks = review::checks(c);
-        assert_eq!(checks.len(), 76);
+        assert_eq!(checks.len(), 70);
         for pair in checks {
             assert!(pair.passes(), "{id} {pair}");
         }
@@ -111,12 +111,6 @@ fn both_palettes_pass_review_and_keep_code_readable_on_selected_rows() {
         for ground in [c.canvas, c.surface, c.surface_elevated] {
             let ratio = contrast_ratio(c.danger, review::selection(c, ground));
             assert!(ratio >= 4.5, "{id} danger on selected #{ground:06x} at {ratio}");
-        }
-        let [_, motion, effects, blur, contrast] = review::overlays(c);
-        assert!(motion.instant && effects.instant && contrast.instant);
-        for fallback in [effects, blur, contrast] {
-            assert!(fallback.opaque);
-            assert_eq!(fallback.on_light.background, fallback.on_dark.background);
         }
     }
 }

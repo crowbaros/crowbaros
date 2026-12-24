@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-mod handoff;
 mod service;
 pub(crate) use service::{Trials, Wake};
 
@@ -12,6 +11,7 @@ mod tests;
 use crowbar_actions::{ActionError, appearance::ThemeTrial};
 use crowbar_ipc::process::Invocation;
 use crowbar_protocol::launcher::{CONNECTED_TRIAL, ONE_SHOT_TRIAL, TrialInfo};
+use crowbar_theme::store::SavedAppearance;
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Instant;
@@ -79,19 +79,18 @@ impl Ticket {
 struct Visible {
     ticket: Ticket,
     choice: Arc<ThemeTrial>,
-    invitation: Option<handoff::Invitation>,
 }
 
 impl Visible {
     fn info(&self, now: Instant) -> TrialInfo {
         let remaining = self.ticket.until.saturating_duration_since(now);
+        let shown = self.choice.active();
         TrialInfo {
             trial_id: self.ticket.id.clone(),
             sequence: self.ticket.sequence,
             base_revision: self.choice.base_revision(),
-            theme_id: self.choice.design().id.clone(),
-            draft: self.choice.draft().cloned(),
-            background: self.choice.active(false).background,
+            theme_id: shown.theme_id,
+            background: shown.background,
             keeps_photo: self.choice.keeps_photo(),
             expires_in_seconds: remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0),
         }
@@ -103,7 +102,7 @@ struct Session {
     unlocked: bool,
     next: u64,
     last_reset: u64,
-    last_saved: u64,
+    last_saved: SavedAppearance,
     applying: bool,
     pending: Option<Ticket>,
     visible: Option<Visible>,
@@ -145,10 +144,10 @@ impl Session {
         }
     }
 
-    fn observe_saved(&mut self, saved: &crowbar_theme::store::SavedAppearance) {
+    fn observe_saved(&mut self, saved: &SavedAppearance) {
         self.observe_reset(saved.last_reset());
-        if saved.revision() > self.last_saved {
-            self.last_saved = saved.revision();
+        if saved.revision() > self.last_saved.revision() {
+            self.last_saved = saved.clone();
             self.pending.take_if(|ticket| ticket.mode == Mode::Edit);
             self.visible.take_if(|shown| !shown.choice.applies_to(saved));
         }
@@ -196,15 +195,12 @@ impl Session {
             return Err(stale());
         }
         self.pending = None;
-        if choice.base_revision() < self.last_reset
-            || choice.edit().is_some_and(|edit| edit.base_revision != self.last_saved)
-        {
+        if choice.base_revision() < self.last_reset || !choice.applies_to(&self.last_saved) {
             return Err(stale());
         }
         let shown = Visible {
             ticket: ticket.clone(),
             choice: Arc::new(choice),
-            invitation: None,
         };
         let info = shown.info(now);
         self.visible = Some(shown);
@@ -295,12 +291,10 @@ impl Session {
             }
             return Err(busy());
         }
-        if shown.choice.draft().is_some() || shown.choice.edit().is_some() {
-            return Err(ActionError::conflict(
-                "Cancel the draft preview before applying a theme.",
-            ));
+        if shown.choice.is_edit() {
+            return Err(ActionError::conflict("Cancel the preview before applying a theme."));
         }
-        let selection = shown.choice.active(false);
+        let selection = shown.choice.active();
         if selection.theme_id != id
             || background
                 .is_some_and(|name| shown.choice.keeps_photo() || selection.background.as_deref() != Some(name))

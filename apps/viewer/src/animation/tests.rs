@@ -268,13 +268,9 @@ fn motion_follows_the_saved_preference_and_defaults_to_reduced() {
     let base = AppearancePreferences::default();
     let allowed = AppearancePreferences {
         reduced_motion: false,
-        ..base.clone()
+        ..base
     };
-    assert!(motion_allowed(Some(allowed.clone())));
-    assert!(!motion_allowed(Some(AppearancePreferences {
-        high_contrast: true,
-        ..allowed
-    })));
+    assert!(motion_allowed(Some(allowed)));
     assert!(!motion_allowed(Some(base)));
     assert!(!Playback::new(3, false, None).playing() && Playback::new(3, true, None).playing());
 }

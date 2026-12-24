@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context as _, bail};
+use crowbar_theme::{Theme, builtin::nullkeel_dark};
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::sync::{Arc, Mutex};
 
-use super::fixtures::{HOME, summary};
+use super::{
+    bar::{bar_theme_catalog, built_in_theme},
+    fixtures::{HOME, summary},
+};
 use crate::{
     agent::{AgentController, AgentEvent, AgentViewSnapshot},
     catalog::AppEntry,
@@ -14,7 +18,6 @@ use crate::{
     events,
     launcher_client::LauncherClient,
     model::{self, Model, ModelInit},
-    theme::{Preferences, Theme},
     ui::{self, Assets, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, layer},
     unlock::UnlockClient,
 };
@@ -39,20 +42,13 @@ pub(super) fn dock_options(args: Vec<String>) -> anyhow::Result<DockOptions> {
     }
     let mut out = DockOptions {
         scene,
-        theme: Theme::Dark,
+        theme: nullkeel_dark(),
         display_width: 1280.,
     };
     while let Some(flag) = args.next() {
         let value = args.next().with_context(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
-            "--theme" => {
-                out.theme = match value.as_str() {
-                    "dark" => Theme::Dark,
-                    "light" => Theme::Light,
-                    "warm-paper" => Theme::WarmPaper,
-                    other => bail!("No theme {other}: dark, light, or warm-paper"),
-                }
-            }
+            "--theme" => out.theme = built_in_theme(&value)?,
             "--display-width" => out.display_width = value.parse().context("--display-width takes pixels")?,
             other => bail!("Unknown flag {other}"),
         }
@@ -157,13 +153,8 @@ pub(crate) fn run_dock(args: Vec<String>) -> anyhow::Result<()> {
             state: controller.state().clone(),
             ..Default::default()
         }));
-        let preferences = Preferences {
-            theme: options.theme,
-            ..crate::theme::before_any_is_read()
-        };
         let model = cx.new(|_| {
             Model::new(ModelInit {
-                preferences,
                 agent: controller,
                 agent_tx: None,
                 agent_view,
@@ -187,6 +178,7 @@ pub(crate) fn run_dock(args: Vec<String>) -> anyhow::Result<()> {
             cx,
         );
         let dock_width = model.update(cx, |m, _| {
+            m.themes = Some(bar_theme_catalog(&options.theme));
             m.apps = dock_apps();
             m.dock = dock::Dock::default();
             m.snapshot = dock_snapshot(&scene);

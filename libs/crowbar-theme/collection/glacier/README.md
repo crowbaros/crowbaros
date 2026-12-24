@@ -87,7 +87,7 @@ cargo test --locked --all-features -p crowbar-theme --test families bundles::gla
 
 The [Glacier tests](../../tests/families/bundles/glacier.rs) resolve the family with an empty
 catalog and reload flat copies with and without art. Both variants pass
-all 76 [shared checks](../../src/review/mod.rs) with no validation warnings
+all 70 [shared checks](../../src/review/mod.rs) with no validation warnings
 or export restrictions. These are the lowest measured ratios in each group.
 
 | Pair | Dark | Daylight |

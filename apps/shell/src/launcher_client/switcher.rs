@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use super::{LauncherClient, activation_token};
+use super::LauncherClient;
 use crate::compositor::CompositorClient;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crowbar_actions::appearance::{ConnectedTrial, FavoriteResult, ThemePreviewArgs};
 use crowbar_protocol::launcher::{
-    MAX_APPEARANCE_REPLY_BYTES, Request, STUDIO_SETTINGS_DESKTOP, ThemeApplied, ThemeGuide, ThemeHint, ThemePicture,
-    TrialReview,
+    MAX_APPEARANCE_REPLY_BYTES, Request, THEME_STUDIO_DESKTOP, ThemeApplied, ThemeGuide, ThemePicture, TrialReview,
+    theme_link,
 };
 use gpui::RenderImage;
 use std::{
@@ -133,16 +133,12 @@ impl LauncherClient {
         })
     }
 
-    pub(crate) fn favorite_theme(&self, choice: &ThemeHint, favorite: bool) -> Result<()> {
+    pub(crate) fn favorite_theme(&self, id: &str, favorite: bool) -> Result<()> {
         let reply: FavoriteResult = self.request(&Request::FavoriteTheme {
-            id: choice.id.clone(),
-            design: choice.design,
+            id: id.to_owned(),
             favorite,
         })?;
-        ensure!(
-            reply.id == choice.id && reply.personal_theme == choice.personal_theme && reply.favorite == favorite,
-            "Unrecognized favorite"
-        );
+        ensure!(reply.id == id && reply.favorite == favorite, "Unrecognized favorite");
         Ok(())
     }
 
@@ -161,14 +157,10 @@ impl LauncherClient {
         })
     }
 
-    pub(crate) fn customize(&self, trial_id: Option<String>, compositor: &CompositorClient) -> Result<()> {
-        if let Some(trial_id) = trial_id {
-            return self.done(&Request::CustomizeTheme {
-                trial_id,
-                activation_token: activation_token(compositor),
-            });
-        }
-        self.launch_desktop_sync(STUDIO_SETTINGS_DESKTOP, compositor)
+    /// Opens Theme Studio, on a theme when there is one.
+    pub(crate) fn launch_theme_studio(&self, theme: Option<&str>, compositor: &CompositorClient) -> Result<()> {
+        let args = theme.map(theme_link).into_iter().collect::<Vec<_>>();
+        self.launch_desktop_sync(THEME_STUDIO_DESKTOP, &args, compositor)
     }
 }
 
@@ -186,7 +178,6 @@ mod tests {
         let start = pending.start(
             LauncherClient::with_socket(path.clone()),
             ThemePreviewArgs {
-                draft: None,
                 id: "nord".into(),
                 background: None,
             },
@@ -228,7 +219,6 @@ mod tests {
             pending.start(
                 LauncherClient::with_socket(path.clone()),
                 ThemePreviewArgs {
-                    draft: None,
                     id: "nord".into(),
                     background: None,
                 },

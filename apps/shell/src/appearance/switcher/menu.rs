@@ -13,7 +13,6 @@ pub(super) struct Item {
 }
 
 pub(super) fn items(view: &ThemeSwitcher, w: &Window, cx: &App) -> Vec<Item> {
-    let browser = &view.browser;
     let favorite = view.favorite_target(w).and_then(|h| h.favorite);
     let mut items = vec![
         Item {
@@ -43,18 +42,7 @@ pub(super) fn items(view: &ThemeSwitcher, w: &Window, cx: &App) -> Vec<Item> {
             shortcut: "Ctrl+D",
         });
     }
-    items.push(Item {
-        control: Control::Defaults,
-        title: if browser.defaults {
-            "Show my choices"
-        } else {
-            "See theme defaults"
-        },
-        shortcut: "",
-    });
-    if super::compact(w)
-        && (view.browser.live.is_none() && view.browser.pending.is_none() || view.displayed(cx).is_some())
-    {
+    if super::compact(w) && view.customize_target(cx).is_some() {
         items.push(Item {
             control: Control::Customize,
             title: "Customize",
@@ -132,13 +120,11 @@ pub(super) fn render(
             }
             let selected = matches!(control, Control::Filter(filter) if view.browser.filter == filter);
             let target = match control {
-                Control::Favorite if compact => view.browser.index().map(|i| view.browser.themes[i].name.as_str()),
-                Control::Customize => view
-                    .displayed(cx)
-                    .map(|live| view.browser.themes[live.choice.index].name.as_str())
-                    .or(view.browser.saved_name.as_deref()),
+                Control::Favorite if compact => view.browser.index(),
+                Control::Customize => view.customize_target(cx),
                 _ => None,
-            };
+            }
+            .map(|i| view.browser.themes[i].name.as_str());
             let title: SharedString = match target {
                 Some(name) => format!("{} · {name}", item.title).into(),
                 None => item.title.into(),

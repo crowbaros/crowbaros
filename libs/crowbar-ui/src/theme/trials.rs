@@ -4,12 +4,8 @@ use crowbar_ipc::{
     line::{read_buffered_bounded_bytes, write_json_line},
     peer::{current_euid, peer_uid},
 };
-use crowbar_protocol::launcher::{MAX_TRIAL_PALETTE_BYTES, PersonRequest, Reply, TrialPalette};
-use crowbar_theme::{
-    ActiveTheme, ThemeStore,
-    applications::{AppChoice, Application},
-    store::SavedAppearance,
-};
+use crowbar_protocol::launcher::{EditSettings, MAX_TRIAL_PALETTE_BYTES, PersonRequest, Reply, TrialPalette};
+use crowbar_theme::{ActiveTheme, ThemeStore, store::SavedAppearance};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use std::{
@@ -23,33 +19,18 @@ use std::{
 pub(super) struct Saved {
     pub(super) active: ActiveTheme,
     pub(super) revision: Option<u64>,
-    pub(super) follows_desktop: bool,
 }
 
 impl Saved {
-    pub(super) fn resolve(store: &ThemeStore, saved: Option<&SavedAppearance>, app: Option<Application>) -> Self {
-        let revision = saved.map(SavedAppearance::revision);
-        if let (Some(saved), Some(app)) = (saved, app)
-            && *saved.personalization().app(app) != AppChoice::FollowDesktop
-            && let Some(active) = saved.app_theme(app)
-        {
-            return Self {
-                active,
-                revision,
-                follows_desktop: false,
-            };
-        }
+    pub(super) fn resolve(store: &ThemeStore, saved: Option<&SavedAppearance>) -> Self {
         Self {
             active: saved.map_or_else(ActiveTheme::fallback, |saved| saved.active(store)),
-            revision,
-            follows_desktop: true,
+            revision: saved.map(SavedAppearance::revision),
         }
     }
 }
 
 struct Palette {
-    app: Option<Application>,
-    follows_desktop: bool,
     revision: u64,
     saved: ActiveTheme,
     trial: Option<TrialPalette<ActiveTheme>>,
@@ -64,21 +45,16 @@ impl Palette {
             return;
         }
         self.revision = number;
-        self.follows_desktop = saved.follows_desktop;
         self.saved = saved.active;
     }
 
     fn preview(&self) -> Option<&ActiveTheme> {
         let trial = self.trial.as_ref()?;
-        if let Some(edit) = &trial.edit {
-            if edit.base_revision != self.revision {
-                return None;
-            }
-            if self.app == Some(Application::Editor) && edit.editor.is_some() {
-                return edit.editor.as_ref();
-            }
+        let stale = |edit: &EditSettings| edit.base_revision != self.revision;
+        if trial.edit.as_ref().is_some_and(stale) {
+            return None;
         }
-        trial.active.as_ref().filter(|_| self.follows_desktop)
+        trial.active.as_ref()
     }
 
     fn publish(&mut self) -> bool {
@@ -98,10 +74,8 @@ impl Palette {
 pub(super) struct Shared(Arc<Mutex<Palette>>);
 
 impl Shared {
-    pub(super) fn new(app: Option<Application>, saved: Saved, tx: async_channel::Sender<ActiveTheme>) -> Self {
+    pub(super) fn new(saved: Saved, tx: async_channel::Sender<ActiveTheme>) -> Self {
         Self(Arc::new(Mutex::new(Palette {
-            app,
-            follows_desktop: saved.follows_desktop,
             revision: saved.revision.unwrap_or_default(),
             displayed: saved.active.clone(),
             saved: saved.active,
@@ -127,8 +101,7 @@ impl Shared {
             .is_some_and(|edit| edit.base_revision == palette.revision && palette.trial.is_some());
         palette.trial = change;
         if !continuing && let Ok(saved) = store.display_appearance() {
-            let app = palette.app;
-            palette.observe(Saved::resolve(store, Some(&saved), app));
+            palette.observe(Saved::resolve(store, Some(&saved)));
         }
         palette.publish()
     }
@@ -186,15 +159,9 @@ impl Shared {
 }
 
 fn valid(change: &TrialPalette<ActiveTheme>) -> bool {
-    let Some(active) = &change.active else {
-        return change.edit.is_none();
-    };
-    if change.sequence == 0 || !active.valid_preview() {
-        return false;
-    }
-    match &change.edit {
-        Some(edit) => edit.editor.as_ref().is_none_or(ActiveTheme::valid_preview),
-        None => !active.studio && active.contrast != crowbar_theme::accessibility::ContrastMode::High,
+    match &change.active {
+        Some(active) => change.sequence != 0 && active.valid_preview(),
+        None => change.edit.is_none(),
     }
 }
 

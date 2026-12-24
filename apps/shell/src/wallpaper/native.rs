@@ -19,18 +19,10 @@ use std::{
 const MAX_TARGETS: usize = 4;
 const MAX_LIVE_BYTES: usize = 256 << 20;
 
-pub(crate) fn in_studio(catalog: Option<&ThemeCatalog>, studio: bool) -> bool {
-    studio || catalog.is_some_and(|catalog| catalog.active.studio)
-}
-
 pub(crate) fn selected<'a>(
     wallpaper: Option<&'a RenderedWallpaper>,
     catalog: Option<&ThemeCatalog>,
-    studio: bool,
 ) -> Option<&'a OriginalArtwork> {
-    if in_studio(catalog, studio) {
-        return None;
-    }
     let catalog = catalog?;
     let active = &catalog.active;
     let wallpaper = wallpaper?;

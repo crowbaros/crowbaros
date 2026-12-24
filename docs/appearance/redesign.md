@@ -179,7 +179,7 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
 | **Phase 4** | Studio Settings → **Wallpapers**: dedicated sidebar page, unified cross-theme gallery, inline Agent AI generation, instant Solid/Subtle Gradient (removing Procedural Art), Fit/Dim/Tint, simple pin, Theme Studio handoff | Phase 1 | [#1810](https://github.com/crowbaros/crowbaros/issues/1810) |
 | **Phase 5** | **Theme Studio**: unified library (removing Drafts, Built-in split, Warmer, gutter footer, Procedural Art, and top-bar Review scenes), full-width 3-region editor + integrated Live Preview + quiet inline contrast check | Phase 1 | [#1811](https://github.com/crowbaros/crowbaros/issues/1811) |
 | **Phase 6** | **Omarchy Theme Marketplace import**: paste `themes.omarchy.org` / GitHub URL / slug + on-demand searchable Marketplace browser inside Theme Studio Import | Phase 5 | [#1813](https://github.com/crowbaros/crowbaros/issues/1813) |
-| **Phase 7** | **Quick Theme Switcher** alignment: Dark/Light filter, Customize → Theme Studio, remove deleted switches | Phase 1 | [#1812](https://github.com/crowbaros/crowbaros/issues/1812) |
+| **Phase 7** | **Quick Theme Switcher** alignment: Dark/Light filter | Phase 1 | [#1812](https://github.com/crowbaros/crowbaros/issues/1812) |
 
 ### Phase outcomes and acceptance boundaries
 
@@ -201,6 +201,20 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
     recovery (`Super+Ctrl+Shift+R` / `crowbar appearance reset`).
   - Amend `DESIGN.md`, `docs/VISION.md`, and `docs/appearance/` to keep the
     plan of record in step.
+
+- **As delivered**:
+  - Nothing is carried over from appearances saved in an earlier format. The
+    first save replaces them, and drafts and profiles are not read.
+  - **Customize** already opens Theme Studio on the chosen theme, through
+    `crowbar-theme-studio://<theme-id>`. A picture opens by its absolute path.
+  - Undo covers the whole desktop: theme, wallpaper and preferences. A second
+    Undo brings the change back, and a reset can be undone.
+  - Saving a theme never changes the desktop. An applied theme that was
+    edited since shows as changed until it is applied again.
+  - The styles are already Crowbar, Sharp, Soft and Minimal, without effects
+    or opacity.
+  - The Quick Theme Switcher already lost its removed switches, so Phase 7
+    adds the Dark/Light filter.
 
 #### Phase 2 · Studio Settings → Appearance (Themes tab) & snappy gallery
 - **Outcome**: Opening Appearance fills the window cleanly, lets a person

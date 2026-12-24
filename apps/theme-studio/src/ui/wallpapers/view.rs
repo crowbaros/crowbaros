@@ -133,14 +133,14 @@ impl View<'_> {
         let width = w.viewport_size().width;
         let compact = width < px(720.);
         let back = if compact {
-            ButtonLabel::icon(Icon::ArrowLeft, "Back to draft")
+            ButtonLabel::icon(Icon::ArrowLeft, "Back to theme")
         } else {
-            ButtonLabel::leading(Icon::ArrowLeft, "Back to draft")
+            ButtonLabel::leading(Icon::ArrowLeft, "Back to theme")
         };
         let mut bar = div().flex().items_center().gap(px(4.)).child(
             self.button(Command::Back, back, w, cx)
                 .when(compact, |b| b.w(px(28.)).px_0())
-                .tooltip(|w, cx| Tooltip::new("Discard preview and return to draft · Esc").build(w, cx)),
+                .tooltip(|w, cx| Tooltip::new("Discard preview and return to theme · Esc").build(w, cx)),
         );
         let update = self.session.replace.is_some();
         if update && self.can_add {
@@ -305,7 +305,7 @@ impl View<'_> {
             ("Enter a seed from 0 to 4294967295.", "Seed 0 to\n4294967295", p.danger)
         } else if let Some(error) = &self.session.failure {
             let compact = if error.contains("already") {
-                "Already in\ndraft"
+                "Already in\ntheme"
             } else {
                 "Try another\nsetting"
             };
@@ -457,7 +457,7 @@ impl View<'_> {
             fields = fields.child(self.choice(command, name, value, w, cx));
         }
         let current = self.session.uses_palette();
-        let source = if current { "Draft colors" } else { "Saved colors" };
+        let source = if current { "Theme colors" } else { "Saved colors" };
         let inks = self.session.working.swatches();
         fields = fields.child(
             div()
@@ -494,7 +494,7 @@ impl View<'_> {
                     if current {
                         "Use saved colors"
                     } else {
-                        "Use draft colors"
+                        "Use theme colors"
                     },
                     w,
                     cx,

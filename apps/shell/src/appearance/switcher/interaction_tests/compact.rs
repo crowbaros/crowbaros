@@ -182,7 +182,7 @@ fn an_empty_search_does_not_offer_to_keep_an_unidentified_preview(cx: &mut TestA
 }
 
 #[gpui::test]
-fn compact_options_can_hand_the_displayed_preview_to_appearance(cx: &mut TestAppContext) {
+fn compact_options_can_open_the_displayed_preview_in_theme_studio(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     resize(&mut ui, 213., 133.);
     ui.keys("right");
@@ -192,7 +192,7 @@ fn compact_options_can_hand_the_displayed_preview_to_appearance(cx: &mut TestApp
     focus(&mut ui, "Customize");
     visible(&mut ui, Role::Button, "Customize", 68., 23.);
     ui.click_button("Customize · Nullkeel Light");
-    assert_eq!(ui.calls("customize_theme")[0]["trial_id"], format!("{:032x}", 1));
+    ui.assert_customized("nullkeel-light");
     assert_eq!(ui.trials().len(), 1);
     ui.assert_disconnected();
 }
@@ -232,71 +232,69 @@ fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width() {
     for pixels in [11, 13, 20] {
         let face = ui.model.update(&mut cx, |m, _| {
             let active = &mut m.themes.as_mut().unwrap().active;
-            active.typography.locked.interface = Some(Font {
+            active.typography.interface = Font {
                 weight: Weight::Bold,
                 ..Default::default()
-            });
+            };
             active.text_size = TextSize::new(pixels).unwrap();
             m.palette().interface
         });
-        for mode in [ContrastMode::High, ContrastMode::Adjusted] {
-            contrast(&mut ui, mode);
-            for (width, height, narrow) in [(1000., 640., false), (360., 200., false), (213., 133., true)] {
-                resize(&mut ui, width, height);
-                let tree = capture_window_tree(&mut ui.window).unwrap();
-                let report = audit_tree(Some(&tree)).unwrap();
-                let cancel = report.find(Role::Button, "Cancel").unwrap();
-                let keep = report.find(Role::Button, "Keep").unwrap();
-                assert!(!cancel.disabled && !keep.disabled);
-                let status = report.controls.iter().find(|c| c.role == Role::Status).unwrap();
-                let notice = mode.notice().unwrap();
-                if width > 360. {
-                    assert!(status.name.contains(notice), "{status:?}");
-                    continue;
-                }
-                let shaped = |ui: &mut Switcher, label: &str| {
-                    ui.window.update(|w, _| {
-                        let run = TextRun {
-                            font: face.font(),
-                            len: label.len(),
-                            ..Default::default()
-                        };
-                        let line = w
-                            .text_system()
-                            .shape_line(label.to_owned().into(), face.px(11.5), &[run], None);
-                        f64::from(f32::from(line.width()) * w.scale_factor())
-                    })
-                };
-                let available = status.bounds.unwrap().width();
-                let larger = pixels > 13;
-                if larger {
-                    let (status, keep, cancel) = (status.bounds.unwrap(), keep.bounds.unwrap(), cancel.bounds.unwrap());
+        contrast(&mut ui, ContrastMode::Adjusted);
+        for (width, height, narrow) in [(1000., 640., false), (360., 200., false), (213., 133., true)] {
+            resize(&mut ui, width, height);
+            let tree = capture_window_tree(&mut ui.window).unwrap();
+            let report = audit_tree(Some(&tree)).unwrap();
+            let cancel = report.find(Role::Button, "Cancel").unwrap();
+            let keep = report.find(Role::Button, "Keep").unwrap();
+            assert!(!cancel.disabled && !keep.disabled);
+            let status = report.controls.iter().find(|c| c.role == Role::Status).unwrap();
+            let notice = ContrastMode::Adjusted.notice().unwrap();
+            if width > 360. {
+                assert!(status.name.contains(notice), "{status:?}");
+                continue;
+            }
+            let shaped = |ui: &mut Switcher, label: &str| {
+                ui.window.update(|w, _| {
+                    let run = TextRun {
+                        font: face.font(),
+                        len: label.len(),
+                        ..Default::default()
+                    };
+                    let line = w
+                        .text_system()
+                        .shape_line(label.to_owned().into(), face.px(11.5), &[run], None);
+                    f64::from(f32::from(line.width()) * w.scale_factor())
+                })
+            };
+            let available = status.bounds.unwrap().width();
+            let larger = pixels > 13;
+            if larger {
+                let (status, keep, cancel) = (status.bounds.unwrap(), keep.bounds.unwrap(), cancel.bounds.unwrap());
+                assert!(
+                    status.x0 >= 0. && status.x1 <= keep.x0 && keep.x1 <= cancel.x0,
+                    "{pixels} {width}"
+                );
+                for (label, button) in [("Keep", keep), ("Cancel", cancel)] {
+                    let needed = shaped(&mut ui, label);
                     assert!(
-                        status.x0 >= 0. && status.x1 <= keep.x0 && keep.x1 <= cancel.x0,
-                        "{pixels} {width}"
-                    );
-                    for (label, button) in [("Keep", keep), ("Cancel", cancel)] {
-                        let needed = shaped(&mut ui, label);
-                        assert!(
-                            button.width() >= needed,
-                            "{pixels}: {label} needs {needed}, has {button:?}"
-                        );
-                    }
-                } else {
-                    let needed = shaped(&mut ui, &status.name);
-                    assert!(
-                        available >= needed,
-                        "{pixels}: {} needs {needed}, has {available}",
-                        status.name
+                        button.width() >= needed,
+                        "{pixels}: {label} needs {needed}, has {button:?}"
                     );
                 }
-                if mode == ContrastMode::Adjusted && (narrow || larger) {
-                    assert_eq!(status.name, "Safer colors");
-                    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
-                    assert_eq!(node.description(), Some(notice));
-                } else {
-                    assert_eq!(status.name, notice);
-                }
+            } else {
+                let needed = shaped(&mut ui, &status.name);
+                assert!(
+                    available >= needed,
+                    "{pixels}: {} needs {needed}, has {available}",
+                    status.name
+                );
+            }
+            if narrow || larger {
+                assert_eq!(status.name, "Safer colors");
+                let (_, node) = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
+                assert_eq!(node.description(), Some(notice));
+            } else {
+                assert_eq!(status.name, notice);
             }
         }
     }
@@ -332,7 +330,7 @@ fn a_pinned_picture_requires_a_separate_choice_to_release_it(cx: &mut TestAppCon
 fn scrolling_the_options_menu_never_leaves_a_hidden_action_armed(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
     let mut ui = Switcher::open(false, cx);
-    resize(&mut ui, 213., 92.);
+    resize(&mut ui, 213., 72.);
     ui.keys("shift-tab");
     let target = visible(&mut ui, Role::Button, "Create theme…", 93., 23.);
     let scale = ui.window.update(|w, _| w.scale_factor());
@@ -407,7 +405,7 @@ fn all_theme_options_fit_at_three_times_scale(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     resize(&mut ui, 213., 133.);
     ui.click_button("Theme options");
-    let menu = visible(&mut ui, Role::Group, "Theme options", 180., 80.)
+    let menu = visible(&mut ui, Role::Group, "Theme options", 180., 75.)
         .bounds
         .unwrap();
     let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
@@ -417,7 +415,6 @@ fn all_theme_options_fit_at_three_times_scale(cx: &mut TestAppContext) {
         ("Favorites", 63.),
         ("Recent", 51.),
         ("Add to favorites", 118.),
-        ("See theme defaults", 118.),
         ("Customize", 68.),
         ("Create theme…", 93.),
     ] {
@@ -460,7 +457,7 @@ fn the_menu_keeps_focus_when_customize_moves_back_to_the_footer(cx: &mut TestApp
     focus(&mut ui, "All themes");
     ui.keys("enter");
     focus(&mut ui, "Nullkeel Dark");
-    assert!(ui.calls("customize_theme").is_empty());
+    assert!(ui.calls("launch").is_empty());
     ui.keys("escape");
 }
 
@@ -566,7 +563,7 @@ fn favorite_and_customize_name_their_independent_choices(cx: &mut TestAppContext
     visible(&mut ui, Role::Button, "Customize · Nullkeel Light", 68., 23.);
     ui.keys("escape escape");
     assert!(ui.calls("favorite_theme").is_empty());
-    assert!(ui.calls("customize_theme").is_empty());
+    assert!(ui.calls("launch").is_empty());
 }
 
 #[test]
@@ -620,16 +617,10 @@ fn the_switcher_and_its_menu_grow_their_rows_and_keep_controls_apart_at_every_te
             let menu = visible(&mut ui, Role::Group, "Theme options", 150., 30.)
                 .bounds
                 .unwrap();
-            let options: Vec<_> = [
-                "All themes",
-                "Favorites",
-                "Recent",
-                "See theme defaults",
-                "Create theme…",
-            ]
-            .into_iter()
-            .filter_map(|name| report.find(Role::Button, name).filter(|c| !c.hidden)?.bounds)
-            .collect();
+            let options: Vec<_> = ["All themes", "Favorites", "Recent", "Create theme…"]
+                .into_iter()
+                .filter_map(|name| report.find(Role::Button, name).filter(|c| !c.hidden)?.bounds)
+                .collect();
             assert!(options.len() >= 3, "{pixels} at {width} × {height}: {options:?}");
             for (i, a) in options.iter().enumerate() {
                 for b in &options[..i] {

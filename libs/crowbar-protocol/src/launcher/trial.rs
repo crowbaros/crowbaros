@@ -21,32 +21,6 @@ pub struct TrialReview {
     pub wallpaper_only: bool,
 }
 
-/// The saved draft and tone selected in the simulator.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DraftChoice {
-    pub id: String,
-    pub revision: u64,
-    pub variant: String,
-}
-
-/// A private draft preview is bound to the original manifest, including the ordered picture digests.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DraftReview {
-    pub choice: DraftChoice,
-    pub fingerprint: [u8; 32],
-}
-
-impl DraftReview {
-    /// Identify the overlay independently of catalog names and the private trial token.
-    pub fn preview_id(&self) -> String {
-        let mut id = [0; 16];
-        id.copy_from_slice(&self.fingerprint[..16]);
-        format!("draft-{:032x}", u128::from_be_bytes(id))
-    }
-}
-
 /// A temporary appearance change. Ownership always comes from the connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -65,12 +39,6 @@ pub enum TrialCommand {
     },
     /// Open a connected editor preview. Wait for EditReady before sending an EditPreview and any pixels.
     PreviewEdit {},
-    /// Try a saved private draft. This preview can only be canceled or replaced.
-    PreviewDraft {
-        review: DraftReview,
-        #[serde(default, skip_serializing_if = "is_false")]
-        connected: bool,
-    },
     /// Preview a reviewed shell tile for the lifetime of the connection.
     Browse {
         id: String,
@@ -97,11 +65,6 @@ pub enum TrialCommand {
     Cancel {
         trial_id: String,
     },
-    /// Connect the editor to the shell's draft before its invitation expires.
-    Accept {
-        invitation: String,
-        base_revision: u64,
-    },
     /// Read this caller's current trial.
     Current {},
 }
@@ -113,8 +76,6 @@ pub struct TrialInfo {
     pub sequence: u64,
     pub base_revision: u64,
     pub theme_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub draft: Option<DraftChoice>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub background: Option<String>,
     pub keeps_photo: bool,
@@ -125,15 +86,6 @@ pub struct TrialInfo {
 pub struct TrialStatus {
     #[serde(deserialize_with = "Option::deserialize")]
     pub trial: Option<TrialInfo>,
-}
-
-/// A preview received by the editor, bound to the design and reviewed image.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrialDraft {
-    pub trial: TrialInfo,
-    pub design: [u8; 32],
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub digest: Option<[u8; 32]>,
 }
 
 /// The revision visible after a canceled trial, including any intervening saves.
@@ -156,22 +108,28 @@ pub struct EditReady {
     pub wallpaper_revision: Option<String>,
 }
 
-/// Resolved unsaved settings are valid only on the desktop revision the editor reviewed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(bound(deserialize = "Active: Deserialize<'de>"), deny_unknown_fields)]
-pub struct EditSettings<Active> {
+/// Unsaved preferences, valid only on the desktop revision the editor reviewed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditSettings {
     pub base_revision: u64,
     pub reduced_motion: bool,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub editor: Option<Active>,
 }
 
-/// A path-free desktop edit. A new wallpaper record immediately follows this line.
+/// A path-free desktop edit. A new wallpaper record immediately follows this line. `reduced_motion`
+/// is set when `active` holds unsaved preferences. Without it the edit is a theme alone, shown with
+/// the saved preferences.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "Active: Deserialize<'de>"), deny_unknown_fields)]
 pub struct EditPreview<Active> {
+    pub base_revision: u64,
     pub active: Active,
-    pub settings: EditSettings<Active>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reduced_motion: Option<bool>,
     pub keep_wallpaper: bool,
     pub wallpaper_bytes: u32,
 }
@@ -184,5 +142,5 @@ pub struct TrialPalette<Active> {
     #[serde(deserialize_with = "Option::deserialize")]
     pub active: Option<Active>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edit: Option<EditSettings<Active>>,
+    pub edit: Option<EditSettings>,
 }

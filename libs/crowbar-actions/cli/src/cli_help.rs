@@ -42,43 +42,32 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::AppearanceGet => format!("Usage: crowbar appearance get [--json]\n\n{}\n", desc.description),
         ActionId::AppearanceSet => format!(
-            "Usage: crowbar appearance set [--theme <dark|light|warm-paper>] \\\n\
-             \x20                            [--wallpaper <signal-feather|nightwatch|quiet-signal>] \\\n\
-             \x20                            [--accent <'#rrggbb'|inherit>] \\\n\
-             \x20                            [--lock-accent <true|false>] \\\n\
-             \x20                            [--app <editor|foot|ghostty>=<choice>] \\\n\
+            "Usage: crowbar appearance set [--theme <theme-id>] \\\n\
+             \x20                            [--wallpaper <background>] \\\n\
              \x20                            [--font-pair <crowbar|modern|industrial|geometric|traditional>] \\\n\
              \x20                            [--interface-family <manrope|inter|ibm-plex-sans|space-grotesk|source-sans-3>] \\\n\
              \x20                            [--monospace-family <ibm-plex-mono|jetbrains-mono|space-mono|source-code-pro>] \\\n\
              \x20                            [--interface-weight <regular|semibold|bold>] \\\n\
              \x20                            [--monospace-weight <regular|semibold|bold>] \\\n\
-             \x20                            [--lock-interface <true|false>] \\\n\
-             \x20                            [--lock-monospace <true|false>] \\\n\
              \x20                            [--text-size <11|12|13|14|15|16|18|20>] \\\n\
-             \x20                            [--reset-fonts <interface|monospace|both>] \\\n\
              \x20                            [--icon-treatment <outline|solid|duotone>] \\\n\
              \x20                            [--folder-color <accent|blue|teal|gold|rose|violet|neutral>] \\\n\
-             \x20                            [--lock-icons <true|false>] \\\n\
-             \x20                            [--reset-icons <treatment|folder|both>] \\\n\
              \x20                            [--cursor-family <outline|solid|duotone>] \\\n\
              \x20                            [--cursor-size <20|24|32|40|48>] \\\n\
-             \x20                            [--lock-cursor-family <true|false>] \\\n\
-             \x20                            [--lock-cursor-size <true|false>] \\\n\
-             \x20                            [--reset-cursor <family|size|both>] \\\n\
-             \x20                            [--style <crowbar|minimal|glass|sharp|soft|classic>] \\\n\
+             \x20                            [--style <crowbar|sharp|soft|minimal>] \\\n\
              \x20                            [--density <compact|comfortable|spacious>] \\\n\
              \x20                            [--bar-height <inherit|small|medium|large>] \\\n\
              \x20                            [--dock-icons <inherit|small|medium|large>] \\\n\
              \x20                            [--frame-border <inherit|none|thin|bold>] \\\n\
              \x20                            [--corners <inherit|square|rounded|soft>] \\\n\
              \x20                            [--shadow <inherit|none|soft|deep>] \\\n\
-             \x20                            [--opacity <inherit|opaque|tinted|glass>] \\\n\
-             \x20                            [--effects <automatic|full|minimal>] \\\n\
              \x20                            [--expected-revision <number>] \\\n\
-             \x20                            [--studio <true|false>] \\\n\
-             \x20                            [--high-contrast <true|false>] \\\n\
              \x20                            [--reduced-motion <true|false>] \\\n\
              \x20                            [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::AppearanceUndo => format!(
+            "Usage: crowbar appearance undo [--expected-revision <number>] [--json]\n       crowbar appearance undo --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::AppearanceReset => format!(
@@ -89,56 +78,38 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar appearance sync [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
-        ActionId::ThemeDrafts => format!(
-            "Usage: crowbar theme drafts [--offset <number> | --colors <draft-id> | --wallpapers <draft-id>] [--json] [--input <json|->]\n\n{}\n",
+        ActionId::ThemeShow | ActionId::ThemeRestore => format!(
+            "Usage: crowbar theme {0} <id> [--json]\n       crowbar theme {0} --input <json|-> [--json]\n\n{1}\n",
+            id.act(),
+            desc.description
+        ),
+        ActionId::ThemeReset | ActionId::ThemeDelete => format!(
+            "Usage: crowbar theme {0} <id> --expected-version <version> [--json]\n       crowbar theme {0} --input <json|-> [--json]\n\n{1}\n",
+            id.act(),
             desc.description
         ),
         ActionId::ThemeCreate | ActionId::ThemeEdit => {
             let arguments = if id == ActionId::ThemeCreate {
-                "<name> [--from <theme-id> | --image <path> | --import omarchy <folder-or-colors.toml>\n        | --import omarchy https://github.com/OWNER/REPO[/tree/REF]\n        | --import base16 <scheme.yaml> | --import base24 <scheme.yaml>\n        | --import ghostty <theme-file>]\n       [--color <role>=#rrggbb]..."
+                "<name> [--from <theme-id> | --counterpart <theme-id> | --image <path>\n        | --import omarchy <folder-or-colors.toml>\n        | --import omarchy https://github.com/OWNER/REPO[/tree/REF]\n        | --import base16 <scheme.yaml> | --import base24 <scheme.yaml>\n        | --import ghostty <theme-file>]\n       [--color <role>=#rrggbb]..."
             } else {
-                "<draft-id> --expected-revision <number> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>\n        | --generate gradient|geometry|contours|landscape|grain|waves|patterns --seed <0..4294967295>\n          [--composition left|center|right] [--contrast low|medium|high]\n          [--complexity low|medium|high] [--replace <index> [--recolor]]]\n       [(--color <role>=#rrggbb)... | --lock-color <role> | --unlock-color <role>\n        | --relink <role> | --companion | --correct]"
+                "<id> --expected-version <version> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>\n        | --generate gradient|geometry|contours|landscape|grain|waves|patterns --seed <0..4294967295>\n          [--composition left|center|right] [--contrast low|medium|high]\n          [--complexity low|medium|high] [--replace <index> [--recolor]]]\n       [(--color <role>=#rrggbb)... | --relink <role> | --correct]"
             };
             format!(
-                "Usage: crowbar theme {} {arguments}\n       [--variant dark|light|warm-paper] [--study natural|muted|vivid|monochrome]\n       [--accent '#rrggbb'] [--json]\n       crowbar theme {} --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",
+                "Usage: crowbar theme {} {arguments}\n       [--appearance dark|light] [--study natural|muted|vivid|monochrome]\n       [--accent '#rrggbb'] [--json]\n       crowbar theme {} --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",
                 id.act(),
                 id.act(),
                 desc.description
             )
         }
         ActionId::ThemeArtwork => format!(
-            "Usage: crowbar theme artwork [--json]\n       crowbar theme artwork --offer <offer> --prompt <text> [--reference <absolute-path>] [--json]\n       crowbar theme artwork --offer <offer> --image <absolute-path> [--json]\n       crowbar theme artwork (--keep <id> | --cancel <id>) [--json]\n       crowbar theme artwork --input <json|-> [--json]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::ThemeSuggest => format!(
-            "Usage: crowbar theme suggest [--from <theme-id> | --cancel <request>] [--json]\n       crowbar theme suggest --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar theme artwork [--json]\n       crowbar theme artwork --offer <offer> --prompt <text> [--reference <absolute-path>] [--json]\n       crowbar theme artwork --offer <offer> --image <absolute-path> [--json]\n       crowbar theme artwork --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::ThemeExport => format!(
-            "Usage: crowbar theme export --draft <id> --expected-revision <number> --author <credit> --license <terms> [--include-generated] --to <folder> [--confirm <review>] [--json]\n\
+            "Usage: crowbar theme export --theme <id> --expected-version <version> --author <credit> --license <terms> --to <folder> [--confirm <review>] [--json]\n\
              \x20      crowbar theme export --bundle <path> [--parent <path>]... [--include <wallpaper-id>]... --to <folder> [--confirm <review>] [--json]\n\
              \x20      crowbar theme export --bundle <v1-path> --author <credit> --license <terms> --to <folder> [--confirm <review>] [--json]\n\
              \x20      crowbar theme export --input <json|-> [--json]\n\n{}\n\nChoose CC-BY-4.0 or CC0-1.0 for your work. Use absolute paths in JSON input.\n",
-            desc.description
-        ),
-        ActionId::ThemeSave => format!(
-            "Usage: crowbar theme save <draft-id> --expected-revision <number> [--name <name>] [--json]\n       crowbar theme save --input <json|-> [--json]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::ProfileList => format!(
-            "Usage: crowbar profile list [--json]\n       crowbar profile list --input <json|-> [--json]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::ProfileSave => format!(
-            "Usage: crowbar profile save <name> [--expected-revision <number>] [--json]\n       crowbar profile save --input <json|-> [--json]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::ProfileCompare => format!(
-            "Usage: crowbar profile compare [<from>] <to> [--json]\n       crowbar profile compare --input <json|-> [--json]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::ProfileApply => format!(
-            "Usage: crowbar profile apply <name> [--review <code>] [--json]\n       crowbar profile apply --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::ThemeFavorite => format!(
@@ -146,11 +117,11 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::ThemeList => format!(
-            "Usage: crowbar theme list [--offset <number>] [--json]\n       crowbar theme list --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar theme list [--offset <number>] [--hidden] [--json]\n       crowbar theme list --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::ThemePreview => format!(
-            "Usage: crowbar theme preview <id> [<background>] [--json]\n       crowbar theme preview --draft <id> --expected-revision <number> [--variant dark|light|warm-paper] [--json]\n       crowbar theme preview --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar theme preview <id> [<background>] [--json]\n       crowbar theme preview --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::ThemeCancel => format!(
@@ -158,7 +129,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::ThemeApply => format!(
-            "Usage: crowbar theme apply <id> [<background>] [--trial <trial-id>] [--json]\n       crowbar theme apply --draft <id> --expected-revision <number> --expected-appearance <number> [--json]\n       crowbar theme apply --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar theme apply <id> [<background>] [--trial <trial-id>] [--json]\n       crowbar theme apply --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperSet => format!(
@@ -175,32 +146,6 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::WallpaperNext => format!(
             "Usage: crowbar wallpaper next [--json] [--input <json|->]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::AppearanceHistory => format!(
-            "Usage: crowbar appearance history [--on DAY [--at HH:MM]] [--agent] [--before REV] [--json]\n\
-             \x20      crowbar appearance history --input <json|-> [--json]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::AppearancePin => format!(
-            "Usage: crowbar appearance pin REV [--remove] [--expected-revision N] [--json]\n\
-             \x20      crowbar appearance pin --input <json|-> [--json]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::AppearanceRemove => format!(
-            "Usage: crowbar appearance remove REV [--expected-revision N] [--json]\n       crowbar appearance remove --input <json|-> [--json]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::AppearanceRestore => format!(
-            "Usage: crowbar appearance restore REV [--expected-revision N] [--json]\n\
-             \x20      crowbar appearance restore --input <json|-> [--json]\n\n{}\n",
-            desc.description
-        ),
-        ActionId::ThemeUndo => format!(
-            "Usage: crowbar theme undo [REV] [--expected-revision N] [--json]\n\
-             \x20      crowbar theme undo REV [--agent] [--review] --expected-revision N [--json]\n\
-             \x20      crowbar theme undo REV [--agent] --overlap keep|replace --expected-revision N [--json]\n\
-             \x20      crowbar theme undo --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::ThemeUpdate => format!(

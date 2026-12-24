@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_ui::{FONT_MONO, FONT_UI, FontBook, MANROPE_REGULAR_TTF, UiPalette, load_fonts};
+use crowbar_ui::{
+    FONT_MONO, FONT_UI, FontBook, MANROPE_REGULAR_TTF, UiPalette,
+    crowbar_theme::typography::{FontEdits, Pairing, Typography, Weight},
+    load_fonts,
+};
 use gpui::{
     Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, LineLayout, NoopTextSystem, Pixels,
     PlatformTextSystem, RenderGlyphParams, Result, Size, TestAppContext, TestDispatcher, TextRenderingMode, font,
@@ -174,17 +178,24 @@ fn scan(family: &'static str, defect: Defect) -> FontBook {
     app.update(|cx| FontBook::current(cx))
 }
 
+fn paired(pairing: Pairing) -> Typography {
+    let mut fonts = Typography::default();
+    FontEdits {
+        pairing: Some(pairing),
+        ..FontEdits::default()
+    }
+    .apply(&mut fonts);
+    fonts
+}
+
 #[test]
 fn source_sans_3_and_space_mono_pass_the_line_height_check() {
-    use crowbar_ui::crowbar_theme::typography::{Pairing, Typography};
     let pairs = [
         ("Source Sans 3", Pairing::Traditional),
         ("Space Mono", Pairing::Geometric),
     ]
     .map(|(family, pairing)| {
-        let mut fonts = Typography::default();
-        fonts.adjustment.pair(pairing);
-        let p = UiPalette::default().with_fonts(scan(family, Defect::None).resolve(fonts));
+        let p = UiPalette::default().with_fonts(scan(family, Defect::None).shown(paired(pairing)));
         (p.interface.family, p.mono.family)
     });
     assert_eq!(pairs, [("Source Sans 3", FONT_MONO), (FONT_UI, "Space Mono")]);
@@ -207,32 +218,21 @@ fn the_font_book_identifies_weight_choices_that_draw_the_same_face() {
 
 #[test]
 fn a_regular_choice_cannot_put_an_unusable_emphasis_face_on_controls() {
-    use crowbar_ui::crowbar_theme::typography::{Pairing, Typography, Weight};
-    let mut fonts = Typography::default();
-    fonts.adjustment.pair(Pairing::Modern);
-    let resolved = scan("Inter", Defect::TallSemibold).resolve(fonts);
-    assert_eq!(resolved.interface.choice.family.name(), "Inter");
-    assert_eq!(resolved.interface.choice.weight, Weight::Regular);
-    let interface = UiPalette::default().with_fonts(resolved).interface;
+    let fonts = paired(Pairing::Modern);
+    assert_eq!(fonts.interface.family.name(), "Inter");
+    assert_eq!(fonts.interface.weight, Weight::Regular);
+    let shown = scan("Inter", Defect::TallSemibold).shown(fonts);
+    let interface = UiPalette::default().with_fonts(shown).interface;
     assert_eq!(interface.emphasis(), FontWeight::SEMIBOLD);
     assert_eq!(interface.family, FONT_UI);
 }
 
 #[test]
 fn only_usable_local_families_replace_the_two_bundled_roles() {
-    use crowbar_ui::crowbar_theme::{
-        personalization::Source,
-        typography::{FontEdits, Pairing, TextSize, Typography, Weight},
-    };
-    let mut fonts = Typography::default();
-    FontEdits {
-        pairing: Some(Pairing::Modern),
-        interface_weight: Some(Weight::Bold),
-        monospace_weight: Some(Weight::Semibold),
-        lock_monospace: Some(true),
-        ..FontEdits::default()
-    }
-    .apply(&mut fonts);
+    use crowbar_ui::crowbar_theme::typography::TextSize;
+    let mut fonts = paired(Pairing::Modern);
+    fonts.interface.weight = Weight::Bold;
+    fonts.monospace.weight = Weight::Semibold;
     for (family, defect, usable) in [
         ("Inter", Defect::None, true),
         ("Inter Display", Defect::None, false),
@@ -241,16 +241,11 @@ fn only_usable_local_families_replace_the_two_bundled_roles() {
         ("Inter", Defect::Unreadable, false),
         ("JetBrains Mono", Defect::Proportional, false),
     ] {
-        let resolved = scan(family, defect).resolve(fonts);
-        assert_eq!(resolved.pairing(), Some(Pairing::Modern));
-        assert_eq!(
-            resolved.interface.source,
-            if usable { Source::Adjustment } else { Source::Fallback }
-        );
-        assert_eq!(resolved.monospace.source, Source::Fallback);
-        assert_eq!(resolved.monospace.choice_source, Source::Locked);
+        let shown = scan(family, defect).shown(fonts);
+        assert_eq!(shown.interface == fonts.interface, usable);
+        assert_ne!(shown.monospace, fonts.monospace);
         let p = UiPalette::default()
-            .with_fonts(resolved)
+            .with_fonts(shown)
             .with_text_size(TextSize::new(15).unwrap());
         assert_eq!(p.interface.family, if usable { "Inter" } else { FONT_UI });
         assert_eq!(p.mono.family, FONT_MONO);

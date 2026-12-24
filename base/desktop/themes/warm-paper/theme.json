@@ -3,7 +3,7 @@
   "id": "warm-paper",
   "name": "Warm Paper",
   "author": "CrowbarOS",
-  "appearance": "warm-paper",
+  "appearance": "light",
   "colors": {
     "canvas": "#f7f2e8",
     "surface": "#eae3d7",

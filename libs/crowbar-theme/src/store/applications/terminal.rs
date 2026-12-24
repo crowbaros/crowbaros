@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppSupport, FileStatus, MAX_JSON_BYTES, create, read, stage};
-use crate::store::{SavedAppearance, ThemeStore, revisions::files};
+use super::{AppSupport, Application, FileStatus, MAX_JSON_BYTES, create, read, stage};
+use crate::store::{
+    SavedAppearance, ThemeStore,
+    revisions::{Receipt, files},
+};
 use crate::{ActiveTheme, generators::render_ghostty, render_foot_ini, typography::TextSize};
 use std::{
     fmt::Write as _,
@@ -27,7 +30,7 @@ fn ghostty_points(config: &str) -> Option<f32> {
 pub(super) struct Terminal<'a> {
     store: &'a ThemeStore,
     palette: PathBuf,
-    receipt: PathBuf,
+    app: Application,
     render: fn(&ActiveTheme) -> String,
     entry: Option<(PathBuf, String)>,
 }
@@ -40,7 +43,7 @@ impl<'a> Terminal<'a> {
         Self {
             store,
             palette,
-            receipt: store.appearance_directory().join("foot.sha256"),
+            app: Application::Foot,
             render: render_foot_ini,
             entry: Some((dir.join("foot.ini"), include)),
         }
@@ -50,7 +53,7 @@ impl<'a> Terminal<'a> {
         Self {
             store,
             palette: store.config_dir().join("ghostty.conf"),
-            receipt: store.appearance_directory().join("ghostty.sha256"),
+            app: Application::Ghostty,
             render: render_ghostty,
             entry: None,
         }
@@ -119,33 +122,34 @@ impl<'a> Terminal<'a> {
         status
     }
 
-    fn managed(&self, saved: &SavedAppearance, bytes: &[u8]) -> io::Result<bool> {
-        if let Some(record) = files::read(&self.receipt, 129)? {
-            let digest = files::digest(bytes);
-            return Ok(record
-                .split(|&byte| byte == b'\n')
-                .any(|line| line == digest.as_bytes()));
-        }
-        Ok(
-            (self.entry.is_none() && bytes == render_ghostty(&ActiveTheme::fallback()).as_bytes())
-                || (saved.revision() != 0
-                    && (bytes == self.text(&saved.active_without_path()).as_bytes()
-                        || (saved.revision() > 1 && bytes == self.text(&saved.previous_desktop()).as_bytes()))),
-        )
+    fn receipt(&self, palette: Option<&[u8]>) -> io::Result<Receipt> {
+        Receipt::read(&self.store.appearance_directory(), self.app, palette)
+    }
+
+    fn write_receipt(&self, palettes: &[&[u8]]) -> io::Result<()> {
+        Receipt::write(&self.store.appearance_directory(), self.app, palettes)
+    }
+
+    fn recognized(&self, saved: &SavedAppearance, bytes: &[u8]) -> bool {
+        let wrote = |active: &ActiveTheme| bytes == self.text(active).as_bytes();
+        (self.entry.is_none() && bytes == render_ghostty(&ActiveTheme::fallback()).as_bytes())
+            || (saved.revision() != 0
+                && (wrote(&saved.active_without_path())
+                    || saved.previous_active().is_some_and(|active| wrote(&active))))
     }
 
     fn inspect(&self, saved: &SavedAppearance) -> io::Result<(AppSupport, Option<Vec<u8>>)> {
+        let personal = Ok((AppSupport::PersonalConfig, None));
         let support = self.integration();
         if support == AppSupport::PersonalConfig {
-            return Ok((support, None));
+            return personal;
         }
         let previous = files::read(&self.palette, MAX_JSON_BYTES)?;
-        if let Some(bytes) = &previous
-            && !self.managed(saved, bytes)?
-        {
-            return Ok((AppSupport::PersonalConfig, None));
+        match (self.receipt(previous.as_deref())?, &previous) {
+            (Receipt::Written { these: false }, Some(_)) => personal,
+            (Receipt::Missing, Some(bytes)) if !self.recognized(saved, bytes) => personal,
+            _ => Ok((support, previous)),
         }
-        Ok((support, previous))
     }
 
     pub(super) fn support(&self, saved: &SavedAppearance) -> AppSupport {
@@ -160,7 +164,6 @@ impl<'a> Terminal<'a> {
         }
         let text = self.text(active);
         let bytes = text.as_bytes();
-        let digest = files::digest(bytes);
         let mut written = false;
         if previous.as_deref() != Some(bytes) {
             let mode = previous
@@ -169,8 +172,7 @@ impl<'a> Terminal<'a> {
                 .transpose()?;
             let file = stage(&self.palette, bytes, mode)?;
             if let Some(existing) = &previous {
-                let pending = format!("{}\n{digest}", files::digest(existing));
-                files::replace(&self.receipt, pending.as_bytes())?;
+                self.write_receipt(&[existing, bytes])?;
                 if self.palette.symlink_metadata()?.permissions() != file.as_file().metadata()?.permissions()
                     || files::read(&self.palette, MAX_JSON_BYTES)?.as_ref() != Some(existing)
                     || self.integration() != support
@@ -179,7 +181,7 @@ impl<'a> Terminal<'a> {
                 }
                 file.persist(&self.palette)?;
             } else {
-                files::replace(&self.receipt, digest.as_bytes())?;
+                self.write_receipt(&[bytes])?;
                 if self.integration() != support {
                     return Ok(FileStatus::Personal);
                 }
@@ -188,9 +190,7 @@ impl<'a> Terminal<'a> {
             crowbar_fs::sync_parent_dir(&self.palette)?;
             written = true;
         }
-        if files::read(&self.receipt, 129)?.as_deref() != Some(digest.as_bytes()) {
-            files::replace(&self.receipt, digest.as_bytes())?;
-        }
+        self.write_receipt(&[bytes])?;
         if let Some((path, include)) = &self.entry
             && read(path).map_err(io::Error::other)?.is_none()
         {

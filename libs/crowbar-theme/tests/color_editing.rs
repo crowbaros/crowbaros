@@ -3,38 +3,6 @@
 use crowbar_theme::editing::ColorFormat;
 
 #[test]
-fn warmer_nord_choices_remain_distinct_with_the_same_accent_and_keep_readable_ink() {
-    use crowbar_theme::{
-        Appearance, builtin,
-        editing::{Warmth, measurements},
-        rgb_components,
-    };
-
-    let nord = builtin::nord().colors;
-    for locked in [false, true] {
-        let choices = Warmth::ALL.map(|style| style.colors(Appearance::Dark, &nord, locked));
-        for (index, colors) in choices.iter().enumerate() {
-            assert_eq!(colors.accent == nord.accent, locked);
-            assert_eq!(colors.success, nord.success);
-            let (r, g, b) = rgb_components(colors.canvas);
-            assert!(r > b, "{colors:?}");
-            assert!(
-                measurements(colors).iter().all(|pair| pair.contrast.passes()),
-                "{colors:?}"
-            );
-            for other in &choices[..index] {
-                let (rr, gg, bb) = rgb_components(other.canvas);
-                assert!(u32::from(r.abs_diff(rr)) + u32::from(g.abs_diff(gg)) + u32::from(b.abs_diff(bb)) >= 18);
-                assert_ne!(colors.surface, other.surface);
-                if !locked {
-                    assert_ne!(colors.accent, other.accent);
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn precise_color_entry_and_round_trips_use_the_same_srgb_swatch() {
     use ColorFormat::{Hex, Hsl, Oklch, Rgb};
 
@@ -159,7 +127,10 @@ fn authored_interaction_and_syntax_inks_survive_publication_and_follow_when_omit
 #[test]
 fn private_experiments_never_make_native_states_or_editor_inks_unreadable() {
     use crowbar_theme::{
-        accessibility::ContrastMode, builtin, color::Rgb, contrast_ratio, preferences::AppearancePreferences, review,
+        accessibility::{ContrastMode, display_colors},
+        builtin,
+        color::Rgb,
+        contrast_ratio, review,
     };
     for theme in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
         let mut design = theme.colors;
@@ -173,8 +144,7 @@ fn private_experiments_never_make_native_states_or_editor_inks_unreadable() {
         design.details.pressed = invisible;
         design.details.selection = Some(Rgb::from_color(design.text));
         let original = design.clone();
-        let prefs = AppearancePreferences::default();
-        let shown = prefs.display_colors(theme.appearance, &design, Default::default());
+        let shown = display_colors(theme.appearance, &design);
         assert_eq!(shown.contrast, ContrastMode::Adjusted);
         let c = &shown.colors;
         let inks = c.inks();
@@ -191,21 +161,12 @@ fn private_experiments_never_make_native_states_or_editor_inks_unreadable() {
                 assert!(contrast_ratio(color, ground) >= 4.5);
             }
         }
-        let high = AppearancePreferences {
-            high_contrast: true,
-            ..prefs
-        };
-        assert_eq!(
-            high.display_colors(theme.appearance, &design, Default::default())
-                .colors,
-            crowbar_theme::ThemeColors::high_contrast(theme.appearance, false)
-        );
         assert_eq!(design, original);
     }
 }
 
 #[test]
-fn linked_controls_syntax_and_terminal_follow_an_accent_except_for_the_roles_kept_by_the_author() {
+fn linked_controls_syntax_and_terminal_follow_an_accent_except_for_the_roles_set_by_hand() {
     use crowbar_theme::{
         Appearance::Dark,
         color::Rgb,
@@ -214,12 +175,13 @@ fn linked_controls_syntax_and_terminal_follow_an_accent_except_for_the_roles_kep
     };
     let source = Study::Natural.palette(0x49d7e8, Dark);
     let mut plan = ColorPlan::default();
-    let current = |plan: &ColorPlan| plan.resolve(Dark, source.clone());
     let swatch = Rgb::from_color(0x201f22);
-    assert_eq!(current(&plan), source);
-    plan.lock(Role::Keyword, &source);
-    plan.set(Dark, Role::Accent, swatch).unwrap();
-    let changed = current(&plan);
+    assert_eq!(plan.resolve(&source), source);
+    assert_eq!(plan.follows(Role::Keyword), Some(Role::Focus));
+    plan.set(Role::Keyword, Rgb::from_color(source.focus));
+    assert_eq!(plan.follows(Role::Keyword), None);
+    plan.set(Role::Accent, swatch);
+    let changed = plan.resolve(&source);
     assert_eq!(changed.accent, swatch.rgb());
     assert_eq!(changed.on_accent, 0xffffff);
     assert_ne!(changed.focus, source.focus);
@@ -227,67 +189,269 @@ fn linked_controls_syntax_and_terminal_follow_an_accent_except_for_the_roles_kep
     assert_ne!(changed.inks().pressed, source.inks().pressed);
     assert_eq!(changed.selection_tint(), changed.focus);
     assert_eq!(changed.inks().keyword, source.focus);
-    assert_eq!(plan.link(Dark, Role::Keyword), Link::Locked);
-    assert!(plan.set(Dark, Role::Keyword, swatch).is_err());
-    assert!(plan.relink(Dark, Role::Keyword).is_err());
-    assert_eq!(plan.link(Dark, Role::Accent), Link::Custom);
-    plan.unlock(Role::Keyword);
-    assert_eq!(current(&plan).inks().keyword, changed.focus);
-    plan.set(Dark, Role::Accent, Rgb::from_color(0xffd28f)).unwrap();
-    let amber = current(&plan);
+    assert_eq!(plan.link(Role::Accent), Link::Custom);
+    plan.relink(Role::Keyword);
+    assert_eq!(plan.resolve(&source).inks().keyword, changed.focus);
+    plan.set(Role::Accent, Rgb::from_color(0xffd28f));
+    let amber = plan.resolve(&source);
     assert_eq!((amber.ansi[6], amber.ansi[14]), (0xffd28f, 0xffd28f));
     let signed = Rgb::from_color(0xfbaaff);
-    plan.set(Dark, Role::Ansi6, signed).unwrap();
-    plan.relink(Dark, Role::Accent).unwrap();
-    assert_eq!(plan.link(Dark, Role::Accent), Link::Linked);
-    assert_eq!(current(&plan).ansi[6], signed.rgb());
-    plan.relink(Dark, Role::Ansi6).unwrap();
-    assert_eq!(current(&plan), source);
-    assert_eq!(plan, ColorPlan::default());
+    plan.set(Role::Ansi6, signed);
+    plan.relink(Role::Accent);
+    assert_eq!(plan.link(Role::Accent), Link::Linked);
+    assert_eq!(plan.resolve(&source).ansi[6], signed.rgb());
+    plan.relink(Role::Ansi6);
+    assert_eq!(plan.resolve(&source), source);
+    assert!(plan.is_empty());
 }
 
 #[test]
-fn a_companion_follows_source_edits_under_independent_choices_and_shared_locks() {
+fn a_themes_own_details_open_as_choices_that_can_be_linked_again() {
     use crowbar_theme::{
-        Appearance::{Dark, Light, WarmPaper},
+        builtin,
+        color::Rgb,
+        editing::{ColorPlan, Link, Role},
+    };
+    let nord = builtin::nord().colors;
+    let mut authored = nord.clone();
+    authored.details.comment = Some(Rgb::from_color(0xa9c5f0));
+    let mut base = authored.clone();
+    let mut plan = ColorPlan::from_palette(&mut base);
+    assert_eq!(plan.link(Role::Comment), Link::Custom);
+    assert_eq!(plan.resolve(&base), authored);
+    plan.relink(Role::Comment);
+    assert_eq!(plan.resolve(&base), nord);
+}
+
+#[test]
+fn every_role_with_a_source_can_follow_it_again_in_an_opened_theme() {
+    use crowbar_theme::{
+        builtin, contrast_ratio,
+        editing::{ColorPlan, Link, Role},
+        ensure_contrast,
+    };
+    for theme in builtin::builtin_themes() {
+        let authored = theme.colors;
+        for (role, source) in [
+            (Role::Ansi1, Role::Danger),
+            (Role::Ansi2, Role::Success),
+            (Role::Ansi3, Role::Warning),
+            (Role::Ansi6, Role::Accent),
+            (Role::Ansi7, Role::Text),
+            (Role::Ansi8, Role::Muted),
+            (Role::Ansi9, Role::Danger),
+            (Role::Ansi10, Role::Success),
+            (Role::Ansi11, Role::Warning),
+            (Role::Ansi14, Role::Accent),
+            (Role::Ansi15, Role::Text),
+        ] {
+            let mut base = authored.clone();
+            let mut plan = ColorPlan::from_palette(&mut base);
+            plan.relink(role);
+            assert_eq!(plan.follows(role), Some(source));
+            assert_eq!(
+                role.rgb(&plan.resolve(&base)),
+                ensure_contrast(source.rgb(&authored), authored.canvas, 4.5),
+                "{} {role}",
+                theme.id
+            );
+        }
+        let mut base = authored.clone();
+        let mut plan = ColorPlan::from_palette(&mut base);
+        assert_eq!(plan.link(Role::Focus), Link::Custom, "{}", theme.id);
+        plan.relink(Role::Focus);
+        plan.relink(Role::OnAccent);
+        let linked = plan.resolve(&base);
+        assert_ne!(linked.focus, authored.focus, "{}", theme.id);
+        assert_eq!(linked.inks().keyword, linked.focus);
+        assert!([0, 0xffffff].contains(&linked.on_accent));
+        assert!(contrast_ratio(linked.on_accent, linked.accent) >= 4.5);
+    }
+}
+
+fn any_role() -> impl proptest::strategy::Strategy<Value = crowbar_theme::editing::Role> {
+    proptest::sample::select(crowbar_theme::editing::Role::ALL)
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_role_nobody_set_still_follows_its_source_however_often_the_theme_is_saved(
+        accent in 0..=0xffffff_u32, dark in proptest::prelude::any::<bool>(),
+        study in proptest::sample::select(crowbar_theme::extract::Study::ALL.to_vec()),
+        edits in proptest::collection::vec((any_role(), 0..=0xffffff_u32), 1..8),
+    ) {
+        use crowbar_theme::{Appearance, color::Rgb, editing::{ColorPlan, Link, Role}};
+        let tone = if dark { Appearance::Dark } else { Appearance::Light };
+        let mut saved = study.palette(accent, tone);
+        let mut set = Vec::new();
+        for (role, color) in edits {
+            let mut base = saved.clone();
+            let mut plan = ColorPlan::from_palette(&mut base);
+            proptest::prop_assert_eq!(plan.resolve(&base), saved);
+            for &other in Role::ALL {
+                proptest::prop_assert!(set.contains(&other) || plan.link(other) == Link::Linked, "{}", other);
+            }
+            plan.set(role, Rgb::from_color(color));
+            set.push(role);
+            saved = plan.resolve(&base);
+        }
+    }
+
+    #[test]
+    fn any_palette_opens_as_it_is_and_a_relinked_role_stays_linked_once_saved(
+        inks in proptest::array::uniform32(0..=0xffffff_u32), details in 0..=0xff_u32, role in any_role(),
+    ) {
+        use crowbar_theme::{builtin, color::Rgb, editing::{ColorPlan, Link, Role}};
+        let mut palette = ColorPlan::default();
+        for (index, (&role, ink)) in Role::ALL.iter().zip(inks.into_iter().cycle()).enumerate() {
+            if !(12..20).contains(&index) || details & (1 << (index - 12)) != 0 {
+                palette.set(role, Rgb::from_color(ink));
+            }
+        }
+        let authored = palette.resolve(&builtin::nord().colors);
+        let mut base = authored.clone();
+        let mut plan = ColorPlan::from_palette(&mut base);
+        proptest::prop_assert_eq!(plan.resolve(&base), authored);
+        plan.relink(role);
+        let mut saved = plan.resolve(&base);
+        proptest::prop_assert_eq!(ColorPlan::from_palette(&mut saved).link(role), Link::Linked);
+    }
+}
+
+#[test]
+fn a_color_set_by_hand_outlives_a_later_accent_and_an_automatic_one_follows_it() {
+    use crowbar_theme::{
+        Appearance,
         color::Rgb,
         editing::{ColorPlan, Link, Role},
         extract::Study,
     };
-    let study = Study::Natural;
-    let sample = Rgb::from_color(0x49d7e8);
+    for tone in Appearance::ALL {
+        for study in Study::ALL {
+            for sample in [0x49d7e8, 0x6b3a12, 0xffffff, 0, 0xfe00aa] {
+                let mut colors = study.palette(sample, tone);
+                assert!(
+                    ColorPlan::from_palette(&mut colors).is_empty(),
+                    "{study:?} {sample:06x}"
+                );
+            }
+        }
+    }
+    let base = Study::Natural.palette(0x49d7e8, Appearance::Dark);
     let mut plan = ColorPlan::default();
-    let resolve = |plan: &ColorPlan, tone| plan.palette(tone, study, sample, None);
-    plan.set(Dark, Role::Accent, Rgb::from_color(0xff8866)).unwrap();
-    plan.set(Dark, Role::Comment, Rgb::from_color(0x88ff88)).unwrap();
-    let dark = resolve(&plan, Dark);
-    plan.lock(Role::Line, &dark);
-    let unpaired = resolve(&plan, Light);
-    assert_eq!(plan.companion(Dark), Light);
-    let light = resolve(&plan, Light);
-    assert_ne!(light.canvas, dark.canvas);
-    assert_ne!(light.accent, unpaired.accent);
-    assert_eq!(light.line, dark.line);
-    assert_eq!(plan.link(Light, Role::Line), Link::Locked);
-    assert_ne!(light.inks().comment, unpaired.inks().comment);
-    assert_eq!(plan.partner(Light), Some(Dark));
-    assert_eq!(plan.partner(Dark), Some(Light));
-    assert_eq!(plan.partner(WarmPaper), None);
-    plan.set(Light, Role::Accent, Rgb::from_color(0x610099)).unwrap();
-    plan.set(Dark, Role::Accent, Rgb::from_color(0xff5599)).unwrap();
-    assert_eq!(resolve(&plan, Light).accent, 0x610099);
-    plan.relink(Light, Role::Accent).unwrap();
-    assert_ne!(resolve(&plan, Light).accent, light.accent);
-    assert_eq!(resolve(&plan, Dark).accent, 0xff5599);
-    assert_eq!(plan.companion(Light), Dark);
-    plan.unlock(Role::Line);
-    assert_ne!(resolve(&plan, Light).line, dark.line);
-    let encoded = serde_json::to_vec(&plan).unwrap();
-    assert_eq!(serde_json::from_slice::<ColorPlan>(&encoded).unwrap(), plan);
+    let chosen = [Role::Ansi6, Role::Focus, Role::OnAccent];
+    for role in chosen {
+        plan.set(role, Rgb::from_color(0xe9f8fa));
+    }
+    let mut saved = plan.resolve(&base);
+    let mut plan = ColorPlan::from_palette(&mut saved);
+    assert!(plan.since_opened().is_empty());
+    assert_eq!(plan.link(Role::Ansi14), Link::Linked);
+    plan.set(Role::Accent, Rgb::from_color(0xffcc66));
+    let edited = plan.resolve(&saved);
+    for role in chosen {
+        assert_eq!(role.rgb(&edited), 0xe9f8fa, "{role}");
+    }
+    assert_eq!(edited.ansi[14], 0xffcc66);
+    let fresh = plan.since_opened();
+    assert_eq!(fresh.link(Role::Accent), Link::Custom);
+    assert!(chosen.iter().all(|&role| fresh.link(role) == Link::Linked));
 }
 
 #[test]
-fn measured_pairs_use_composited_pixels_and_a_correction_is_a_separate_lock_aware_choice() {
+fn a_counterpart_keeps_the_hues_and_reads_well_in_the_other_tone() {
+    use crowbar_theme::{
+        accessibility::{ContrastMode, display_colors},
+        builtin, contrast_ratio,
+        editing::{counterpart, measurements, rgb_to_oklch},
+    };
+    for theme in builtin::builtin_themes() {
+        let other = counterpart(&theme.colors, theme.appearance);
+        let tone = theme.appearance.opposite();
+        let dark = contrast_ratio(0xffffff, other.canvas) > contrast_ratio(0, other.canvas);
+        assert_eq!(dark, tone.is_dark(), "{}", theme.id);
+        assert_ne!(
+            display_colors(tone, &other).contrast,
+            ContrastMode::Adjusted,
+            "{}",
+            theme.id
+        );
+        for pair in measurements(&other) {
+            assert!(pair.contrast.passes(), "{} {}", theme.id, pair.contrast);
+        }
+        for (before, after) in [
+            (theme.colors.danger, other.danger),
+            (theme.colors.success, other.success),
+            (theme.colors.ansi[4], other.ansi[4]),
+        ] {
+            let ([_, was, from], [_, chroma, to]) = (rgb_to_oklch(before), rgb_to_oklch(after));
+            let turn = (from - to).abs().min(360. - (from - to).abs());
+            assert!(
+                was < 0.03 || chroma < 0.03 || turn < 20.,
+                "{} {before:06x} {after:06x}",
+                theme.id
+            );
+        }
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn any_palette_has_a_readable_counterpart(
+        inks in proptest::array::uniform8(0..=0xffffff_u32), dark in proptest::prelude::any::<bool>(),
+    ) {
+        use crowbar_theme::{Appearance, accessibility::display_colors, builtin, editing::counterpart};
+        let tone = if dark { Appearance::Dark } else { Appearance::Light };
+        let mut colors = builtin::nullkeel(tone).colors;
+        [colors.canvas, colors.surface, colors.text, colors.muted, colors.accent, colors.focus, colors.danger, colors.line] = inks;
+        let other = counterpart(&colors, tone);
+        proptest::prop_assert_eq!(display_colors(tone.opposite(), &other).colors, other);
+    }
+}
+
+#[test]
+fn correcting_text_also_corrects_what_the_linked_focus_then_changes() {
+    use crowbar_theme::{
+        Appearance::Dark,
+        color::Rgb,
+        editing::{ColorPlan, Role, measurements},
+        extract::Study,
+    };
+    let base = Study::Natural.palette(0x49d7e8, Dark);
+    let mut plan = ColorPlan::default();
+    plan.set(Role::Text, Rgb::from_color(base.canvas));
+    let fixed = plan.correction(Dark, &base).unwrap().resolve(&base);
+    for pair in measurements(&fixed) {
+        assert!(pair.contrast.passes(), "{}", pair.contrast);
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_correction_leaves_nothing_to_correct_and_breaks_no_pair(
+        accent in 0..=0xffffff_u32, dark in proptest::prelude::any::<bool>(),
+        study in proptest::sample::select(crowbar_theme::extract::Study::ALL.to_vec()),
+        edits in proptest::collection::vec((any_role(), 0..=0xffffff_u32), 1..8),
+    ) {
+        use crowbar_theme::{Appearance, color::Rgb, editing::{ColorPlan, measurements}};
+        let tone = if dark { Appearance::Dark } else { Appearance::Light };
+        let base = study.palette(accent, tone);
+        let mut plan = ColorPlan::default();
+        for (role, rgb) in edits {
+            plan.set(role, Rgb::from_color(rgb));
+        }
+        if let Some(fixed) = plan.correction(tone, &base) {
+            proptest::prop_assert!(fixed.correction(tone, &base).is_none());
+            let after = measurements(&fixed.resolve(&base));
+            for (old, new) in measurements(&plan.resolve(&base)).iter().zip(&after) {
+                proptest::prop_assert!(!old.contrast.passes() || new.contrast.passes(), "{}", new.contrast);
+            }
+        }
+    }
+}
+
+#[test]
+fn measured_pairs_use_composited_pixels_and_a_correction_is_a_separate_choice() {
     use crowbar_theme::{
         Appearance::Dark,
         color::Rgb,
@@ -296,17 +460,15 @@ fn measured_pairs_use_composited_pixels_and_a_correction_is_a_separate_lock_awar
         review,
     };
     let base = Study::Natural.palette(0x49d7e8, Dark);
-    let resolve = |plan: &ColorPlan| plan.resolve(Dark, base.clone());
     let mut plan = ColorPlan::default();
     assert!(measurements(&base).iter().all(|pair| pair.contrast.passes()));
-    assert!(plan.correction(Dark, resolve).is_none());
-    plan.set(Dark, Role::Text, Rgb::from_color(base.canvas)).unwrap();
-    plan.set(Dark, Role::Hover, Rgb::from_color(base.on_accent)).unwrap();
-    plan.set(Dark, Role::String, Rgb::from_color(base.surface)).unwrap();
-    plan.set(Dark, Role::Ansi4, Rgb::from_color(base.canvas)).unwrap();
-    plan.set(Dark, Role::Selection, Rgb::from_color(0xff8800)).unwrap();
-    plan.lock(Role::Ansi4, &resolve(&plan));
-    let before = resolve(&plan);
+    assert!(plan.correction(Dark, &base).is_none());
+    plan.set(Role::Text, Rgb::from_color(base.canvas));
+    plan.set(Role::Hover, Rgb::from_color(base.on_accent));
+    plan.set(Role::String, Rgb::from_color(base.surface));
+    plan.set(Role::Ansi4, Rgb::from_color(base.canvas));
+    plan.set(Role::Selection, Rgb::from_color(0xff8800));
+    let before = plan.resolve(&base);
     let pairs = measurements(&before);
     for &role in Role::ALL {
         assert!(pairs.iter().any(|pair| pair.uses(role)), "{role:?}");
@@ -320,19 +482,12 @@ fn measured_pairs_use_composited_pixels_and_a_correction_is_a_separate_lock_awar
         selected.simulate(Vision::Protanopia).background,
         Vision::Protanopia.show(selected.contrast.background)
     );
-    let proposal = plan.correction(Dark, resolve).unwrap();
-    let after = resolve(&proposal);
-    assert_eq!(resolve(&plan), before);
-    assert_eq!(after.ansi[4], before.ansi[4]);
-    assert_eq!(proposal.link(Dark, Role::Ansi4), Link::Locked);
-    assert_eq!(proposal.link(Dark, Role::Keyword), Link::Linked);
-    let remaining = measurements(&after)
-        .into_iter()
-        .filter(|pair| !pair.contrast.passes())
-        .collect::<Vec<_>>();
-    assert_eq!(remaining.len(), 1, "{remaining:?}");
-    assert!(remaining[0].uses(Role::Ansi4));
-    assert!(proposal.correction(Dark, resolve).is_none());
+    let proposal = plan.correction(Dark, &base).unwrap();
+    assert_eq!(plan.resolve(&base), before);
+    assert_eq!(proposal.link(Role::Keyword), Link::Linked);
+    let after = proposal.resolve(&base);
+    assert!(measurements(&after).iter().all(|pair| pair.contrast.passes()));
+    assert!(proposal.correction(Dark, &base).is_none());
 }
 
 #[test]
@@ -347,8 +502,8 @@ fn even_a_dark_accent_on_dark_canvas_keeps_linked_focus_and_syntax_legible() {
         let base = Study::Natural.palette(0x49d7e8, tone);
         for rgb in [0, 0x14120e, 0xffffff, 0xff7722, 0x909090, 0xcc33ff] {
             let mut plan = ColorPlan::default();
-            plan.set(tone, Role::Accent, Rgb::from_color(rgb)).unwrap();
-            let shown = plan.resolve(tone, base.clone());
+            plan.set(Role::Accent, Rgb::from_color(rgb));
+            let shown = plan.resolve(&base);
             assert_eq!(shown.accent, rgb);
             for pair in measurements(&shown) {
                 if matches!(pair.ink, Role::Focus | Role::Keyword | Role::OnAccent | Role::Ansi6) {
@@ -360,96 +515,23 @@ fn even_a_dark_accent_on_dark_canvas_keeps_linked_focus_and_syntax_legible() {
 }
 
 #[test]
-fn a_companion_derives_its_terminal_and_editor_inks_after_inheriting_status_roles() {
-    use crowbar_theme::{
-        Appearance::{Dark, Light},
-        color::Rgb,
-        editing::{ColorPlan, Link, Role},
-        ensure_contrast,
-        extract::Study,
-    };
-    let sample = Rgb::from_color(0x49d7e8);
-    let mut plan = ColorPlan::default();
-    let palette = |plan: &ColorPlan| plan.palette(Light, Study::Natural, sample, None);
-    plan.companion(Dark);
-    let original = palette(&plan);
-    for (role, number, bright) in [(Role::Danger, 1, 9), (Role::Success, 2, 10), (Role::Warning, 3, 11)] {
-        plan.set(Dark, role, Rgb::from_color(0x9478ed)).unwrap();
-        let paired = palette(&plan);
-        assert_ne!(role.rgb(&paired), role.rgb(&original));
-        let ink = ensure_contrast(role.rgb(&paired), paired.canvas, 4.5);
-        assert_eq!(paired.ansi[number], ink, "{role:?}");
-        assert_eq!(paired.ansi[bright], ink, "{role:?}");
-        if role == Role::Success {
-            assert_eq!(paired.inks().string, paired.success);
-        }
-        if role == Role::Warning {
-            assert_eq!(paired.inks().number, paired.warning);
-        }
-    }
-    plan.set(Dark, Role::Ansi3, Rgb::from_color(0x22cc65)).unwrap();
-    let shadow = palette(&plan).ansi[3];
-    plan.set(Dark, Role::Warning, Rgb::from_color(0xed6482)).unwrap();
-    assert_eq!(palette(&plan).ansi[3], shadow);
-    assert_ne!(palette(&plan).ansi[11], shadow);
-    assert_eq!(plan.link(Light, Role::Ansi3), Link::Linked);
-    plan.set(Light, Role::Ansi3, Rgb::from_color(0x074404)).unwrap();
-    assert_eq!(palette(&plan).ansi[3], 0x074404);
-    plan.relink(Light, Role::Ansi3).unwrap();
-    assert_eq!(palette(&plan).ansi[3], shadow);
-}
-
-#[test]
-fn correcting_other_inks_keeps_readable_labels_on_a_locked_accent() {
-    use crowbar_theme::{
-        Appearance::Dark,
-        color::Rgb,
-        editing::{ColorPlan, Link, Role, measurements},
-        extract::Study,
-    };
-    let source = Study::Natural.palette(0x49d7e8, Dark);
-    let resolve = |plan: &ColorPlan| plan.resolve(Dark, source.clone());
-    let mut plan = ColorPlan::default();
-    plan.set(Dark, Role::Accent, Rgb::from_color(0)).unwrap();
-    plan.lock(Role::Accent, &resolve(&plan));
-    plan.set(Dark, Role::Text, Rgb::from_color(source.canvas)).unwrap();
-    let before = resolve(&plan);
-    let correction = plan.correction(Dark, resolve).unwrap();
-    let after = resolve(&correction);
-    assert_eq!(after.accent, 0);
-    assert_ne!(after.text, before.text);
-    for (old, new) in measurements(&before).into_iter().zip(measurements(&after)) {
-        assert!(
-            !old.contrast.passes() || new.contrast.passes(),
-            "{} became {}",
-            old.contrast,
-            new.contrast
-        );
-    }
-    assert_eq!(correction.link(Dark, Role::OnAccent), Link::Linked);
-    assert!(correction.correction(Dark, resolve).is_none());
-}
-
-#[test]
 fn a_selection_matching_its_ground_keeps_the_authored_tint_and_a_visible_text_edge() {
     use crowbar_theme::{
-        accessibility::ContrastMode,
+        accessibility::{ContrastMode, display_colors},
         builtin,
         color::Rgb,
         contrast_ratio,
-        editing::{ColorPlan, Link, Role, measurements},
-        preferences::AppearancePreferences,
+        editing::{ColorPlan, Role, measurements},
         review,
     };
     for theme in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
         let tone = theme.appearance;
         let base = theme.colors;
-        let resolve = |plan: &ColorPlan| plan.resolve(tone, base.clone());
         for ground in [base.canvas, base.surface, base.surface_elevated] {
             let mut plan = ColorPlan::default();
-            plan.set(tone, Role::Selection, Rgb::from_color(ground)).unwrap();
-            let draft = resolve(&plan);
-            let shown = AppearancePreferences::default().display_colors(tone, &draft, Default::default());
+            plan.set(Role::Selection, Rgb::from_color(ground));
+            let draft = plan.resolve(&base);
+            let shown = display_colors(tone, &draft);
             assert_eq!(shown.contrast, ContrastMode::Adjusted);
             let c = &shown.colors;
             assert_eq!(c.selection_tint(), c.focus);
@@ -466,12 +548,8 @@ fn a_selection_matching_its_ground_keeps_the_authored_tint_and_a_visible_text_ed
                     .iter()
                     .any(|pair| pair.ink == Role::Selection && pair.selected && !pair.contrast.passes())
             );
-            let fixed = plan.correction(tone, resolve).unwrap();
-            assert!(measurements(&resolve(&fixed)).iter().all(|pair| pair.contrast.passes()));
-            plan.lock(Role::Selection, &draft);
-            assert_eq!(plan.link(tone, Role::Selection), Link::Locked);
-            assert!(plan.correction(tone, resolve).is_none());
-            assert_eq!(resolve(&plan).selection_tint(), ground);
+            let fixed = plan.correction(tone, &base).unwrap().resolve(&base);
+            assert!(measurements(&fixed).iter().all(|pair| pair.contrast.passes()));
         }
     }
 }

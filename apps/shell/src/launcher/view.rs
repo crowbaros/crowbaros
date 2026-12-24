@@ -171,7 +171,7 @@ fn item_details(
         super::themes::swatch(theme, p.line, size).into_any_element()
     } else if matches!(item.kind, super::ItemKind::Thread { .. } | super::ItemKind::Ask { .. }) {
         img(ImageSource::Resource(Resource::Embedded(
-            crate::drawer::bar_mark_asset(&m.preferences).into(),
+            crate::drawer::bar_mark_asset(m.palette()).into(),
         )))
         .size(px(size))
         .object_fit(ObjectFit::Contain)

@@ -15,14 +15,13 @@ Start with **Nullkeel Dark** and the **Crowbar** style. Use Void
 Steel stays decorative. Preserve the approved Rookslash masters and give
 the engraved crow room in artwork. Keep it out of functional icons.
 
-Nullkeel includes Dark, Light, Black for OLED, Paper and Mono. Retain the
-existing Warm Paper name and selection. Mono is an authored variant.
-Studio Mode temporarily neutralizes any underlying design for work where
-colored surroundings distract. It makes no display calibration claim.
+Nullkeel includes Dark, Light, Black for OLED, Paper and Mono. Each is a
+theme of its own. Mono keeps the surroundings neutral for work where color
+distracts. It makes no display calibration claim.
 
 ## The collection
 
-Base ships [sixteen families](collection.md#offline-installation) with
+Base ships [seventeen families](collection.md#offline-installation) with
 local palettes, default icons, fonts and a selection of art. Keep
 additional high-resolution sets and font packs optional. Record asset
 size, provenance and redistribution terms before inclusion.
@@ -60,9 +59,8 @@ requests a fresh preview. A finished picture costs no idle frames.
 ## Independent choices
 
 - **Style.** Crowbar uses quiet opaque surfaces and gently rounded controls.
-  Minimal pares back borders. Glass uses translucency with an opaque
-  fallback. Sharp uses square corners and crisp edges. Soft emphasizes
-  radius and gentle shadows. Classic uses solid, traditional framing.
+  Minimal pares back borders. Sharp uses square corners and crisp edges.
+  Soft emphasizes radius and gentle shadows.
   Each offers Compact, Comfortable and Spacious density. Styling never
   changes workspace layout, dock position or auto-hide.
 - **Icons.** Draw a family for native apps, settings, folders, actions,
@@ -71,21 +69,19 @@ requests a fresh preview. A finished picture costs no idle frames.
   other software. Use the [shared drawings](../../libs/crowbar-ui/assets/icons/README.md)
   for functional symbols. Keep [brand marks](../../apps/shell/assets/README.md)
   separate. Distinguish folders from files and muted from active audio by
-  shape, including in Studio Mode.
+  shape.
 - **Cursors.** Choose [Outline, Solid or Duotone](../../libs/crowbar-ui/assets/cursors/README.md)
   independently of the icon treatment. Show the pointer at its chosen
   size, from 20 to 48 logical pixels. Give the light and dark shapes a
   contrasting edge and keep the same click point across families.
-  The family and size can each stay locked across themes.
 - **Text size.** One body size in pixels, from 11 to 20, for every theme
   and display. Every other text size keeps its proportion to it. It is
   separate from display scale and from density: type grows, and spacing
   and icons stay. A theme cannot set it and a theme change cannot move it.
 - **Motion.** Aim for a coordinated 200–300 ms crossfade and palette
   transition on a settled selection. Skip it during rapid browsing or when
-  reduced motion or high contrast is on. Keep text readable in every frame.
-  Automatic effects follow capability, Full uses supported effects and
-  Minimal keeps legible opaque surfaces. End redraws when motion stops.
+  reduced motion is on. Keep text readable in every frame. End redraws when
+  motion stops.
 - **Agent drawer.** Theme its elevation, text, spacing, code, messages
   and action results. Keep activity, Stop and requests for attention
   recognizable. Fulcrum draws [trusted asks](../../DESIGN.md#trusted-surfaces)
@@ -109,9 +105,9 @@ fallback until installation. Check glyph coverage and line metrics.
 
 Group the editor by backgrounds and surfaces, text, interactions, structure,
 status, terminal and syntax. Include HEX, RGB, HSL, OKLCH, an eyedropper
-within permitted content and automatic tonal ramps. Preserve a locked
-value while recomputing linked hover, pressed, focus, selection, foreground,
-ANSI and companion variant roles. Preview the affected controls together.
+within permitted content and automatic tonal ramps. Preserve a color set by
+hand while recomputing linked hover, pressed, focus, selection, foreground
+and ANSI roles. Preview the affected controls together.
 
 [Theme Studio's color editor](../../apps/theme-studio/README.md#edit-colors)
 groups the roles by purpose. The swatch and value show the author's
@@ -122,8 +118,8 @@ without committing a color. In a short, narrow window, group the role and
 format above the field, with one line for feedback. Keep the complete
 error available to assistive technology.
 
-The [draft eyedropper](../../apps/theme-studio/README.md#sample-a-color)
-stays inside the selected picture or the draft palette. Give it a
+The [eyedropper](../../apps/theme-studio/README.md#sample-a-color)
+stays inside the selected picture or the open theme's palette. Give it a
 two-color target, a sample chip and a hex value. The color vision
 control changes the working example and measurements. Leave the editor
 controls, swatches and saved colors alone.
@@ -140,15 +136,14 @@ which needs 4.5:1 against its line.
 
 Show failing pairs, their measured ratios, color vision simulations and a
 one-step repair preview. Allow private low-contrast experiments with a
-warning and reachable Cancel. Never weaken high contrast, reduced motion or
-recovery. If a canonical swatch fails in a particular role, retain the source
+warning and reachable Cancel. Never weaken reduced motion or recovery. If a canonical swatch fails in a particular role, retain the source
 and use a documented accessible role mapping before shipping.
 
 Keep the author's swatches in Theme Studio. Use the readable mapping in
 the working preview and mark it **Contrast adjusted**. Keep that warning
-with the way back when the preview title scrolls out of view. In high
-contrast use a solid surface, distinct focus ink and an outline in place
-of a shadow. A check, switch position or filled shape marks the choice
+with the way back when the preview title scrolls out of view. For a High
+Contrast theme use distinct focus ink, a stronger frame and an outline in
+place of a shadow. A check, switch position or filled shape marks the choice
 when focus moves away. Around a screenshot selection, pair the edge with
 a contrasting stroke so a matching picture cannot erase the boundary.
 
@@ -165,16 +160,8 @@ with light and dark content, active and inactive windows, hover, disabled,
 selected, keyboard focus, errors and long labels. Include every default app,
 the bar, dock, launcher, all 16 ANSI colors and representative code.
 
-For a [draft comparison](../../apps/theme-studio/README.md#compare-drafts),
-keep each pair of scenes aligned as the reader scrolls. On a narrow
-screen switch sides in place. Show the changed role and mark its use
-without relying on color. Check an individual code token, a button
-state and a numbered terminal slot. Verify that trying either saved
-side and canceling leaves both designs and desktop history intact.
-
 Automate palette checks, deterministic scene inputs and fallback tests.
-Inspect small screens, high DPI, ultrawide crops, reduced motion and reduced
-effects. Compare trusted surfaces before and during a trial. Verify the source,
+Inspect small screens, high DPI, ultrawide crops and reduced motion. Compare trusted surfaces before and during a trial. Verify the source,
 license and attribution of every asset, and measure the offline payload.
 Report incomplete coverage explicitly. Follow the [lab rules](../../AGENTS.md#checks)
 for requested captures. Dated evidence remains unchanged.

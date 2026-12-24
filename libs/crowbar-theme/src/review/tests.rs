@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::{ActiveTheme, Appearance, BUILTIN_THEME_IDS, builtin, render_foot_ini};
+use crate::{ActiveTheme, BUILTIN_THEME_IDS, Theme, builtin, builtin_themes, render_foot_ini};
 
 #[test]
 fn the_same_fixed_workspace_covers_the_apps_shell_and_interaction_states() {
@@ -116,11 +116,7 @@ fn pair<'a>(checks: &'a [Contrast], role: &str, ground: &str) -> &'a Contrast {
 
 #[test]
 fn every_variant_measures_text_edges_selection_status_and_code_on_their_actual_grounds() {
-    let palettes = variants().collect::<Vec<_>>();
-    assert_eq!(palettes.len(), BUILTIN_THEME_IDS.len() + 1);
-    assert_eq!(palettes.last().unwrap().colors, ThemeColors::studio_neutral());
-    assert!(palettes.last().unwrap().studio);
-    for Variant { name, colors: c, .. } in &palettes {
+    for Theme { name, colors: c, .. } in &builtin_themes() {
         let results = checks(c);
         assert_eq!(results, checks(c), "{name}");
         for (ground, bg, selected) in [
@@ -197,26 +193,24 @@ fn every_variant_measures_text_edges_selection_status_and_code_on_their_actual_g
 #[test]
 fn all_sixteen_slots_and_the_selection_follow_the_terminal_config_in_order() {
     for theme in builtin_themes() {
-        for studio in [false, true] {
-            let active = ActiveTheme::from_theme(theme.clone(), studio, None);
-            let ini = render_foot_ini(&active);
-            let results = checks(&active.colors);
-            let terminal = results
-                .iter()
-                .filter(|p| p.ground == "terminal")
-                .copied()
-                .collect::<Vec<_>>();
-            assert_eq!(terminal, ansi(&active.colors));
-            for (i, sample) in terminal.iter().enumerate() {
-                let code = if i < 8 { "regular" } else { "bright" };
-                assert!(sample.role.starts_with(&format!("ANSI {i:02} ")));
-                assert!(ini.contains(&format!("{code}{}={:06x}\n", i % 8, sample.foreground)));
-                assert_eq!(sample.background, active.colors.canvas);
-            }
-            let selected = pair(&results, "Selected text", "terminal selection");
-            assert!(ini.contains(&format!("selection-background={:06x}\n", selected.background)));
-            assert!(ini.contains(&format!("selection-foreground={:06x}\n", selected.foreground)));
+        let active = ActiveTheme::from_theme(&theme, None);
+        let ini = render_foot_ini(&active);
+        let results = checks(&active.colors);
+        let terminal = results
+            .iter()
+            .filter(|p| p.ground == "terminal")
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(terminal, ansi(&active.colors));
+        for (i, sample) in terminal.iter().enumerate() {
+            let code = if i < 8 { "regular" } else { "bright" };
+            assert!(sample.role.starts_with(&format!("ANSI {i:02} ")));
+            assert!(ini.contains(&format!("{code}{}={:06x}\n", i % 8, sample.foreground)));
+            assert_eq!(sample.background, active.colors.canvas);
         }
+        let selected = pair(&results, "Selected text", "terminal selection");
+        assert!(ini.contains(&format!("selection-background={:06x}\n", selected.background)));
+        assert!(ini.contains(&format!("selection-foreground={:06x}\n", selected.foreground)));
     }
 }
 
@@ -265,97 +259,37 @@ fn failures_stay_visible_without_rewriting_source_colors_or_rounding_up() {
 }
 
 #[test]
-fn each_overlay_is_measured_after_compositing_and_falls_back_independently() {
-    for Variant { colors: c, .. } in variants() {
+fn a_notification_is_measured_over_anything_in_motion_and_at_rest() {
+    for Theme { colors: c, .. } in builtin_themes() {
         let checks = checks(&c);
-        let [full, motion, effects, blur, contrast] = overlays(&c);
-        for sample in [full, motion, effects, blur, contrast] {
+        let [moving, still] = overlays(&c);
+        for sample in [moving, still] {
             assert!(checks.contains(&sample.on_light) && checks.contains(&sample.on_dark));
-            assert_eq!(sample.opaque, sample.on_light.background == sample.on_dark.background);
         }
-        assert!(!full.instant && !full.opaque);
-        assert!(motion.instant && !motion.opaque);
-        assert_eq!(motion.on_light.background, mix(LIGHT_CONTENT, c.surface_elevated, 0.9));
-        assert_eq!(motion.on_dark.background, mix(DARK_CONTENT, c.surface_elevated, 0.9));
-        assert!(effects.instant && effects.opaque);
-        assert_eq!(effects.on_light.background, c.surface_elevated);
-        assert!(!blur.instant && blur.opaque);
-        assert_eq!(blur.on_dark.background, mix(c.surface, c.surface_elevated, 0.5));
-        assert!(contrast.instant && contrast.opaque);
-        assert!(contrast.on_light.ratio() >= 21.0);
-        let combined = Conditions {
-            reduced_motion: true,
-            reduced_effects: true,
-            missing_blur: true,
-            high_contrast: true,
-        };
-        assert_eq!(combined.sample("High contrast", &c), contrast);
+        assert!(!moving.instant && still.instant);
+        assert_eq!(still.on_light.background, mix(LIGHT_CONTENT, c.surface_elevated, 0.9));
+        assert_eq!(still.on_dark.background, mix(DARK_CONTENT, c.surface_elevated, 0.9));
     }
 }
 
 #[test]
-fn embedded_themes_and_studio_meet_every_review_target() {
-    assert_eq!(builtin::nullkeel_black().colors.canvas, 0);
+fn embedded_themes_differ_and_meet_every_review_target() {
     let mut palettes = Vec::new();
-    for (id, tone) in [
-        ("nullkeel-dark", Appearance::Dark),
-        ("nullkeel-light", Appearance::Light),
-        ("nullkeel-black", Appearance::Dark),
-        ("nullkeel-paper", Appearance::WarmPaper),
-        ("nullkeel-mono", Appearance::Dark),
-        ("warm-paper", Appearance::WarmPaper),
-        ("catppuccin-mocha", Appearance::Dark),
-        ("tokyo-night", Appearance::Dark),
-        ("nord", Appearance::Dark),
-        ("gruvbox-dark", Appearance::Dark),
-    ] {
-        let theme = crate::builtin_theme(id).unwrap_or_else(|| panic!("Missing {id}"));
-        assert_eq!(theme.appearance, tone);
-        assert!(variants().any(|sample| sample.name == theme.name
-            && sample.colors == theme.colors
-            && sample.appearance == tone
-            && !sample.studio));
-        assert!(!palettes.contains(&theme.colors));
-        palettes.push(theme.colors);
-    }
-    assert_eq!(palettes.len(), BUILTIN_THEME_IDS.len());
-    assert!(!palettes.contains(&ThemeColors::studio_neutral()));
-    for Variant { name, colors: c, .. } in variants() {
+    for Theme { name, colors: c, .. } in builtin_themes() {
         let results = checks(&c);
-        assert_eq!(results.len(), 76, "{name}");
+        assert_eq!(results.len(), 70, "{name}");
         let gaps: Vec<_> = results.into_iter().filter(|pair| !pair.passes()).collect();
         assert!(gaps.is_empty(), "{name}: {gaps:?}");
+        assert!(!palettes.contains(&c), "{name}");
+        palettes.push(c);
     }
+    assert_eq!(palettes.len(), BUILTIN_THEME_IDS.len());
+    assert_eq!(builtin::nullkeel_black().colors.canvas, 0);
 }
 
 #[test]
-fn studio_keeps_status_and_terminal_hues_while_mono_is_fully_neutral() {
-    let c = ThemeColors::studio_neutral();
-    for value in [
-        c.canvas,
-        c.surface,
-        c.surface_elevated,
-        c.text,
-        c.muted,
-        c.line,
-        c.accent,
-        c.focus,
-        c.on_accent,
-    ] {
-        let (r, g, b) = crate::rgb_components(value);
-        assert!(r == g && g == b);
-    }
-    for red in [c.danger, c.ansi[1], c.ansi[9]] {
-        let (r, g, b) = crate::rgb_components(red);
-        assert!(r > g && r > b, "{red:06x}");
-    }
-    for green in [c.success, c.ansi[2], c.ansi[10]] {
-        let (r, g, b) = crate::rgb_components(green);
-        assert!(g > r && g > b, "{green:06x}");
-    }
-    let (r, g, b) = crate::rgb_components(c.warning);
-    assert!(r > g && g > b);
-    for pair in checks(&crate::builtin_theme("nullkeel-mono").unwrap().colors) {
+fn nullkeel_mono_is_fully_neutral() {
+    for pair in checks(&builtin::nullkeel_mono().colors) {
         for value in [pair.foreground, pair.background] {
             let (r, g, b) = crate::rgb_components(value);
             assert!(r == g && g == b, "{pair:?}");
@@ -428,13 +362,8 @@ fn every_authored_color_has_a_repeatable_example_in_the_desktop_scenes() {
     for &role in Role::ALL {
         let value = role.rgb(&a) ^ 0xffffff;
         let mut plan = crate::editing::ColorPlan::default();
-        plan.set(Appearance::Dark, role, Rgb::from_color(value)).unwrap();
-        let b = plan.palette(
-            Appearance::Dark,
-            crate::extract::Study::Natural,
-            Rgb::from_color(a.accent),
-            Some((Appearance::Dark, &a)),
-        );
+        plan.set(role, Rgb::from_color(value));
+        let b = plan.resolve(&a);
         let change = differences(&a, &b).find(|d| d.role == role).unwrap();
         assert_eq!((change.a, change.b), (role.rgb(&a), value));
         let scene = &SCENES[change.scene];

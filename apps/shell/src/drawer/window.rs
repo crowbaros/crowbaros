@@ -662,7 +662,6 @@ mod tests {
         drawer_place, events,
         launcher_client::LauncherClient,
         model::{Model, ModelInit},
-        theme::before_any_is_read,
         unlock::UnlockClient,
     };
     use gpui::AppContext;
@@ -711,7 +710,6 @@ mod tests {
         let launcher = LauncherClient::with_socket(socket);
         let model = cx.new(|_| {
             Model::new(ModelInit {
-                preferences: before_any_is_read(),
                 agent: controller,
                 agent_tx: None,
                 agent_view,
@@ -750,7 +748,6 @@ mod tests {
         }));
         let model = cx.new(|_| {
             Model::new(ModelInit {
-                preferences: before_any_is_read(),
                 agent: controller,
                 agent_tx: None,
                 agent_view,

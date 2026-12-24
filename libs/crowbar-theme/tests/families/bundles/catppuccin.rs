@@ -2,6 +2,7 @@
 
 use crowbar_theme::{
     Appearance, ThemeColors, ThemeStore, builtin_theme, contrast_ratio, mix, parse_hex, review,
+    store::{DesktopChange, WallpaperEdit},
     validation::{LocalCatalog, ResolvedBundle, resolve_bundle},
     wallpaper,
 };
@@ -38,7 +39,7 @@ fn the_four_flavors_resolve_offline_and_pass_every_review_pair() {
         assert_eq!(variant.default_wallpaper.as_deref(), Some(order[0]));
         assert_ne!(variant.colors.accent, variant.colors.focus);
         let pairs = review::checks(&variant.colors);
-        assert_eq!(pairs.len(), 76, "{id}");
+        assert_eq!(pairs.len(), 70, "{id}");
         for pair in pairs {
             assert!(pair.passes(), "{id} · {pair}");
         }
@@ -49,12 +50,6 @@ fn the_four_flavors_resolve_offline_and_pass_every_review_pair() {
                 let ratio = contrast_ratio(ink, selected);
                 assert!(ratio >= 4.5, "{id} · #{ink:06x} on #{selected:06x} · {ratio:.3}");
             }
-        }
-        let [_, motion, effects, blur, contrast] = review::overlays(c);
-        assert!(motion.instant);
-        for fallback in [effects, blur, contrast] {
-            assert!(fallback.opaque);
-            assert_eq!(fallback.on_dark.background, fallback.on_light.background);
         }
     }
 }
@@ -145,58 +140,30 @@ fn embedded_mocha_uses_the_reviewed_palette_with_both_shell_backgrounds() {
     for (background, sequence) in original.backgrounds.iter().zip(1u8..) {
         let dir = tempfile::tempdir().unwrap();
         let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-        store.apply_theme(&id, Some(background), Some(false)).unwrap();
-        assert_eq!(
-            store.load_identity().unwrap().selected_background(),
-            Some(background.as_str())
-        );
         let pixels = wallpaper::Origin::Bundled
             .encode(1, 1, [sequence; 16], &[32, 45, 76, 255])
             .unwrap();
         let revision = wallpaper::decode(&pixels).unwrap().0.revision;
-        let (active, prefs) = store
-            .prepare_selection(&id, Some(background), Some(false), Some(revision.clone()))
-            .unwrap();
-        store
-            .lock_appearance()
-            .unwrap()
-            .commit(
-                &prefs,
-                Some(active),
-                crowbar_theme::store::WallpaperEdit::Replace(&pixels),
-            )
-            .unwrap();
-        store
-            .apply_with_wallpaper(&id, Some(background), Some(false), Some(revision.clone()))
-            .unwrap();
-        for studio in [true, false] {
-            store.apply_theme(&id, None, Some(studio)).unwrap();
-            let active = store.load_active();
-            assert_eq!(active.theme_id, id);
-            assert_eq!(active.background.as_ref(), Some(background));
-            assert_eq!(active.studio, studio);
-            let identity = store.load_identity().unwrap();
-            assert_eq!(identity.theme_id, id);
-            assert_eq!(identity.selected_background(), Some(background.as_str()));
-            assert_eq!(identity.background_revision.as_ref(), Some(&revision));
-            assert_eq!(
-                store
-                    .display_appearance()
-                    .unwrap()
-                    .wallpaper_bytes(&store)
-                    .unwrap()
-                    .as_ref(),
-                Some(&pixels)
-            );
-            assert_eq!(
-                active.colors,
-                if studio {
-                    ThemeColors::studio_neutral()
-                } else {
-                    original.colors.clone()
-                }
-            );
-        }
+        let mut lock = store.lock_appearance().unwrap();
+        lock.publish(DesktopChange {
+            theme: Some(&original),
+            wallpaper: WallpaperEdit::Background {
+                name: background,
+                pixels: &pixels,
+            },
+            preferences: None,
+        })
+        .unwrap();
+        lock.save_preferences(|choices| choices.reduced_motion = false).unwrap();
+        let active = store.load_active();
+        assert_eq!(active.theme_id, id);
+        assert_eq!(active.background.as_ref(), Some(background));
+        assert_eq!(active.colors, original.colors);
+        let identity = store.load_identity().unwrap();
+        assert_eq!(identity.theme_id, id);
+        assert_eq!(identity.selected_background(), Some(background.as_str()));
+        assert_eq!(identity.background_revision.as_ref(), Some(&revision));
+        assert_eq!(lock.current().wallpaper_bytes(&store).unwrap().as_ref(), Some(&pixels));
     }
 }
 

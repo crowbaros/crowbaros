@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ColorPlan, Group, Link, Role, Vision};
+use super::{ColorPlan, Group, Role, Vision};
 use crate::{
-    Appearance, ThemeColors,
+    Appearance, ThemeColors, accessibility,
     color::Rgb,
-    preferences::AppearancePreferences,
     review::{self, Contrast},
 };
 
@@ -97,30 +96,32 @@ fn failing(colors: &ThemeColors) -> std::collections::BTreeSet<(Role, Role, bool
 }
 
 impl ColorPlan {
-    /// Propose one edit that keeps every lock and every passing pair intact.
-    pub fn correction(&self, tone: Appearance, resolve: impl Fn(&Self) -> ThemeColors) -> Option<Self> {
-        let colors = resolve(self);
+    /// Propose one edit that keeps every passing pair intact and leaves nothing it could still improve.
+    pub fn correction(&self, tone: Appearance, base: &ThemeColors) -> Option<Self> {
+        std::iter::successors(self.improvement(tone, base), |plan| plan.improvement(tone, base)).last()
+    }
+
+    fn improvement(&self, tone: Appearance, base: &ThemeColors) -> Option<Self> {
+        let colors = self.resolve(base);
         let before = failing(&colors);
         if before.is_empty() {
             return None;
         }
-        let safe = AppearancePreferences::default()
-            .display_colors(tone, &colors, Default::default())
-            .colors;
+        let safe = accessibility::display_colors(tone, &colors).colors;
         let choices = || {
-            Role::ALL.iter().copied().filter_map(|role| {
-                let value = role.rgb(&safe);
-                (self.link(tone, role) != Link::Locked && value != role.rgb(&colors))
-                    .then_some((role, Rgb::from_color(value)))
-            })
+            Role::ALL
+                .iter()
+                .map(|&role| (role, role.rgb(&safe)))
+                .filter(|&(role, value)| value != role.rgb(&colors))
+                .map(|(role, value)| (role, Rgb::from_color(value)))
         };
         let mut all = self.clone();
         for (role, value) in choices() {
-            if role.rgb(&resolve(&all)) != value.rgb() {
-                all.set(tone, role, value).ok()?;
+            if role.rgb(&all.resolve(base)) != value.rgb() {
+                all.set(role, value);
             }
         }
-        let after = failing(&resolve(&all));
+        let after = failing(&all.resolve(base));
         if after.is_subset(&before) {
             return (after.len() < before.len()).then_some(all);
         }
@@ -128,8 +129,8 @@ impl ColorPlan {
         let mut remaining = before.clone();
         for (role, value) in choices() {
             let mut trial = partial.clone();
-            trial.set(tone, role, value).ok()?;
-            let failed = failing(&resolve(&trial));
+            trial.set(role, value);
+            let failed = failing(&trial.resolve(base));
             if failed.len() < remaining.len() && failed.is_subset(&remaining) {
                 partial = trial;
                 remaining = failed;

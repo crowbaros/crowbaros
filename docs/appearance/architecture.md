@@ -2,62 +2,52 @@
 
 [Appearance](README.md) · [Architecture guide](../architecture.md#patterns-to-follow) · [Theme format](theme-spec.md)
 
-## Current save path
+## The model
 
-The [catalog](../../libs/crowbar-theme/src/store/mod.rs) merges embedded,
-system and personal themes. The [store](../../libs/crowbar-theme/src/store/revisions/mod.rs)
-owns the person's active revision. A fresh account starts with Nullkeel
-Dark and Signal Feather. Reduced motion starts on. High contrast and
-Studio Mode start off. Starting the desktop, opening a draft and asking
-for the active theme leave the store empty until the person makes a choice.
+There are two things, and each has one owner.
 
-The [Settings save](../../apps/studio-settings/src/pages/appearance.rs)
-uses [`save_checked`](../../libs/crowbar-actions/src/appearance/preferences.rs)
-to distinguish an explicit built-in selection from a change to a switch.
-The [catalog editor](../../libs/crowbar-actions/src/appearance/themes/editor.rs)
-keeps a named design, optional background and any switches the person
-changed together. A single save checks the previewed image digest when
-available and publishes the selection in one revision. An explicit preset
-can keep separate pixels. Choosing a wallpaper replaces those pixels.
-[Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs) and
-[Viewer](../../apps/viewer/src/wallpaper.rs) use the same lock as Settings
-and [Files](../../apps/files/src/controller/wallpaper.rs).
-An [edit revision](../../libs/crowbar-actions/src/appearance/revision.rs)
-includes the catalog ID, origin, name, tone and palette of the selected design,
-the selected background and the displayed picture. A change between two
-dark themes can conflict with a draft. So can replacing a personal picture
-or switching between an installed theme and a personal copy with the same ID.
+- **The library** holds every theme the person can use. A theme is one
+  design in one tone, dark or light: a palette, credits and wallpapers.
+- **The desktop** is one record: a copy of the applied theme, its wallpaper
+  and the person's preferences. It holds the desktop before the last change
+  too, for Undo.
 
-The [checked save tests](../../libs/crowbar-actions/src/appearance/tests.rs)
-cover disjoint edits, overlapping fields and damaged artwork. The
-[revision tests](../../libs/crowbar-theme/tests/revisions.rs) exercise
-the first save, interruptions, concurrent readers and writers, restarts,
-damaged revisions and retention.
+Editing changes the library and never the desktop. Applying copies a theme
+from the library to the desktop and never changes the library. A theme that
+was edited, updated or deleted since it was applied leaves the desktop as
+it is, and `theme_changed` says so.
+
+```text
+theme edit ──► library ──► theme apply ──► desktop ──► shell, apps, Fulcrum,
+                                             │         portal, Foot, Ghostty, GTK
+appearance set ──────────────────────────────┤
+appearance undo ─────────────────────────────┘
+```
+
+[`crowbar-theme`](../../libs/crowbar-theme/README.md) owns the files of
+both. [`crowbar-actions`](../../libs/crowbar-actions/README.md#the-saved-desktop)
+owns the operations. Studio Settings, Theme Studio, Viewer, Files, the
+launcher, the `crowbar` command and the Agent all call the same ones.
 
 ## Pinned pictures
 
 A [personal picture](../../libs/crowbar-actions/src/appearance/pictures.rs)
 saves normalized pixels without a source path. Unverified pixels have
-the same protection. The selected theme background stays underneath
-the pin. A theme change or a preview without an explicit background
-keeps those pixels. An automatic cycle cannot release the pin.
+the same protection. The theme's background stays recorded underneath the
+pin. A theme change or a preview without an explicit background keeps
+those pixels. An automatic cycle cannot release the pin.
 
-When a design leaves the desktop, the record [remembers](../../libs/crowbar-theme/src/store/revisions/remembered.rs)
-its background by filename and design digest. It holds the 128 most
-recent other designs independently of history retention. A returning
-design can use that file if it still lists it. Follow theme wallpaper
-checks the pinned picture and saved design before publication. Follow
-requires the personal bundle's own file. Explicit choices can still use
-the v1 mapping to built-in assets. A built-in wallpaper must decode
-from the same asset the shell draws. Missing or damaged artwork
-leaves the pin in place.
+The record remembers the last background chosen for each of up to 128
+themes by filename. A returning theme uses that file if it still lists it.
+Follow theme wallpaper checks the pinned picture and applied theme before
+it saves. A built-in wallpaper must decode from the same asset the shell
+draws. Missing or damaged artwork leaves the pin in place.
 
 ## Wallpaper on each display
 
 The [shell](../../apps/shell/src/chrome/background.rs) opens one background
-layer per connected display. The layers share the selected artwork and
-Studio Mode. The launcher still sends one set of bounded pixels for a
-custom wallpaper.
+layer per connected display. The layers share the selected artwork.
+The launcher sends one set of bounded pixels for a custom wallpaper.
 
 Each layer targets the display ID on the current Wayland connection.
 Fulcrum stretches the layer to the whole output in logical units. For
@@ -71,8 +61,8 @@ The launcher identifies an original only when the active theme resolves to
 the system collection and the bundled revision, selected file, dimensions
 and normalized pixels agree. It sends the theme ID, family and filename
 with the bounded picture. The catalog separately reports the family
-supplying the active artwork. A personal override removes that family
-even when the picture revision stays the same. Theme packages contain
+supplying the active artwork. The person's edit of a theme
+removes that family even when the picture revision stays the same. Theme packages contain
 data only.
 
 The shell shows those pixels immediately. Its [worker](../../apps/shell/src/wallpaper/native.rs)
@@ -83,18 +73,18 @@ and keep its logical Wayland destination. Native pixels stay in the shell
 account and never cross the launcher's photo transfer.
 
 The shell cancels obsolete work and checks the selection and dimensions
-again before showing a result. Studio Mode hides both pictures. The
+again before showing a result. The
 [resource limits and cache](../../apps/shell/README.md#native-wallpapers)
 bound the cost of extra displays and failed draws.
 
 ## Ownership
 
-| Owner | Responsibility in the target design |
+| Owner | Responsibility |
 | --- | --- |
-| `crowbar-theme` | Validate bundles and resolve inputs into one effective appearance with value sources. Own preference types, store names, committed revisions and config renderers. Keep GPUI and Wayland out |
-| `crowbar-actions` | Implement each named change, coordinate persistence, conflict handling, recovery and app integration. Provide typed queries and notifications |
+| `crowbar-theme` | Own the library, the saved desktop, preference types, file names, theme validation, readable display colors and config renderers. Keep GPUI and Wayland out |
+| `crowbar-actions` | Implement each named change, coordinate conflicts, trials, recovery and app integration. Provide typed queries and notifications |
 | `crowbar-ui` | Map a resolved snapshot to native controls, typography and component themes. Subscribe once per client and redraw affected surfaces |
-| Studio Settings, Theme Studio, Viewer and other apps | Hold local drafts, call actions, display results and errors. No competing writers |
+| Studio Settings, Theme Studio, Viewer and other apps | Hold unsaved choices in memory, call actions, display results and errors. No competing writers |
 | Launcher service | Serve the shell on behalf of the person's account. Send bounded metadata and decoded pixels with no personal paths. Coordinate desktop trials through the same actions |
 | Shell | Draw and inspect shell surfaces, including the Agent drawer. Ask the launcher service for personal state. Forward validated frame and cursor choices to Fulcrum |
 | Fulcrum | Own frame rendering, system cursors, effects support and the recovery gesture. Choose a fixed system palette for each ask from the canvas tone. Keep the mark, input and confirm gesture outside theme control |
@@ -102,7 +92,7 @@ bound the cost of extra displays and failed draws.
 | Lever | Discover the action catalog through `crowbar describe` as usual. No theme library dependency or separate theme implementation |
 
 Use existing services and the [action layer](../architecture.md#the-action-layer).
-No separate appearance daemon is planned. Share typed messages within the
+No separate appearance daemon runs. Share typed messages within the
 root workspace through `crowbar-protocol`. Keep the shell away from personal
 paths, including font and icon locations. Use bounded, validated asset
 transfers where those processes need artwork. Run decoding, rendering of
@@ -110,206 +100,100 @@ thumbnails, filesystem work and downloads off the event loops.
 
 ## Which value wins
 
-Resolve each field independently, in descending order. An absent field
-passes through to the next level. Return the winning source for the
-inspector and the Agent. The mandatory appearance of a trusted surface
-is decided before ordinary resolution.
+Nothing is resolved per theme. Colors and wallpapers come from the applied
+theme. Every other choice is the person's and holds for all themes.
 
-| Priority | Source |
+| What | Comes from |
 | --- | --- |
-| 1 | System requirements for protected surfaces |
-| 2 | Accessibility requirements including high contrast and reduced motion |
-| 3 | The person's global locks |
-| 4 | Explicit app preferences |
-| 5 | Active profile overrides |
-| 6 | Personal adjustments for the selected theme |
-| 7 | Selected style and variant. Explicit style wins for geometry and materials |
-| 8 | Author defaults including inherited values |
-| 9 | CrowbarOS defaults |
+| Colors and tone | The applied theme |
+| Wallpaper | A pinned picture, else the background chosen for the theme, else built-in artwork |
+| Style, density, bar height, dock icons, frame border, corners, shadow | The person's preferences. A control on **Inherit** follows the style or density |
+| Fonts, text size, icons, cursor | The person's preferences |
+| Reduced motion | The person's preference. A theme cannot turn motion back on |
+| Protected asks | Fulcrum. It takes only the canvas tone |
 
-Resolve the underlying choice even while Studio Mode masks colors and
-wallpaper. Apply its neutral presentation before accessibility enforcement.
-Leaving Studio Mode reveals the retained choice. App opt-out prevents
-external writes. Capability checks replace an unsupported effect with a
-readable fallback without changing the saved choice.
-
-For example, a locked monospace font survives a profile's font and an
-editor's theme preference. Unlock it and the editor preference wins there.
-Other apps use the profile. The [precedence tests](../../libs/crowbar-theme/tests/personalization.rs)
-exercise that order and the independent presentation requirements.
-
-[Display colors](../../libs/crowbar-theme/src/accessibility.rs) apply the
-same order to a saved design, a switcher tile and a live trial. Resolve
-the requested accent before computing the selected-row tint. Check ink
-on the canvas, both surfaces and their tinted rows. Repair individual
+[Display colors](../../libs/crowbar-theme/src/accessibility.rs) follow the
+same rule for the saved desktop, a switcher tile and a live trial. Check
+ink on the canvas, both surfaces and their tinted rows. Repair individual
 roles where possible. If the design has no readable ink or its backgrounds
 cannot support a common foreground, use the embedded Nullkeel palette for
-its tone. Report the accent's source against the displayed palette.
-A lock keeps its label when its color is readable on that palette.
-Keep the author's colors in the catalog and revision.
+its tone. Keep the author's colors in the library and the record.
 
-High contrast supplies a light or dark palette, opaque materials, a
-two-pixel frame edge and no shadow. In Studio Mode it uses the dark
-palette with neutral accent and focus. Either access switch prevents
-transitions without changing the other switch.
-The [access tests](../../libs/crowbar-theme/tests/accessibility.rs)
-supply profile and app inputs directly to the resolver.
+High contrast is a pair of themes,
+[High Contrast Dark and Light](nullkeel.md#high-contrast). Programs
+recognize the palette, whichever theme carries it, and then draw opaque
+materials, a two-pixel frame edge and no shadow, and skip transitions.
+Reduced motion skips transitions with any theme.
 
-A [named profile](../../libs/crowbar-theme/README.md#named-appearance-profiles)
-restores an editable combination. Resolve its catalog ID, origin and tone
-against the current catalog, allowing a new display name. Apply its style
-and the selected design's adjustments over those on the current desktop.
-Keep global preferences, pinned pictures, per-app choices and display
-assignments. A comparison resolves both choices in memory without a
-trial or a write. The review code covers the profile, desktop revision,
-resolved choice, catalog edition and required artwork. The appearance
-writer rechecks the plan before publishing one revision. Later manual
-changes leave the named combination and the author bundle intact.
+A font family or icon that a program lacks falls back for display. The
+saved choice stays. The [client](../../libs/crowbar-ui/src/typography.rs)
+checks local faces and metrics before it draws a family. The shell keeps
+font settings out of the frame protocol, and protected prompts retain
+their own typography.
 
-[Application choices](../../libs/crowbar-theme/README.md#application-settings)
-select colors for Editor, Foot and Ghostty. Follow desktop inherits
-the current palette. A tone preference keeps a matching desktop design
-or selects a variant of the same installed family. The six Nullkeel
-choices pair with Nullkeel Dark and Light. Standalone personal designs
-have no inferred siblings. A specific theme keeps its catalog ID and
-origin. The appearance revision keeps each selected palette through
-catalog updates, rollback or removal. Selecting the theme again takes
-its current edition. A desktop switch resolves tone preferences again.
-Undo resolves a tone against the desktop it leaves in place. An automatic
-variant change belongs to the desktop edit in history. A missing variant
-falls back to the desktop without discarding the preference. Resolve the
-selected palette with its accent adjustment,
-the global lock, Studio Mode and accessibility. Keep the desktop's fonts
-and other settings. Editor joins theme trials in Follow desktop. Studio
-Settings also supplies the effective Editor palette while trying app
-choices and global adjustments together.
-A terminal opt-out survives recovery and prevents writes and reloads.
-
-The [Settings portal](../../base/portal/README.md) reads color scheme and
-contrast from one saved revision and signals only the keys that changed.
-A repair to an individual design leaves the global contrast preference
-unchanged.
-
-The [field resolver](../../libs/crowbar-theme/src/personalization.rs)
-returns both the displayed value and its source, and the underlying choice
-and its source. Accent is the first editable field to use this model.
-The [inspector](../../apps/studio-settings/README.md#personal-accents)
-and [action query](../../libs/crowbar-actions/README.md#personal-accents)
-share its explanation. The current accent inputs are the author's color,
-a personal adjustment and a cross-theme lock. Studio Mode supplies the
-neutral palette. In color mode the resolver checks a personal accent
-against the canvas and both surfaces, then checks the label against
-the fill. The target contrast is 4.5 to 1. Only the displayed colors
-change for contrast.
-
-[Personal adjustments](../../libs/crowbar-theme/src/store/revisions/personalization.rs)
-belong to the design ID and its installed or personal origin. The
-author's palette stays intact for catalog matching. A lock holds the
-requested sRGB color across designs. Editing the local color underneath
-a lock leaves the lock in effect. A draft follows changes to untouched
-designs and reports overlapping edits to the same design or lock. A
-desktop trial checks its design's adjustment and the lock again on Keep,
-including a wallpaper trial. An ordinary wallpaper change preserves
-accent edits saved while the picture loads.
-
-[Typography](../../libs/crowbar-theme/README.md#typography) has an
-interface role and a monospace role. Each has its own lock across
-designs, local adjustment and bundled default. A desktop trial carries
-the target design's adjustments and the current locks. The store,
-launcher and action query preserve the requested choices. The
-[client](../../libs/crowbar-ui/src/typography.rs) checks local faces
-and metrics before displaying a family. A missing family affects only
-that role. The shell keeps font settings out of the frame protocol,
-and protected prompts retain their own typography.
-
-[Icons](../../libs/crowbar-theme/README.md#icons) resolve a treatment
-and folder color per design with a single lock across themes.
-[The shared catalog](../../libs/crowbar-ui/assets/icons/README.md)
-supplies each native symbol in three treatments. Apps choose a symbol
-by purpose and the palette supplies its drawing and ink. The exporter
-renders the same sources for desktop entries and window icons. The
-shell sends a treatment to Fulcrum when the connection advertises
-support. A folder color change stays in clients. External apps retain
-their artwork and the Agent retains its mark.
-
-[Cursors](../../libs/crowbar-theme/README.md#cursors) resolve the family
-and size separately. Each has a local choice and an independent lock.
-The preview renderer and Fulcrum share the [same drawings and click
-points](../../libs/crowbar-ui/assets/cursors/README.md). The shell sends
-only the resolved pair to a supporting compositor. The settings bridge
-shares the negotiated capabilities on request, so the panel can explain
-unavailable desktop support while keeping the local preview and Save.
+[The shared icon catalog](../../libs/crowbar-ui/assets/icons/README.md)
+supplies each native symbol in three treatments. Apps choose a symbol by
+purpose and the palette supplies its drawing and ink. The shell sends a
+treatment to Fulcrum when the connection advertises support. External apps
+retain their artwork and the Agent retains its mark. The preview renderer
+and Fulcrum share the same [cursor drawings and click points](../../libs/crowbar-ui/assets/cursors/README.md).
 App-supplied cursor images stay under app control. The lock screen and
 an ask that owns the pointer use a fixed system cursor.
 
-[Desktop style and density](../../libs/crowbar-theme/README.md#desktop-style-and-density)
-apply across designs. The style supplies the shape and materials. The
-density supplies spacing and sizes. Each override has its own history
-field, so a change to the dock icon size can coexist with a change to the
-bar height. The shell and preview cards use the same opacity check on
-the displayed palette. A solid fallback leaves the saved value intact.
-
 The shell caches Fulcrum's [frame capabilities](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
 for the connection. After a timeout it asks again on the next frame
-update. The shell resolves the saved style against those capabilities
-and sends colors, measurements and any supported icon and cursor
-choices in one request.
-Automatic and Full both use the available effects. Without blur, frames
-stay opaque. Minimal also suppresses shadows and makes the bar and dock
-opaque. Neither fallback changes the saved choices. Fulcrum owns the
+update. It resolves the saved style against those capabilities and sends
+colors, measurements and any supported icon and cursor choices in one
+request. A fallback never changes the saved choices. Fulcrum owns the
 titlebar height, resize targets and tile bounds.
 
 ## Storage and first save
 
-The [versioned store](../../libs/crowbar-theme/README.md#saved-revisions)
-lives in the person's CrowbarOS configuration directory. An account without
-a store reads the embedded defaults as revision zero. Each save records
-the theme ID, installed or personal origin, name, tone, unmasked palette,
-selected background, wallpaper choice, personal accents, fonts, icons,
-cursor choices, locks, desktop style, density, overrides, effects, Studio
-Mode, reduced motion and high contrast. An absent high contrast field
-means off.
-Records without style settings use Crowbar and Comfortable density.
-Missing effects settings mean Automatic.
-The record binds any displayed pixels to their own origin and revision.
-No source image path goes in the record.
+The person's CrowbarOS configuration directory, `~/.config/crowbaros`,
+holds everything.
 
-1. One writer holds `appearance.lock` across the edit. It reads the
-   published choice, checks for conflicting edits and verifies the
-   current picture before saving. An explicit reset can leave an unreadable
-   picture in history.
-2. Stage the immutable record and any new pixels under their SHA-256
-   digests. Each committed record gets an increasing revision number and
-   links to its predecessor. Verify the objects before publication.
-3. Publish the first revision by renaming the prepared private directory
-   into place without replacing an existing store. Publish later revisions
-   by atomically replacing `appearance/active.json`. Readers take no lock.
-   They see a complete choice across a restart or interrupted save.
-4. Keep the latest 30 revisions plus pins and the pixels needed to
-   restore or undo each change. An unreadable reference or active record
-   blocks publication, including recovery. A display can fall back to
-   embedded Nullkeel Dark while the person [repairs the store](../../libs/crowbar-theme/README.md#recovery).
+| Place | Holds |
+| --- | --- |
+| `appearance/active.json` | [The desktop](../../libs/crowbar-theme/README.md#saved-revisions): schema version 3, its revision, the desktop before it, the last background for each theme and the themes applied last |
+| `appearance/wallpaper-<sha256>.rgba` | The pixels a desktop in the record names |
+| `themes/<id>/` | [A theme](../../libs/crowbar-theme/README.md#the-theme-library) the person made, or their edit of a shipped or installed one with that ID |
+| `themes/library.json` | Favorite and hidden theme IDs |
+| `theme-releases/`, `theme-downloads/` | [Installed releases](#installed-releases) and downloads |
+| `appearance.lock` | The lock every writer of these takes |
 
-As variants, placement, further locks, app choices, profiles
-and further access settings arrive, extend the record of intent.
-The resolved snapshot and app configs remain reproducible outputs.
+An account without a record reads the embedded defaults as revision zero:
+Nullkeel Dark, Signal Feather and reduced motion on. Starting the desktop,
+opening a theme and asking for the active theme write nothing. A record with
+an older schema version counts as nothing saved. One that is newer or
+damaged blocks saves until [recovery](#apply-preview-and-recovery).
+
+1. One writer holds `appearance.lock` across the edit. It reads the record
+   and checks what the caller expected of it.
+2. Write any new picture under its SHA-256 digest and verify it.
+3. Publish the record by atomically replacing `active.json`. Readers take no
+   lock. They see one complete desktop across a restart or interrupted save.
+4. Remove pictures that neither this record nor the one before it names.
+
+A theme is saved the same way. New pictures go in first, then `theme.json`
+replaces the old one, then pictures it no longer lists are removed. A new
+theme arrives as one folder with one rename. A theme's version, sixteen
+hexadecimal digits over its contents, changes with every edit. A writer
+that read an older version is refused and keeps its edits.
+
+The [revision](../../libs/crowbar-theme/tests/revisions.rs) and
+[Undo](../../libs/crowbar-theme/tests/undo.rs) tests cover the first save,
+interruptions, concurrent readers and writers, restarts and damaged files.
 
 ## Apply, preview and recovery
 
-**Apply.** Stage and validate the proposed change, decoded assets and
-resolved values. Under one per-person lock, check the expected revision
-and bundle identity again. Merge disjoint edits against the latest state.
-Return overlapping fields and current revision on conflict, keeping the
-draft. An explicit personal change supersedes an unattended change. Suppress
-wallpaper rotation during edits. Do not retry conflicting Agent edits blindly.
-
-Write a complete immutable revision and atomically replace the private
-reference to the active revision last. Include the history link in that
-commit. Failure before publication leaves the previous state intact.
-Keep referenced assets until no active, retained or pinned revision needs
-them. Use [`crowbar-fs`](../../libs/crowbar-fs/README.md) for private,
-bounded reads and atomic writes. Never assume a series of file renames
-is a transaction.
+**Apply.** One operation, [`apply`](../../libs/crowbar-actions/src/appearance/change.rs),
+takes a theme, a wallpaper, preferences or any of them together. It decodes
+and checks pictures first, takes the lock, checks that the theme and its
+files are still the ones it read, merges the change into the latest desktop
+and saves one revision. Two callers changing different settings both
+succeed. One that must not act on a desktop the person has not seen passes
+the revision it read, and is refused if another was saved since. A change
+that leaves the desktop as it was saves nothing.
 
 **Notify.** The [store watcher](../../libs/crowbar-theme/src/store/watch.rs)
 subscribes before the first read. It follows the first save when the
@@ -319,28 +203,13 @@ waits without an idle timer and groups changes over 60 ms. The
 [native UI](../../libs/crowbar-ui/src/theme.rs) keeps the latest pending
 choice for the app's views. A separate channel on the same subscription
 reports saved picture changes even while a preview supplies the colors.
-The portal announces changes to the effective color scheme and high
-contrast independently.
+The portal announces changes to the color scheme and contrast
+independently.
 
-Studio Settings subscribes to the saved choice and catalog before loading
-the gallery. A single pending snapshot carries the latest update. A
-person browsing other designs keeps their keyboard focus when a motion
-preference changes. The [gallery](../../apps/studio-settings/src/pages/appearance/gallery.rs)
-filters catalog indices. A query never edits the draft. The local
-[desktop preview](../../apps/studio-settings/src/pages/appearance/desktop.rs)
-draws sample windows using the draft palette. It uses the saved pixels
-until the person chooses another picture or a design with its own art.
-The [picture worker](../../apps/studio-settings/src/pages/appearance/pictures.rs)
-decodes one thumbnail at a time. It keeps the desktop, up to three
-wallpapers and the visible rows of designs (at most fifteen). Scrolling
-reuses pictures in overlapping rows and releases textures that leave
-the gallery. A change of artwork or design discards late results. Studio Mode clears the pictures and keeps the underlying names.
-
-Reset theme clears the selected design's accent adjustment and stages
-its default picture while preserving the accent lock, a personal picture
-lock and global switches. The desktop recovery gesture clears all local
-accents and the accent lock. Opening Theme Studio uses the ordinary app
-launch action and leaves the unsaved draft in Settings.
+Studio Settings subscribes to the desktop and the library before it loads
+its gallery. A single pending snapshot carries the latest update. A person
+browsing other themes keeps their keyboard focus when something else
+changes.
 
 The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
 `watch_appearance` on the existing launcher socket. Each notification
@@ -357,7 +226,7 @@ describes the limits and the behavior on damage. During a trial the
 snapshot gives the committed revision alongside the temporary sequence,
 effective palette and picture. A native app subscribes separately to
 the saved choice and to the current trial palette. A failed read keeps
-the last verified native palette, including Studio Mode. The shell can
+the last verified native palette. The shell can
 discard a trial on a newer notification even if the saved revision in
 that notification is stale.
 
@@ -368,8 +237,8 @@ picture over the new one at decreasing opacity. A deadline releases the
 old frames even without a redraw. Native painting resumes within the
 existing frame budget. A newer choice retires the outgoing frames.
 Rapid browsing, reduced motion, high contrast, trial cancellation, the
-shell recovery shortcut, lock, compositor disconnection, Studio Mode and
-outputs without an exact backing size skip the fade. The shell checks
+shell recovery shortcut, lock, compositor disconnection and outputs without
+an exact backing size skip the fade. The shell checks
 opacity once per decoded wallpaper from the launcher. If any outgoing pixel is translucent
 or transparent, the shell switches directly to the new picture.
 
@@ -400,9 +269,9 @@ reuse a sequence even when a previous request is still finishing.
 A preview worker checks the subscription before opening the socket and
 again after connecting, before sending the request.
 
-Keep and Customize hold the receipt and owner connection until the
+Keep holds the receipt and owner connection until the
 launcher answers. Success leaves the installed choice in place until
-the save or handoff arrives through the watch. A warning about an
+the save arrives through the watch. A warning about an
 application does not undo the save. If the request fails, an open
 switcher retains its live preview. A closed one releases it and
 restores the saved desktop.
@@ -420,7 +289,7 @@ ready and holds the decoded outgoing image for its duration.
 
 **Preview.** The [launcher](../../base/launcher/README.md#desktop-previews)
 keeps one temporary overlay per desktop. It verifies the caller, reserves
-a sequence before decoding, and holds the [selected design and pixels](../../libs/crowbar-actions/src/appearance/themes/trial.rs)
+a sequence before decoding, and holds the [selected design and pixels](../../libs/crowbar-actions/src/appearance/trials/theme.rs)
 in memory with their base revision. Two choices can be prepared at once
 so a new selection can overtake a canceled decode. Only the newest pending
 choice can replace the displayed one. If staging fails, the last good preview stays
@@ -429,19 +298,17 @@ A different client cannot take over a personal trial.
 
 A terminal or Agent thread gets up to 30 seconds. A connected editor
 gets up to two minutes and loses its preview on disconnect. Locking,
-losing the shell's subscription or restarting the launcher ends all trials.
-Catalog and saved draft trials use the latest Studio Mode, high contrast
-and reduced motion switches. Theme defaults in the gallery still respect
-high contrast.
-Cancel reveals the latest committed choice, including intervening edits.
-A preview and its cancellation leave preferences, history, portal
-settings and external app files untouched.
+losing the shell's subscription, a reset or restarting the launcher ends
+all trials. So does saving another theme or wallpaper, because the trial
+would no longer show what the person would get. A change to another
+preference, such as text size, shows in the trial and leaves it running.
+Cancel reveals the latest saved desktop. A preview and its cancellation
+leave the record, portal settings and external app files untouched.
 
 [`theme apply ID --trial TRIAL_ID`](../../libs/crowbar-actions/README.md#desktop-previews)
-checks ownership and the current preview, then rechecks the catalog,
-the picture and the fields that would change under the writer lock.
-It commits the staged choice once. A stale ID fails even if the same
-theme has been previewed again.
+checks ownership and the current preview, then rechecks the theme and
+the picture under the writer lock. It commits the staged choice once. A
+stale ID fails even if the same theme has been previewed again.
 
 The [Quick Theme Switcher](../../apps/shell/README.md#quick-theme-switcher)
 browses with a connected shell trial. A separate guide supplies private
@@ -449,43 +316,21 @@ favorites, recent ranks and remembered backgrounds. The launcher checks
 the design fingerprint, saved revision and any reviewed thumbnail digest
 before displaying a choice. The shell waits for the matching trial
 sequence before enabling Keep. Enter commits that receipt. Escape or
-dismissal closes the connection. A wallpaper of the verified saved
-design can be previewed and kept without applying its palette again.
-
-**Customize** asks the launcher to open the system Studio Settings entry
-with a [single-use invitation](../../base/launcher/README.md#desktop-previews).
-Only the invited editor can take the staged choice. The launcher retires
-the shell receipt and gives the editor a new receipt under the same
-deadline. Settings checks the base revision, design and artwork before
-adopting a local draft. The first edit releases the invitation's trial
-and starts a preview of the edited values.
+dismissal closes the connection. A wallpaper of the applied theme can be
+previewed and kept without applying its palette again. **Customize** ends
+the trial and opens the theme in Theme Studio.
 
 **Live edits.** Studio Settings and Theme Studio send an in-memory
 [edit](../../libs/crowbar-actions/src/appearance/trials/live.rs) on
-the person's existing preview connection protocol. Settings resolves
-the effective colors, fonts, icons, cursor, style, access switches and
-Editor palette for the displayed draft. Switching designs stages their
-remembered or first background unless a personal picture is pinned.
-An explicit pin carries normalized pixels. Releasing a pin stages the
-reviewed theme background or a built-in picture. The picture and the
-rest of the draft share one checked Save.
-
-Theme Studio previews the edited tone, including valid color input and
-wallpaper studies. Desktop locks, high contrast, Studio Mode and pinned
-art still apply. A saved private draft releases its preview. Compare
-uses the separate controls for trying a saved side. Unreviewed Agent
-artwork stays inside Theme Studio.
-
-One worker per editor prepares the latest request. Replacing an edit
-interrupts a pending transfer. The launcher accepts a bounded, path-free
-palette and optional wallpaper pixels. The same connected editor can
-reuse its last wallpaper by revision. The launcher, shell and native
-apps check the base revision. A save retires both a visible live edit
-and one still being prepared. Settings keeps the draft local until
-the next edit. After recovery, a new preview needs a fresh draft.
-An edit receipt cannot publish a revision. The normal Save or Apply action
-rechecks the draft under the writer lock. Expiry and disconnection leave
-the local draft available.
+the person's existing preview connection: a palette, preferences and
+optional wallpaper pixels, with no path. One worker per editor prepares
+the latest request. Replacing an edit interrupts a pending transfer. The
+same connected editor can reuse its last wallpaper by revision. The
+launcher, shell and native apps check the base revision. A preview of
+unsaved preferences from Settings ends with the next save. A pinned picture
+stays in place while a theme is edited. An edit receipt cannot publish a
+revision. The normal Save or Apply action does, under the writer lock.
+Expiry and disconnection leave the editor's unsaved work available.
 
 **Project.** After publication, verify the active revision and write
 [managed files](../../libs/crowbar-theme/README.md#application-settings)
@@ -494,45 +339,15 @@ configuration. Release the lock before asking an existing Ghostty instance
 on the person's session bus to reload. Report writes, reload failures and
 restart needs per app. A failed update leaves the desktop committed.
 At session start and on [`appearance sync`](../../libs/crowbar-actions/README.md#retrying-application-settings),
-use the latest revision under the lock. No retry publishes a revision.
+use the latest revision under the lock. A retry publishes no revision.
 
-**Undo.** Keep the operation, time, Agent thread hint and prior values
-of changed fields in each private record. [History and Undo](../../libs/crowbar-actions/README.md#history-and-undo)
-read the last 30 committed choices plus pins. For a dated request, convert
-each saved instant to the current local zone and match its calendar day
-and optional minute. Count every retained match before presenting a
-choice, including both occurrences of a repeated minute. Use revision
-order for pages. Show the resolved date and UTC offsets. Ask the person
-to choose among multiple matches. An empty result never selects a
-different day.
-
-Restore the full choice or reverse a named change as a new revision.
-For an Agent edit, require its recorded Agent hint and the current
-desktop revision. The [review](../../libs/crowbar-actions/src/appearance/history/review.rs)
-uses the same plan as Undo without taking the writer lock. It pairs
-current values with their proposed replacements. If any field no longer matches,
-show the overlaps before writing. Identify each accent edit by design
-ID and origin, even for an inactive design. Report the cross-theme
-lock separately. Bind the decision to the reviewed
-revision. A later unrelated edit survives either decision. Restore and
-Undo update the same managed files when the theme, Studio Mode or high
-contrast changes.
-`applications` reports the result for each app and `warnings` lists
-failures and restart needs. History stays local and includes no
-screenshots. [Studio Settings](../../apps/studio-settings/README.md#appearance-history)
-renders sample windows with the saved palette for the current and selected
-revisions. A worker checks both the original design and the saved picture.
-A sample may show a built-in wallpaper or the verified pixels of a
-bundled wallpaper with the matching installed design, filename and
-picture revision. Decode the saved pixels even when a catalog file of
-the same name has changed. Personal designs, pictures without that
-provenance and Studio Mode use the palette alone.
-A missing catalog entry leaves the stored design available. Restore
-requires a readable picture for both the destination and the desktop that
-Undo would bring back. Settings checks the reviewed revision under the
-writer lock before a pin, unpin, removal or restore. Pinning or removing
-an entry updates only the history reference. Removal skips the record in
-the recent chain and preserves the data needed to undo later changes.
+**Undo.** The record holds the desktop before the last change. Undo saves
+it as a new revision and keeps the one it replaces, so a second Undo brings
+the change back. It covers every way the desktop changes: a person, an
+Agent, a wallpaper, a preference or a reset. It never touches the library.
+Undo restores how the desktop looked even if the theme was edited or
+deleted since. It verifies the picture first and refuses if it is missing
+or damaged. The record says whether an Agent thread made the last change.
 
 **Recovery.** Fulcrum handles a physical Super+Ctrl+Shift+R while
 unlocked and outside a live ask. It restores Fulcrum's default frame and colors before
@@ -545,15 +360,11 @@ outstanding frame command, the shell sends the embedded colors and
 style before waiting for the launcher. If Fulcrum refuses the update
 and its color-only fallback, the shell retries once.
 
-The launcher checks the saved design against the catalog, including
-its origin and unmasked palette. The switcher marks a design and
-offers its background controls only on a match. Choosing a picture
-rechecks the design without applying a theme, even if a personal copy
-appears between opening the switcher and choosing the picture. A pin
+The launcher says whether the applied theme is in the library. The
+switcher marks it and offers its background controls only then. A pin
 replaces these controls with Follow theme wallpaper. That request names
 the saved appearance revision, active theme ID and displayed pixel
-revision. A newer picture or a different design with the same ID
-survives a stale request.
+revision. A newer picture or a different theme survives a stale request.
 
 When a reset fails, the launcher reports the saved revision it can
 verify at refusal. The shell keeps the embedded appearance through that
@@ -571,132 +382,79 @@ whose notice arrived before the reply.
 
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 calls the action directly and works without a GUI. A reset saves a fresh
-revision, keeps both access switches and pauses automatic changes. The record's
-`last_reset` is zero until recovery. It survives further saves, Restore
-and Undo. The launcher drops older trials and the editor refuses older
-drafts, even if the visible design is unchanged. Personal themes, pins
-and history remain available.
+revision with the default preferences, keeps reduced motion and pauses
+automatic changes. The record's `last_reset` is zero until recovery. It
+survives further saves and Undo. The launcher drops older trials, even if
+the visible design is unchanged. The library stays as it is.
 
-## Editable drafts
+A reset works whatever state the record is in. One that could be read
+becomes the desktop to Undo to. One that is damaged or newer is set aside
+as `active.unreadable.json`, in place of an earlier one.
 
-[Theme Studio](../../apps/theme-studio/README.md) holds unsaved choices
-in memory. A picker result, one external drop or the local file from
-Files enters the same [picture reader](../../libs/crowbar-actions/src/appearance/drafts/pictures.rs).
-It checks identity, size and format, decodes with the desktop wallpaper
-limits and records a SHA-256 digest. Workers keep decoding, thumbnails,
-directory reads and writes off the UI thread. The editor retains only
-the preview, digest and reference needed for each selected file.
+## The library
+
+`ThemeStore::library` lists each theme once by its ID with its origin,
+`shipped`, `installed` or `personal`, and whether the person changed or hid
+it. System themes and the embedded fallbacks come first, then
+[installed releases](#installed-releases), then the person's folder. A
+folder with the ID of a shipped or installed theme is the person's edit of
+it and stands in for the original, which stays untouched beneath.
+
+[Theme Studio](../../apps/theme-studio/README.md) and the
+[theme actions](../../libs/crowbar-actions/README.md#make-and-edit-themes)
+share these operations in [`appearance::library`](../../libs/crowbar-actions/src/appearance/library/mod.rs).
+
+| Operation | Result |
+| --- | --- |
+| Open | A working copy in memory with its colors, pictures and version. Nothing is written |
+| Save | A new theme under a free ID, or the edit of an opened one at the version that was read |
+| Save and apply | The same save, then one desktop revision. If the desktop refuses, the theme stays saved |
+| Duplicate, counterpart | An unsaved copy, or the same hues in the opposite tone |
+| Reset | Removes the edit of a shipped or installed theme and uncovers the original |
+| Delete | Removes a personal theme. Hides a shipped or installed one and removes its edit |
+| Restore | Lists a hidden theme again |
+
+Deleting the applied theme moves the desktop to embedded Nullkeel in the
+same tone in one revision. Undo brings back the look and not the theme.
 
 [Color studies](../../libs/crowbar-theme/src/extract.rs) use up to eight
 deterministic samples. The study, tone and chosen accent generate the
-palette locally. A duplicate also retains the source variant's own
-colors so its original settings reproduce the authored palette exactly.
-A new source picture replaces that starting point. Selecting or adding
-a wallpaper leaves the colors alone. The preview applies the desktop's
-access preferences without changing the authored swatches.
+palette locally. A copy starts from its source's own colors. A picture
+chosen for its colors replaces that starting point. Adding a wallpaper
+leaves the colors alone.
 
-A [wallpaper recipe](theme-spec.md#wallpaper-recipes) captures six
-colors from the resolved draft before any display adjustments. These
-colors travel with the layout. Further palette edits leave the recipe
-alone until the person chooses to recolor it.
-
-The [wallpaper editor](../../apps/theme-studio/src/ui/wallpapers/)
-has one background task per window. It draws a 384 × 216 thumbnail,
-a 960 × 540 preview and seven 144 × 81 style samples. Changing a
-setting cancels obsolete work. The next task takes the latest request.
-Only a finished frame matching every current choice can enter the
-draft. The editor releases superseded images and reuses the accepted
-thumbnail. No timer requests new frames.
-
-A draft or catalog bundle stores the recipe bytes in place of an
-image. Its digest participates in the same checks as an imported
-picture. A wallpaper report reads verified recipes without rendering
-them or reading imported pictures. A live study uses a 1280 × 720
-desktop preview. For a recipe in a draft, a saved Compare trial or
-Apply, the [appearance actions](../../libs/crowbar-actions/src/appearance/pictures.rs)
-render one 2560 × 1440 picture on a worker. The shell receives static
-RGBA pixels. A personal pin still takes precedence when switching designs.
-
-The [color plan](../../libs/crowbar-theme/src/editing/plan.rs) stores
-explicit choices per tone, a shared map of locked roles and an optional
-source tone for one companion. Resolve the study or duplicate first,
-then local choices and locks. Recompute linked roles from that result.
-A lock captures the current swatch without erasing any underlying choice.
-Relinking removes one local choice. These locks belong to the private
-draft and have no effect on the desktop's personal accent lock.
-
-A companion starts from the source accent in the destination tone.
-Explicit source roles lend their OKLCH hue and chroma at the destination
-lightness. Destination choices and locks take precedence. The source
-remains independent of its companion. This makes the calculation acyclic.
-The editor can switch between the pair or generate a different pair
-without dropping custom colors.
-
-[Color entry and history](../../apps/theme-studio/src/ui/colors/mod.rs)
-stay in the open editor. A valid unfinished value previews on a copy.
-Each step records the preceding plan, tone, study and source sample.
-The history includes changes to the study, tone or sample made in the
-draft view. Undo holds up to 128 steps. A new edit clears Redo.
-Changing the study picture or opening another design starts a new history.
-The eyedropper samples the bounded preview in memory, compositing alpha
-over the window canvas. A design without artwork supplies its own palette.
-It needs no screen capture, clipboard read or external picker.
+The [color plan](../../libs/crowbar-theme/src/editing/plan.rs) holds the
+colors chosen by hand over that palette. The rest follow their source, such
+as Keyword following Focus. A saved theme holds only its colors. When it is
+opened again, a color that is not what its source would give counts as
+chosen by hand, so a new accent leaves it alone. Relinking lets it follow
+its source again.
 
 [Measurements](../../libs/crowbar-theme/src/editing/contrast.rs) use
-the author's colors, including selection after compositing. Check the
-solid selection edge against the resulting tint on all three backgrounds.
-If any edge fails, the display links selection to the readable focus ink.
-The working example follows that mapping. The three simulations use the
-[Machado, Oliveira and Fernandes matrices](https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html)
+the author's colors, including selection after compositing. The three
+simulations use the [Machado, Oliveira and Fernandes matrices](https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html)
 at full severity in linear RGB and convert the result to sRGB. The preview
 and numbers are illustrations. They cannot predict an individual's vision.
-Correction starts with the normal display mapping, honors every draft
-lock and must reduce the set of failing pairs for the current tone
-without adding a failure. If applying the mapping together would break
-a passing pair, try individual improvements. A partial correction shows
-the remaining count. Accepting it is one undoable operation.
+Correction must reduce the set of failing pairs without adding one. A
+partial correction reports the remaining count.
 
-The [draft store](../../libs/crowbar-actions/src/appearance/drafts/storage.rs)
-lives in `$XDG_CONFIG_HOME/crowbaros/theme-drafts/<id>/`. Its private
-`draft.json` schema 1 records the controls, stable ID, revision, selected
-index, original palette and import report when present, and a digest for
-each picture or recipe.
-The optional `plan` holds the editable links, choices and locks.
-Omission means automatic colors with no companion. The complete plan
-participates in revision checks even when the resulting RGB values match.
-Numbered directories hold the copies. The first save verifies every
-source against its preview. Later opens and saves use the private copies.
-Opening rechecks the complete manifest after reading the pictures. This
-distinguishes a concurrent save from a damaged picture in the same revision.
-The editor and library compare the saved choices, original palette and
-ordered picture names and digests. This catches a replacement draft
-even when it has the same ID and revision. Picture names and digests
-stay private to the store and editor.
+A picture passes the same [reader](../../libs/crowbar-actions/src/appearance/library/pictures.rs)
+wherever it comes from. It checks identity, size and format, decodes with
+the desktop wallpaper limits and records a SHA-256 digest. The working copy
+keeps an open handle, a thumbnail and the digest. Saving checks the bytes
+against that digest, so a file replaced at the same path cannot change what
+the person saw.
 
-The editor keeps read-only handles to the opened copies and a duplicated
-theme's wallpapers. If another writer removes or replaces one, the editor
-can still save the reviewed bytes. Each read enforces the size limit
-and each save checks the digest.
-
-A write stages the full design in a sibling directory, takes the
-appearance lock, checks the name and expected manifest, then renames
-the new directory into place. Creating a draft refuses an existing
-target. Updating one exchanges directories atomically. A stale editor
-can keep its work as a separately named draft.
-
-**Save as new theme…** validates the opened manifest and copied images
-before adding a separate personal bundle of the current tone. The
-private draft keeps both sides of the pair. Neither store edit changes
-desktop history or managed applications. **Apply** in **Themes** follows
-the catalog path. When deleting a personal design, the action prepares the
-replacement for review. Under the lock it verifies the design, each
-personal wallpaper's digest or absence, and which theme is active before
-removing anything. Canceling keeps the library and desktop intact.
+A [wallpaper recipe](theme-spec.md#wallpaper-recipes) captures six colors
+of the theme and stands in for a picture. Later palette edits leave the
+recipe alone until the person chooses to recolor it. A live edit uses a
+1280 × 720 picture and Apply one of 2560 × 1440, both drawn on a worker.
+The shell receives static RGBA pixels.
 
 ### Local color imports
 
-[Theme Studio](../../apps/theme-studio/README.md#start-a-draft)
-runs the [palette reader](../../libs/crowbar-actions/src/appearance/drafts/imports/)
+[Theme Studio](../../apps/theme-studio/README.md)
+runs the [palette reader](../../libs/crowbar-actions/src/appearance/library/imports/)
 on a worker. The file picker sends `colors.toml` to the
 [Omarchy reader](theme-spec.md#omarchy-import). A `.ghostty` or `.conf`
 file or a name without an extension selects the
@@ -706,11 +464,11 @@ uses `system` to select [Base16](theme-spec.md#base16-import) or
 [Base24](theme-spec.md#base24-import). Without it, extended slots
 select Base24. The result is an unsaved design. The `theme create`
 action supplies the format explicitly, runs the same reader, assigns
-the requested name and saves revision 1. A conflicting declaration
+the requested name and saves the theme. A conflicting declaration
 stops the import.
 
 For a public Omarchy repository, the
-[GitHub reader](../../libs/crowbar-actions/src/appearance/drafts/imports/omarchy/github.rs)
+[GitHub reader](../../libs/crowbar-actions/src/appearance/library/imports/omarchy/github.rs)
 resolves the requested ref or `HEAD` to a commit. It asks the GitHub API
 for the root tree and, if present, the `backgrounds` tree. Each listing
 must be complete and fit 256 KiB and 64 entries. It constructs raw file
@@ -736,24 +494,22 @@ first save checks those bytes against the preview. A replacement at
 the same path cannot change the picture held by the editor. A write
 to the opened picture invalidates the save.
 
-The starting palette uses the same color plan as a duplicate. The
-optional `design.import` report records the original source label,
+The starting palette uses the same color plan as a copy. The
+import report records the original source label,
 credits, inferred roles, skipped fields and export restrictions.
 For Omarchy, `mapping` records the supplied depth and syntax roles
 and the priority of named terminal colors. For Base24, it describes the original desktop assignments,
 terminal white and the bright ANSI order. For Ghostty, it describes
 the cursor, selection and indexed palette. The terminal uses Line as
 its selection background and derives legible text from Text. A supplied
-selection foreground stays in the report. The report travels with the
-draft across edits and participates in revision checks. The
-stored `private-pictures` rule determines the sharing notice.
-Individual draft queries include the report. Pages of summaries
-omit it. A catalog save or portable export retains the public credits.
-The source path and unconverted settings stay out of both.
+selection foreground stays in the report. The caller gets the report with
+the theme and `theme create` puts it in its answer. The theme keeps only
+the credits, and a portable export carries them. The source path and
+unconverted settings stay out of both.
 
 ### Agent artwork
 
-For the person, the [artwork action](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
+For the person, the [artwork action](../../libs/crowbar-actions/src/appearance/library/artwork.rs)
 asks Lever for `capability-status` on the person's socket. It checks
 the peer UID and gives the handshake and check two seconds in total.
 Lever resolves the image generation capability. If it is off, unavailable
@@ -777,14 +533,19 @@ The action supplies a unique request ID and a new output path in a
 private temporary directory. Lever checks the reference and generates
 the image. The action checks the reply against the request ID, destination,
 backend, Model and image limits. It verifies the regular file, size,
-format, dimensions and digest and uses the local draft picture decoder.
+format, dimensions and digest and uses the ordinary picture reader.
 The temporary output goes away on success or failure. Cancel, Escape,
 window close and terminal interruption signal cancellation. The worker
 checks for cancellation while waiting, sends `cancel-capability` for
 this request and ignores late results. Studio keeps the window open until
 the worker removes its temporary files. Cancellation and publication
-compete for a single decision immediately before the draft store's
-atomic rename. A cancelled request cannot publish a draft.
+compete for a single decision immediately before the theme is
+published. A cancelled request leaves none.
+
+[`generate_picture`](../../libs/crowbar-actions/src/appearance/library/artwork.rs)
+is that request alone. It returns a checked picture and saves nothing, so
+any page can offer generation and decide what the picture is for. The
+command makes a new theme from it.
 
 In an Agent thread the [shipped guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
 uses Lever's permission-checked `generate_image` tool or the native
@@ -803,111 +564,22 @@ turn. The action checks the offer before and after bounded import and
 once more under the appearance writer lock before publication. The last
 check has 250 ms. A lost offer or timeout discards the staged copy.
 
-Both paths use a generic picture name, verify the staged copy and
-publish revision 1 under a random ID. The `artwork` marker keeps the
-picture in private draft review. It cannot reach a desktop preview,
-catalog save or Apply. Like other imported pictures it stays out of
-[portable export](#portable-export) even after Keep.
-
-Keep and Discard work without a harness. Both check the saved record,
-picture digest and file list under the appearance writer lock. Keep
-publishes an ordinary draft with the reviewed edits at revision 2.
-Discard ends a matching preview for this caller and removes just
-the temporary draft. Another client's Keep or Discard invalidates an
-open decision. Studio can save the open edits as a separate copy.
-Applying the kept draft uses the same review as any saved design.
-
-### Warmer suggestions
-
-The [shared action](../../libs/crowbar-actions/src/appearance/drafts/suggestions.rs)
-reads the saved appearance and a catalog palette under the appearance
-lock. Without an explicit ID it checks that the current catalog entry
-still matches the saved design. It includes the source design's local
-accent and keeps a personal lock separate. [Honey, Clay and Rosewood](../../libs/crowbar-theme/src/editing/warmth.rs)
-tint the surfaces and foregrounds in OKLCH. When contrast correction
-has to replace the surfaces, each treatment tints the readable fallback
-and checks contrast again. The designs retain the tone and palette
-credit. The action takes no picture or window input.
-
-The report compares the source and each proposal after applying the
-accent lock and readability corrections, before Studio Mode and high
-contrast. It resolves the original palette with the lock taking precedence
-over the local accent. The editable draft keeps that local accent underneath
-the lock. The report names the display settings and desktop revision.
-The editor's swatches and color measurements show the designs. Its
-sample scenes also apply the desktop fonts, lock and display settings.
-
-One [private file](../../libs/crowbar-actions/src/appearance/drafts/storage/requests.rs)
-under `theme-drafts/` publishes the three revision 1 records together.
-Each ID combines a random request key and its position. The set stays
-available across restarts. Saving a suggestion writes a regular draft
-directory at the same ID with the next revision. It takes precedence
-over the temporary record. Dismissing the set removes only the request
-file. Both operations use the same lock and check the saved state.
-
-### Applying a saved draft
-
-[Apply draft](../../apps/theme-studio/README.md#apply-a-draft) is an
-explicit choice outside a trial. Studio checks the opened snapshot
-and reviews the current appearance. The command checks the supplied
-draft revision and requires a desktop revision. The action refuses
-unsaved edits and an active trial owned by the caller.
-
-The [catalog writer](../../libs/crowbar-actions/src/appearance/themes/catalog.rs)
-stages the personal theme with the selected picture first. Under the
-appearance lock it checks the desktop revision, complete saved draft,
-staged theme and image digests. It refuses an existing name. It carries
-the current fonts, icons and cursor into the new design and keeps locks
-and any pinned picture. If publishing the selection fails, the writer
-tries to move the theme back to staging. A successful selection records
-one appearance revision. Undo restores the desktop and leaves the personal
-theme available. The draft remains independent of both.
-
-### Comparing drafts
-
-[Compare](../../apps/theme-studio/README.md#compare-drafts) takes a snapshot
-of the working design and the available draft summaries. Resolving a tone
-from a summary needs no picture read. Both sides use the same
-[scene inputs](../../libs/crowbar-theme/src/review/scenes.rs), renderer and
-scroll position. The [comparison](../../libs/crowbar-theme/src/editing/comparison.rs)
-compares all 36 resolved roles before display adjustments. It identifies a
-representative use by role, including a specific token, button state or
-ANSI slot. The samples use readable display colors. Changing the simulated
-tone leaves the plan, selected tone in the editor and Undo stack alone.
-
-**Try on desktop** requires a saved side. Artwork awaiting Keep stays
-in the simulator. The [draft action](../../libs/crowbar-actions/src/appearance/drafts/trial.rs)
-binds its ID, revision and simulated tone to a SHA-256 fingerprint of the
-saved choices, color plan, original palette, ordered picture names and
-digests, and that tone. The launcher verifies the fingerprint, checks
-the selected picture against its digest and rechecks the manifest after
-decoding. A pinned photo takes precedence and skips decoding. The trial
-keeps the desktop fonts, icons, cursor and locks without taking adjustments
-from a catalog entry of the same name. The owner receives the draft identity. The shell and
-native watchers get a temporary identity and generic labels.
-
-The editor owns the connection while the launcher prepares and displays
-the trial. Escape, Cancel and closing the editor release it, even during
-staging. A late reply belongs only to the comparison that opened it.
-The [desktop trial rules](#apply-preview-and-recovery) govern expiry,
-lock and restoration. A private trial cannot publish a theme or a desktop
-revision. To keep the design, end the trial and [apply the saved draft](#applying-a-saved-draft).
+A returned picture becomes a new personal theme with a generic name and
+colors taken from it. The Agent shows it to the person and asks before
+applying it. A rejected one is deleted like any other theme. Like other
+imported pictures it stays out of [portable export](#portable-export).
 
 ### Portable export
 
 [Theme Studio](../../apps/theme-studio/README.md#export-a-theme) asks
 Files for a new name and runs the [export action](../../libs/crowbar-actions/src/appearance/export/mod.rs)
-on a worker. The editor checks its opened snapshot against the saved
-draft. The command requires a draft ID and revision or an explicit local
+on a worker. It takes a theme's ID and version or an explicit local
 bundle. All callers supply the destination before review.
 
-The draft retains the public credit for a copied collection palette and
-records which recipes the author generated. A personal catalog copy
-carries the palette credit in its optional `credits` field. Duplicating
-that copy preserves the credit even if the original is unavailable.
-Updating a copied recipe with identical settings keeps it private.
-The action checks the saved recipe digests and the draft manifest and
-resolves all three tones independently of desktop preferences.
+A theme of the library exports its colors as one variant, named for its
+tone. A copy carries the credit of its source in the optional `credits`
+field, even if the source is unavailable. Its wallpapers stay private.
+Desktop preferences play no part.
 
 For a local release, [resolution](../../libs/crowbar-theme/src/validation/resolution.rs)
 reads only the supplied parent chain. The [portable copy](theme-spec.md#portable-folders)
@@ -915,7 +587,7 @@ contains the resolved choices and cleared art. Review reports the public
 credits, license files, exclusions and each variant's wallpaper order and
 fallback. The SHA-256 review code covers the request, the destination
 directory's identity, the report, the manifest, the notices and the
-output artwork digests. A draft also contributes its saved fingerprint.
+output artwork digests. A theme also contributes its version.
 The code is local to the review and stays outside the bundle.
 
 Confirmation repeats preparation. A mismatch stops the operation.
@@ -1009,10 +681,12 @@ keeps its compatible wallpaper choices by catalog ID. Rollback can
 restore a choice even if the person skipped Apply and the next release
 removed the picture or variant. When a later update restores a
 missing picture or variant, it can also use the active installed
-design’s wallpaper. The catalog puts a carried wallpaper first.
-A later explicit choice for that design takes precedence.
-Accents, fonts, icons and cursors remain in the appearance record
-under their existing IDs and origins.
+design’s wallpaper. The library lists a carried wallpaper first.
+A later explicit choice for that theme takes precedence. The person's edit
+of a variant stays in their own folder over whichever edition is selected.
+If that edition has no such variant, the edit is listed as a personal theme.
+A release that brings the variant back goes beneath the edit again if the
+current or previous edition had it.
 
 A review code binds the comparison, old and proposed selections and
 saved appearance revision. Pinning, unpinning and rollback use the same
@@ -1027,9 +701,9 @@ to use the prior edition. The watcher follows the selected root.
 
 Rollback swaps the two references after checking the retained files.
 It needs neither the original package nor its installed parents.
-Older editions stay on disk. No catalog decision writes the active
-appearance, its history or application settings. The saved revision
-owns the displayed pixels. Studio checks the palette and picture
+Older editions stay on disk. No update, pin or rollback writes the
+desktop or application settings. The saved record owns the displayed
+pixels. Studio checks the palette and picture
 before marking a release active and verifies the displayed catalog
 entry again when applying it. A pinned personal picture stays in place.
 
@@ -1042,91 +716,51 @@ independent of the other pictures and of the original download.
 
 ## Action contracts
 
-The [appearance commands](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
-read and edit built-in preferences with `appearance get` and `appearance set`.
-`theme list` pages through the catalog with favorites and recent ranks.
-`theme favorite ID [--remove]` changes the private list without recording
-a desktop change. `theme validate` checks a local bundle and
-`theme apply ID [BACKGROUND]` chooses a catalog design.
-`theme preview ID [BACKGROUND]` tries a choice, `theme cancel TRIAL_ID`
-drops it and `theme apply ID --trial TRIAL_ID` keeps that exact selection.
-`theme preview --draft ID --expected-revision N [--variant TONE]`
-tries a private draft with its selected picture. Only a catalog preview
-can be kept. `appearance get` includes the caller's trial when one is active.
-`theme artwork` checks for generation and handles an artwork trial.
-`theme suggest [--from ID]` prepares three editable drafts.
-`theme suggest --cancel REQUEST` dismisses the remaining temporary drafts.
-`theme apply --draft ID --expected-revision N --expected-appearance M`
-adds and selects the reviewed design.
-`wallpaper set BACKGROUND` and `wallpaper next` use the active design.
-`wallpaper pin PATH` pins a local picture. `wallpaper follow` releases it.
-An explicit wallpaper selection also releases it. `appearance get`
-reports `wallpaper_pinned` independently of history pins.
-The `appearance sync` action retries app settings for the latest save.
-`appearance history` lists local changes and `appearance pin` retains one.
-`appearance remove` deletes a prior unpinned entry after review.
-`appearance restore` brings back a saved choice and `theme undo` reverses one edit.
-The saved appearance identifies the catalog entry, theme background,
-wallpaper origin and pixel revision even in Studio Mode. Each change
-reports the choice it committed. A pending Undo decision or a request
-that leaves the desktop unchanged reports the current choice.
-
-The table includes proposed actions and extensions to these contracts.
-Update the command, generated catalog and readers together.
+`crowbar describe` lists the exact input and output of each action, and the
+[README](../../libs/crowbar-actions/README.md#the-saved-desktop) explains
+them.
 
 | Action | Input | Observable result |
 | --- | --- | --- |
-| `appearance get` | Optional app or field | Committed identity, revision, effective values and sources, with any trial identified separately |
-| `appearance set` | Partial typed edit and expected revision | Changed fields and resulting revision. Omitted values survive |
+| `appearance get` | No arguments | The saved desktop, with the caller's trial identified separately |
+| `appearance set` | Any settings and an optional expected revision | The saved desktop and the result for each app. Omitted settings stay |
+| `appearance undo` | Optional expected revision | The desktop before the last change, as a new revision |
+| `appearance reset` | No arguments | A readable desktop and paused automatic changes |
 | `appearance sync` | No arguments | Current revision and status for each app |
-| `theme list`, `theme validate` | Catalog filters or local bundle | IDs, variants, favorites and coverage, or validation findings |
-| `theme preview`, `theme cancel` | Catalog choice, saved draft revision and optional tone, or trial ID | Trial ID, sequence, base revision and any draft choice, or restored current revision |
-| [`theme artwork`](../../libs/crowbar-actions/README.md#agent-artwork) | No arguments to check, offer plus prompt and optional reference to generate, offer plus picture to return, or draft ID to keep or discard | Availability, a private draft for review, or the result of the decision |
-| [`theme suggest`](../../libs/crowbar-actions/README.md#warmer-suggestions) | Optional catalog ID, or a request ID to dismiss | Three private draft choices with changed colors, fonts, locks and desktop revision, or a dismissal count |
-| `theme apply`, `theme random` | Catalog selection, trial ID, chosen draft with both revisions, or favorites filter | Actual chosen ID, revision and integration results |
-| `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |
-| `wallpaper pin`, `wallpaper follow` | Local image path or no arguments | Pinned picture or restored theme background |
-| `appearance history` | Optional local day, minute on that day, Agent filter and older-page cursor | Local changes, next cursor and, for a search, match count, resolved filters, status and desktop revision |
-| `appearance pin` | Retained revision, optional removal and optional expected revision | Resulting pin state |
-| `appearance remove` | Unpinned prior revision and optional expected revision | Removed revision and unchanged desktop revision |
-| `theme undo` | Latest or named edit, optional Agent check, review or overlap decision and expected revision | Proposed or applied changes, overlapping values, saved choice and any app updates |
-| `appearance restore` | Retained revision and optional expected revision | Restored fields, saved choice and any app updates |
-| `appearance reset` | Recovery request | Safe appearance and paused automatic changes |
-| `theme drafts`, `theme create` | Offset, detail request, or name and optional source, choices and role colors | Page of summaries, individual details, or a new draft at revision 1 with its contrast pairs below target and any [import report](#local-color-imports) |
-| `theme edit`, `theme save` | Draft ID, reviewed revision and edit or catalog name | Edited draft summary with its contrast pairs below target, or an independent personal theme ID and name |
-| [`theme export`](../../libs/crowbar-actions/README.md#export-a-theme) | Saved draft or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |
+| `theme list`, `theme show` | Optional offset and hidden themes, or an ID | The library with origins, versions, favorites and recent ranks, or one theme with its colors and contrast |
+| `theme create` | A name, one optional source, choices and role colors | A new theme with its version, contrast pairs below target and any [import report](#local-color-imports) |
+| `theme edit` | ID, version and changes | The theme with its new version and contrast. The desktop stays |
+| `theme reset`, `theme delete` | ID and version | The original's entry, or whether the theme was hidden and where the desktop moved |
+| `theme restore`, `theme favorite` | ID | The theme's entry, or its mark |
+| [`theme artwork`](#agent-artwork) | No arguments to check, an offer with a prompt and optional reference to generate, or an offer with a picture to return | Availability, or a new theme |
+| `theme preview`, `theme cancel` | ID with an optional background, or a trial ID | Trial ID, sequence and base revision, or the current revision |
+| `theme apply` | ID with an optional background or trial ID | The saved desktop and the result for each app |
+| `wallpaper set`, `wallpaper next` | A background of the applied theme, or no arguments | The saved desktop |
+| `wallpaper pin`, `wallpaper follow` | A local image, or no arguments | The saved desktop with the picture pinned or released |
+| `theme validate` | A local bundle | Validation findings |
+| [`theme export`](#portable-export) | A theme and version or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |
 | [`theme download`](#installed-releases) | Public GitHub repository, exact commit and archive SHA-256 | Private download ID and byte count |
 | [`theme install`](#installed-releases) | Local package or download ID, optional review, digest and alias | Family ID, version, variant IDs, warnings, digest and whether the release was installed |
-| [`theme update`](#release-updates) | Installed family ID, optional package, download ID, pin, unpin or rollback, optional acceptance code | Selected and proposed releases, changes, missing assets, conflicts and review code. Confirmation changes only the catalog |
-| [`profile list`](../../libs/crowbar-actions/README.md#appearance-profiles) | No arguments | Current revision and saved names, themes, variants and styles |
-| `profile save` | New name and optional expected revision | Saved combination without a desktop change |
-| `profile compare` | Optional starting name and target name | Resolved choices, differences, availability and review codes |
-| `profile apply` | Name and optional review code | Resulting appearance revision and any app updates |
+| [`theme update`](#release-updates) | Installed family ID, optional package, download ID, pin, unpin or rollback, optional acceptance code | Selected and proposed releases, changes, missing assets, conflicts and review code. Confirmation changes only the library |
 
-For example, these proposed CLI commands let a person compare two themes,
-keep one, adjust it and take back just the accent edit.
+A person compares two themes, keeps one, changes the style and takes just
+that back:
 
 ```sh
-crowbar theme list
 crowbar theme preview nord
 crowbar theme preview tokyo-night
 crowbar theme apply tokyo-night
-crowbar appearance set --accent '#ff8c42'
-crowbar theme undo
+crowbar appearance set --style sharp
+crowbar appearance undo
 ```
 
-A second preview from the same terminal replaces its first trial. Bind
-a trial to the invoking client context and verify ownership on replacement,
-Apply or Cancel. Applying a different selection resolves it afresh.
-Use `appearance set` for common fields such as accent, style and typography. Give new operations
-such as pinning the same typed coverage as their controls. Mark
-queries read-only and changes, including temporary trials, as mutating.
-Personal appearance changes require no root. Never let a package request
-installation of software. Return structured invalid-input, conflict,
-unavailable and I/O errors. Keep private paths out of shell replies.
+Queries are marked read-only, and changes, including temporary trials, as
+mutating. No appearance action needs root or installs software. Errors are
+structured as invalid input, conflict, unavailable or I/O, and replies to
+the shell carry no private paths.
 
-For each action include description, typed decoding, dispatch, CLI help,
-parity rules and tests of the generated catalog. Each Fulcrum wire change
+A new action brings its description, typed decoding, dispatch, CLI help,
+parity rule and tests of the generated catalog. Each Fulcrum wire change
 extends the [shell control fixtures](../../compositor/tests/fixtures/shell-control/)
 and readers on both sides, with CI classification. The shell uses
 `set_theme` for peers without a supported frame protocol or after a refused

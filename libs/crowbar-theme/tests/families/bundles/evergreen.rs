@@ -45,7 +45,7 @@ fn evergreen_resolves_and_exports_offline_with_reviewed_colors_and_original_art(
         assert_eq!((colors.accent, colors.success), (accent, success));
         assert_ne!(colors.focus, colors.accent);
         let pairs = review::checks(colors);
-        assert_eq!(pairs.len(), 76);
+        assert_eq!(pairs.len(), 70);
         for pair in pairs {
             assert!(pair.passes(), "{id} · {pair}");
         }

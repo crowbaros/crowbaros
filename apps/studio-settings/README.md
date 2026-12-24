@@ -1,9 +1,9 @@
 # Studio Settings
 
 Studio Settings is a native Rust and GPUI app. The
-[Appearance page](#appearance) previews the installed catalog and personal
-designs. Preview, Undo and Save are separate steps. The window warns
-before closing with unsaved changes.
+[Appearance page](#appearance) previews every theme in your library.
+Preview, Undo and Save are separate steps. The window warns before closing
+with unsaved changes.
 
 ## Build and run on Void
 
@@ -35,7 +35,7 @@ Use `--page displays` or `crowbar-studio-settings://displays` to open
 Displays directly. A second invocation focuses the person's existing
 window. With no page it leaves the current page in view. A page request
 leaves unsaved work and unconfirmed display changes in place. When an
-Appearance draft blocks a request, the footer explains how to continue
+unsaved Appearance change blocks a request, the footer explains how to continue
 and focus moves to **Save changes** when available.
 
 ## Fjord idle art
@@ -78,176 +78,134 @@ then press Enter. **Back** or Escape returns to the current page.
 
 ![The page list with Appearance selected in One Dark](docs/assets/compact-pages.webp)
 
-In Appearance, the page scrolls between the page name and the draft
-actions. **Desktop preview** means you’re trying the draft on the
-desktop. **Settings preview** means only Settings shows the draft.
+In Appearance, the page scrolls between the page name and the actions.
+**Desktop preview** means you’re trying your changes on the desktop.
+**Settings preview** means only Settings shows them.
 When space is tight, look for **Live** or **Local** by the page name.
 
-**Error details** opens the full message. For a conflict over a style,
-accent, font, icon or cursor, compare **Saved** and **Draft** here.
-Go back to keep editing or choose **Reload saved** to discard the draft.
-If you close Settings with unsaved changes, Escape keeps the draft open.
-**Discard** closes the window without saving.
+**Error details** opens the full message. Go back to keep editing or choose
+**Reload saved** to drop your changes. If you close Settings with unsaved
+changes, Escape keeps the window open. **Discard** closes it without saving.
 
 ![Nullkeel Light selected in a local Settings preview at 300%](docs/assets/compact-preview.webp)
 
 ## Appearance
 
 The desktop preview shows your wallpaper behind two sample windows, the
-bar and the dock. It uses the draft's palette and style. The heading names
-the design. **Active** marks the saved desktop. After an edit, **Preview**
-and the name of the saved choice appear together. **Undo** and **Save
-changes** appear at the foot of the window. An outer ring marks
+bar and the dock, in the colors and style you are trying. The heading names
+the theme. **Active** marks the saved desktop. After an edit, the scope of
+the preview and the name of the saved theme appear together, and **Undo**
+and **Save changes** appear at the foot of the window. An outer ring marks
 keyboard focus. The check mark stays with the selected card as you Tab.
 
-**Super+Shift+A** opens Appearance. From the shell's
-[Quick Theme Switcher](../shell/README.md#quick-theme-switcher), choose
-**Customize** to bring a live preview here. Settings checks the saved
-revision, design and artwork before accepting the choice as an unsaved
-draft. **Desktop preview** means the desktop is trying the same choice.
-The switcher preview keeps its original deadline. You can also start
-directly in Settings.
+**Super+Shift+A** opens Appearance. Try a theme, change the font or adjust
+the bar. **Desktop preview** means the shell and participating apps show
+your changes as you work. Files for other programs stay untouched until
+Save. If the desktop is unavailable or the preview ends, **Settings
+preview** means the changes are visible only here. They stay available for
+editing.
 
-Try a theme, edit an accent, change the font or adjust the bar. The
-shell and participating apps show the draft as you work. Editor also
-previews its own selection in **Apps**. Files for other programs stay
-untouched until Save. Studio Mode keeps the window neutral. If the
-desktop is unavailable or the preview ends, **Settings preview** means
-the draft is visible only in Settings. It stays available for editing.
 Only one app can preview the desktop at a time. A preview lasts up to
-two minutes from the last edit. Undo, closing the editor or locking
-the screen releases it. Leaving Appearance keeps your draft in Settings
-and releases the desktop for other apps. A picture that finishes loading
-after you leave stays in the draft. When you return, the next edit
+two minutes from the last edit. Undo, closing the window or locking
+the screen releases it. Leaving Appearance keeps your changes in Settings
+and releases the desktop for other apps. When you return, the next edit
 starts a new preview. If another app saves a change, the new desktop
-stays visible until you make another edit. After desktop recovery, undo
-or reload the old draft before starting a new preview.
+stays visible until you make another edit.
 
-Nullkeel Dark, Nullkeel Light and Warm Paper come first. The gallery
-also shows the rest of the [offline collection](../../docs/appearance/collection.md#offline-installation)
-and designs you make in Theme Studio. A star marks favorites from Quick
-Themes. Settings reads them when the window opens and when you return
-to it. Search by name, catalog ID, variant,
-tone or source. For example, try `personal dark` or `mocha`. Enter tries
-the first match. With an empty search, Enter returns to the current
-choice. **Clear search** reveals your choice again, even after
-a search with no results. Filtering leaves your draft alone.
+The [Nullkeel themes](../../docs/appearance/nullkeel.md), Warm Paper and the
+two High Contrast themes come first. The gallery also shows the rest of the
+[offline collection](../../docs/appearance/collection.md#offline-installation)
+and the themes you make in Theme Studio. A star marks favorites. Search by
+name, theme ID, variant, tone or source. For example, try `personal dark` or
+`mocha`. Enter tries the first match. With an empty search, Enter returns to
+the current choice. **Clear search** reveals your choice again, even after
+a search with no results. Filtering leaves your choice alone.
 
 Scroll by row, drag the theme scrollbar, or click above or below its
 thumb. The gallery fits one to three rows to the window. In a narrow
 window, use the arrows beside search to browse themes. A small sample
 sits beside each name. Use the arrows beside the wallpapers to see more
 pictures. Page Up and Page Down work on both sets of tiles. In a short
-window the wheel scrolls the page first. These gestures leave the draft
-alone.
+window the wheel scrolls the page first. These gestures choose nothing.
 
 Choose a theme to try its colors and wallpaper together. You see the
-picture last saved for that design, or its first picture. Choose a
-wallpaper to remember it for that design when you save. Studio Mode covers the
-colors and pictures with a neutral preview. The names and selection
-marks stay visible. Turn it off to see the underlying choice again.
+picture last saved for that theme, or its first picture. Choose a
+wallpaper to remember it for that theme when you save. If a theme was
+edited after you applied it, the line under its name says so. Choose the
+theme again and save to put the new colors on the desktop.
 
 **Choose image…** previews a personal picture across themes.
 **Replace…** tries another picture. **Unpin** reveals the theme wallpaper.
-While pinned, you can browse wallpaper cards without changing the photo.
-**Save changes** keeps a private copy of the chosen pixels together with
-the rest of the draft. You can move the original file after choosing it.
-**Undo** restores the saved picture and pin. An unreadable file leaves the
-draft intact.
+While a picture is pinned, choosing a theme wallpaper asks you to unpin
+first. **Save changes** keeps a private copy of the chosen pixels together
+with your other changes. You can move the original file after choosing it.
+**Undo** restores the saved picture and pin. An unreadable file leaves your
+changes intact.
 
-**Customize** shows the theme variant and source, the wallpaper choice,
-the personal accent and links to [Style](#desktop-style-and-density),
-[Typography](#typography), [Icons & cursors](#icons) and [Apps](#application-colors).
-The accessible label for **Variant** includes the theme ID. Press
+**Customize** shows the theme's variant, source and ID, the wallpaper choice
+and links to [Style](#desktop-style-and-density), [Typography](#typography)
+and [Icons & cursors](#icons). These choices hold for every theme. Press
 **Ctrl+I** to open the details and focus **Customize**. While focus is
-in the panel, **Shift+Page Down** and **Shift+Page Up** scroll the text
-without changing the draft. When a page moves, the focus ring surrounds
-the panel. Tab continues to **Reset theme**.
-
-**Reset theme** clears the selected design's local accent, fonts,
-icons and cursor, then tries its first wallpaper. It keeps locks, a pinned picture,
-the desktop style, Studio Mode, high contrast and reduced motion,
-including unsaved changes. Undo can still return you to the saved desktop.
+in the panel, **Shift+Page Down** and **Shift+Page Up** scroll the text.
+When a page moves, the focus ring surrounds the panel.
 
 **Theme Studio** opens the [editor](../theme-studio/README.md) in a
-separate window. The draft stays in Settings, even if the launch fails.
-When the editor opens, Settings releases the desktop for its previews.
-A picture still loading in Settings stays local until your next edit
-there. The gallery picks up designs you save in the editor.
+separate window with the theme you are looking at. Your changes stay in
+Settings, even if the launch fails. When the editor opens, Settings releases
+the desktop for its previews. The gallery picks up themes you save there.
 
-**Save changes** applies the draft to the desktop and keeps it across a
-reboot. **Undo** drops the preview and returns to the latest saved
-choice. To reverse a change you already saved, use
-[`crowbar theme undo`](../../libs/crowbar-actions/README.md#history-and-undo).
-Changing only an access switch keeps the latest saved theme and background,
-including changes made in another app. The desktop check covers Save,
-Undo and the theme kept across a reboot.
+### Save and Undo
 
-Opening Settings and choosing **Reload saved** read the saved appearance
-and catalog in the background. You can leave the page or close the window
-as the controls load. A single worker decodes the desktop picture and
-up to fifteen theme and three wallpaper thumbnails at up to 384 × 216 pixels each. Saved
-artwork comes from its committed pixels, even if the catalog file changes.
-A missing preview leaves the name available. If a
-catalog file changes after its thumbnail loads, choose the picture again
-before saving. The three built-in wallpaper choices on the presets use
-the shell's own artwork. Choosing the same theme again keeps the pending
-wallpaper. An error keeps the draft open. **Reload saved** discards the
-draft after a successful read.
+**Save changes** applies everything you changed in one step and keeps it
+across a reboot. Settings you left alone keep their latest saved value,
+including changes made in another app since you started.
 
-### High contrast and reduced motion
+With changes waiting, **Undo** or **Ctrl+Z** drops them and returns to the
+saved desktop. With nothing waiting, it reverses the last saved change to
+the theme, wallpaper or any setting on this page, whichever app made it.
+A second Undo brings that change back. If the desktop changed a moment
+before, Undo stops and shows the newer one.
+[`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo) does
+the same.
 
-Turn on **High contrast** to preview stronger colors, opaque panels and
-distinct keyboard focus. With **Desktop preview**, ordinary window
-frames follow the draft too. In a Settings-only preview, the frame keeps
-saved high contrast while you try turning it off. Save to keep the
-choice across themes. Undo drops the preview. The theme, personal
-accent, locks and style remain available underneath the switch.
+If a save fails, the message says why and your changes stay. If a theme or
+wallpaper you chose disappears before you save, Settings drops that choice,
+says so and keeps the others. **Reload saved** reads the saved appearance and
+the themes again and drops your changes.
 
-![High contrast has focus. Checks mark the selected theme and wallpaper.](docs/assets/contrast.webp)
+### Contrast and reduced motion
 
-A private palette can make its own labels disappear. **Contrast adjusted**
-means the desktop repaired the ink or chose readable colors for the same
+**High Contrast Dark** and **High Contrast Light** are themes. Choose one
+for strong labels, bold frame borders and a distinct keyboard focus.
+
+A theme's palette can make its own labels disappear. **Contrast adjusted**
+means the desktop repaired the colors or chose readable ones for the same
 tone. In a compact preview look for **Safer colors** beside Undo and Save.
 **Local** means a Settings preview. **Live** means a desktop preview.
-Theme Studio still shows the original swatches.
+Theme Studio still shows the original colors.
 
-**Reduced motion preference** starts on. Either switch skips the
-[wallpaper fade](../shell/README.md#wallpaper-transitions). Turn both off
-and save to allow it. Switching high contrast on or off leaves the
-reduced motion setting alone. [Desktop recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
-keeps both preferences.
+**Reduced motion** starts on and skips the
+[wallpaper fade](../shell/README.md#wallpaper-transitions). Turn it off
+and save to allow the fade. [Desktop recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+keeps this choice.
 
-[High contrast at 300%](docs/assets/contrast-compact.webp) ·
 [Safer colors with large bold text](docs/assets/safer-colors.webp)
 
 ### Desktop style and density
 
 Choose **Customize → Style…** or press **Ctrl+Shift+I**. Try Crowbar,
-Minimal, Glass, Sharp, Soft or Classic. Choose Compact, Comfortable or
-Spacious density to set the spacing and sizes. You can change the
-palette without giving up these choices.
-
-![Saved Glass style with Minimal effects in Nullkeel Light. Deep shadow and Glass opacity stay selected.](docs/assets/desktop-style.webp)
+Sharp, Soft or Minimal. Choose Compact, Comfortable or Spacious density to
+set the spacing and sizes.
 
 Open **Fine-tune style** to set the bar height, dock icon size, frame
-border, corners, shadow, opacity and effects. These choices survive a
-change of style or density. Choose **Inherit** on a size or material row
-to follow the style or density again. **Reset style** restores Crowbar,
-Comfortable density and Automatic effects. It clears the overrides and
-keeps your colors and wallpaper.
+border, corners and shadow. These choices survive a change of style or
+density. Choose **Inherit** on a row to follow the style or density again.
+**Reset style** restores Crowbar and Comfortable density, clears the
+fine-tuning and keeps your colors and wallpaper.
 
-The sample shows the bar, dock and two windows. It gives the bar height,
-dock icon size and opacity. **Opaque for contrast** means the desktop
-needs a solid background to keep text and focus readable. The desktop
-uses your chosen opacity again when the palette allows it. With
-**Desktop preview**, the bar, dock and window frames show the style
-as you work. **Save changes** keeps it.
-
-**Automatic** and **Full** look the same on both current renderers.
-They support shadows and keep titlebars opaque because they lack blur.
-**Minimal** also makes the bar and dock opaque and hides shadows.
-Switch back to restore the opacity and shadow you chose.
+The sample shows the bar, dock and two windows and names the bar height
+and dock icon size. High contrast themes always use bold borders and no
+shadows.
 
 Floating windows show the selected top corners and shadow. Snapped and
 maximized windows have square corners and no shadow. If you choose
@@ -256,19 +214,11 @@ maximized windows have square corners and no shadow. If you choose
 Tab to a row and press Enter or Space. Browse with the arrows, Home or
 End. Press Enter or Space to choose, or Escape to leave the row alone.
 In a narrow window, press Shift+Tab twice from the closed **Style** row
-to see the sample. **Theme details** takes you back to the accent and
-wallpaper information. The [command line](../../libs/crowbar-actions/README.md#desktop-style-and-density)
-offers the same nine choices.
+to see the sample. **Theme details** takes you back. The
+[command line](../../libs/crowbar-actions/README.md#desktop-style-and-density)
+offers the same choices.
 
-If another app changes a setting you edited, compare **Saved** and
-**Draft** above the sample. Changes to other settings appear in your
-draft automatically. To start from the latest saved choices, note the
-edits you want to keep, choose **Undo** to discard the entire draft,
-then reapply those edits.
-
-| Sample at 300% | Frame border at 300% | Effects at 300% |
-| --- | --- | --- |
-| ![Keyboard focus around the entire sample in a local Glass preview](docs/assets/style-sample.webp) | ![The focused Frame border row shows Bold above Undo and Save](docs/assets/style-border.webp) | ![Full is selected and Minimal has keyboard focus](docs/assets/style-effects.webp) |
+[The Frame border row at 300%](docs/assets/style-border.webp)
 
 ### Typography
 
@@ -276,10 +226,8 @@ Choose **Customize → Typography…** or press **Ctrl+Shift+T** on
 Appearance. **Text size** sets the size of body text in pixels. Headings,
 captions and technical text keep their proportion to it. The buttons,
 rows and fields that hold text grow with it. Spacing, icons and borders
-stay as they are. The size is yours alone: it belongs to no theme and
-stays through every theme change and **Reset theme**. It is separate
-from the [scale](#displays) of each display, which also sizes
-pictures, icons and spacing.
+stay as they are. It is separate from the [scale](#displays) of each
+display, which also sizes pictures, icons and spacing.
 
 Click **−** or **+** to move one stop through 11, 12, 13, 14, 15, 16,
 18 and 20 px. The default is 13 px. Click the size or Tab to it to use
@@ -312,333 +260,59 @@ desktop. For distinct weights, install the separate Regular, Semibold
 and Bold faces. Reopen the app to check them again. The shell checks
 for installed fonts when it starts.
 
-![Space Grotesk uses one face for all weights. Space Mono uses the same face for Semibold and Bold.](docs/assets/font-weights.webp)
-
-| Inter missing | Inter installed |
-| --- | --- |
-| ![Manrope stands in for a locked Inter choice](docs/assets/font-missing.webp) | ![The same lock displays Inter after installation](docs/assets/font-installed.webp) |
-
-![Two independent font choices and their bundled fallbacks in Nullkeel Dark](docs/assets/typography.webp)
-
 Choose **Regular**, **Semibold** or **Bold** for each font. Tab to a
 row, press Enter or Space and use the arrows to browse. Press Enter to
 choose or Escape to cancel. In a narrow window, Tab also visits each
-sample. Escape from a closed row returns to theme details.
-
-**Lock** keeps that family and weight across themes. While locked,
-the rows edit the selected theme's choice underneath. Turn off the lock
-to use it. **Use default** clears just that theme's settings for one
-font. With **Desktop preview**, the shell and participating apps
-show the text size and fonts as you edit. **Save changes** keeps the
-choices. **Undo** discards the whole draft. If another app saves a
-conflicting font, compare the saved and draft values, note the edits
-you need, then undo and reapply them. If the text size changed
-elsewhere after you stepped it, Save names the text size and keeps
-your draft: undo to see the saved size, then step again. Unrelated
-edits follow the saved settings.
-
-| Interface at 300% | Monospace at 300% |
-| --- | --- |
-| ![The focused Manrope sample names the missing Source Sans 3 family](docs/assets/font-interface.webp) | ![The focused IBM Plex Mono sample shows similar characters and names the missing Source Code Pro family](docs/assets/font-monospace.webp) |
+sample. Escape from a closed row returns to theme details. **Use default**
+returns one font to its bundled family at Regular weight.
 
 The [command line](../../libs/crowbar-actions/README.md#typography)
 offers the same text size and font choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
-clears all font choices and locks and returns the text size to 13 px.
+returns to the bundled fonts at 13 px.
 
 ### Icons
 
 Open **Customize → Icons & cursors…** or press **Ctrl+Shift+O** on Appearance.
 Choose **Outline** for rounded strokes, **Solid** for filled shapes or
-**Duotone** for two intensities of the same ink. Choose **Accent** to
-follow the current accent, a color such as **Gold** to keep folders
-distinct, or **Neutral** for the text color. **Inherit** clears just
-that row for this theme. The bundled defaults are Outline and Accent.
-
-![Duotone icons and Gold folders locked across themes](docs/assets/icons.webp)
+**Duotone** for two intensities of the same ink. For folders, choose
+**Accent** to follow the theme's accent, a color such as **Gold** to keep
+them distinct, or **Neutral** for the text color. The defaults are Outline
+and Accent.
 
 Tab to a row, press Enter or Space and use the arrows to browse. Enter
 chooses the highlighted option. Escape cancels. The sample shows
 folders, app controls and status indicators at two sizes. On a narrow
-screen, press Shift+Tab from **Icon treatment** to inspect it. The
-caption names the displayed choices. Wider screens also show where
-they came from.
+screen, press Shift+Tab from **Icon treatment** to inspect it.
 
 [Large text at 300% scale](docs/assets/icons-compact.webp)
 
-**Lock icons** keeps both choices across themes. While locked, edits
-apply to the theme underneath. Unlock to see them. **Studio Mode**
-shows neutral folders and keeps the chosen color. **Undo** discards
-the draft. If a save reports a conflict, note your edits, undo and
-reapply them to the saved choices.
-
-With **Desktop preview**, [Files and the file picker](../files/README.md#icons),
-the shell and other native apps show your icon choices. **Save changes**
-keeps them. The Agent mark stays the same. Other
+[Files and the file picker](../files/README.md#icons), the shell and other
+native apps show your icon choices. The Agent mark stays the same. Other
 apps keep their launcher artwork. A window symbol stands in for missing
 artwork. The [command line](../../libs/crowbar-actions/README.md#icons)
-offers the same choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
-clears every theme's icon choices and the lock.
+offers the same choices.
 
 ### Cursors
 
 Open **Customize → Icons & cursors…** or press **Ctrl+Shift+P** to
 focus **Cursor family**. Choose Outline, Solid or Duotone independently
 of the icons. **Cursor size** offers 20, 24, 32, 40 and 48 logical
-pixels before display scaling. **Inherit** clears just that row for
-this theme. The default is Outline at 24 px.
+pixels before display scaling. The default is Outline at 24 px.
 
-![Duotone at 48 px with the size locked across themes](docs/assets/cursor.webp)
-
-The sample draws the effective cursor at the chosen size. On a small
+The sample draws the cursor at the chosen size. On a small
 screen, press Shift+Tab from **Cursor family** to focus the sample.
-The rows show this theme’s own choices. **Lock family** and **Lock size**
-each keep one choice across themes. For example, lock the size at 48 px
-and select 32 px on another theme. The sample stays at 48 px until you
-unlock the size. [History](#appearance-history) shows both values.
 
-[Large text at 300%](docs/assets/cursor-compact.webp) ·
-[Locked size and local choice](docs/assets/cursor-history.webp)
+[Large text at 300%](docs/assets/cursor-compact.webp)
 
-With **Desktop preview**, the desktop and apps that ask for a standard
-pointer shape show your cursor. **Save changes** keeps the choice.
-An app can hide the cursor or supply its
-own. Apps that read the session’s XCursor settings can still show
-Vanilla-DMZ at 24 px even with **Lock size** on.
-Settings says when the [desktop keeps its own cursor](docs/assets/cursor-unsupported.webp)
-or when it [cannot check support](docs/assets/cursor-offline.webp).
-You can still preview and save in either case.
+The desktop and apps that ask for a standard pointer shape show your
+cursor. An app can hide the cursor or supply its own. Apps that read the
+session’s XCursor settings can still show Vanilla-DMZ at 24 px.
+Settings says when the desktop keeps its own cursor or when it cannot check
+support. You can still preview and save in either case.
 The lock screen and protected prompts keep their own pointer.
 
 The [command line](../../libs/crowbar-actions/README.md#cursors) offers
-the same controls. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
-clears all cursor choices and both locks.
-
-### Application colors
-
-Open **Customize → Apps…** or press **Ctrl+Shift+A**. Choose a palette
-for Editor, Foot or Ghostty. The sample shows what the app will receive
-after **Save changes**. **Undo** discards the draft.
-
-- **Follow desktop** uses the desktop palette.
-- **Always dark** and **Always light** use a matching variant of the
-  desktop theme. If a variant is missing, Settings explains why.
-- **Specific theme** opens a second list. Pick a built-in, installed
-  or personal design. An update or removal leaves the saved colors
-  in place. Choose the theme again to use an updated edition.
-- **Leave unchanged** stops CrowbarOS from writing a terminal's palette
-  or requesting a reload. It keeps the files as they are. Editor has
-  no separate color settings.
-
-Editor shows its colors during **Desktop preview**. The terminals keep
-their settings until Save. Then open a new Foot window for its colors.
-Ghostty can reload when its configuration includes the CrowbarOS palette.
-Settings flags an existing personal configuration or an edited palette
-that CrowbarOS leaves alone. See [application settings](../../libs/crowbar-theme/README.md#application-settings)
-for how the files work. The choices leave the desktop, other apps,
-fonts and global locks alone. Studio Mode and high contrast still apply.
-
-### Personal accents
-
-Choose **Customize** or press **Ctrl+I**. The **Accent** line names the
-color on screen and what sets it. **This theme** shows the local choice
-even under a lock. Choose **Default**, **Blue**, **Orange**, **Green**,
-**Violet**, **Rose** or **Custom**. Tab enters the group at the selected
-swatch. Use the arrow keys to change swatches, Home or End to reach the
-first or last, or Enter or Space to select the focused swatch. The selected
-name is bold.
-
-**Custom** opens a six-digit hex field and an OKLCH picker. A custom
-accent set on the [command line](../../libs/crowbar-actions/README.md#personal-accents)
-opens here too. Opening the field leaves your choices alone. Typing
-the displayed hex value sets it for this theme, even when the color
-comes from a lock. Drag up for more lightness or right for more chroma.
-The muted area lies beyond sRGB. The line marks the contrast limit
-against the theme's surfaces. Tab to the hue strip to change hue.
-If a different hue or lightness limits chroma, moving back restores it.
-Use arrows for small steps, Shift with arrows for larger steps and
-Home or End for the limits. Page Up and Page Down move hue by 30°.
-
-Settings previews a drag locally. Release to send a desktop preview.
-Esc during a drag restores its starting color. **Done** or Enter in the
-hex field keeps the choice in the draft. Esc in the open picker restores
-the previous choice. An incomplete or invalid hex value puts the
-original choice back in the draft. Correct the value, pick a color
-or press Esc before saving. If the page list, a resize or a close
-request interrupts a drag, Settings restores the value you started
-with. Editing a visible accent control dismisses the close prompt
-and keeps the draft.
-
-**Lock across themes** keeps the color you chose. If a theme needs a
-different fill for contrast, the inspector shows the adjusted color
-and the one you chose. Studio Mode hides the color dots and picker,
-keeps the hex field and shows the neutral accent. If another app turns
-on Studio Mode during a drag, Settings cancels the drag and returns
-focus to **Custom**. You can still edit an individual theme under the
-lock. Toggling the lock leaves the picker as you had it. Escape can
-still restore the previous per-theme choice.
-Turn the lock off to reveal that theme's choice. **Default**
-removes its local adjustment and leaves any lock alone.
-
-[Compare the locked green accent with the displayed teal](docs/assets/contrast-lock.webp)
-
-Save changes to recall your choices next time. A personal copy has
-its own accent even when the installed theme has the same ID. If
-another app changes an accent in your draft, review the saved and
-draft colors in the inspector. A lock conflict has its own line.
-Select each affected theme to see its two choices. Choosing the
-original color, unlocking or returning to inheritance keeps your draft
-visible. If the other app restores the original choice, you can save
-normally. Otherwise, **Undo** or **Reload saved** discards the entire
-draft. To keep your edits, note them first, then choose them again
-against the latest saved appearance and save.
-
-### Appearance profiles
-
-Choose **Profiles** beside the theme search field or press **Ctrl+P**.
-Save or undo a draft first. Type a name in **Profile name** and press
-**Enter** or choose **Save profile**. This saves a copy of your current
-choices. The desktop stays as it is. To save a second combination, return
-to Appearance, save your changes, then open Profiles again.
-
-**From** starts with the current desktop. **To** names the profile you
-can apply. With two or more profiles, choose either name in **To** and
-another in **From**. Press **Enter** in the empty name field to reach
-the comparison. Open a list with **Enter**, move with **Up** or **Down**
-and press **Enter** to choose. The samples show the colors you would
-see, followed by the differences between the two choices. Use
-**Shift+Page Down** or **Shift+Page Up** to scroll. **Esc** closes a
-list, then leaves Profiles. Comparing never starts a desktop preview.
-
-**Apply profile** or **Ctrl+Enter** applies the **To** choice. **Undo**
-or **Ctrl+Z** restores the previous desktop in one step while Profiles
-is open. The profile remains available. You can edit the applied choices
-in Appearance without editing the profile or its theme.
-
-A profile includes the theme and variant, style, theme wallpaper, accent,
-fonts, icons and cursor. Text size, Studio Mode, accessibility, locks,
-pinned pictures, app choices and display settings stay independent.
-If you kept a picture from a different theme, saving a profile leaves
-that picture out. Applying the profile keeps your current picture.
-With a photo pinned, a profile can change the wallpaper underneath.
-Choose **Unpin** to preview it and **Save changes** to release the pin.
-Settings shows a renamed theme under its current name. If a required
-theme or picture is unavailable, restore it and press **F5** to check
-again. The [profile commands](../../libs/crowbar-actions/README.md#appearance-profiles)
-and the Agent use the same choices.
-
-### Appearance history
-
-Choose **History** or press **Ctrl+H** on Appearance after saving or
-undoing your draft. The left card shows the current revision. The right
-card starts on the preceding one when available. The current choice
-appears just once at the head of the list. Each card shows the theme,
-the source of the change, its pin and any Agent attribution. Local times
-include the UTC offset so you can tell repeated hours apart.
-Each card explains its accent and shows any local choice beneath a lock.
-Compare the style, density, effects and overrides on each card. If both revisions
-use the same custom style settings, they appear once below the samples.
-Restore brings back those settings from the selected revision.
-Shared font choices, Studio Mode, high contrast and reduced motion also
-appear there. Restore and Undo name any changes to the two access
-switches [before you confirm](docs/assets/contrast-restore.webp).
-When a font differs, each card shows its own choice and source.
-When the text size differs, each card shows its own size. The revision
-that changed it reads **Text size · 13 px → 16 px**. Restore and Undo
-name the text size they bring back before you confirm.
-The comparison updates when the saved appearance changes.
-Press **F5** in the comparison to check again. **Refresh** appears when a
-source is unavailable, history cannot load or live updates are unavailable.
-If a save also changed other themes, the card names the affected theme,
-its origin and the accent or font change. Choose **Next adjustment** to
-see each edit. Restore brings back the selected design's adjustments and
-the saved locks.
-Other designs keep their adjustments. The samples show the saved artwork
-from installed designs. Personal themes, pinned pictures and Studio Mode
-use a color sample. Your windows, documents and personal pictures stay
-private. For a single page of history, the position counts the remaining
-entries from oldest to newest. Revision numbers stay the same after removal.
-
-![Nullkeel Light and Nullkeel Dark sharing Glass overrides and Minimal effects in History](docs/assets/style-history.webp)
-
-| Key | In history |
-| --- | --- |
-| Right / Down, Left / Up | Browse older or newer choices |
-| Home / End | First or last entry on this page |
-| Page Down / Page Up | Older or newer page |
-| Shift+Page Down / Shift+Page Up on the comparison | Scroll without changing the selected revision |
-| A | Cycle through changes to other themes' accents and fonts |
-| P | Pin the selection or ask to unpin it |
-| Delete | Ask to remove a prior unpinned entry |
-| Enter on the comparison | Review a restore |
-| E | Review Undo for the selected Agent edit |
-| U | Review Undo when the latest change was a restore |
-| Escape | Cancel a question or return to Appearance |
-
-**Older** and **Newer** keep focus while you browse, even at the end of
-the list. Press Tab to move to another control. In a narrow window, the
-selected design appears above the current one. The arrow next to
-**History** takes you back to Appearance while you compare. Scroll to
-the bottom for the actions. **Review restore…** shows the design and
-picture you are about to bring back. Focus starts on **Cancel**. Press
-Tab and then Enter to **Confirm restore**. The current appearance stays
-in history. If you scroll the focused action out of view, focus returns
-to the comparison. Tab brings **Cancel** back into view.
-
-In a compact window the question takes the place of the comparison.
-For a long question, scroll the text with the wheel, the scrollbar or
-Page Up and Page Down. Shift+Page Up and Shift+Page Down also work.
-Home and End take you to the first and last lines. The actions stay in
-view.
-
-#### Undo one Agent edit
-
-Select the [revision marked Agent](docs/assets/history-agent-compare.webp)
-and press **E** or choose **Undo Agent edit…**. Review starts on **Cancel**.
-The first group lists what Undo can reverse without disturbing your
-later work. If you edited some of the same settings, the next group
-shows your current values and what replacing them would bring back.
-When two versions of the same theme have different colors, the review
-shows one color that differs and how many more would change. These are
-the saved colors, even in Studio Mode.
-
-![Undo would revert the corners. The later style and accent are a separate decision.](docs/assets/history-agent-review.webp)
-
-In this example, the Agent changed the style, corners and accent. You
-then chose Soft, a different accent and Compact density.
-
-- [Keep later edits](docs/assets/history-agent-kept.webp) reverses only
-  the corner change.
-- [Replace later edits](docs/assets/history-agent-replaced.webp) also
-  restores the original style and accent. Both choices keep Compact density.
-- **Cancel** leaves everything as it is. If every change overlaps,
-  cancelling keeps all your later work.
-
-With no overlaps, choose [Undo edit](docs/assets/history-agent-undo.webp).
-In a [small window](docs/assets/history-agent-small.webp), scroll the
-review above **Cancel**, **Keep** and **Replace**. If the
-[desktop changes during review](docs/assets/history-agent-stale.webp),
-select the edit and review it again.
-
-#### Keep or restore a revision
-
-This account keeps a rolling history of 30 changes. A pin keeps an
-older entry until you unpin it. Removing an entry is permanent.
-For **Remove** or an **Unpin** that would remove the entry, focus starts
-on **Cancel**. Press Tab to review the destructive action, then Enter to
-confirm. Removal leaves the desktop alone. A later change can still use
-its own Undo data. A history pin and a wallpaper locked across themes are
-independent.
-
-If a design has left the gallery, you can restore its saved colors and
-artwork. **Picture unavailable** means the saved pixels or installed
-wallpaper need repair. Restore checks both pictures so that Undo can
-bring back the current one. Choose **Refresh** after repairing the file.
-Confirming **Restore** saves the choice as a new revision if it differs
-from the current one. [Undo restore](docs/assets/history-agent-restored.webp)
-brings back the desktop you had before it. A newer save cancels a
-pending confirmation. The
-[history commands](../../libs/crowbar-actions/README.md#history-and-undo)
-work from a terminal too.
+the same controls.
 
 ## System pages
 
@@ -1064,20 +738,15 @@ you requested the restore. Older images that share a subvolume with
 | Tab / Shift+Tab | Move visible focus without choosing a card |
 | Ctrl+L | Focus the sidebar or open and close the compact page list |
 | F11 | Enter or leave full screen |
-| F5 | Refresh a [system page](#system-pages), History or Profiles |
-| Ctrl+P | Open or close [Appearance profiles](#appearance-profiles) |
-| Ctrl+Enter | Apply the profile shown under **To** |
-| Ctrl+H | Open or close [Appearance history](#appearance-history) |
+| F5 | Refresh a [system page](#system-pages) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Open or close Customize |
 | Ctrl+Shift+I | Edit [desktop style and density](#desktop-style-and-density) |
 | Ctrl+Shift+T | Edit [typography](#typography) |
 | Ctrl+Shift+O | Edit [icons](#icons) |
 | Ctrl+Shift+P | Edit the [cursor](#cursors) |
-| Ctrl+Shift+A | Choose [application colors](#application-colors) |
-| Shift+Page Down / Shift+Page Up in theme details | Scroll without changing the draft |
-| Alt+R | Reset the selected theme within the draft |
-| Ctrl+Shift+E | Open Theme Studio and keep the current draft |
+| Shift+Page Down / Shift+Page Up in theme details | Scroll without choosing anything |
+| Ctrl+Shift+E | Open the theme in Theme Studio and keep your changes |
 | Ctrl+Shift+W | Choose a personal picture to pin across themes |
 | Ctrl+Alt+W | Follow the theme wallpaper again |
 | Enter / Space | Activate the focused control |
@@ -1090,8 +759,8 @@ you requested the restore. Older images that share a subvolume with
 | Home / End | Try the first or last choice in the focused group |
 | Down / Up | Move from a theme to its wallpapers or back to the theme |
 | Page Down / Page Up | Browse more themes or wallpapers without changing the selection |
-| Ctrl+S | Save draft changes on Appearance |
-| Ctrl+Z | Undo draft changes on Appearance or the last application in Profiles |
+| Ctrl+S | Save changes on Appearance |
+| Ctrl+Z | [Undo](#save-and-undo) on Appearance |
 | Ctrl+Q | Close with unsaved-change protection |
 | Escape | Clear a focused search, dismiss details, close a choice list or cancel a prompt |
 | Drag title bar | Move the window |
@@ -1099,7 +768,7 @@ you requested the restore. Older images that share a subvolume with
 
 Appearance, Input, Power and Default Apps read, change and watch for external updates
 through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
-(`save_checked` and `save_catalog_checked` with
+(`appearance::apply` and `undo` with
 `AppearanceWatcher::spawn_with_catalog`, `input get`/`set` +
 `InputWatcher`, `power get`/`set` + `PowerWatcher` and
 `default-apps get`/`set` + `DefaultAppsWatcher`), so changes made from
@@ -1119,8 +788,7 @@ changed, `src/sound.rs`
 calls `crowbar_actions::sound::get` and `set` and listens to `pw-mon` to
 read the devices again after an external change. `src/system_info.rs` reads live
 host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
-`src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
-maps brand tokens, `src/pages/` hosts the page-scoped GPUI modules behind
+`src/async_state.rs` holds the shared async page lifecycle state, `src/pages/` hosts the page-scoped GPUI modules behind
 `SettingsPage` (using `crowbar_ui::TextInput` for masked Wi-Fi passphrases), and
 `src/main.rs` handles window close requests, page routing and live theme
 updates. `src/layout.rs` selects the layout. `src/frame.rs` draws compact
@@ -1134,35 +802,31 @@ compositor's defaults in place and are reported in the shell log.
 
 Appearance uses the person's [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
 Before the first save, the desktop shows Nullkeel Dark and Signal Feather.
-Opening Settings, previewing a choice and undoing a preview leave the
-saved revision untouched. Leaving Studio Mode previews the saved palette
-even if its bundle is gone. An invalid saved revision blocks a save.
+Opening Settings, previewing a choice and dropping it leave the saved desktop
+untouched. A saved appearance that cannot be read blocks a save until
+[recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
 
-Save checks the draft against a
-[revision](../../libs/crowbar-actions/README.md#concurrent-edits) under
-the same lock as the catalog and Viewer. Independent changes merge. If
-another app changed a field in the draft, the message names that field
-and the draft stays open. A catalog selection checks both the design and
-the displayed picture. An explicit preset can keep the current picture.
-Reload to pick up the saved choice. If a newer choice arrives while
-Settings is saving, Settings checks the saved values again and keeps
-any warning about the save visible. When a catalog notification reports
-a different saved choice, Settings checks the store in the background.
-This distinguishes a replacement store from a delayed notification,
-even when revision numbers start over. A delayed conflict cannot dismiss
-a read error. Settings checks the store again before allowing another save.
+`src/pages/appearance.rs` hosts the page: it loads, saves and undoes, and
+places the parts beside it. `themes/` holds the header, details and gallery,
+`style/` the desktop-wide choices, and `wallpaper.rs` the pinned picture.
+`state/` holds the saved desktop and the changes waiting
+over it. Save sends only those changes, so
+[changes made elsewhere](../../libs/crowbar-actions/README.md#concurrent-edits)
+merge. Every notification makes Settings read the store again in the
+background, after a save in progress has finished. That way a delayed
+notification or a store whose revisions start over cannot show an older
+desktop. A single worker decodes the thumbnails, at up to 384 × 216 pixels each.
 
-[High contrast and reduced motion](#high-contrast-and-reduced-motion)
-affect wallpaper transitions. Fulcrum has no window animations.
-`--print-settings` reads the compact preference fields headlessly. Use
-`crowbar appearance get` for the catalog ID and selected background.
+Fulcrum has no window animations.
+`--print-settings` prints the saved appearance as `crowbar appearance get --json`
+does.
 
-Studio Mode is neutral styling, not display calibration. Every control across
+Every control across
 all eleven pages is exposed in GPUI's AccessKit tree with a role, accessible name,
 state, and bounds (with passphrases keeping their text out of the tree even when revealed),
 and verified by `crowbar_ui::assert_window_tree` (`src/tree_tests.rs`, #542).
 IME, third-party themes, and the production Settings API require separate
-qualification. The shell follows saved preferences, including Studio Mode.
+qualification.
 An unverified picture stays pinned until you explicitly release it.
 
 Owned source is MIT ([`LICENSE`](LICENSE)). The app draws with the Manrope

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::launcher::{AppearanceSnapshot, Themes};
-pub(crate) use crowbar_theme::preferences::{AppearancePreferences as Preferences, Theme, Wallpaper};
+pub(crate) use crowbar_theme::preferences::{AppearancePreferences as Preferences, Wallpaper};
 
 /// The themes installed and the one in use, as the launcher service reads them.
 pub(crate) type ThemeCatalog = Themes<crowbar_theme::ActiveTheme, crowbar_theme::Theme>;
@@ -16,20 +16,6 @@ pub(crate) fn literal_font(face: crowbar_ui::Typeface) -> gpui::Font {
         features: FEATURES.clone(),
         ..face.font()
     }
-}
-
-pub(crate) fn before_any_is_read() -> Preferences {
-    Preferences::default()
-}
-
-pub(crate) fn embedded(prefs: &Preferences) -> crowbar_theme::ActiveTheme {
-    let mut theme = crowbar_theme::ActiveTheme::from_theme(prefs.theme.builtin(), false, None);
-    let display = prefs.display_colors(theme.appearance, &theme.colors, Default::default());
-    theme.studio = prefs.studio;
-    theme.text_size = prefs.text_size;
-    theme.colors = display.colors;
-    theme.contrast = display.contrast;
-    theme
 }
 
 #[derive(Clone, Copy)]
@@ -70,8 +56,12 @@ impl Palette {
         }
     }
 
-    pub(crate) fn for_preferences(p: &Preferences) -> Self {
-        Self::from_active(&embedded(p), &crowbar_ui::FontBook::default())
+    #[cfg(test)]
+    pub(crate) fn from_theme(theme: &crowbar_theme::Theme) -> Self {
+        Self::from_active(
+            &crowbar_theme::ActiveTheme::from_theme(theme, None),
+            &Default::default(),
+        )
     }
 
     /// A surface raised over `surface`: a list above the message box.
@@ -108,7 +98,7 @@ impl Palette {
 
 impl Default for Palette {
     fn default() -> Self {
-        Self::for_preferences(&before_any_is_read())
+        Self::from_active(&crowbar_theme::ActiveTheme::fallback(), &Default::default())
     }
 }
 
@@ -118,10 +108,6 @@ pub(crate) fn nullkeel_palettes() -> impl Iterator<Item = (String, Palette)> {
         .into_iter()
         .filter(|theme| theme.id.starts_with("nullkeel-") || theme.id == "warm-paper")
         .map(|theme| (theme.id, Palette::from_colors(&theme.colors)))
-        .chain([(
-            "Studio Mode".into(),
-            Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral()),
-        )])
 }
 
 #[cfg(test)]
@@ -146,54 +132,9 @@ mod tests {
     }
 
     #[test]
-    fn preferences_with_wallpaper_field_loads_selected_wallpaper() {
-        let json = r#"{"schema_version":1,"theme":"warm-paper","studio":true,"reduced_motion":false,"wallpaper":"quiet-signal"}"#;
-        let prefs: Preferences = serde_json::from_str(json).unwrap();
-        assert_eq!(prefs.theme, Theme::WarmPaper);
-        assert!(prefs.studio);
-        assert_eq!(prefs.wallpaper, Wallpaper::QuietSignal);
-        assert_eq!(Palette::for_preferences(&prefs).canvas, 0x111111);
-
-        let light = Palette::for_preferences(&Preferences {
-            theme: Theme::Light,
-            ..Default::default()
-        })
-        .to_ui_palette();
-        let expected = crowbar_ui::UiPalette::from_theme(&crowbar_theme::builtin::nullkeel_light());
-        assert_eq!(light, expected);
-    }
-
-    #[test]
-    fn high_contrast_overrides_the_initial_fallback_and_studio_palette() {
-        for studio in [false, true] {
-            let prefs = Preferences {
-                theme: Theme::Light,
-                studio,
-                high_contrast: true,
-                ..Default::default()
-            };
-            let shown = Palette::for_preferences(&prefs);
-            assert_eq!(shown.canvas, if studio { 0 } else { 0xffffff });
-            assert_eq!(shown.contrast, crowbar_theme::accessibility::ContrastMode::High);
-        }
-    }
-
-    #[test]
-    fn palette_preserves_every_colour_across_builtin_themes_and_studio() {
-        let mut cases: Vec<(String, crowbar_theme::ThemeColors, bool)> = crowbar_theme::builtin::builtin_themes()
-            .into_iter()
-            .map(|theme| {
-                let dark = theme.appearance.is_dark();
-                (theme.id, theme.colors, dark)
-            })
-            .collect();
-        cases.push((
-            String::from("studio-neutral"),
-            crowbar_theme::ThemeColors::studio_neutral(),
-            true,
-        ));
-
-        for (id, colors, expected_dark) in cases {
+    fn palette_preserves_every_colour_across_builtin_themes() {
+        for theme in crowbar_theme::builtin_themes() {
+            let (id, colors, expected_dark) = (theme.id, theme.colors, theme.appearance.is_dark());
             let p = Palette::from_colors(&colors);
             assert_eq!(p.canvas, colors.canvas, "{id} canvas");
             assert_eq!(p.surface, colors.surface, "{id} surface");
@@ -221,12 +162,12 @@ mod tests {
 
         let mid_dark = crowbar_theme::ThemeColors {
             canvas: 0x707070,
-            ..crowbar_theme::ThemeColors::studio_neutral()
+            ..crowbar_theme::builtin::nullkeel_mono().colors
         };
         assert!(Palette::from_colors(&mid_dark).is_dark());
         let mid_light = crowbar_theme::ThemeColors {
             canvas: 0x808080,
-            ..crowbar_theme::ThemeColors::studio_neutral()
+            ..crowbar_theme::builtin::nullkeel_mono().colors
         };
         assert!(!Palette::from_colors(&mid_light).is_dark());
     }

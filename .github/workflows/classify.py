@@ -126,7 +126,7 @@ TEST_READ_PREFIXES = {
     b"apps/transfer/packaging/": ("crowbar-actions",),
     b"apps/viewer/packaging/": ("crowbar-actions",),
     b"base/desktop/icons/": ("crowbar-ui",),
-    b"base/desktop/themes/": ("crowbar-actions", "crowbar-theme"),
+    b"base/desktop/themes/": ("crowbar-theme",),
     b"compositor/assets/cursors/": ("crowbar-ui",),
     b"compositor/assets/icons/": ("crowbar-ui",),
 }

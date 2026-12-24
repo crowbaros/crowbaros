@@ -60,9 +60,8 @@ fn read(listener: &UnixListener) -> Result<Preview, Box<dyn std::error::Error>> 
         &Reply::Accepted(TrialInfo {
             trial_id: "d".repeat(32),
             sequence: 1,
-            base_revision: edit.settings.base_revision,
+            base_revision: edit.base_revision,
             theme_id: edit.active.theme_id.clone(),
-            draft: None,
             background: edit.active.background.clone(),
             keeps_photo: edit.keep_wallpaper,
             expires_in_seconds: 90,

@@ -1,37 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{TextInput, UiPalette};
-use crowbar_theme::{
-    contrast_ratio,
-    personalization::{Accent, Resolved},
-};
+use crowbar_theme::contrast_ratio;
 use gpui::{
     App, BoxShadow, Div, Entity, Focusable, MouseButton, Stateful, Window, div, prelude::*, px, rgb, rgba,
     transparent_black,
 };
-
-/// Named personal accent choices available in Settings.
-pub const SWATCHES: [(&str, Accent); 5] = [
-    ("Blue", Accent::from_rgb(0x58, 0x7d, 0xfb)),
-    ("Orange", Accent::from_rgb(0xff, 0x8c, 0x42)),
-    ("Green", Accent::from_rgb(0x46, 0xc9, 0x92)),
-    ("Violet", Accent::from_rgb(0xae, 0x8a, 0xff)),
-    ("Rose", Accent::from_rgb(0xf4, 0x73, 0x96)),
-];
-
-/// The chosen swatch and its source, including any adjustment on this desktop.
-pub fn accent_caption(accent: Resolved<Accent>) -> String {
-    let source = accent.choice_source.label();
-    let mut caption = SWATCHES
-        .iter()
-        .find(|(_, color)| *color == accent.choice)
-        .map_or_else(|| source.to_owned(), |(name, _)| format!("{name} · {source}"));
-    if accent.source != accent.choice_source {
-        caption.push_str(" · ");
-        caption.push_str(accent.source.label());
-    }
-    caption
-}
 
 fn readable_on_panels(p: UiPalette, color: u32, minimum: f64) -> bool {
     [p.canvas, p.surface, p.surface_elevated].into_iter().all(|bg| {
@@ -180,7 +154,7 @@ mod tests {
 
     #[test]
     fn samples_that_blend_into_the_panel_keep_the_original_fill_and_a_visible_edge() {
-        for sample in crowbar_theme::review::variants() {
+        for sample in crowbar_theme::builtin_themes() {
             let name = sample.name;
             let p = UiPalette::from_colors(&sample.colors, sample.appearance.is_dark());
             for surface in [p.canvas, p.surface, p.surface_elevated] {

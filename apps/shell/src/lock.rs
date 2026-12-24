@@ -422,7 +422,6 @@ impl Render for LockScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
-        let studio = m.preferences.studio;
         let (accent, on_accent) = lock_controls(p.accent, p.on_accent);
         let lock_time = m.lock_time.clone();
         let lock_date = m.lock_date.clone();
@@ -442,14 +441,7 @@ impl Render for LockScreen {
                 .object_fit(ObjectFit::Fill),
             None => img(asset("nightwatch.png")).size_full().object_fit(ObjectFit::Cover),
         };
-        let logo = ImageSource::Resource(Resource::Embedded(
-            if studio {
-                "logo-horizontal-frost"
-            } else {
-                "logo-horizontal-primary"
-            }
-            .into(),
-        ));
+        let logo = ImageSource::Resource(Resource::Embedded("logo-horizontal-primary".into()));
         let sign_in = div()
             .mt(px(layout.login_gap))
             .w(px(layout.field_width))
@@ -718,14 +710,7 @@ mod tests {
     #[test]
     fn embedded_lock_assets_load() {
         let assets = Assets;
-        for name in [
-            "user",
-            "mark-micro",
-            "mark-dark",
-            "mark-frost",
-            "logo-horizontal-primary",
-            "logo-horizontal-frost",
-        ] {
+        for name in ["user", "mark-micro", "mark-dark", "logo-horizontal-primary"] {
             let bytes = assets.load(name).unwrap();
             assert!(bytes.is_some_and(|b| !b.is_empty()), "missing asset {name}");
         }

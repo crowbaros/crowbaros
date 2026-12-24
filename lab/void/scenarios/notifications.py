@@ -56,13 +56,12 @@ def wait_logged(session, name, text, before=0, timeout=20):
 def use_theme(session, theme):
     """Saves `theme` as the person's appearance and waits for the shell to
     follow it."""
-    label = theme.capitalize()
-    prefs = session.preferences() or {}
-    if prefs.get('theme', 'dark') == theme and not prefs.get('studio'):
+    theme_id = 'nullkeel-' + theme
+    if (session.preferences() or {}).get('theme_id', 'nullkeel-dark') == theme_id:
         return
-    before = logged(session, f'SHELL appearance theme={label}')
+    before = logged(session, f'SHELL theme={theme_id}')
     session.save_appearance(theme, reduced_motion=False)
-    wait_logged(session, f'the shell follows the {label} appearance', f'SHELL appearance theme={label}', before)
+    wait_logged(session, f'the shell follows {theme_id}', f'SHELL theme={theme_id}', before)
 
 
 def notification_cards(session, theme):

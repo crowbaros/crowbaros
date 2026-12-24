@@ -1,23 +1,25 @@
 Automated contrast checks · 17 sample scenes · visual review still required
 
-Nullkeel Dark · 0 of 76 pairs below target
+Nullkeel Dark · 0 of 70 pairs below target
 
-Nullkeel Light · 0 of 76 pairs below target
+Nullkeel Light · 0 of 70 pairs below target
 
-Nullkeel Black · 0 of 76 pairs below target
+Nullkeel Black · 0 of 70 pairs below target
 
-Nullkeel Paper · 0 of 76 pairs below target
+Nullkeel Paper · 0 of 70 pairs below target
 
-Nullkeel Mono · 0 of 76 pairs below target
+Nullkeel Mono · 0 of 70 pairs below target
 
-Warm Paper · 0 of 76 pairs below target
+Warm Paper · 0 of 70 pairs below target
 
-Catppuccin Mocha · 0 of 76 pairs below target
+High Contrast Dark · 0 of 70 pairs below target
 
-Tokyo Night · 0 of 76 pairs below target
+High Contrast Light · 0 of 70 pairs below target
 
-Nord · 0 of 76 pairs below target
+Catppuccin Mocha · 0 of 70 pairs below target
 
-Gruvbox Dark · 0 of 76 pairs below target
+Tokyo Night · 0 of 70 pairs below target
 
-Studio Mode · 0 of 76 pairs below target
+Nord · 0 of 70 pairs below target
+
+Gruvbox Dark · 0 of 70 pairs below target

@@ -2,7 +2,7 @@
 
 mod selection;
 
-use super::{MAX_JSON_BYTES, read_bundle_file};
+use super::{MAX_JSON_BYTES, read_bundle_file, revisions::files};
 use crate::{SCHEMA_VERSION, Theme, validate_filename, validate_label, validate_slug};
 pub(super) use selection::SELECTION;
 pub use selection::{Installation, ReleaseRef, Selection, VERSIONS};
@@ -148,11 +148,11 @@ impl Release {
         }
     }
 
-    fn read(root: &Path, id: &str) -> Option<Self> {
+    fn read(root: &Path, id: &str) -> Option<(Self, String)> {
         validate_slug(id).ok()?;
         let bytes = read_bundle_file(root, Path::new(INDEX), MAX_JSON_BYTES).ok()?;
         let release: Self = serde_json::from_slice(&bytes).ok()?;
-        release.valid_for(id).then_some(release)
+        release.valid_for(id).then(|| (release, files::digest(&bytes)))
     }
 }
 
@@ -164,11 +164,9 @@ pub(super) fn picture(dir: &Path, root: &Path, file: &str) -> Option<PathBuf> {
     let relative = root.strip_prefix(dir).ok()?;
     let mut components = relative.iter();
     let id = components.next()?.to_str()?;
-    let release = Release::read(root, id)?;
+    let (release, digest) = Release::read(root, id)?;
     if let Some(folder) = components.next()
-        && (folder != VERSIONS
-            || components.next()?.to_str()? != release.index_digest(id)?
-            || components.next().is_some())
+        && (folder != VERSIONS || components.next()?.to_str()? != digest || components.next().is_some())
     {
         return None;
     }

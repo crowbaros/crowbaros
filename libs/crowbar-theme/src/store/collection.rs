@@ -96,14 +96,12 @@ fn community_label(id: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn variant_label(id: &str, tone: Appearance, personal: bool) -> &'static str {
-    if personal {
-        return tone.label();
-    }
+pub(super) fn variant_label(id: &str, tone: Appearance) -> &'static str {
     match id {
         "nullkeel-black" => "Black",
         "nullkeel-paper" => "Paper",
         "nullkeel-mono" => "Mono",
+        "warm-paper" => "Warm Paper",
         _ if is_original(id) || id.strip_suffix("-daylight").is_some_and(is_original) => {
             if tone.is_dark() {
                 "Dark"
@@ -116,9 +114,9 @@ pub(super) fn variant_label(id: &str, tone: Appearance, personal: bool) -> &'sta
 }
 
 impl Theme {
-    /// The installed variant's display name, or the tone of a standalone design.
+    /// The variant's display name within its family, or the tone of a standalone theme.
     pub fn variant_label(&self) -> &'static str {
-        variant_label(&self.id, self.appearance, !self.builtin)
+        variant_label(&self.id, self.appearance)
     }
 }
 
@@ -193,6 +191,7 @@ fn load_family(collection: &Path, folder: &str) -> Option<Vec<Theme>> {
             backgrounds,
             root_dir: Some(root.clone()),
             builtin: true,
+            original: None,
         });
     }
     Some(themes)

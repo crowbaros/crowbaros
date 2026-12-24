@@ -34,7 +34,7 @@ impl DockFit {
             apps,
             minimized,
             display_width,
-            StyleSettings::default().resolve(true),
+            StyleSettings::default().resolve(),
             TextSize::DEFAULT,
         )
     }
@@ -89,7 +89,7 @@ impl DockFit {
             model.dock.slots.len(),
             shelf.len(),
             display_width,
-            model.visuals().resolve(true),
+            model.visuals().resolve(),
             model.palette().text_size(),
         );
         fit.first = model.dock_first.min(fit.last());

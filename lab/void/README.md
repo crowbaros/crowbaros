@@ -15,7 +15,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
-| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eleven `appearance-*.png` frames and the saved state checks |
+| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, evidence, reviewer access and keyboard selection in both themes |
@@ -154,7 +154,7 @@ report both revisions, the spread and any regressions.
 lab/void/desktop_check.py --only appearance
 ```
 
-Open the eleven PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
+Open the eight PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
 The [check](desktop_check.py) compares guest programs with the build.
 The [scenario](scenarios/apps.py) waits for fresh app events and two
 settled frames with the expected gallery and bar colors, checks
@@ -165,14 +165,11 @@ appearance through `crowbar`. Inspect the words and layout yourself.
 | --- | --- | --- |
 | Super+Shift+A | 01 | Nullkeel Dark is active. The gallery and thumbnails have loaded. |
 | Ctrl+F, Enter, Right | 02 | Light has the focus ring and check mark. The bar turns light and Hoarfrost appears. The saved name, Undo and Save changes are readable. |
-| Ctrl+S | 03 | Light is active across the window and bar. Draft actions disappear. |
-| Right, then Ctrl+Z | 04 → 05 | The window, bar and wallpaper preview Warm Paper. Undo restores Light and clears the draft without moving focus out of Settings. |
+| Ctrl+S | 03 | Light is active across the window and bar. The unsaved actions disappear. |
+| Right, then Ctrl+Z | 04 → 05 | The window, bar and wallpaper preview Nullkeel Black. Undo restores Light and clears the edit without moving focus out of Settings. |
 | Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
-| Ctrl+Shift+A, Enter, Down, Enter | 07 | The Editor row previews Always dark. Settings and the bar stay light. Check the live and restart notices. |
-| Ctrl+S | 08 | The Editor row keeps focus and the dark sample. The draft actions disappear. |
-| Ctrl+P, type Day, Enter, Esc. Ctrl+F, Enter, Right, Ctrl+S. Save Paper the same way. Press Ctrl+P, Enter, Enter, Down, Enter. | 09 | Compare Paper with Day. Check the theme, variant and wallpaper differences. Settings and the bar stay on Warm Paper. |
-| Esc, reopen the same comparison, Ctrl+Enter | 10 | Day is applied. Settings and the bar use Light. Undo has focus. |
-| Ctrl+Z, then Esc after the capture | 11 | The desktop and wallpaper return to Warm Paper in one change. The Editor preference stays Always dark. |
+| Ctrl+F, Enter, Right, Ctrl+S | 07 | Black is saved across the window and bar. |
+| Ctrl+Z | 08 | One Undo returns the desktop, theme and wallpaper to Light. |
 
 For a defect, compare the same numbered frames before and after. Give the
 input, expected and observed result, revision and base on main, and relevant
@@ -184,10 +181,10 @@ These captures cover the default 1280 × 960 guest. Use a recording for
 motion, timing data for speed and the full check for reboot persistence.
 
 For a manual file drop check, put Files beside Theme Studio. Start a
-blank draft with Ctrl+N, type a name and drag a picture from Files
+blank theme with Ctrl+N, type a name and drag a picture from Files
 without moving the pointer inside Theme Studio first. The picture should
 appear beside the name you typed. Press Tab and check that keyboard
-focus is visible. Close the draft and discard it.
+focus is visible. Close the window and discard the theme.
 
 ### Review window placement
 
@@ -1335,9 +1332,9 @@ and selected PDF text through the compositor, and set a custom wallpaper that
 survives a shell restart. The check runs `crowbar appearance get --json` as
 the person to verify the saved preferences and Viewer's wallpaper override.
 In Theme Studio, it chooses two pictures through Files and cancels a close.
-It verifies the active revision and its digest after both **Save draft** and
-**Save as new theme**. Only **Apply** should change the desktop, with the
-selected picture first and the saved palette intact. Short panning recordings
+It verifies that **Save** adds the theme and leaves the saved revision alone.
+Only **Apply** should change the desktop, with the selected picture first and
+the saved palette intact. Short panning recordings
 use `ffmpeg` on the host. `wl-paste` reads clipboard contents as another app.
 It checks that a
 still desktop, locked at boot and unlocked with apps open, commits nothing and

@@ -1,5 +1,7 @@
-use super::{Action, ControlSpec, Decision, Job, Proceed, Start, Studio, StudioControl as Control};
-use crowbar_actions::appearance::drafts::{self, ArtworkGeneration, ArtworkOffer};
+use super::{
+    Action, ControlSpec, Decision, Job, Opened, Outcome, Proceed, Studio, StudioControl as Control, WorkingTheme,
+};
+use crowbar_actions::appearance::library::{self, ArtworkGeneration, ArtworkOffer};
 use crowbar_actions::{ActionError, ErrorKind};
 use crowbar_ui::{FocusPool, scroll};
 use gpui::{prelude::*, *};
@@ -55,10 +57,7 @@ impl Workspace {
             page.prompt.read(cx).focus_handle(cx).focus(w, cx);
             return;
         }
-        if let Err(mut detail) = offer {
-            if s.previews.len() == drafts::PICTURE_LIMIT {
-                detail.push_str(" This draft is full. Generate opens a new draft.");
-            }
+        if let Err(detail) = offer {
             s.ask(
                 Decision {
                     question: "Agent artwork".into(),
@@ -149,6 +148,7 @@ impl Workspace {
     }
 
     pub(super) fn command(s: &mut Studio, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
+        let joins = s.holds_work();
         let Some(page) = &mut s.generation else { return };
         s.browsing = false;
         match command {
@@ -201,11 +201,20 @@ impl Workspace {
                 let request = ArtworkGeneration::new(offer, prompt, page.reference.clone());
                 let worker = request.clone();
                 let paths = s.paths.clone();
+                let base = s.design.clone().filter(|_| joins);
                 let (tx, rx) = async_channel::bounded(1);
                 if std::thread::Builder::new()
                     .name("wallpaper-generation".into())
                     .spawn(move || {
-                        let result = drafts::generate_artwork(&paths, &worker, &|| false).map(|draft| draft.id);
+                        let result = library::generate_picture(&paths, &worker, &|| false).and_then(|picture| {
+                            let theme = if let Some(mut theme) = base {
+                                theme.add_picture(&paths, picture, None)?;
+                                theme
+                            } else {
+                                WorkingTheme::from_picture(picture)?
+                            };
+                            Opened::prepare(theme)
+                        });
                         let _ = tx.try_send(result);
                     })
                     .is_err()
@@ -234,7 +243,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn finish(s: &mut Studio, result: Result<String, ActionError>, w: &mut Window, cx: &mut Context<Studio>) {
+    fn finish(s: &mut Studio, result: Result<Opened, ActionError>, w: &mut Window, cx: &mut Context<Studio>) {
         let Some(page) = &mut s.generation else { return };
         let after_cleanup = page.running.take().and_then(|running| running.after_cleanup);
         s.browsing = false;
@@ -243,7 +252,7 @@ impl Workspace {
             match next {
                 AfterCleanup::Close => s.execute(Action::Close, w, cx),
                 AfterCleanup::Cancel => {
-                    s.message = "Image generation cancelled. No draft created.".into();
+                    s.message = "Image generation cancelled. Nothing was added.".into();
                     s.controls.handle(Control::CheckArtwork, cx).focus(w, cx);
                 }
             }
@@ -251,11 +260,12 @@ impl Workspace {
             return;
         }
         match result {
-            Ok(id) => {
+            Ok(opened) => {
                 s.generation = None;
-                s.execute(Action::Start(Start::Open(id)), w, cx);
-                if s.pending.is_some() {
-                    s.run_job(Job::Refresh, w, cx);
+                if s.holds_work() {
+                    s.wallpaper_added(opened, w, cx);
+                } else {
+                    s.complete(Outcome::Opened(Box::new(opened), String::new()), w, cx);
                 }
             }
             Err(error) => {
@@ -276,6 +286,7 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
         return (div(), div());
     };
     let p = s.palette;
+    let joins = s.holds_work();
     let narrow = w.viewport_size().width < px(480.);
     let running = page.running();
     let stopping = page.stopping();
@@ -395,9 +406,11 @@ pub(super) fn panel(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> (Di
                 .text_color(rgb(p.muted))
                 .line_height(p.interface.line(19.))
                 .child(if recipient.is_ok() {
-                    "Lever requests 16:9 for a private draft. Your desktop stays unchanged."
-                } else if s.previews.len() == drafts::PICTURE_LIMIT {
-                    "This draft is full. Generate locally opens a new draft without the prompt or reference."
+                    if joins {
+                        "Lever requests 16:9. The picture joins this theme's wallpapers and its colors stay. Nothing is saved until you choose Save."
+                    } else {
+                        "Lever requests 16:9. The picture starts a new theme with its own colors. Nothing is saved until you choose Save."
+                    }
                 } else {
                     "Generate locally uses colors and patterns without the prompt or reference."
                 }),

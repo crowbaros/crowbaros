@@ -5,9 +5,9 @@ mod previews;
 mod recovery;
 pub(crate) use locks::LockReporter;
 pub(crate) use previews::Preview;
-#[cfg(test)]
-pub(crate) use recovery::fallback;
 pub(crate) use recovery::{Recovery, reset};
+#[cfg(test)]
+pub(crate) use recovery::{fallback, showing};
 
 use crate::launcher_client::watch::{PictureReader, Wake, poll_sockets};
 use crate::launcher_client::{AppearanceStream, LauncherClient};
@@ -289,9 +289,8 @@ impl Delivery {
             active.colors != next.colors
                 || active.contrast != next.contrast
                 || active.visuals != next.visuals
-                || active.cursor.selection() != next.cursor.selection()
-                || active.icons.resolve(active.studio).treatment.value
-                    != next.icons.resolve(next.studio).treatment.value
+                || active.cursor != next.cursor
+                || active.icons.treatment != next.icons.treatment
         });
         self.retry_picture = image.is_err();
         let image = image.unwrap_or_else(|error| {

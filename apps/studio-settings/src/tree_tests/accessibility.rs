@@ -1,72 +1,48 @@
 // SPDX-License-Identifier: MIT
 
 use super::compact::{focused, resize};
-use super::tests::{click_control, fake_backends, keypress, notify};
+use super::tests::{allow_motion, apply, click_control, fake_backends, keypress, notify, palettes, set};
 use crate::Settings;
-use crowbar_actions::appearance::{self, AppearanceSetArgs};
+use crowbar_actions::appearance::{self, AppearanceChange, PreferenceEdits};
 use crowbar_theme::{accessibility::ContrastMode, contrast_ratio};
 use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
 use gpui::{Role, TestAppContext, Toggled, px, size};
 
+const MOTION: &str = "Reduced motion preference";
+
 #[gpui::test]
-fn high_contrast_can_be_previewed_saved_and_released_without_losing_the_design(cx: &mut TestAppContext) {
+fn the_high_contrast_themes_are_chosen_saved_and_undone_like_any_other(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let store = paths.theme_store();
     let saved = store.display_appearance().unwrap();
     cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
-    cx.simulate_resize(size(px(800.), px(640.)));
-    cx.run_until_parked();
-    let palettes = |cx: &gpui::VisualTestContext| {
-        cx.read(|cx| {
-            view.read(cx)
-                .pages
-                .appearance
-                .palettes(&crowbar_ui::FontBook::current(cx))
-        })
-    };
-    let original = palettes(cx);
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
-    cx.run_until_parked();
-    let tree = capture_window_tree(cx).unwrap();
-    let controls = crowbar_ui::audit_tree(Some(&tree)).unwrap();
-    let toggle = controls.find(Role::Switch, "High contrast").unwrap();
-    assert_eq!(toggle.toggled, Some(Toggled::False));
-    assert_eq!(tree.focus, toggle.id);
-    resize(cx, 213., 133.);
-    focused(cx, Role::Switch, "High contrast");
-    keypress(cx, "shift-tab");
-    focused(cx, Role::Switch, "Reduced motion preference");
-    keypress(cx, "tab");
-    focused(cx, Role::Switch, "High contrast");
-    keypress(cx, "space");
-    focused(cx, Role::Switch, "High contrast");
-    let (frame, preview) = palettes(cx);
-    assert_eq!(frame.contrast, ContrastMode::High);
-    assert_eq!(preview.contrast, ContrastMode::High);
-    assert_eq!(preview.canvas, 0);
-    assert!(
-        assert_window_tree(cx)
-            .find(Role::Status, "High contrast: On · Unsaved global setting")
-            .is_some()
-    );
-    assert_eq!(store.display_appearance().unwrap(), saved);
-    keypress(cx, "ctrl-z");
-    assert_eq!(palettes(cx), original);
     resize(cx, 800., 640.);
-    click_control(cx, Role::Switch, "High contrast");
-    keypress(cx, "ctrl-s");
-    let high = store.display_appearance().unwrap();
-    assert!(high.preferences().high_contrast);
-    assert_eq!(high.colors(), saved.colors());
-    click_control(cx, Role::Switch, "High contrast");
-    let (frame, preview) = palettes(cx);
-    assert_eq!(frame.contrast, ContrastMode::High);
-    assert_eq!(preview, original.1);
-    keypress(cx, "ctrl-s");
-    assert_eq!(palettes(cx), original);
-    assert_eq!(store.display_appearance().unwrap().preferences(), saved.preferences());
+    let original = palettes(cx, &view);
+    for (name, id, canvas) in [
+        ("High Contrast Dark", "high-contrast-dark", 0x000000),
+        ("High Contrast Light", "high-contrast-light", 0xffffff),
+    ] {
+        keypress(cx, "ctrl-f");
+        keypress(cx, "ctrl-a");
+        cx.simulate_input(name);
+        keypress(cx, "enter");
+        focused(cx, Role::RadioButton, &format!("Theme: {name}"));
+        let preview = palettes(cx, &view).1;
+        assert_eq!((preview.contrast, preview.canvas), (ContrastMode::High, canvas));
+        assert!(assert_window_tree(cx).find(Role::Status, "Contrast adjusted").is_none());
+        assert_eq!(store.display_appearance().unwrap().theme_id(), saved.theme_id());
+        keypress(cx, "ctrl-s");
+        let high = store.display_appearance().unwrap();
+        assert_eq!(high.theme_id(), id);
+        assert_eq!(high.preferences(), saved.preferences());
+        assert_eq!(palettes(cx, &view).0, preview);
+        keypress(cx, "ctrl-z");
+        assert_eq!(store.display_appearance().unwrap().theme_id(), saved.theme_id());
+        assert_eq!(palettes(cx, &view), original);
+    }
 }
 
 fn compact_notice_fits(cx: &mut gpui::VisualTestContext, view: &gpui::Entity<Settings>) {
@@ -125,9 +101,9 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors()
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let store = paths.theme_store();
-    appearance::set(
+    set(
         &paths,
-        &AppearanceSetArgs {
+        PreferenceEdits {
             typography: FontEdits {
                 interface_weight: Some(Weight::Bold),
                 ..Default::default()
@@ -135,8 +111,7 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors()
             text_size: TextSize::new(15),
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
     let before = store.display_appearance().unwrap();
     let mut colors = crowbar_theme::builtin::nullkeel_dark().colors;
     colors.text = colors.canvas;
@@ -154,7 +129,7 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors()
     keypress(cx, "ctrl-f");
     cx.simulate_input("haze");
     keypress(cx, "enter");
-    let palette = cx.read(|cx| view.read(cx).pages.appearance.active_palette());
+    let palette = palettes(cx, &view).1;
     assert_eq!(palette.contrast, ContrastMode::Adjusted);
     assert!(contrast_ratio(palette.text, palette.canvas) >= 4.5);
     assert!(contrast_ratio(palette.line, palette.surface) >= 3.);
@@ -177,10 +152,7 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors()
     keypress(cx, "ctrl-z");
     assert_eq!(store.display_appearance().unwrap(), before);
     assert_eq!(store.get_theme(&theme.id).unwrap().colors, colors);
-    assert_eq!(
-        cx.read(|cx| view.read(cx).pages.appearance.active_palette().contrast),
-        ContrastMode::Standard
-    );
+    assert_eq!(palettes(cx, &view).1.contrast, ContrastMode::Standard);
     resize(cx, 980., 720.);
     keypress(cx, "ctrl-f");
     keypress(cx, "ctrl-a");
@@ -188,23 +160,14 @@ fn a_private_low_contrast_preview_warns_and_undo_preserves_its_authored_colors()
     keypress(cx, "enter");
     keypress(cx, "ctrl-s");
     let selected = store.display_appearance().unwrap();
-    assert!(selected.matches_theme(&theme));
+    assert!(selected.is_theme(&theme));
     assert_eq!(selected.colors(), &colors);
-    assert_eq!(selected.effective_colors().text, palette.text);
+    assert_eq!(selected.display_colors().colors.text, palette.text);
     assert!(assert_window_tree(cx).find(Role::Status, "Contrast adjusted").is_some());
-    for expected in [ContrastMode::High, ContrastMode::Adjusted] {
-        click_control(cx, Role::Switch, "High contrast");
-        keypress(cx, "ctrl-s");
-        assert_eq!(
-            cx.read(|cx| view.read(cx).pages.appearance.active_palette().contrast),
-            expected
-        );
-        assert_eq!(store.display_appearance().unwrap().colors(), &colors);
-    }
 }
 
 #[gpui::test]
-fn a_catalog_preview_follows_external_access_preferences_through_save(cx: &mut TestAppContext) {
+fn a_theme_waiting_here_follows_a_motion_choice_made_elsewhere_through_save(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let harbor = super::add_harbor(&paths);
@@ -212,74 +175,62 @@ fn a_catalog_preview_follows_external_access_preferences_through_save(cx: &mut T
     cx.update(crate::bind_settings_keys);
     cx.update(bind_text_input_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    cx.simulate_resize(size(px(980.), px(720.)));
-    cx.run_until_parked();
+    resize(cx, 980., 720.);
     keypress(cx, "ctrl-f");
     cx.simulate_input("harbor");
     keypress(cx, "enter");
-    appearance::set(
-        &paths,
-        &AppearanceSetArgs {
-            high_contrast: Some(true),
-            reduced_motion: Some(false),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    notify(cx, &view, &paths);
-    let preview = cx.read(|cx| view.read(cx).pages.appearance.active_palette());
-    assert_eq!(preview.contrast, ContrastMode::High);
+    allow_motion(&paths);
+    notify(cx, &view);
+    let preview = palettes(cx, &view).1;
     let report = assert_window_tree(cx);
-    assert_eq!(
-        report.find(Role::Switch, "High contrast").unwrap().toggled,
-        Some(Toggled::True)
-    );
-    assert_eq!(
-        report.find(Role::Switch, "Reduced motion preference").unwrap().toggled,
-        Some(Toggled::False)
+    assert_eq!(report.find(Role::Switch, MOTION).unwrap().toggled, Some(Toggled::False));
+    assert!(
+        report
+            .find(Role::Status, "Reduced motion: Off · Global setting")
+            .is_some()
     );
     keypress(cx, "ctrl-s");
     let saved = store.display_appearance().unwrap();
-    assert!(saved.matches_theme(&harbor));
-    assert!(saved.preferences().high_contrast);
+    assert!(saved.is_theme(&harbor));
     assert!(!saved.preferences().reduced_motion);
-    assert_eq!(saved.effective_colors().accent, preview.accent);
-    click_control(cx, Role::Switch, "High contrast");
-    keypress(cx, "ctrl-s");
-    assert_eq!(store.display_appearance().unwrap().effective_colors(), harbor.colors);
+    assert_eq!(saved.display_colors().colors.accent, preview.accent);
 }
 
 #[gpui::test]
-fn high_contrast_describes_the_forced_material_and_preserves_the_glass_choice(cx: &mut TestAppContext) {
+fn a_high_contrast_theme_names_the_borders_and_shadows_it_replaces(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
-    let saved = appearance::set(
+    apply(
         &paths,
-        &AppearanceSetArgs {
-            high_contrast: Some(true),
-            visuals: crowbar_theme::style::StyleEdits {
-                style: Some(crowbar_theme::style::Style::Glass),
+        &AppearanceChange {
+            theme: Some("high-contrast-dark".into()),
+            preferences: PreferenceEdits {
+                visuals: crowbar_theme::style::StyleEdits {
+                    style: Some(crowbar_theme::style::Style::Soft),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
+    let saved = appearance::get(&paths).unwrap();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    cx.simulate_resize(size(px(980.), px(720.)));
-    cx.run_until_parked();
+    resize(cx, 980., 720.);
     keypress(cx, "ctrl-shift-i");
     let tree = capture_window_tree(cx).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
-    let sample = report.find(Role::Image, "Style preview: Glass · Comfortable").unwrap();
+    let sample = report.find(Role::Image, "Style preview: Soft · Comfortable").unwrap();
     let (_, node) = tree.nodes.iter().find(|(id, _)| *id == sample.id).unwrap();
     let note = node.description().unwrap();
     assert!(
-        note.contains("High contrast") && note.contains("Frame border 2 px") && note.contains("Shadow 0 px"),
+        note.contains("Frame border 2 px") && note.contains("Shadow 0 px"),
         "{note}"
     );
-    assert!(report.find(Role::Button, "Style: Glass").is_some());
+    let note = "High contrast themes use bold borders and no shadows.";
+    assert!(report.find(Role::Status, note).is_some());
+    assert!(report.find(Role::Button, "Style: Soft").is_some());
     assert_eq!(appearance::get(&paths).unwrap(), saved);
 }
 
@@ -287,24 +238,25 @@ fn high_contrast_describes_the_forced_material_and_preserves_the_glass_choice(cx
 fn a_contrast_notice_keeps_the_saved_name_readable_at_desktop_width(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
+    let mut colors = crowbar_theme::builtin::nullkeel_light().colors;
+    colors.muted = colors.canvas;
+    paths
+        .theme_store()
+        .save_custom_theme("Zinc", colors, crowbar_theme::Appearance::Light, &[])
+        .unwrap();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 1280., 690.);
-    click_control(cx, Role::Switch, "High contrast");
-    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    keypress(cx, "end");
+    focused(cx, Role::RadioButton, "Theme: Zinc");
     let report = assert_window_tree(cx);
     let status = |name| report.find(Role::Status, name).unwrap().bounds.unwrap();
-    let notice = status("High contrast");
+    let notice = status("Contrast adjusted");
     let saved = status("Active theme: Nullkeel Dark");
     let scale = cx.update(|w, _| f64::from(w.scale_factor()));
     assert!(
         notice.x1 < saved.x0 && saved.width() >= 125. * scale,
         "{notice:?} {saved:?}"
-    );
-    assert!(
-        report
-            .find(Role::Status, "Desktop preview: Nullkeel Light · Hoarfrost")
-            .is_some()
     );
 }
 
@@ -317,19 +269,22 @@ fn fullscreen_keeps_switch_and_save_rings_inside_the_desktop_focus_frame(cx: &mu
     resize(cx, 800., 640.);
     keypress(cx, "f11");
     assert!(cx.update(|w, _| w.is_fullscreen()));
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
-    cx.run_until_parked();
     resize(cx, 213., 133.);
+    for _ in 0..8 {
+        keypress(cx, "tab");
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        if report.find(Role::Switch, MOTION).unwrap().id == tree.focus {
+            break;
+        }
+    }
     let ring = |cx: &mut gpui::VisualTestContext, role, name: &str| {
         focused(cx, role, name);
         let bounds = assert_window_tree(cx).find(role, name).unwrap().bounds.unwrap();
         let scale = cx.update(|w, _| f64::from(w.scale_factor()));
         assert!(bounds.y1 <= (133. - 2. - 4.) * scale, "{name}: {bounds:?} at {scale}");
     };
-    ring(cx, Role::Switch, "High contrast");
-    keypress(cx, "shift-tab");
-    ring(cx, Role::Switch, "Reduced motion preference");
-    keypress(cx, "tab");
+    ring(cx, Role::Switch, MOTION);
     keypress(cx, "space");
     keypress(cx, "tab");
     ring(cx, Role::Button, "Undo");
@@ -344,9 +299,9 @@ fn a_preview_with_the_variant_in_its_title_leaves_room_for_the_picture_name(cx: 
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 1280., 690.);
-    click_control(cx, Role::RadioButton, "Theme: Warm Paper");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
     let report = assert_window_tree(cx);
-    let picture = report.find(Role::Status, "Signal Feather").unwrap().bounds.unwrap();
+    let picture = report.find(Role::Status, "Hoarfrost").unwrap().bounds.unwrap();
     let saved = report
         .find(Role::Status, "Active theme: Nullkeel Dark")
         .unwrap()

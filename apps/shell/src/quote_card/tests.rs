@@ -224,7 +224,7 @@ impl gpui::Render for Host {
             tallest: 400.,
             ..super::Card::default()
         };
-        let p = crate::theme::Palette::for_preferences(&crate::theme::before_any_is_read());
+        let p = crate::theme::Palette::default();
         gpui::div().child(self.card.render(card, p, window, cx, report))
     }
 }
@@ -238,7 +238,7 @@ fn a_disabled_card_reports_blocked_only_for_a_key_that_would_have_confirmed(cx: 
         let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let host_heard = heard.clone();
         let window = cx.add_window(move |window, cx| {
-            let p = crate::theme::Palette::for_preferences(&crate::theme::before_any_is_read());
+            let p = crate::theme::Palette::default();
             let card = super::QuoteCard::new(p, cx);
             card.focus_comment(window, cx);
             Host {

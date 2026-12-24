@@ -4,13 +4,15 @@
 use crate::{Appearance, SCHEMA_VERSION, Theme, ThemeColors};
 
 /// Canonical ordering of built-in theme IDs.
-pub const BUILTIN_THEME_IDS: [&str; 10] = [
+pub const BUILTIN_THEME_IDS: [&str; 12] = [
     "nullkeel-dark",
     "nullkeel-light",
     "nullkeel-black",
     "nullkeel-paper",
     "nullkeel-mono",
     "warm-paper",
+    "high-contrast-dark",
+    "high-contrast-light",
     "catppuccin-mocha",
     "tokyo-night",
     "nord",
@@ -36,6 +38,8 @@ pub fn builtin_themes() -> Vec<Theme> {
         nullkeel_paper(),
         nullkeel_mono(),
         warm_paper(),
+        high_contrast_dark(),
+        high_contrast_light(),
         catppuccin_mocha(),
         tokyo_night(),
         nord(),
@@ -45,92 +49,15 @@ pub fn builtin_themes() -> Vec<Theme> {
 
 /// Look up a single embedded built-in theme by ID.
 pub fn builtin_theme(id: &str) -> Option<Theme> {
-    match id {
-        "nullkeel-dark" => Some(nullkeel_dark()),
-        "nullkeel-light" => Some(nullkeel_light()),
-        "nullkeel-black" => Some(nullkeel_black()),
-        "nullkeel-paper" => Some(nullkeel_paper()),
-        "nullkeel-mono" => Some(nullkeel_mono()),
-        "warm-paper" => Some(warm_paper()),
-        "catppuccin-mocha" => Some(catppuccin_mocha()),
-        "tokyo-night" => Some(tokyo_night()),
-        "nord" => Some(nord()),
-        "gruvbox-dark" => Some(gruvbox_dark()),
-        _ => None,
-    }
+    builtin_themes().into_iter().find(|theme| theme.id == id)
 }
 
-/// Neutral palette with muted status and terminal hues used when CrowbarOS Studio Mode is enabled.
-pub const fn studio_neutral_colors() -> ThemeColors {
-    ThemeColors {
-        details: crate::details::Details::LINKED,
-        canvas: 0x111111,
-        surface: 0x212121,
-        surface_elevated: 0x2b2b2b,
-        text: 0xe5e5e5,
-        muted: 0xb8b8b8,
-        line: 0x767676,
-        accent: 0xe5e5e5,
-        on_accent: 0x111111,
-        focus: 0xe5e5e5,
-        danger: 0xef9fa5,
-        warning: 0xe5c07b,
-        success: 0x98c379,
-        ansi: [
-            0x858585, 0xd46a6a, 0x7cb885, 0xd4b66a, 0x7a9ec2, 0xb084b8, 0x6fb3b8, 0xc8c8c8, 0x959595, 0xe88787,
-            0x98d1a1, 0xe8cd87, 0x99bae0, 0xc9a0d1, 0x8fd1d6, 0xe5e5e5,
-        ],
+/// The embedded theme CrowbarOS falls back to in this tone.
+pub fn nullkeel(appearance: Appearance) -> Theme {
+    match appearance {
+        Appearance::Dark => nullkeel_dark(),
+        Appearance::Light => nullkeel_light(),
     }
-}
-
-pub(crate) fn high_contrast_colors(appearance: Appearance, studio: bool) -> ThemeColors {
-    let dark = studio || appearance.is_dark();
-    let mut palette = if dark {
-        ThemeColors {
-            details: crate::details::Details::LINKED,
-            canvas: 0,
-            surface: 0x0e0e0e,
-            surface_elevated: 0x191919,
-            text: 0xffffff,
-            muted: 0xe1e1e1,
-            line: 0x858585,
-            accent: 0x85f5ff,
-            on_accent: 0,
-            focus: 0xfff477,
-            danger: 0xffa7a7,
-            warning: 0xffda79,
-            success: 0x87f8a8,
-            ansi: [
-                0x999999, 0xff9696, 0x78e998, 0xf9d475, 0x85baff, 0xe5adff, 0x6ddce6, 0xe0e0e0, 0xb0b0b0, 0xffbbbb,
-                0xa8ffc1, 0xffee9b, 0xb9dbff, 0xf3ceff, 0xa5faff, 0xffffff,
-            ],
-        }
-    } else {
-        ThemeColors {
-            details: crate::details::Details::LINKED,
-            canvas: 0xffffff,
-            surface: 0xf7f7f7,
-            surface_elevated: 0xf0f0f0,
-            text: 0,
-            muted: 0x292929,
-            line: 0x6a6a6a,
-            accent: 0x003545,
-            on_accent: 0xffffff,
-            focus: 0x00174d,
-            danger: 0x730019,
-            warning: 0x572b00,
-            success: 0x003e1f,
-            ansi: [
-                0, 0x870020, 0x005530, 0x693900, 0x003a87, 0x641972, 0x00515b, 0x404040, 0x202020, 0x630018, 0x003818,
-                0x4a2500, 0x002659, 0x440957, 0x003740, 0x545454,
-            ],
-        }
-    };
-    if studio {
-        palette.accent = palette.text;
-        palette.focus = palette.text;
-    }
-    palette
 }
 
 pub fn nullkeel_dark() -> Theme {
@@ -167,6 +94,7 @@ pub fn nullkeel_dark() -> Theme {
         ],
         root_dir: None,
         builtin: true,
+        original: None,
     }
 }
 
@@ -205,6 +133,7 @@ pub fn nullkeel_light() -> Theme {
         ],
         root_dir: None,
         builtin: true,
+        original: None,
     }
 }
 
@@ -238,6 +167,7 @@ pub fn nullkeel_black() -> Theme {
         backgrounds: vec!["black.png".into(), "quiet-signal.png".into()],
         root_dir: None,
         builtin: true,
+        original: None,
     }
 }
 
@@ -248,7 +178,7 @@ pub fn nullkeel_paper() -> Theme {
         name: "Nullkeel Paper".into(),
         author: "CrowbarOS".into(),
         credits: None,
-        appearance: Appearance::WarmPaper,
+        appearance: Appearance::Light,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
             canvas: 0xf6f3eb,
@@ -271,6 +201,7 @@ pub fn nullkeel_paper() -> Theme {
         backgrounds: vec!["rag-paper.png".into(), "quiet-signal.png".into()],
         root_dir: None,
         builtin: true,
+        original: None,
     }
 }
 
@@ -304,6 +235,7 @@ pub fn nullkeel_mono() -> Theme {
         backgrounds: vec!["silverpoint.png".into(), "quiet-signal.png".into()],
         root_dir: None,
         builtin: true,
+        original: None,
     }
 }
 
@@ -314,7 +246,7 @@ pub fn warm_paper() -> Theme {
         name: "Warm Paper".into(),
         author: "CrowbarOS".into(),
         credits: None,
-        appearance: Appearance::WarmPaper,
+        appearance: Appearance::Light,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
             canvas: 0xf7f2e8,
@@ -341,6 +273,75 @@ pub fn warm_paper() -> Theme {
         ],
         root_dir: None,
         builtin: true,
+        original: None,
+    }
+}
+
+pub fn high_contrast_dark() -> Theme {
+    Theme {
+        schema_version: SCHEMA_VERSION,
+        id: "high-contrast-dark".into(),
+        name: "High Contrast Dark".into(),
+        author: "CrowbarOS".into(),
+        credits: None,
+        appearance: Appearance::Dark,
+        colors: ThemeColors {
+            details: crate::details::Details::LINKED,
+            canvas: 0,
+            surface: 0x0e0e0e,
+            surface_elevated: 0x191919,
+            text: 0xffffff,
+            muted: 0xe1e1e1,
+            line: 0x858585,
+            accent: 0x85f5ff,
+            on_accent: 0,
+            focus: 0xfff477,
+            danger: 0xffa7a7,
+            warning: 0xffda79,
+            success: 0x87f8a8,
+            ansi: [
+                0x999999, 0xff9696, 0x78e998, 0xf9d475, 0x85baff, 0xe5adff, 0x6ddce6, 0xe0e0e0, 0xb0b0b0, 0xffbbbb,
+                0xa8ffc1, 0xffee9b, 0xb9dbff, 0xf3ceff, 0xa5faff, 0xffffff,
+            ],
+        },
+        backgrounds: vec!["black.png".into(), "quiet-signal.png".into()],
+        root_dir: None,
+        builtin: true,
+        original: None,
+    }
+}
+
+pub fn high_contrast_light() -> Theme {
+    Theme {
+        schema_version: SCHEMA_VERSION,
+        id: "high-contrast-light".into(),
+        name: "High Contrast Light".into(),
+        author: "CrowbarOS".into(),
+        credits: None,
+        appearance: Appearance::Light,
+        colors: ThemeColors {
+            details: crate::details::Details::LINKED,
+            canvas: 0xffffff,
+            surface: 0xf7f7f7,
+            surface_elevated: 0xf0f0f0,
+            text: 0,
+            muted: 0x292929,
+            line: 0x6a6a6a,
+            accent: 0x003545,
+            on_accent: 0xffffff,
+            focus: 0x00174d,
+            danger: 0x730019,
+            warning: 0x572b00,
+            success: 0x003e1f,
+            ansi: [
+                0, 0x870020, 0x005530, 0x693900, 0x003a87, 0x641972, 0x00515b, 0x404040, 0x202020, 0x630018, 0x003818,
+                0x4a2500, 0x002659, 0x440957, 0x003740, 0x545454,
+            ],
+        },
+        backgrounds: vec!["white.png".into(), "quiet-signal.png".into()],
+        root_dir: None,
+        builtin: true,
+        original: None,
     }
 }
 
@@ -374,6 +375,7 @@ pub fn catppuccin_mocha() -> Theme {
         backgrounds: vec!["signal-feather.png".into(), "nightwatch.png".into()],
         root_dir: None,
         builtin: true,
+        original: None,
     }
 }
 
@@ -407,6 +409,7 @@ pub fn tokyo_night() -> Theme {
         backgrounds: vec!["signal-feather.png".into(), "nightwatch.png".into()],
         root_dir: None,
         builtin: true,
+        original: None,
     }
 }
 
@@ -440,6 +443,7 @@ pub fn nord() -> Theme {
         backgrounds: vec!["signal-feather.png".into(), "quiet-signal.png".into()],
         root_dir: None,
         builtin: true,
+        original: None,
     }
 }
 
@@ -473,5 +477,6 @@ pub fn gruvbox_dark() -> Theme {
         backgrounds: vec!["nightwatch.png".into(), "quiet-signal.png".into()],
         root_dir: None,
         builtin: true,
+        original: None,
     }
 }

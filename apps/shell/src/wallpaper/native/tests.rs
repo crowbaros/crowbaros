@@ -16,7 +16,7 @@ fn ember(file: &str) -> OriginalArtwork {
 }
 
 #[test]
-fn only_a_matching_bundled_revision_outside_studio_mode_can_select_a_painter() {
+fn only_a_matching_bundled_revision_can_select_a_painter() {
     use crate::wallpaper::CustomWallpaper;
     use crowbar_theme::wallpaper::Info;
     let art = OriginalArtwork {
@@ -47,21 +47,17 @@ fn only_a_matching_bundled_revision_outside_studio_mode_can_select_a_painter() {
     }
     .into_render_image()
     .unwrap();
-    assert_eq!(selected(Some(&picture), Some(&catalog), false), Some(&art));
-    assert!(selected(None, Some(&catalog), false).is_none());
-    assert!(selected(Some(&picture), None, false).is_none());
-    assert!(selected(Some(&picture), Some(&catalog), true).is_none());
-    catalog.active.studio = true;
-    assert!(selected(Some(&picture), Some(&catalog), false).is_none());
-    catalog.active.studio = false;
+    assert_eq!(selected(Some(&picture), Some(&catalog)), Some(&art));
+    assert!(selected(None, Some(&catalog)).is_none());
+    assert!(selected(Some(&picture), None).is_none());
     for family in [None, Some("glacier".into())] {
         catalog.original_family = family;
-        assert!(selected(Some(&picture), Some(&catalog), false).is_none());
+        assert!(selected(Some(&picture), Some(&catalog)).is_none());
     }
     catalog.original_family = Some(art.family.clone());
     for origin in [Origin::Ambiguous, Origin::Personal] {
         picture.info.origin = origin;
-        assert!(selected(Some(&picture), Some(&catalog), false).is_none());
+        assert!(selected(Some(&picture), Some(&catalog)).is_none());
     }
     picture.info.origin = Origin::Bundled;
     for hint in [
@@ -77,12 +73,12 @@ fn only_a_matching_bundled_revision_outside_studio_mode_can_select_a_painter() {
         }),
     ] {
         picture.original = hint;
-        assert!(selected(Some(&picture), Some(&catalog), false).is_none());
+        assert!(selected(Some(&picture), Some(&catalog)).is_none());
     }
     picture.original = Some(art);
     for revision in [None, Some("de".repeat(16))] {
         catalog.active.background_revision = revision;
-        assert!(selected(Some(&picture), Some(&catalog), false).is_none());
+        assert!(selected(Some(&picture), Some(&catalog)).is_none());
     }
 }
 

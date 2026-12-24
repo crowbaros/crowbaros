@@ -9,15 +9,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct AppearanceSyncArgs {}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Projection {
-    Changes,
-    All,
-    Retry,
-}
-
-/// Rebuild managed settings from the latest commit. No draft, history entry or
-/// private folder is created on an account without a saved appearance.
+/// Rebuild managed settings from the saved desktop. Nothing is created on an account without one.
 pub fn sync_apps(paths: &AppearancePaths) -> Result<AppReport, ActionError> {
     if paths
         .theme_store()
@@ -27,18 +19,15 @@ pub fn sync_apps(paths: &AppearancePaths) -> Result<AppReport, ActionError> {
     {
         return Ok(AppReport::default());
     }
-    Ok(project(paths, revision::lock(paths)?, Projection::Retry))
+    Ok(project(paths, revision::lock(paths)?, true))
 }
 
-pub(super) fn project(paths: &AppearancePaths, lock: AppearanceLock, mode: Projection) -> AppReport {
-    let files = match mode {
-        Projection::Changes => lock.project_app_changes(),
-        Projection::All | Projection::Retry => lock.project_app_files(),
-    };
+pub(super) fn project(paths: &AppearancePaths, lock: AppearanceLock, reload: bool) -> AppReport {
+    let files = lock.project_app_files();
     drop(lock);
     let ghostty = match files.ghostty {
         FileStatus::Written => ghostty::reload(paths),
-        FileStatus::Unchanged if mode == Projection::Retry && files.revision != 0 => ghostty::reload(paths),
+        FileStatus::Unchanged if reload && files.revision != 0 => ghostty::reload(paths),
         status => status.into(),
     };
     AppReport {

@@ -1781,11 +1781,7 @@ fn quoted_words_read_at_four_and_a_half_to_one_on_every_surface_in_every_theme()
 
     let palettes = crowbar_theme::builtin_themes()
         .into_iter()
-        .map(|theme| (theme.id, Palette::from_colors(&theme.colors)))
-        .chain([(
-            "studio".into(),
-            Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral()),
-        )]);
+        .map(|theme| (theme.id, Palette::from_colors(&theme.colors)));
     let mut lowest = (f64::MAX, String::new());
     for (theme, p) in palettes {
         let surfaces = [

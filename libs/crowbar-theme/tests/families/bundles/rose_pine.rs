@@ -98,7 +98,7 @@ fn muted_text_and_selected_rows_stay_distinct_on_every_surface() {
     for (id, variant) in &FAMILY.variants {
         let c = &variant.colors;
         let pairs = review::checks(c);
-        assert_eq!(pairs.len(), 76);
+        assert_eq!(pairs.len(), 70);
         for pair in pairs {
             assert!(pair.passes(), "{id} · {pair}");
         }

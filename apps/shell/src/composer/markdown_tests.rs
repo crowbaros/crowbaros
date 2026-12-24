@@ -19,7 +19,7 @@ use super::{
         build_styled_composer, effective_tinted_rgb, fenced_block_alpha, inline_code_alpha, syntax_muted_rgb,
     },
 };
-use crate::theme::{Palette, Preferences, Theme};
+use crate::theme::Palette;
 
 fn apply(text: &str, edit: &TextEdit) -> (String, Range<usize>) {
     let mut out = String::with_capacity(text.len() - edit.range.len() + edit.replacement.len());
@@ -501,28 +501,11 @@ fn markdown_runs_preserve_utf8_boundaries_total_length_and_compose_with_spelling
 
 #[test]
 fn markdown_composer_colors_meet_contrast_across_all_themes_and_host_surfaces() {
-    let mut palettes: Vec<(String, Palette)> = builtin::builtin_themes()
+    let palettes: Vec<(String, Palette)> = builtin::builtin_themes()
         .into_iter()
-        .map(|t| (t.id, Palette::from_colors(&t.colors)))
+        .map(|t| (t.id.clone(), Palette::from_theme(&t)))
         .collect();
-    palettes.push((
-        "studio-neutral".into(),
-        Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral()),
-    ));
-    for (label, theme, studio) in [
-        ("hc-dark", Theme::Dark, false),
-        ("hc-light", Theme::Light, false),
-        ("hc-studio", Theme::Dark, true),
-    ] {
-        let p = Palette::for_preferences(&Preferences {
-            theme,
-            studio,
-            high_contrast: true,
-            ..Default::default()
-        });
-        assert_eq!(p.contrast, ContrastMode::High);
-        palettes.push((label.into(), p));
-    }
+    assert!(palettes.iter().any(|(_, p)| p.contrast == ContrastMode::High));
 
     for (name, p) in palettes {
         let code_alpha = inline_code_alpha(p);

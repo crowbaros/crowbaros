@@ -297,7 +297,6 @@ fn closing_and_leaving_wait_for_an_action_that_is_still_saving(cx: &mut TestAppC
             let closes = view.request_close(cx);
             let request = ControlRequest::Navigate {
                 target: Some("general".into()),
-                trial_invitation: None,
             };
             (closes, view.handle_external_navigation(request, window, cx))
         })

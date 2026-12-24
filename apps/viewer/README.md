@@ -43,8 +43,8 @@ position and outcomes such as a copy or a pinned wallpaper appear briefly in
 a small notice at the bottom.
 
 Animated GIF and WebP pictures play when they open, unless **Reduced motion**
-or **High contrast** is on in Studio Settings. Then they open paused on the
-first frame. Reduced motion starts on. `Space` plays or pauses.
+is on in Studio Settings. Then they open paused on the first frame. Reduced
+motion starts on. `Space` plays or pauses.
 An animation with a fixed number of plays stops on its last frame.
 Press `Space` to replay it. `.` and `,` pause and step one frame forward
 or back, wrapping at either end. The footer shows the current frame.
@@ -524,7 +524,7 @@ pixels on either side. The [appearance actions](../../libs/crowbar-actions/READM
 save those pixels without the source path. The launcher validates and
 sends them to the shell. Removing the original file leaves the pin intact.
 
-The footer shows the saved wallpaper source, even under Studio Mode.
+The footer shows the saved wallpaper source.
 **Follow theme wallpaper** in Image tools releases the pin and returns to the current
 design's last picture. If the selected artwork is missing or invalid, the
 picture stays pinned. A change made in another app while Viewer is saving

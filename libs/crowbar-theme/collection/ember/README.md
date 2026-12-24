@@ -64,7 +64,7 @@ The [test](../../tests/families/bundles/ember.rs) resolves Ember against an empt
 checks both wallpaper orders and defaults, verifies the credits and terms
 and compares the flattened manifest and images with the originals.
 
-Both variants passed all 76 [shared checks](../../src/review/mod.rs),
+Both variants passed all 70 [shared checks](../../src/review/mod.rs),
 including focus, selection, status, syntax, all 16 ANSI inks and overlay
 fallbacks. Dark's lowest text contrast was 4.830:1 on the terminal
 selection. Daylight's was 4.702:1 for bright white on the terminal canvas.

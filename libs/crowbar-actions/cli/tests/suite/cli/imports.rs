@@ -3,7 +3,7 @@
 use super::*;
 use serde_json::json;
 
-const COLORS: &str = include_str!("../../../../src/appearance/drafts/tests/omarchy/colors.toml");
+const COLORS: &str = include_str!("../../../../src/appearance/library/tests/omarchy/colors.toml");
 
 fn success(home: &TempHome, args: &[&str]) -> Value {
     let out = home.run(args, None);
@@ -49,22 +49,19 @@ fn omarchy_flags_and_json_report_the_same_conversion_and_export_only_colors_and_
         ],
     );
     assert_eq!(one["import"], two["import"]);
-    assert_eq!(one["pictures"], 1);
+    assert_eq!(one["backgrounds"], json!(["private-art.png"]));
     fs::remove_dir_all(&root).unwrap();
-    let list = home.run(&["theme", "drafts", "--colors", "sea"], None);
-    assert!(list.status.success());
-    let detail = String::from_utf8(list.stdout).unwrap();
-    for label in ["Estuary", "Sunrise collective", "Inferred", "Skipped", "private"] {
-        assert!(detail.contains(label), "{detail}");
-    }
+    let shown = success(&home, &["theme", "show", "sea", "--json"]);
+    assert_eq!(shown["credits"], one["import"]["credits"]);
+    assert!(shown["credits"].as_str().unwrap().contains("Sunrise collective"));
     let target = home.root.join("Copy");
     let flags = [
         "theme",
         "export",
-        "--draft",
+        "--theme",
         "sea",
-        "--expected-revision",
-        "1",
+        "--expected-version",
+        one["version"].as_str().unwrap(),
         "--author",
         "Harbor Studio",
         "--license",
@@ -74,7 +71,7 @@ fn omarchy_flags_and_json_report_the_same_conversion_and_export_only_colors_and_
         "--json",
     ];
     let review = success(&home, &flags);
-    assert_eq!(review["excluded"][0]["reason"], "Private picture");
+    assert_eq!(review["excluded"][0]["reason"], "Your theme's wallpapers stay private");
     assert!(!target.exists());
     let done = success(
         &home,
@@ -204,7 +201,7 @@ fn base16_is_discoverable_and_both_inputs_preserve_the_scheme_through_export() {
     let path = home.root.join("Original file.yaml");
     fs::write(
         &path,
-        include_str!("../../../../src/appearance/drafts/tests/base16/light.yml"),
+        include_str!("../../../../src/appearance/library/tests/base16/light.yml"),
     )
     .unwrap();
     let before = success(&home, &["appearance", "get", "--json"]);
@@ -225,21 +222,21 @@ fn base16_is_discoverable_and_both_inputs_preserve_the_scheme_through_export() {
     assert_eq!(one["import"], two["import"]);
     assert_eq!(one["import"]["source"], "Base16 · Linen");
     assert_eq!(one["import"]["export"], "private-pictures");
-    assert_eq!(one["pictures"], 0);
+    assert_eq!(one["backgrounds"], json!([]));
     assert!(!one.to_string().contains("Original file"));
     fs::remove_file(&path).unwrap();
-    let detail = success(&home, &["theme", "drafts", "--colors", "paper", "--json"]);
-    assert_eq!(detail["drafts"][0]["import"], one["import"]);
-    assert_eq!(detail["colors"]["roles"]["number"]["value"], "#8e4708");
-    assert_eq!(detail["colors"]["roles"]["ansi15"]["value"], "#10100c");
+    let shown = success(&home, &["theme", "show", "paper", "--json"]);
+    assert_eq!(shown["credits"], one["import"]["credits"]);
+    assert_eq!(shown["roles"]["number"]["value"], "#8e4708");
+    assert_eq!(shown["roles"]["ansi15"]["value"], "#10100c");
     let target = home.root.join("Copy");
     let flags = [
         "theme",
         "export",
-        "--draft",
+        "--theme",
         "paper",
-        "--expected-revision",
-        "1",
+        "--expected-version",
+        one["version"].as_str().unwrap(),
         "--author",
         "Shore Studio",
         "--license",
@@ -283,7 +280,7 @@ fn base24_flags_and_json_keep_the_extended_palette_through_portable_export() {
     let path = home.root.join("Original palette.yaml");
     fs::write(
         &path,
-        include_str!("../../../../src/appearance/drafts/tests/base24/lagoon.yaml"),
+        include_str!("../../../../src/appearance/library/tests/base24/lagoon.yaml"),
     )
     .unwrap();
     let before = success(&home, &["appearance", "get", "--json"]);
@@ -295,7 +292,7 @@ fn base24_flags_and_json_keep_the_extended_palette_through_portable_export() {
     assert_eq!(one["import"], two["import"]);
     assert_eq!(one["import"]["source"], "Base24 · Blue Lagoon");
     assert_eq!(one["import"]["export"], "private-pictures");
-    assert_eq!(one["pictures"], 0);
+    assert_eq!(one["backgrounds"], json!([]));
     assert!(
         !home
             .run(&["theme", "create", "Bay", "--import", "base16", file], None)
@@ -304,19 +301,19 @@ fn base24_flags_and_json_keep_the_extended_palette_through_portable_export() {
     );
     fs::remove_file(&path).unwrap();
 
-    let detail = success(&home, &["theme", "drafts", "--colors", "reef", "--json"]);
-    let roles = &detail["colors"]["roles"];
-    assert_eq!(detail["drafts"][0]["import"], one["import"]);
+    let shown = success(&home, &["theme", "show", "reef", "--json"]);
+    let roles = &shown["roles"];
+    assert_eq!(shown["credits"], one["import"]["credits"]);
     assert_eq!(roles["ansi10"]["value"], "#9ce8b2");
     assert_eq!(roles["ansi10"]["link"], "custom");
     let target = home.root.join("Export");
     let flags = [
         "theme",
         "export",
-        "--draft",
+        "--theme",
         "reef",
-        "--expected-revision",
-        "1",
+        "--expected-version",
+        one["version"].as_str().unwrap(),
         "--author",
         "Reef Studio",
         "--license",
@@ -372,7 +369,7 @@ fn ghostty_flags_and_json_share_the_report_and_export_only_the_approved_colors_a
     let path = home.root.join("Source colors.ghostty");
     fs::write(
         &path,
-        include_str!("../../../../src/appearance/drafts/tests/ghostty/harbor.ghostty"),
+        include_str!("../../../../src/appearance/library/tests/ghostty/harbor.ghostty"),
     )
     .unwrap();
     let config = home.xdg_config.join("ghostty/config");
@@ -394,10 +391,11 @@ fn ghostty_flags_and_json_share_the_report_and_export_only_the_approved_colors_a
     assert_eq!(one["import"], two["import"]);
     assert_eq!(one["import"]["source"], "Ghostty · Harbor Light");
     assert_eq!(one["import"]["export"], "private-pictures");
-    assert_eq!(one["pictures"], 0);
-    fs::remove_file(&path).unwrap();
-    let output = home.run(&["theme", "drafts", "--colors", "gull"], None);
+    assert_eq!(one["backgrounds"], json!([]));
+    let input = json!({"name":"Tern","import":{"format":"ghostty","path":path}});
+    let output = home.run(&["theme", "create", "--input", &input.to_string()], None);
     assert!(output.status.success());
+    fs::remove_file(&path).unwrap();
     let message = String::from_utf8(output.stdout).unwrap();
     for text in [
         "Ghostty · Harbor Light",
@@ -408,26 +406,28 @@ fn ghostty_flags_and_json_share_the_report_and_export_only_the_approved_colors_a
     ] {
         assert!(message.contains(text), "{message}");
     }
-    let detail = success(&home, &["theme", "drafts", "--colors", "gull", "--json"]);
-    assert_eq!(detail["drafts"][0]["import"], one["import"]);
-    let roles = &detail["colors"]["roles"];
+    let shown = success(&home, &["theme", "show", "gull", "--json"]);
+    assert_eq!(shown["credits"], one["import"]["credits"]);
+    let roles = &shown["roles"];
     for (role, color) in [
         ("on-accent", "#123140"),
         ("selection", "#445d84"),
-        ("ansi4", "#609cee"),
+        ("ansi6", "#5eced0"),
         ("ansi12", "#97c5ff"),
     ] {
         assert_eq!(roles[role]["value"], color);
-        assert_eq!(roles[role]["link"], "custom");
+    }
+    for role in ["on-accent", "selection", "ansi6"] {
+        assert_eq!(roles[role]["link"], "custom", "{role}");
     }
     let target = home.root.join("Portable");
     let export = [
         "theme",
         "export",
-        "--draft",
+        "--theme",
         "gull",
-        "--expected-revision",
-        "1",
+        "--expected-version",
+        one["version"].as_str().unwrap(),
         "--author",
         "Signal House",
         "--license",
