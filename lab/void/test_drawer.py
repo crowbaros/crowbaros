@@ -37,7 +37,7 @@ class ProjectGallery(unittest.TestCase):
             ('parent-draft', ['Tab', 'Tab', 'Check this first']), ('details', []),
             ('picker', []), ('commands', ['Down']), ('files-only', ['Down']),
             ('selected', ['Up', 'Return']), ('draft', ['before merging']), ('empty', []),
-            ('interrupted', []),
+            ('interrupted', []), ('retrying', []), ('retry-spent', []), ('child-retrying', []),
         ])
 
     def test_generated_image_captures_move_past_the_reply_actions_to_files_and_viewer(self):

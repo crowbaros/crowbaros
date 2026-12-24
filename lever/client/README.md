@@ -170,7 +170,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   parent names a group or a review, the label precedes its ID. The
   terminal shows a `[task]` line on standard error with the parent turn number for
   each assignment and when its status changes. Check the assigned tools
-  and any failure explanation there. Use `--resume ID` on the
+  and any failure explanation there. When a start fails before its prompt
+  is sent and Lever tries again, the line says `Trying again, attempt 2 of 3`
+  with the reason below. It then says `Attempt 2 of 3` while that attempt
+  runs and `Finished on attempt 2` if it succeeds. After the last attempt,
+  the failure is followed by `Tried 3 times. No prompt was sent.` Use `--resume ID` on the
   child to see the parent link and read the child's answer. Use
   `--stop CHILD` to stop just that thread or `--stop PARENT` to stop the
   parent and all its attached work, even if the parent is idle.

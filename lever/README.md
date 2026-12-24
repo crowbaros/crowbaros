@@ -111,7 +111,7 @@ crowbar-lever \
   [--settings <path>] \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
-  [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>] \
+  [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>] [--start-again-ms <ms>] \
   [--version-deadline-ms <ms>] [--stall-deadline-ms <ms>]
 ```
 
@@ -3070,7 +3070,8 @@ When Lever starts, it recovers a saved ending for an unfinished task.
 If the assigned turn has no ending, its child is gone or related work
 was still in progress, the task is `interrupted`. Lever holds any unsent
 automatic return. It sends no prompt during recovery. The same hold
-applies when Lever observes the loss of a working child's harness.
+applies when Lever observes the loss of a working child's harness, unless
+the assignment can [start again](#starting-an-assignment-again).
 A quiet command remains active. A pending request sets `waiting` to true and updates the parent.
 Elapsed time alone never marks a task interrupted.
 
@@ -3104,6 +3105,47 @@ child has been deleted, so the link is absent.
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
+
+##### Starting an assignment again
+
+Lever starts an assignment up to three times when a start fails before its
+prompt leaves Lever, for a reason that can pass by itself. It waits two
+seconds before the second start and eight before the third. The wait before
+the second comes from `--start-again-ms`, and the third waits four times as
+long. The reasons are
+
+| `reason` | What happened |
+| --- | --- |
+| `exited` | The harness exited by itself before it was ready. |
+| `resources` | The system had no process, memory or file descriptor to spare. |
+| `unreachable` | The harness could not reach its provider to open a session. |
+| `folder-check` | Lever could not check the working folder in time. |
+
+Nothing else starts again by itself. A missing sign-in, a usage limit, an
+unavailable Model, a missing program, a setting and a refused check end the
+task at once. So does a harness that Lever ended for what it did in a
+read-only session. Once the record shows that a prompt may have been sent,
+only the person can [send it again](#recover-tasks).
+
+The task keeps its child, turn, brief, conditions, harness, Model and effort,
+and stays `working`. Lever checks the harness's settings before each start and
+the folder, access, limits and Model again before it sends the brief. Messages
+to the child wait in its queue. A [Stop](#stop), a [group Stop](#stop-group),
+`cancel_task` and archiving end the task without another start. A restart
+holds it as `unsent`, and the person can resume it.
+
+From the first failed start on, the task carries `retry`:
+
+```json
+{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","retry":{"attempt":2,"limit":3,"reason":"exited","state":"waiting"},"turn":1,"position":0,"state":"working","instance":"work","model":"work/one","effort":"high","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000}}
+```
+
+`attempt` is the next start while `state` is `waiting`, and otherwise the last
+one. `started` means that this start is under way or got its prompt out.
+`unsent` means that the task ended and its prompt never left Lever. `reason`
+is why the latest failed start failed. A task that worked in the end keeps
+`retry` in its history. When every start is used, the task is `failed` and its
+group reports to the parent.
 
 #### `recover-tasks`
 

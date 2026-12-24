@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 130] = [
+pub(crate) const SCENES: [&str; 133] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -157,6 +157,8 @@ pub(crate) const SCENES: [&str; 130] = [
     "reviews",
     "reviews-done",
     "reviews-failed",
+    "reviews-retrying",
+    "reviews-retry-spent",
     "review-picker",
     "review-empty",
     "reviews-interrupted",
@@ -169,6 +171,7 @@ pub(crate) const SCENES: [&str; 130] = [
     "reviews-return-interrupted",
     "reviews-stopped",
     "review-child",
+    "review-child-retrying",
     "review-question",
     "review-finding",
     "review-stale",
@@ -1000,6 +1003,28 @@ mod tests {
                 }
                 "reviews" | "reviews-done" | "reviews-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");
+                }
+                "reviews-retrying" | "reviews-retry-spent" => {
+                    let status: Vec<_> = state.turns()[1]
+                        .tasks
+                        .iter()
+                        .map(crowbar_protocol::lever::TaskSummary::retry_status)
+                        .collect();
+                    let expected = if name == "reviews-retrying" {
+                        [None, Some("Trying again, attempt 2 of 3"), Some("Attempt 2 of 3")]
+                    } else {
+                        [
+                            Some("Finished on attempt 2"),
+                            Some("Tried 3 times. No prompt was sent."),
+                            None,
+                        ]
+                    };
+                    assert_eq!(status, expected.map(|text| text.map(str::to_owned)), "{name}");
+                }
+                "review-child-retrying" => {
+                    let snapshot = controller.render_snapshot();
+                    assert!(snapshot.assignment(1).unwrap().waits_to_retry(), "{name}");
+                    assert!(!state.turns()[0].has_agent_activity(), "{name}");
                 }
                 "review-picker" | "review-empty" => {
                     assert!(state.review_targets_known());

@@ -122,6 +122,10 @@ can pass one check without passing the other. The person can also
   groups, counting children with running or queued follow-ups.
   [`review_targets` shows how many places are free][L46]. A receipt
   means the work was recorded. A child can still fail to start.
+- **Get past a passing failure.** When a harness exits before it is ready,
+  the system has no room or a provider can't be reached, Lever [starts the
+  assignment again][L15] with nothing sent twice. The drawer and terminal
+  show the attempt. Stop cancels it.
 - **Follow the work.** The [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
   and [terminal](../../lever/README.md#tasks) show the same assignments.
   A [failed task][L51] gives a safe reason and a next step. Check
@@ -349,7 +353,7 @@ Keep these numbers stable when updating status.
 | **Q45** | Set defaults in Lever Settings for concurrency, CPU and memory with project overrides. Explain queued work. Show reported token use and cost separately from estimates. | **Partial** · Lever shows the parent its available places and checks again before allocating work. Project budgets, queues and resource reporting remain. [C3] [L46] [L25] [L26] |
 | **Q46** | Apply project and instance restrictions to automatic delegation, skills and team choices. The most restrictive applicable rule wins. | **Partial** · Review admission checks the folder and enclosing limits. Apply the same checks to saved teams. [B2] [B6] [L20] |
 | **Q47** | Keep the origin of a relayed request. No other thread can grant it access, answer a protected ask or transfer a share. | **Partial** · Each relay keeps its original thread and turn. Only ordinary questions can receive a parent answer. Nested delegation remains. [B6] [C2] [L17] [L18] [L04] [L05] |
-| **Q48** | Bound retries with backoff for safe transient failures. Respect denial. Report usage limits, preserve explicit choices and let the parent replace an automatic choice within the same limits, preserve crash progress and hold failed dependents. | **Partial** · A held group can report partial progress and flag uncertain effects for a decision. Independent tasks can finish after a refusal. Safe automatic retries and dependencies remain. [C3] [L14] [L15] [L16] |
+| **Q48** | Bound retries with backoff for safe transient failures. Respect denial. Report usage limits, preserve explicit choices and let the parent replace an automatic choice within the same limits, preserve crash progress and hold failed dependents. | **Partial** · Lever [starts an assignment again](../../lever/README.md#starting-an-assignment-again) up to three times when its prompt never left Lever. A held group can report partial progress and flag uncertain effects for a decision. Independent tasks can finish after a refusal or a usage limit. A target the person chose stays theirs to replace. Dependencies remain. [C3] [L14] [L15] [L16] |
 | **Q49** | Reject dependency cycles, bound repeated delegation and automatic replies, and show the parent what is stuck. | **Partial** · A message or reply limit closes discussion with a warning. Stop breaks a pending wait. Dependency cycles and nested delegation remain. [L16] [L17] [L18] |
 | **Q50** | Identify the revision or snapshot examined. Flag possibly stale evidence and allow a focused recheck, including observable files or settings outside Git. | **In use** · Lever labels the reviewer’s answer separately from its own comparison of the revision, folder metadata and Lever settings. A recheck gets its own turn. [C6] [L12] |
 | **Q51** | Keep a local history of assignments, actual targets, instructions, messages, requests, outcomes and changes. Respect deletion and retention. Exclude credentials and private Model reasoning. | **Partial** · The assigned turn keeps its observation. The group keeps attributed messages. Deletion removes dependent records. Attribution of shared edits remains. [B3] [C1] [L12] [L17] [L36] |
