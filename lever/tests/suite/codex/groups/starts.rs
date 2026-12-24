@@ -80,7 +80,7 @@ fn a_restart_of_lever_holds_a_waiting_start_for_the_person() {
     call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
     exits(&dir.0, 1);
     let receipt = call(&mut peer, review(&parent, "wait", "Review fixture"));
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     wait_until("the first start to fail", || {
         tasks(&mut peer, &parent)[0]["retry"]["state"] == "waiting"
     });
@@ -127,16 +127,16 @@ fn what_a_reviewer_wrote_before_each_failed_start_stays_in_its_thread() {
     let (_lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![reader]);
     ready(&mut peer);
     std::fs::write(&broken, "").unwrap();
-    let request = json!({"op":"review","thread":parent,"turn":1,"key":"words",
-        "instance":"checker","model":"sonnet","effort":"high","brief":"Withheld"});
+    let request = json!({"op":"delegate","thread":parent,"turn":1,"key":"words","assignments":[
+        {"instance":"checker","model":"sonnet","effort":"high","brief":"Withheld","access":"files-only"}]});
     let receipt = call(&mut peer, request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     wait_until("every start to fail", || {
         tasks(&mut peer, &parent)[0]["state"] == "failed"
     });
     let task = tasks(&mut peer, &parent)[0].to_string();
     assert!(task.contains("The harness stopped before it was ready."), "{task}");
     assert!(!task.contains("Private startup trouble"), "{task}");
-    let child = resume(&mut peer, receipt["child"].as_str().unwrap()).to_string();
+    let child = resume(&mut peer, receipt["tasks"][0]["child"].as_str().unwrap()).to_string();
     assert_eq!(child.matches("Private startup trouble").count(), 3, "{child}");
 }

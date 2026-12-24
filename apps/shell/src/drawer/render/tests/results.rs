@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 const TOLD: &str = "Lever told the Agent: “Check the ending” finished. 1 other task is still running.";
 
 fn task(id: &str, position: u64, state: &str, report: &str) -> Value {
-    json!({"id":id,"group":"council","group_purpose":"Check the book","purpose":format!("Check the {id}"),
+    json!({"access":"read-only","mode":"read-only+never","id":id,"group":"council","group_purpose":"Check the book","purpose":format!("Check the {id}"),
         "report":report,"turn":1,"position":position,"state":state,"instance":"work","model":"example",
         "started":1,"ended":(state == "done").then_some(2),"at":0,"order":position + 1})
 }

@@ -121,7 +121,7 @@ mod tests {
                 });
                 if task {
                     value["parent"] =
-                        serde_json::json!({"independent":independent,"thread":"p","turn":1,"group":"g","task":"k"});
+                        serde_json::json!({"access":"parent","independent":independent,"thread":"p","turn":1,"group":"g","task":"k"});
                 }
                 if side {
                     value["side"] =

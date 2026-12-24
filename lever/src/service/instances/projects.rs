@@ -236,19 +236,6 @@ pub(in super::super) struct AssignmentCheck {
     pub(in super::super) targets: Option<(ReviewFolder, BTreeSet<String>)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in super::super) enum TargetList {
-    Delegates,
-    Reviews,
-    Work,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in super::super) enum EvidenceOp {
-    Review,
-    Task,
-}
-
 pub(in super::super) enum ProjectCheck {
     Destination {
         client: SendClient,
@@ -312,7 +299,6 @@ pub(in super::super) enum ProjectCheck {
         child: String,
         task: String,
         cwd: String,
-        op: EvidenceOp,
     },
     Side {
         request: Box<crowbar_protocol::lever::AskSide>,
@@ -352,7 +338,6 @@ pub(in super::super) enum ProjectCheck {
         folders: ReviewFolders,
     },
     Targets {
-        list: TargetList,
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
         in_copy: bool,
@@ -1221,7 +1206,7 @@ impl Service {
             {
                 replies.push(PeerReply {
                     peer_id: *peer,
-                    message: error_reply(ErrorCode::Refused, "The review was stopped before it began."),
+                    message: error_reply(ErrorCode::Refused, "The task was stopped before it began."),
                     subscribe: None,
                 });
                 pending.request = None;
@@ -1932,7 +1917,6 @@ mod tests {
                         child: "child".into(),
                         task: "task".into(),
                         cwd: "/work".into(),
-                        op: EvidenceOp::Task,
                     }
                 } else {
                     ProjectCheck::Save {

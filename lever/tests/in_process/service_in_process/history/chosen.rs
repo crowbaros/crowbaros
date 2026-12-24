@@ -101,8 +101,8 @@ impl History {
                  VALUES(?1,'p',1,1,'i','m','e','/w','f','read-only')"
             }
             "promoted task" => {
-                "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
-                 VALUES(?1,'p',1,'g','k','review','i','m','e','/w','read-only')"
+                "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access)
+                 VALUES(?1,'p',1,'g','k','i','m','e','/w','read-only')"
             }
             other => panic!("{other}"),
         };

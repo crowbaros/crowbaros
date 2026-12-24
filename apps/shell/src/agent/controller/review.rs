@@ -208,7 +208,7 @@ impl Review {
             return;
         }
         self.in_flight = Some(thread.to_owned());
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewEvidence {
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::TaskEvidence {
             thread: thread.to_owned(),
         }));
     }
@@ -231,7 +231,7 @@ impl Review {
                 child: child.thread.clone(),
                 parent: link.thread.clone(),
             });
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::TaskParent {
                 thread: child.thread.clone(),
             }));
             if !child.working {
@@ -318,7 +318,7 @@ impl Review {
                 self.again = false;
                 return true;
             }
-            AgentEvent::ReviewEvidence { thread, evidence } => {
+            AgentEvent::TaskEvidence { thread, evidence } => {
                 if self.in_flight.as_deref() != Some(thread) {
                     return false;
                 }
@@ -341,7 +341,7 @@ impl Review {
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
                 return true;
             }
-            AgentEvent::ReviewParent { thread, parent } => return self.receive(state, thread, parent.as_deref()),
+            AgentEvent::TaskParent { thread, parent } => return self.receive(state, thread, parent.as_deref()),
             AgentEvent::Connected { resumed: None, .. } if let Some(side) = state.side_draft() => {
                 self.open_side(&side.thread, effects);
             }

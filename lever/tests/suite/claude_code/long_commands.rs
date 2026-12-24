@@ -33,11 +33,11 @@ fn claude_review_command_isolation_lets_two_long_commands_finish() {
             &json!({"version":"2.1.353","background_always_on":background_always_on,"rules":[
                 {"contains":"Review fixture","steps":[{"step":"commands","run":run},{"step":"text","text":"Reviewed"}]}]}),
         );
-        let receipt = review(&mut peer, &parent, "long");
+        let receipt = review_with(&mut peer, &parent, "long", "commands-with-scratch");
         let task = ended(&mut peer);
         assert_eq!(task["state"], state, "{run} {background_always_on} {task}");
         if state == "done" {
-            let child = resume(&mut peer, receipt["child"].as_str().unwrap());
+            let child = resume(&mut peer, receipt["tasks"][0]["child"].as_str().unwrap());
             assert!(child["turns"][0].to_string().contains("Reviewed"), "{child}");
         } else {
             let reason = task["error"].as_str().unwrap();
@@ -88,9 +88,10 @@ fn real_claude_runs_long_commands_and_reads_for_a_read_only_delegate_and_leaves_
     );
     let parent = sent["thread"].as_str().unwrap();
     assert_eq!(turn_events(&mut peer, parent, 1).last().unwrap()["event"], "done");
-    let targets = ask_lever(&mut peer, json!({"op":"review-targets","thread":parent}));
+    let targets = ask_lever(&mut peer, json!({"op":"delegate-targets","thread":parent}));
     assert_eq!(
-        targets["targets"][0]["capabilities"]["tools"], "commands-with-scratch",
+        targets["targets"][0]["read_only"]["access"],
+        json!(["files-only", "commands-with-scratch"]),
         "{targets}"
     );
     let slow = "mkfifo slow; exec 3<>slow; for n in $(seq 45); do echo three >&3; sleep 1; done";
@@ -117,12 +118,13 @@ fn real_claude_runs_long_commands_and_reads_for_a_read_only_delegate_and_leaves_
         let brief = format!("Run these: {calls}");
         let receipt = ask_lever(
             &mut peer,
-            json!({"op":"review","thread":parent,"turn":1,"key":key,"instance":"real","model":model,"effort":"high","brief":brief}),
+            json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":[
+                {"instance":"real","model":model,"effort":"high","brief":brief,"access":"commands-with-scratch"}]}),
         );
-        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
         let task = ended(&mut peer);
         assert_eq!(task["state"], "done", "{task}");
-        let child = resume(&mut peer, receipt["child"].as_str().unwrap());
+        let child = resume(&mut peer, receipt["tasks"][0]["child"].as_str().unwrap());
         let answer = child["turns"][0].to_string();
         for part in expected {
             assert!(answer.contains(part), "{answer}");

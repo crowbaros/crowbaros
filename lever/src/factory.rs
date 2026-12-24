@@ -18,8 +18,7 @@ use crate::opencode;
 #[cfg(test)]
 use crate::opencode::OpenCodeAcpDialect;
 use crowbar_protocol::lever::{
-    AccessMode, DelegateAccess, HarnessInstanceConfig, HarnessKind, ReviewCapabilities, ReviewStatus, ReviewTools,
-    mode_can_write,
+    AccessMode, DelegateAccess, HarnessInstanceConfig, HarnessKind, ReviewStatus, mode_can_write,
 };
 use std::sync::Arc;
 
@@ -198,43 +197,26 @@ pub(crate) fn can_collaborate(kind: HarnessKind) -> bool {
     matches!(kind, HarnessKind::Codex | HarnessKind::OpenCode)
 }
 
-pub(crate) fn review_capabilities(
-    instance: &HarnessInstanceConfig,
-    version: Option<&str>,
-    cwd: &str,
-) -> ReviewCapabilities {
-    let tools = match instance.kind {
-        HarnessKind::Codex => ReviewTools::Commands,
-        HarnessKind::ClaudeCode if claude::sandbox::offered(instance, version, cwd) => ReviewTools::CommandsWithScratch,
-        _ => ReviewTools::FilesOnly,
-    };
-    ReviewCapabilities {
-        tools,
-        file_reads: true,
-        project_writes: false,
-        session_in_folder: instance.kind == HarnessKind::ClaudeCode && claude::sandbox::may_save_inside(instance, cwd),
-        command_network: crate::harness::REVIEW_ACCESS.network,
-        provider_network: true,
-        free_hosted: instance.kind == HarnessKind::OpenCode && instance.free_hosted_models,
-        integrations: Vec::new(),
+pub(crate) fn best_limit(instance: &HarnessInstanceConfig, version: Option<&str>, cwd: &str) -> DelegateAccess {
+    match instance.kind {
+        HarnessKind::Codex => DelegateAccess::Commands,
+        HarnessKind::ClaudeCode if claude::sandbox::offered(instance, version, cwd) => {
+            DelegateAccess::CommandsWithScratch
+        }
+        _ => DelegateAccess::FilesOnly,
     }
 }
 
-pub(crate) fn work_capabilities(
-    instance: &HarnessInstanceConfig,
-    project_writes: bool,
-    command_network: bool,
-) -> ReviewCapabilities {
-    ReviewCapabilities {
-        tools: ReviewTools::Commands,
-        file_reads: true,
-        project_writes,
-        session_in_folder: false,
-        command_network,
-        provider_network: true,
-        free_hosted: instance.kind == HarnessKind::OpenCode && instance.free_hosted_models,
-        integrations: Vec::new(),
+pub(crate) fn limited_access(instance: &HarnessInstanceConfig, access: DelegateAccess, cwd: &str) -> String {
+    let mut allows = access.description().to_owned();
+    if instance.kind == HarnessKind::ClaudeCode && claude::sandbox::may_save_inside(instance, cwd) {
+        allows.push_str(" The harness may save its own session under this folder.");
     }
+    allows.push_str(" The harness can contact its provider.");
+    if instance.kind == HarnessKind::OpenCode && instance.free_hosted_models {
+        allows.push_str(" Free hosted Models only.");
+    }
+    allows
 }
 
 pub(crate) fn ordinary_access(mode: &str) -> String {
@@ -476,31 +458,38 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn a_reviewer_that_may_save_its_session_under_the_folder_says_so() {
+    fn a_read_only_delegate_that_may_save_its_session_under_the_folder_says_so() {
+        let says_so = |instance: &HarnessInstanceConfig, folder: &str| {
+            let access = best_limit(instance, None, folder);
+            let allows = limited_access(instance, access, folder);
+            assert!(allows.starts_with(access.description()), "{allows}");
+            assert!(allows.contains("can contact its provider"), "{allows}");
+            allows.contains("may save its own session")
+        };
         let mut claude = test_instance("claude", HarnessKind::ClaudeCode);
         claude
             .env
             .insert(CLAUDE_CONFIG_DIR_ENV.into(), "/projects/book/.account".into());
         for (folder, told) in [("/projects/book", true), ("/projects/other", false)] {
-            let access = review_capabilities(&claude, None, folder);
-            assert_eq!(access.tools, ReviewTools::FilesOnly);
-            assert_eq!(access.session_in_folder, told, "{folder}");
-            assert_eq!(
-                access.description().contains("may save its own session"),
-                told,
-                "{folder}"
-            );
+            assert_eq!(best_limit(&claude, None, folder), DelegateAccess::FilesOnly);
+            assert_eq!(says_so(&claude, folder), told, "{folder}");
         }
         for hidden in ["HOME", CLAUDE_CONFIG_DIR_ENV] {
             let mut claude = test_instance("claude", HarnessKind::ClaudeCode);
             claude.sensitive_env = vec![hidden.into()];
-            assert!(
-                review_capabilities(&claude, None, "/projects/book").session_in_folder,
-                "{hidden}"
-            );
+            assert!(says_so(&claude, "/projects/book"), "{hidden}");
         }
-        let codex = review_capabilities(&test_instance("codex", HarnessKind::Codex), None, "/projects/book");
-        assert!(!codex.session_in_folder);
+        assert!(!says_so(&test_instance("codex", HarnessKind::Codex), "/projects/book"));
+    }
+
+    #[test]
+    fn a_read_only_delegate_on_free_hosted_models_says_so() {
+        let mut opencode = builtin_opencode();
+        for free in [false, true] {
+            opencode.free_hosted_models = free;
+            let allows = limited_access(&opencode, DelegateAccess::FilesOnly, "/projects/book");
+            assert_eq!(allows.ends_with("Free hosted Models only."), free, "{allows}");
+        }
     }
 
     #[test]

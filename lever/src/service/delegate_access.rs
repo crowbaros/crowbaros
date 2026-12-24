@@ -247,7 +247,7 @@ mod tests {
                 let has = reopened(kind, saved);
                 if saved == DelegateAccess::ReadOnly {
                     assert_eq!(has.runs_commands(), kind == HarnessKind::Codex, "{kind:?}");
-                    assert!(has.tools().is_some(), "{kind:?}");
+                    assert!(DelegateAccess::LIMITS.contains(&has), "{kind:?}");
                 } else {
                     assert_eq!(has, saved, "{kind:?}");
                 }

@@ -7,7 +7,7 @@ use crowbar_protocol::lever::{ErrorCode, GuidanceTarget, HarnessInstanceConfig, 
 use serde_json::Value;
 use std::path::PathBuf;
 
-const FOLLOWS_BRIEF: &str = "Reviews and other delegated work follow their brief.";
+const FOLLOWS_BRIEF: &str = "Delegated work follows its brief.";
 const READ_ONLY_SIDE: &str =
     "A read-only Side keeps what it started with. Choose a mode for it to give it your instructions.";
 const READ_ONLY: &str = "A read-only session gets no skills and none of the other Crowbar tools.";

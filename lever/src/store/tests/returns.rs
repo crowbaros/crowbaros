@@ -1,10 +1,10 @@
-use super::desktop::task;
+use super::limits::task;
 use super::*;
-use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn};
+use crate::store::{ReviewFolder, ReviewPlan, ReviewReturn};
 use crowbar_protocol::lever::{DelegateAccess, TaskReport};
 
 fn give(store: &Store, child: &str) -> String {
-    let mut request: ReviewGroup = task().into();
+    let mut request = task();
     request.key = child.into();
     let plan = ReviewPlan::Limited {
         session_id: None,
@@ -44,7 +44,7 @@ fn a_store_from_before_notices_keeps_its_groups_together_and_announces_none_of_t
     finish(&store, "waiting");
     store.close().unwrap();
     let earlier = rusqlite::Connection::open(&path).unwrap();
-    earlier.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
+    super::limits::before_limits(&earlier);
     earlier
         .execute_batch(
             "ALTER TABLE tasks DROP COLUMN return_turn; ALTER TABLE tasks DROP COLUMN read_turn;
@@ -80,9 +80,9 @@ fn a_store_from_before_notices_keeps_its_groups_together_and_announces_none_of_t
 }
 
 fn give_both(store: &Store, report: &TaskReport) -> [String; 2] {
-    let mut request: ReviewGroup = task().into();
+    let mut request = task();
     request.report = report.clone();
-    request.assignments.extend(ReviewGroup::from(task()).assignments);
+    request.assignments.extend(task().assignments);
     let plans = ["chosen", "other"].map(|child| ReviewPlan::Limited {
         session_id: None,
         access: DelegateAccess::FilesOnly,
@@ -325,7 +325,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
             }
         }
         _ if way.starts_with("approved") => {
-            let mut request: ReviewGroup = task().into();
+            let mut request = task();
             request.turn = turn;
             request.key = "approved".into();
             let named = way != "approved without naming it";

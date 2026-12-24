@@ -350,8 +350,8 @@ fn the_parent_stops_a_harness_continuation_and_keeps_the_persons_queued_follow_u
 
 fn promote_check(db: &rusqlite::Connection) {
     db.execute_batch(
-        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
-         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access)
+         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
          FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.id='check'",
     ).unwrap();
 }

@@ -984,7 +984,7 @@ impl AgentController {
             AgentEvent::Connected { resumed: Some(_), .. }
                 | AgentEvent::Resumed(_)
                 | AgentEvent::Recovered(_)
-                | AgentEvent::ReviewParent { .. }
+                | AgentEvent::TaskParent { .. }
                 | AgentEvent::EarlierTurns { .. }
         );
         let opening = connected && self.drawer_up && self.state.thread().is_none();

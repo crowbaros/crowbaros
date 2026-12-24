@@ -11,8 +11,8 @@ use super::serde_helpers::{
 use super::starts::ProjectStart;
 use super::task_retry::TaskRetry;
 use super::words::{
-    ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind,
-    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
+    ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskReport,
+    TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -54,16 +54,11 @@ pub struct SideSource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
-    #[serde(default)]
     pub access: DelegateAccess,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools: Option<super::harness::ReviewTools>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ParentActivity>,
-    #[serde(default, skip_serializing_if = "TaskKind::is_review")]
-    pub kind: TaskKind,
     pub thread: String,
     pub turn: u64,
     pub group: String,
@@ -164,7 +159,7 @@ impl TaskMessage {
                 {
                     label.to_owned()
                 }
-                _ => format!("{} {}", task.kind.label(), task.position + 1),
+                _ => format!("Task {}", task.position + 1),
             }
         };
         let from = name(&self.sender.thread);
@@ -258,18 +253,14 @@ impl RecoveryState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
-    #[serde(default)]
     pub access: DelegateAccess,
     /// The mode the child has now, or the one it was given when it is gone.
-    #[serde(default)]
     pub mode: String,
     /// Files that changed while a child with its parent's access worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Box<TaskChanges>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discussion: Option<Box<TaskDiscussion>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools: Option<super::harness::ReviewTools>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<TaskRecovery>,
     /// Present once a start of this assignment failed before its prompt was sent.
@@ -279,8 +270,6 @@ pub struct TaskSummary {
     pub waiting: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
-    #[serde(default, skip_serializing_if = "TaskKind::is_review")]
-    pub kind: TaskKind,
     pub id: String,
     pub group: String,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -325,8 +314,8 @@ pub struct TaskSummary {
     /// Thread-wide chronological sequence number across timeline items.
     #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
-    /// Files that a child doing work may share with another thread that
-    /// worked at the same time.
+    /// Files that a child with its parent's access may share with another
+    /// thread that worked at the same time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<WorkOverlap>,
 }
@@ -344,7 +333,7 @@ pub enum OverlapEvidence {
     Expected,
 }
 
-/// Files of a child doing work that another thread changed too, or may change.
+/// Files of a child that another thread changed too, or may change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkOverlap {
     pub thread: String,
@@ -1916,10 +1905,8 @@ mod proofs {
             })),
             recovery: None,
             retry: None,
-            tools: None,
             waiting: false,
             independent: false,
-            kind: TaskKind::Research,
             id: String::new(),
             group: String::new(),
             group_stopped: stopped,

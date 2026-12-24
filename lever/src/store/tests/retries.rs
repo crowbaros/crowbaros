@@ -1,4 +1,4 @@
-use super::desktop::{launch, task};
+use super::limits::{launch, task};
 use super::*;
 use crate::store::NextStart;
 use crowbar_protocol::lever::{RetryState, StartFailure, TaskState};
@@ -6,7 +6,7 @@ use crowbar_protocol::lever::{RetryState, StartFailure, TaskState};
 fn assigned(name: &str) -> Store {
     let store = store_in_temp(name);
     begin_thread(&store, "parent", "Check");
-    launch(&store, &task().into(), "child");
+    launch(&store, &task(), "child");
     store
 }
 
@@ -150,7 +150,7 @@ fn a_store_from_before_retries_keeps_its_tasks() {
     let path = store.path().to_owned();
     store.close().unwrap();
     let old = Connection::open(&path).unwrap();
-    old.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
+    super::limits::before_limits(&old);
     old.execute_batch(
         "ALTER TABLE tasks DROP COLUMN starts; ALTER TABLE tasks DROP COLUMN start_failure;
          ALTER TABLE tasks DROP COLUMN last_start_failed; ALTER TABLE tasks DROP COLUMN person_chose;

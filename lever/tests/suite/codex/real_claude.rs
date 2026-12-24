@@ -40,15 +40,15 @@ fn a_review(tools: &str, calls: &Value) -> Vec<Value> {
     let model = ready(&mut peer, &work);
     let mut watcher = watching(&lever, &parent);
     let mut request = review(&parent, "real", "Make the calls.");
-    request["instance"] = json!("real");
-    request["model"] = json!(model);
-    request["tools"] = json!(tools);
+    request["assignments"][0]["instance"] = json!("real");
+    request["assignments"][0]["model"] = json!(model);
+    request["assignments"][0]["access"] = json!(tools);
     let receipt = call(&mut peer, request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let ended = review_ended(&mut watcher, &receipt);
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
-    assert_eq!(ended["tools"], tools, "{ended}");
+    assert_eq!(ended["access"], tools, "{ended}");
     let heard = heard(&mut peer, child);
     assert_eq!(fs::read_dir(&work).unwrap().count(), 1, "{heard:?}");
     assert_eq!(
@@ -127,12 +127,12 @@ fn real_claude_gives_a_child_its_parents_full_access_and_keeps_its_sessions() {
     let mut watcher = watching(&lever, &parent);
     let receipt = call(
         &mut person,
-        json!({"op":"work","thread":parent,"turn":1,"key":"one","instance":"real","model":model,
-            "effort":"high","brief":"Make the calls."}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"one","assignments":[
+            {"instance":"real","model":model,"effort":"high","brief":"Make the calls.","access":"parent"}]}),
     );
-    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let ended = review_ended(&mut watcher, &receipt);
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut person, child));
     let heard = heard(&mut person, child);
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");

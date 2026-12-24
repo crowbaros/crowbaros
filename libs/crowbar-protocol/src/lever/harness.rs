@@ -1079,100 +1079,10 @@ impl ReviewStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ReviewTools {
-    FilesOnly,
-    Commands,
-    CommandsWithScratch,
-}
-
-impl ReviewTools {
-    pub const ALL: [Self; 3] = [Self::FilesOnly, Self::Commands, Self::CommandsWithScratch];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::FilesOnly => "files-only",
-            Self::Commands => "commands",
-            Self::CommandsWithScratch => "commands-with-scratch",
-        }
-    }
-
-    pub fn parse(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tools| tools.id() == id)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::FilesOnly => "Files only",
-            Self::Commands => "Read-only commands",
-            Self::CommandsWithScratch => "Commands and scratch space",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::FilesOnly => "Can read files. Cannot run commands or edit the project.",
-            Self::Commands => "Can read files and run commands offline. The project stays read-only.",
-            Self::CommandsWithScratch => {
-                "Commands run offline with private temporary files. The project stays read-only."
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewCapabilities {
-    pub tools: ReviewTools,
-    pub file_reads: bool,
-    pub project_writes: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub session_in_folder: bool,
-    pub command_network: bool,
-    pub provider_network: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub free_hosted: bool,
-    pub integrations: Vec<String>,
-}
-
-impl ReviewCapabilities {
-    pub fn description(&self) -> String {
-        let mut description = match (self.project_writes, self.command_network) {
-            (false, _) => self.tools.description(),
-            (true, true) => "Can change files and run commands with network access.",
-            (true, false) => "Can change files and run commands offline.",
-        }
-        .to_owned();
-        if self.session_in_folder {
-            description.push_str(" The harness may save its own session under this folder.");
-        }
-        if self.provider_network {
-            description.push_str(" The harness can contact its provider.");
-        }
-        if self.free_hosted {
-            description.push_str(" Free hosted Models only.");
-        }
-        description
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewCapacity {
     pub limit: usize,
     pub active: usize,
     pub available: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewTarget {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capabilities: Option<ReviewCapabilities>,
-    pub instance: String,
-    pub name: String,
-    pub status: ReviewStatus,
-    /// What to change, when the status alone does not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    pub models: Vec<ReviewModel>,
 }
 
 /// Switches by ID, each on or off. One that is absent has not been chosen.
@@ -1198,13 +1108,6 @@ impl SwitchInfo {
         } else {
             &self.name
         }
-    }
-}
-
-impl ReviewTarget {
-    /// Why this harness is or is not available.
-    pub fn reason(&self) -> &str {
-        self.detail.as_deref().unwrap_or_else(|| self.status.label())
     }
 }
 

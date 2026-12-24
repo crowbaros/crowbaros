@@ -703,8 +703,8 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
     db.execute_batch(
         "INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
           VALUES ('parent',1,'Question','done',1,2), ('child',1,'First','done',2,3);
-         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,kind)
-          VALUES ('group','parent',1,'original','hash',2,'research');
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+          VALUES ('group','parent',1,'original','hash',2);
          INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,child_thread,child_turn)
           SELECT 'first','group',0,'fake',model,effort,cwd,mode,'done',2,3,id,1 FROM threads WHERE id='child';"
     ).unwrap();
@@ -724,13 +724,13 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
         },
     ]);
     svc.on_harness_readable(&mut log);
-    let ask = json!({"op":"research","thread":"parent","turn":1,"key":"next","brief":"Another question",
-                     "model":"example","effort":"high","instance":"fake","reuse_child":"child"});
+    let ask = json!({"op":"delegate","thread":"parent","turn":1,"key":"next","assignments":[
+        {"brief":"Another question","model":"example","effort":"high","instance":"fake","continue_child":"child"}]});
     let receipt = svc
         .handle_request(2, true, false, &ask, &mut log)
         .reply
         .unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
-    assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     drive_harness_start(&mut svc, &mut log, "child");
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);

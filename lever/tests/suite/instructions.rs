@@ -659,10 +659,10 @@ fn side_and_forks_follow_the_person_while_a_review_follows_its_brief() {
     assert!(given[1].ends_with("Second."));
 
     let review = lab.ask(
-        json!({"op":"review","thread":parent,"turn":1,"key":"r","instance":"fixture",
-        "model":"fixture","effort":"high","brief":"Check the ending."}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"r","assignments":[
+            {"instance":"fixture","model":"fixture","effort":"high","brief":"Check the ending.","access":"commands"}]}),
     );
-    let child = review["child"]
+    let child = review["tasks"][0]["child"]
         .as_str()
         .unwrap_or_else(|| panic!("{review}"))
         .to_owned();
@@ -677,7 +677,7 @@ fn side_and_forks_follow_the_person_while_a_review_follows_its_brief() {
     assert!(seen.get("started").is_none(), "{seen}");
     assert_eq!(
         seen["harnesses"][0]["instructions"]["withheld"],
-        "Reviews and other delegated work follow their brief."
+        "Delegated work follows its brief."
     );
     assert_eq!(seen["capabilities"]["skills"], json!([]));
     lab.peer = None;

@@ -529,17 +529,17 @@ fn read_only_callers_cannot_ask_and_a_native_helper_is_attributed() {
 
 #[test]
 fn read_only_delegation_overrides_a_writable_harness_mode() {
-    for task_kind in ["review", "research"] {
+    for access in ["files-only", "commands"] {
         let mut s = Session::new("full-access");
         let db = rusqlite::Connection::open(s.dir.0.join("lever.db")).unwrap();
         db.execute(
-            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,kind)
-                       VALUES ('group',?1,1,'check','identity',1,?2)",
-            [&s.thread, task_kind],
+            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+                       VALUES ('group',?1,1,'check','identity',1)",
+            [&s.thread],
         )
         .unwrap();
-        db.execute("INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-                       VALUES('item','group',0,'fake','example','/tmp','read-only','working',2,?1,1)",[&s.thread]).unwrap();
+        db.execute("INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+                       VALUES('item','group',0,'fake','example','/tmp','read-only',?2,'working',2,?1,1)",[&s.thread, access]).unwrap();
         let result = s.service.handle_request(2, false, true, &s.call, &mut s.log);
         assert!(result.broadcasts.is_empty());
         assert_eq!(result.reply.unwrap()["ok"], false);

@@ -12,7 +12,7 @@ use std::time::Duration;
 /// The oldest CLI whose answers about a read-only session Lever has checked.
 pub(crate) const MIN_VERSION: (u64, u64, u64) = (2, 4, 5);
 const AGENT: &str = "crowbar-review";
-const DESCRIPTION: &str = "Read-only review";
+const DESCRIPTION: &str = "Read-only session";
 
 pub(crate) fn supported_launch(program: &str, args: &[String], free: bool) -> bool {
     free && !program.trim().is_empty() && args == ["acp"] && (!program.contains('/') || program.starts_with('/'))
@@ -112,7 +112,7 @@ impl Review {
         let reply = if let Some(id) = &existing {
             self.api(&["session.get", "--param", &format!("sessionID={id}")], cancel)?
         } else {
-            let body = json!({"title":"Review","agent":AGENT,"model":model,"permissions":rules});
+            let body = json!({"title":"Task","agent":AGENT,"model":model,"permissions":rules});
             self.api(&["session.create", "-d", &body.to_string()], cancel)?
         };
         let session = &reply["data"];

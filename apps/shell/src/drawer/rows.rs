@@ -1013,10 +1013,8 @@ mod tests {
             child.thread = id.to_owned();
             child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
                 access: Default::default(),
-                tools: None,
                 independent: false,
                 activity: None,
-                kind: Default::default(),
                 thread: parent.thread.clone(),
                 turn: 2,
                 group: "check".into(),

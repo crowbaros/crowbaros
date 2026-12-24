@@ -209,20 +209,12 @@ impl CopyReviewEnv {
             &mut self.svc,
             &mut self.log,
             1,
-            &json!({
-                "op": "review",
-                "thread": self.parent,
-                "turn": 1,
-                "key": key,
-                "instance": "fake",
-                "model": "org/neon-8",
-                "effort": "high",
-                "brief": "Check copy."
-            }),
+            &json!({"op":"delegate","thread":self.parent,"turn":1,"key":key,"assignments":[
+                {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Check copy.","access":"commands"}]}),
         );
-        assert_eq!(assigned["reply"], "review-accepted", "{assigned}");
-        let child = assigned["child"].as_str().unwrap().to_owned();
-        let task = assigned["task"].as_str().unwrap().to_owned();
+        assert_eq!(assigned["reply"], "delegated", "{assigned}");
+        let child = assigned["tasks"][0]["child"].as_str().unwrap().to_owned();
+        let task = assigned["tasks"][0]["task"].as_str().unwrap().to_owned();
         drive_harness_start(&mut self.svc, &mut self.log, &child);
         self.handle.push_event(HarnessEvent::Initialized);
         self.svc.on_harness_readable(&mut self.log);
@@ -345,7 +337,7 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
             &mut env.svc,
             &mut env.log,
             11,
-            &json!({"op":"review-targets","thread":env.parent,"instance":"fake"}),
+            &json!({"op":"delegate-targets","thread":env.parent,"instance":"fake"}),
         )
         .is_none()
     );
@@ -372,16 +364,8 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
             &mut env.svc,
             &mut env.log,
             11,
-            &json!({
-                "op": "review",
-                "thread": env.parent,
-                "turn": 1,
-                "key": "race-assign",
-                "instance": "fake",
-                "model": "org/neon-8",
-                "effort": "high",
-                "brief": "Race assign"
-            }),
+            &json!({"op":"delegate","thread":env.parent,"turn":1,"key":"race-assign","assignments":[
+                {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Race assign","access":"commands"}]}),
         )
         .is_none()
     );
@@ -1221,17 +1205,17 @@ fn review_targets_checks_copy_when_no_project_folders_remain() {
         &mut env.svc,
         &mut env.log,
         1,
-        &json!({"op":"review-targets","thread":env.parent,"instance":"fake"}),
+        &json!({"op":"delegate-targets","thread":env.parent,"instance":"fake"}),
     );
-    assert_eq!(reply["reply"], "review-targets", "{reply}");
+    assert_eq!(reply["reply"], "delegate-targets", "{reply}");
     assert_eq!(reply["targets"][0]["status"], "project-unavailable", "{reply}");
 }
 
 #[test]
 fn a_delegate_from_a_copy_reads_and_never_gets_the_parents_access() {
     let mut env = CopyReviewEnv::new();
-    let request = json!({"op":"work","thread":env.parent,"turn":1,"key":"write","instance":"fake",
-        "model":"org/neon-8","effort":"high","brief":"Fix the copy."});
+    let request = json!({"op":"delegate","thread":env.parent,"turn":1,"key":"write","assignments":[
+        {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Fix the copy.","access":"parent"}]});
     let refused = reply_for(&mut env.svc, &mut env.log, 1, &request);
     assert_eq!(refused["code"], "refused", "{refused}");
     assert!(

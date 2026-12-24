@@ -1,13 +1,12 @@
-use super::desktop::{launch, saved_desktop, task};
+use super::limits::{launch, task, was};
 use super::*;
 use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan};
-use crowbar_protocol::lever::{DelegateAccess, TaskKind};
+use crowbar_protocol::lever::DelegateAccess;
 use rusqlite::Connection;
 
 fn work(key: &str) -> ReviewGroup {
-    let mut request: ReviewGroup = task().into();
+    let mut request = task();
     request.key = key.into();
-    request.kind = Some(TaskKind::Work);
     request.assignments[0].access = Some(DelegateAccess::Parent);
     request
 }
@@ -28,7 +27,7 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
     tasks[0].id.clone()
 }
 
-const BEFORE_OVERLAPS: &str = "DROP TABLE work_overlaps; DROP TABLE turn_edits; DROP INDEX sides_by_parent;
+pub(super) const BEFORE_OVERLAPS: &str = "DROP TABLE work_overlaps; DROP TABLE turn_edits; DROP INDEX sides_by_parent;
                                ALTER TABLE tasks DROP COLUMN files; ALTER TABLE turn_changes DROP COLUMN base;";
 
 #[test]
@@ -38,7 +37,7 @@ fn a_store_from_before_overlaps_keeps_its_work_and_warns_from_then_on() {
     let path = family.store.path().to_owned();
     family.store.close().unwrap();
     let earlier = Connection::open(&path).unwrap();
-    earlier.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
+    super::limits::before_limits(&earlier);
     earlier.execute_batch(BEFORE_OVERLAPS).unwrap();
     earlier
         .execute("UPDATE meta SET value='62' WHERE key='schema_version'", [])
@@ -68,7 +67,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
             identity: "folder".into(),
         };
         let give = |child: &str, model: &str, by_person: bool| {
-            let mut request: ReviewGroup = task().into();
+            let mut request = task();
             request.key = child.into();
             request.assignments[0].access = Some(access);
             request.assignments[0].model = model.into();
@@ -143,11 +142,14 @@ fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
     let store = store_in_temp("work-upgrade");
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check");
-    launch(&store, &task().into(), "review");
-    saved_desktop(&store, "desktop");
+    launch(&store, &task(), "review");
+    let mut request = task();
+    request.key = "desktop".into();
+    launch(&store, &request, "desktop");
     store.close().unwrap();
     let earlier = Connection::open(&path).unwrap();
-    earlier.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
+    super::limits::before_limits(&earlier);
+    was(&earlier, "desktop", "desktop");
     earlier
         .execute_batch(
             "ALTER TABLE task_groups RENAME COLUMN kind TO saved;
@@ -164,11 +166,9 @@ fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
     drop(earlier);
     let store = Store::open(&path, 20).unwrap();
     for kind in ["review", "desktop"] {
-        assert_eq!(store.task_parent(kind).unwrap().unwrap().kind.as_str(), kind);
         assert!(store.work_link(kind).unwrap().is_none(), "{kind}");
     }
     give(&store, "child", "full-access");
-    assert_eq!(store.task_parent("child").unwrap().unwrap().kind, TaskKind::Work);
     for (child, access, given) in [
         ("review", DelegateAccess::Commands, "read-only+never"),
         ("desktop", DelegateAccess::Commands, "read-only+never"),
@@ -333,8 +333,8 @@ fn two_children_are_warned_about_the_file_both_edited_and_about_nothing_else() {
     let mut changed = family.edits("two", 1, "/tmp/src/../src/a.rs", 15);
     changed.sort();
     assert_eq!(changed, [("one".to_owned(), 1), ("two".to_owned(), 1)]);
-    assert_eq!(family.warnings("one"), ["src/a.rs also edited by “Work with two”."]);
-    assert_eq!(family.warnings("two"), ["src/a.rs also edited by “Work with one”."]);
+    assert_eq!(family.warnings("one"), ["src/a.rs also edited by “Task with two”."]);
+    assert_eq!(family.warnings("two"), ["src/a.rs also edited by “Task with one”."]);
     assert!(family.edits("two", 1, "src/a.rs", 16).is_empty());
     family.ends("one", 20);
     family.ends("two", 21);
@@ -379,7 +379,7 @@ fn files_the_parent_expects_two_children_to_change_warn_only_while_both_work() {
         assert!(family.warnings("one").is_empty());
         family.give("two", &[two]);
         let expected: Vec<_> = meets
-            .map(|file| format!("{file} may also be changed by “Work with one”."))
+            .map(|file| format!("{file} may also be changed by “Task with one”."))
             .into_iter()
             .collect();
         assert_eq!(family.warnings("two"), expected, "{one} {two}");
@@ -420,7 +420,7 @@ fn a_change_nobody_reported_is_unattributed_and_a_reported_one_belongs_to_who_sa
     }
     assert_eq!(
         family.warnings("one"),
-        ["notes.md changed while “Work with two” worked too. Lever can’t tell who changed it."]
+        ["notes.md changed while “Task with two” worked too. Lever can’t tell who changed it."]
     );
     let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
     assert_eq!(files["reported"], serde_json::json!(["a.rs"]));
@@ -479,14 +479,14 @@ fn a_child_expected_to_change_the_whole_folder_meets_every_other_one() {
     assert_eq!(
         family.warnings("two"),
         [
-            "src/a.rs may also be changed by “Work with one”.",
-            "src/a.rs may also be changed by “Work with three”."
+            "src/a.rs may also be changed by “Task with one”.",
+            "src/a.rs may also be changed by “Task with three”."
         ]
     );
     assert!(
         family
             .warnings("three")
-            .contains(&"This folder may also be changed by “Work with one”.".to_owned())
+            .contains(&"This folder may also be changed by “Task with one”.".to_owned())
     );
     family.close();
 }
@@ -537,7 +537,7 @@ fn an_independent_child_is_still_warned_about_the_folder_it_shares() {
     assert!(!family.store.promote("one", &task.id).unwrap().is_empty());
     family.edits("one", 1, "a.md", 13);
     assert_eq!(family.edits("two", 1, "a.md", 14).len(), 2);
-    assert_eq!(family.warnings("two"), ["a.md also edited by “Work with one”."]);
+    assert_eq!(family.warnings("two"), ["a.md also edited by “Task with one”."]);
     family.close();
 }
 
@@ -547,9 +547,9 @@ fn a_file_a_working_child_edited_before_the_other_began_is_still_shared() {
     family.give("one", &[]);
     family.edits("one", 1, "a.md", 12);
     family.give("two", &["a.md"]);
-    assert_eq!(family.warnings("two"), ["a.md may also be changed by “Work with one”."]);
+    assert_eq!(family.warnings("two"), ["a.md may also be changed by “Task with one”."]);
     family.edits("two", 1, "a.md", 14);
-    assert_eq!(family.warnings("one"), ["a.md also edited by “Work with two”."]);
+    assert_eq!(family.warnings("one"), ["a.md also edited by “Task with two”."]);
     family.close();
 }
 
@@ -648,7 +648,7 @@ fn each_child_is_told_its_own_files_and_what_nobody_accounts_for_and_never_anoth
             let mut others: Vec<_> = children.into_iter().filter(|other| *other != child).collect();
             others.sort_unstable();
             let nobody = others.iter().map(|other| {
-                format!("early.md and 1 other file changed while “Work with {other}” worked too. Lever can’t tell who changed them.")
+                format!("early.md and 1 other file changed while “Task with {other}” worked too. Lever can’t tell who changed them.")
             });
             assert_eq!(family.warnings(child), nobody.collect::<Vec<_>>());
             assert!(family.store.note_overlaps(child, 1).unwrap().is_empty());
@@ -742,7 +742,7 @@ fn turns_a_harness_goes_on_with_belong_to_the_task_until_the_person_writes() {
     family.give("two", &[]);
     family.edits("one", 1, "a.md", 13);
     family.edits("two", 1, "a.md", 13);
-    assert_eq!(family.warnings("one"), ["a.md also edited by “Work with two”."]);
+    assert_eq!(family.warnings("one"), ["a.md also edited by “Task with two”."]);
     family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
     family.compares("one", &["a.md"]);
     let compared = || {
@@ -757,7 +757,7 @@ fn turns_a_harness_goes_on_with_belong_to_the_task_until_the_person_writes() {
     told.sort();
     assert_eq!(told, [("one".to_owned(), 1), ("two".to_owned(), 1)]);
     for (child, other) in [("one", "two"), ("two", "one")] {
-        let both = format!("a.md and 1 other file also edited by “Work with {other}”.");
+        let both = format!("a.md and 1 other file also edited by “Task with {other}”.");
         assert_eq!(family.warnings(child), [both]);
     }
     assert_eq!(compared(), (serde_json::json!(["a.md", "b.md"]), "partial".into()));

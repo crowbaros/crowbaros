@@ -36,7 +36,7 @@ fn stop_repeat(stop: Stop, public: bool) {
         "Which change?"
     };
     let receipt = call(&mut peer, review(&parent, "first", brief));
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_until("the first attempt", || {
         if public {
             resume(&mut peer, child)["turns"][0]["answer"] == fragment
@@ -54,7 +54,7 @@ fn stop_repeat(stop: Stop, public: bool) {
     wait_until("the repeat's session check", || dir.0.join("checking-review").exists());
     let turn = match stop {
         Stop::Parent => {
-            let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["task"]}});
+            let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["tasks"][0]["task"]}});
             let n = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
             assert_eq!(tool_results(&mut peer, &parent, n)["replies"][0]["reply"], "ok");
             n
@@ -116,7 +116,7 @@ fn stop_repeat(stop: Stop, public: bool) {
     );
     assert_eq!(listed.contains("Last progress from turn 1 · First line"), public);
     assert!(!listed.contains("--send-again") && !listed.contains("--remaining") && !listed.contains("Which change"));
-    let read = json!({"name":"task_result","arguments":{"task":receipt["task"]}});
+    let read = json!({"name":"task_result","arguments":{"task":receipt["tasks"][0]["task"]}});
     let n = send_calls(&dir.0, &mut peer, &parent, json!([read]));
     check(&tool_results(&mut peer, &parent, n)["replies"][0], false);
     let (lever, mut peer) = restart(&dir.0, &mut lever);

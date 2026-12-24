@@ -395,12 +395,12 @@ fn parent_and_review_links_use_the_same_visible_rows_and_preserve_both_drafts(cx
         for event in [
             json!({"event":"threads","threads":[
                 {"thread":"parent","title":"Review the work"},
-                {"thread":"child","title":"Review","parent":{"thread":"parent","turn":1,"group":"check","task":"test"}},
+                {"thread":"child","title":"Review","parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}},
                 {"thread":"t-abc","title":"Tables","state":"failed"}
             ]}),
-            json!({"reply":"resumed","thread":"child","parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            json!({"reply":"resumed","thread":"child","parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"},
                 "turns":[{"turn":1,"message":"Review","state":"done","answer":citation}]}),
-            json!({"reply":"review-parent","thread":"child","parent":{"thread":"parent","turns":[
+            json!({"reply":"task-parent","thread":"child","parent":{"thread":"parent","turns":[
                 {"turn":1,"message":"Parent","state":"done","answer":format!("{citation} and {citation}")}
             ]}}),
         ] {
@@ -447,7 +447,7 @@ fn steering_inside_a_fence_keeps_the_example_literal_in_both_panes(cx: &mut Test
     model.update(cx, |m, _| {
         m.agent
             .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
-        let parent = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
+        let parent = json!({"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"});
         for event in [
             json!({"event":"threads","threads":[
                 {"thread":"parent","title":"Parent"},
@@ -456,7 +456,7 @@ fn steering_inside_a_fence_keeps_the_example_literal_in_both_panes(cx: &mut Test
                 {"thread":"t-123","title":"Example","state":"done"}
             ]}),
             json!({"reply":"resumed","thread":"child","parent":parent,"turns":[turn]}),
-            json!({"reply":"review-parent","thread":"child","parent":{"thread":"parent","turns":[turn]}}),
+            json!({"reply":"task-parent","thread":"child","parent":{"thread":"parent","turns":[turn]}}),
         ] {
             m.agent.handle_event(parse_agent_event(&event).unwrap());
         }

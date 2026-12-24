@@ -486,8 +486,10 @@ fn a_child_cannot_give_work_reach_other_threads_or_change_the_project() {
     }
     let child = working.child.clone();
     for request in [
-        json!({"op":"work","thread":child,"turn":1,"key":"k","instance":"fake","model":MODEL,"effort":"high","brief":"b"}),
-        json!({"op":"review","thread":child,"turn":1,"key":"k","instance":"fake","model":MODEL,"effort":"high","brief":"b"}),
+        json!({"op":"delegate","thread":child,"turn":1,"key":"k","assignments":[
+            {"instance":"fake","model":MODEL,"effort":"high","brief":"b","access":"parent"}]}),
+        json!({"op":"delegate","thread":child,"turn":1,"key":"k","assignments":[
+            {"instance":"fake","model":MODEL,"effort":"high","brief":"b","access":"commands"}]}),
         json!({"op":"launch-thread","plain_talk":true,"message":"Go","request_id":"one"}),
         json!({"op":"send","text":"New thread"}),
         json!({"op":"send","thread":working.parent,"text":"Hello"}),
@@ -554,7 +556,8 @@ fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_its_own_acces
     assert_eq!(targets["targets"][0]["mode"], "plan", "{targets}");
     let allows = targets["targets"][0]["allows"].as_str().unwrap();
     assert!(allows.starts_with("Can read files but not change them"), "{allows}");
-    let mut request = json!({"op":"work","thread":pair.caller,"turn":1,"key":"k","instance":"fake","model":MODEL,"effort":"high","brief":"Fix it"});
+    let mut request = json!({"op":"delegate","thread":pair.caller,"turn":1,"key":"k","assignments":[
+        {"instance":"fake","model":MODEL,"effort":"high","brief":"Fix it","access":"parent"}]});
     assert_eq!(person(&mut pair, &request)["code"], "unsupported");
     let by_person = |pair: &mut Pair, request: &Value| {
         pair.service
@@ -562,7 +565,7 @@ fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_its_own_acces
             .reply
             .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON))
     };
-    request["files"] = json!(["chapter-two.md"]);
+    request["assignments"][0]["files"] = json!(["chapter-two.md"]);
     let refusal = by_person(&mut pair, &request);
     assert_eq!(refusal["code"], "refused", "{refusal}");
     assert!(
@@ -570,13 +573,13 @@ fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_its_own_acces
         "{refusal}"
     );
     assert_eq!(children(&pair), 0);
-    request.as_object_mut().unwrap().remove("files");
+    request["assignments"][0].as_object_mut().unwrap().remove("files");
     let reply = by_person(&mut pair, &request);
-    assert_eq!(reply["reply"], "work-accepted", "{reply}");
+    assert_eq!(reply["reply"], "delegated", "{reply}");
     let mut planning = Working {
         parent: pair.caller.clone(),
         pair,
-        child: reply["child"].as_str().unwrap().to_owned(),
+        child: reply["tasks"][0]["child"].as_str().unwrap().to_owned(),
     };
     assert_eq!(planning.mode(), "plan");
     let prompt = planning.open(1, "plan").unwrap();

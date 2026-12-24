@@ -124,7 +124,7 @@ fn schema_48_does_not_infer_a_repeat_from_an_orphaned_progress_turn() {
     let path = store.path().to_owned();
     store.close().unwrap();
     let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
+    super::limits::before_limits(&old);
     old.execute_batch(
         "ALTER TABLE tasks DROP COLUMN deleted_prompt_may_have_been_sent;
          UPDATE meta SET value='48' WHERE key='schema_version';

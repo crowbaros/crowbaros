@@ -175,7 +175,7 @@ fn ask_in_side_stages_text_keeps_parent_working_and_never_inherits_authority() {
         assert!(ctrl.state().has_clipboard_allowance("source"));
         let preview = receive(
             &mut ctrl,
-            json!({"reply":"review-parent","thread":"source","parent":parent()}),
+            json!({"reply":"task-parent","thread":"source","parent":parent()}),
         );
         no_turn(&preview);
         let preview = ctrl.render_snapshot();
@@ -368,7 +368,7 @@ fn side_drafts_and_quotes_survive_restart_without_sending_or_retargeting() {
         ));
         assert!(!has_command(&effects, |cmd| matches!(
             cmd,
-            AgentCommand::ReviewEvidence { .. }
+            AgentCommand::TaskEvidence { .. }
         )));
         ctrl.handle_intent(AgentIntent::RememberPlace {
             thread: thread.into(),
@@ -415,7 +415,7 @@ fn attached_sides_make_parent_stop_available_and_promotion_needs_an_explicit_con
     resume(&mut ctrl, aside("one"));
     receive(
         &mut ctrl,
-        json!({"reply":"review-parent","thread":"source","parent":parent()}),
+        json!({"reply":"task-parent","thread":"source","parent":parent()}),
     );
     let stop = ctrl.handle_intent(AgentIntent::StopParent {
         child: "one".into(),
@@ -589,7 +589,7 @@ fn only_the_open_side_draft_can_stop_its_visible_parent() {
     let first = ctrl.render_snapshot().active_unsent.unwrap();
     receive(
         &mut ctrl,
-        json!({"reply":"review-parent","thread":"source","parent":parent()}),
+        json!({"reply":"task-parent","thread":"source","parent":parent()}),
     );
     let stop = AgentIntent::StopParent {
         child: first,
@@ -604,7 +604,7 @@ fn only_the_open_side_draft_can_stop_its_visible_parent() {
     start(&mut ctrl, None);
     receive(
         &mut ctrl,
-        json!({"reply":"review-parent","thread":"source","parent":parent()}),
+        json!({"reply":"task-parent","thread":"source","parent":parent()}),
     );
     no_turn(&ctrl.handle_intent(stop));
 }
@@ -741,7 +741,7 @@ fn generated_image_launch_feedback_stays_with_the_parent_beside_a_side_draft() {
     }]);
     receive(
         &mut ctrl,
-        json!({"reply":"review-parent","thread":"source","parent":record}),
+        json!({"reply":"task-parent","thread":"source","parent":record}),
     );
     let open = |name: &str| {
         ThreadAction::OpenGeneratedImage(OpenGeneratedImage {

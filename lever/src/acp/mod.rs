@@ -715,7 +715,7 @@ impl AcpHarness {
     ) -> i64 {
         let literal;
         let text = if self.session_modes.review.is_some() && text.trim_start().starts_with('/') {
-            literal = format!("Review request\n\n{text}");
+            literal = format!("Message\n\n{text}");
             &literal
         } else {
             text

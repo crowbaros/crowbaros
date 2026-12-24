@@ -97,7 +97,7 @@ fn subagent(title: &str) -> SubagentRecord {
 
 fn task(title: &str) -> crowbar_protocol::lever::TaskSummary {
     serde_json::from_value(serde_json::json!({
-        "id":"task-1","group":"g-1","purpose":title,"turn":1,"position":0,"state":"done",
+        "access":"commands","mode":"read-only+never","id":"task-1","group":"g-1","purpose":title,"turn":1,"position":0,"state":"done",
         "instance":"work","model":"m","started":1
     }))
     .unwrap()

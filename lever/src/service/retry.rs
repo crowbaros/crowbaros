@@ -173,7 +173,7 @@ fn ask_first(turn: &TurnRecord, comparing: bool) -> Option<String> {
         .iter()
         .map(|act| act.title.as_str())
         .chain(subagents.iter().map(|subagent| subagent.title.as_str()))
-        .chain(tasks.iter().map(|task| task.kind.label()));
+        .chain(tasks.iter().map(|task| task.purpose.as_deref().unwrap_or("Task")));
     let answered = requests
         .iter()
         .find(|request| !matches!(request.state, RequestState::Waiting | RequestState::Withdrawn));

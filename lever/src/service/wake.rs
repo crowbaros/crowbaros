@@ -354,8 +354,8 @@ impl Service {
                     request,
                     folders,
                 } => self.checked_review_steer(client, turn, &request, &folders, &result, log),
-                ProjectCheck::Evidence { child, task, cwd, op } => {
-                    self.checked_task_evidence(child, &task, &cwd, op, result.observation.as_ref())
+                ProjectCheck::Evidence { child, task, cwd } => {
+                    self.checked_task_evidence(child, &task, &cwd, result.observation.as_ref())
                 }
                 ProjectCheck::Result {
                     caller, thread, page, ..
@@ -384,7 +384,6 @@ impl Service {
                     continue;
                 }
                 ProjectCheck::Targets {
-                    list,
                     thread,
                     in_copy,
                     parent_instance,
@@ -397,7 +396,6 @@ impl Service {
                     let check = || {
                         self.checked_targets(
                             &super::delegation::TargetsQuery {
-                                list,
                                 thread: thread.as_deref(),
                                 cwd: Some(&cwd),
                                 in_copy,

@@ -840,13 +840,13 @@ fn a_long_review_and_its_parent_open_at_different_saved_turns(cx: &mut TestAppCo
         m.agent.handle_event(
             parse_agent_event(&json!({
                 "reply":"resumed","thread":"child","turns":rows,
-                "parent":{"thread":"parent","turn":24,"group":"check","task":"test"}
+                "parent":{"access":"read-only","thread":"parent","turn":24,"group":"check","task":"test"}
             }))
             .unwrap(),
         );
         m.agent.handle_event(
             parse_agent_event(&json!({
-                "reply":"review-parent","thread":"child","parent":{"thread":"parent","turns":rows}
+                "reply":"task-parent","thread":"child","parent":{"thread":"parent","turns":rows}
             }))
             .unwrap(),
         );
@@ -891,7 +891,7 @@ fn an_assignment_link_reaches_a_turn_in_an_earlier_page(cx: &mut TestAppContext)
         m.agent.handle_event(
             parse_agent_event(&json!({
                 "reply":"resumed", "thread":"child", "more":true, "turns":turns(65..=128),
-                "parent":{"thread":"parent","turn":3,"group":"check","task":"test"}
+                "parent":{"access":"read-only","thread":"parent","turn":3,"group":"check","task":"test"}
             }))
             .unwrap(),
         );

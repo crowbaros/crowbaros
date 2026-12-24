@@ -1226,7 +1226,7 @@ fn focus_working_parent(view: &Entity<AgentSurface>, win: &mut VisualTestContext
 fn attach_child(view: &Entity<AgentSurface>, win: &mut VisualTestContext, mut rows: Value, id: &str, turn: u64) {
     rows["threads"].as_array_mut().unwrap().push(
         json!({"thread":id,"turns":turn,"title":"Check the tests","working":true,
-        "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}),
+        "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}}),
     );
     deliver(view, win, rows);
 }
@@ -1322,7 +1322,7 @@ fn search_returns_to_stop_in_the_parent_pane_only_for_the_same_attached_work(cx:
         deliver(
             &view,
             win,
-            json!({"reply":"review-parent","thread":"parent","parent":{
+            json!({"reply":"task-parent","thread":"parent","parent":{
                 "thread":"parent","working":true,"turns":[{"turn":1,"state":"working","message":"When?"}]
             }}),
         );

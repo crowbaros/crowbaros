@@ -101,7 +101,7 @@ def api(args):
         info = {"default_agent": agent, "update": "disable", "share": "disabled", "permissions": rules,
                 "policies": [{"action": "provider.use", "resource": "*", "effect": "deny"},
                              {"action": "provider.use", "resource": "opencode", "effect": "allow"}],
-                "agents": {agent: {"description": "Read-only review", "mode": "primary", "permissions": rules}},
+                "agents": {agent: {"description": "Read-only session", "mode": "primary", "permissions": rules}},
                 "snapshots": False}
         result = [{"type": "directory", "path": str(home / ".config/opencode")}, {"type": "document", "info": info}]
         if case == "project":

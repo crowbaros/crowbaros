@@ -426,7 +426,7 @@ fn intersecting_delegation_limits_survive_a_project_harness_choice_and_disableme
     for id in ["work", "other"] {
         let targets = ask_lever(
             &mut person,
-            json!({"op":"review-targets","thread":thread,"instance":id}),
+            json!({"op":"delegate-targets","thread":thread,"instance":id}),
         );
         assert_eq!(targets["targets"][0]["status"], "project-restricted", "{targets}");
     }

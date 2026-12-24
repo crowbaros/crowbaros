@@ -91,7 +91,7 @@ fn review_targets_only_show_saved_models_and_efforts_for_the_verified_parent_fol
     std::fs::create_dir(&chapter.0).unwrap();
     let thread = saved_project_thread(&dir, &book, &chapter);
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
-    let request = json!({"op":"review-targets","thread":thread,"instance":"fake"});
+    let request = json!({"op":"delegate-targets","thread":thread,"instance":"fake"});
     let mut targets = || send_reply(&mut svc, &mut log, &request)["targets"][0].clone();
     let before = targets();
     assert_eq!(

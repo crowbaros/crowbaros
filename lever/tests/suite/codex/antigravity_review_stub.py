@@ -182,7 +182,7 @@ for line in sys.stdin:
             note(block["text"].split("\n")[1])
         note(text)
         if checking:
-            assert text.startswith("Check the session before review. Do not use tools or answer. ")
+            assert text.startswith("Check the session before the task. Do not use tools or answer. ")
             assert len(bytes.fromhex(text.split()[-1])) == 16
             if case in ("hold", "absent"):
                 continue

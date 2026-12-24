@@ -766,7 +766,7 @@ fn recovery_waits_for_the_person_to_finish_the_move_and_returns_only_to_the_new_
     let (lever, mut peer) = reopen(&dir.0, &other.0);
     call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
     let held = tasks(&mut peer, &parent);
-    let action = json!({"kind":"resume","task":accepted["task"]});
+    let action = json!({"kind":"resume","task":accepted["tasks"][0]["task"]});
     let before = decision(&parent, &held[0], action.clone());
     select(&mut peer, &parent, "other", "fixture");
     assert_eq!(call(&mut peer, before.clone())["code"], "refused");
@@ -782,8 +782,8 @@ fn recovery_waits_for_the_person_to_finish_the_move_and_returns_only_to_the_new_
     assert_eq!(result["reply"], "ok", "{result}");
     let results = report(&mut drawer, &parent, n);
     assert_eq!(results[0]["answer"], "Independent answer");
-    assert_eq!(results[0]["id"], accepted["task"]);
-    assert_eq!(results[0]["child"]["thread"], accepted["child"]);
+    assert_eq!(results[0]["id"], accepted["tasks"][0]["task"]);
+    assert_eq!(results[0]["child"]["thread"], accepted["tasks"][0]["child"]);
     assert_eq!(
         std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
         "Private review\n"

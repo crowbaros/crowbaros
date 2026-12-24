@@ -111,7 +111,7 @@ fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, 
             1,
             true,
             false,
-            &json!({"op":"review-targets","thread":thread,"instance":"review-codex"}),
+            &json!({"op":"delegate-targets","thread":thread,"instance":"review-codex"}),
             &mut log,
         )
         .reply
@@ -196,13 +196,14 @@ fn a_read_only_child_works_on_under_any_known_mode_and_stops_under_one_lever_can
     for (mode, stops) in [("ask-first", false), ("plan", false), ("custom", true)] {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, db_path, thread, _) = setup_review_environment(&dir);
-        let request = json!({"op":"review","thread":thread,"turn":1,"key":"one","instance":"review-codex",
-            "model":"gpt-5.4","effort":"high","brief":"Check the diff."});
+        let request = json!({"op":"delegate","thread":thread,"turn":1,"key":"one","assignments":[
+            {"instance":"review-codex","model":"gpt-5.4","effort":"high",
+             "brief":"Check the diff.","access":"commands"}]});
         let given = svc
             .handle_request(1, true, false, &request, &mut log)
             .reply
             .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
-        assert_eq!(given["reply"], "review-accepted", "{given}");
+        assert_eq!(given["reply"], "delegated", "{given}");
         handle.push_event(HarnessEvent::CatalogUpdated {
             thread_id: thread.clone(),
             catalog: None,
@@ -215,7 +216,7 @@ fn a_read_only_child_works_on_under_any_known_mode_and_stops_under_one_lever_can
         let state: String = db
             .query_row(
                 "SELECT coalesce(stop_scope,state) FROM tasks WHERE id=?1",
-                [given["task"].as_str()],
+                [given["tasks"][0]["task"].as_str()],
                 |row| row.get(0),
             )
             .unwrap();
@@ -237,7 +238,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
             true,
             false,
             &json!({
-                "op": "review-targets",
+                "op": "delegate-targets",
                 "cwd": cwd,
                 "parent_instance": "fake",
                 "parent_mode": "full-access",
@@ -247,7 +248,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         )
         .reply
         .unwrap();
-    assert_eq!(threadless["reply"], "review-targets", "{threadless}");
+    assert_eq!(threadless["reply"], "delegate-targets", "{threadless}");
 
     let default_folder_targets = svc
         .handle_request(
@@ -255,7 +256,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
             true,
             false,
             &json!({
-                "op": "review-targets",
+                "op": "delegate-targets",
                 "parent_instance": "fake",
                 "parent_mode": "full-access"
             }),
@@ -264,12 +265,12 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         .reply
         .unwrap();
     assert_eq!(
-        default_folder_targets["reply"], "review-targets",
+        default_folder_targets["reply"], "delegate-targets",
         "{default_folder_targets}"
     );
     assert_eq!(default_folder_targets["thread"], "");
     assert_eq!(threadless["targets"][0]["status"], "available", "{threadless}");
-    assert_eq!(threadless["targets"][0]["capabilities"]["tools"], "commands");
+    assert_eq!(threadless["targets"][0]["read_only"]["access"], json!(["commands"]));
 
     let turns_before = turn_count(&db, &thread);
     handle.take_calls();

@@ -1273,7 +1273,7 @@ pub(super) fn waiting_threads(first: bool, second: bool) -> Value {
     json!({"event":"threads","threads":[
         {"thread":"parent","project":"one","title":"Parent of review","cwd":"/work/Books"},
         {"thread":"child","title":"Review chapter","waiting":first,"working":first,
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"child"},
+            "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"child"},
             "pending":waiting("child",first)},
         {"thread":"second","project":"two","title":"Second project","waiting":second,"working":second,
             "pending":waiting("second",second)},
@@ -1288,7 +1288,8 @@ pub(super) fn request_source(owner: &str) -> Value {
                 "requests":[{"request":"same","kind":"question","title":"Question",
                     "questions":[{"id":"part","prompt":"Which part?"}]}]}]}});
     if owner == "child" {
-        reply["source"]["parent"] = json!({"thread":"parent","turn":1,"group":"check","task":"child"});
+        reply["source"]["parent"] =
+            json!({"access":"read-only","thread":"parent","turn":1,"group":"check","task":"child"});
     }
     reply
 }
@@ -3090,7 +3091,7 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
                     {"thread":"notes","project":"one","title":title,"cwd":"/work/Notes","instance":"opencode","harness_name":"OpenCode",
                         "model":"books/writer","effort":"high","working":true,"queued":true},
                     {"thread":"review","title":"Check footnotes","state":"failed","unread":true,
-                        "parent":{"thread":"notes","turn":1,"group":"check","task":"review"}},
+                        "parent":{"access":"read-only","thread":"notes","turn":1,"group":"check","task":"review"}},
                     {"thread":"home","title":"Unrelated","cwd":"/work/Books"}
                 ]}),
             );

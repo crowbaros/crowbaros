@@ -5,7 +5,6 @@
 mod search;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::delegation::TargetsQuery;
-use super::instances::{EvidenceOp, TargetList};
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
 use super::wire::{self, error_outcome, guidance_refused, refusal_about};
@@ -254,7 +253,6 @@ impl Service {
             | ClientRequest::OpenVideo(_)
             | ClientRequest::Tasks { .. }
             | ClientRequest::Transcript { .. }
-            | ClientRequest::ReviewTargets { .. }
             | ClientRequest::DelegateTargets { .. }
             | ClientRequest::Commands { thread: Some(_), .. }
             | ClientRequest::Send { .. }
@@ -648,11 +646,7 @@ impl Service {
                 error_outcome(ErrorCode::Unauthorized, "Only the drawer can open a waiting request.")
             }
             ClientRequest::OpenRequest { link } => self.handle_open_request(link, log),
-            ClientRequest::ReviewParent { .. }
-            | ClientRequest::TaskParent { .. }
-            | ClientRequest::ReviewEvidence { .. }
-            | ClientRequest::TaskEvidence { .. }
-            | ClientRequest::Recheck { .. }
+            ClientRequest::TaskParent { .. } | ClientRequest::TaskEvidence { .. } | ClientRequest::Recheck { .. }
                 if from_thread =>
             {
                 error_outcome(
@@ -663,15 +657,13 @@ impl Service {
             ClientRequest::AskSide(request) => self.handle_side(peer_id, request),
             ClientRequest::SideParent { thread } => self.handle_side_parent(thread, log),
             ClientRequest::PromoteSide { thread, parent } => self.promote_side(&thread, &parent),
-            ClientRequest::ReviewParent { thread } => self.handle_task_parent(thread, EvidenceOp::Review, log),
-            ClientRequest::TaskParent { thread } => self.handle_task_parent(thread, EvidenceOp::Task, log),
+            ClientRequest::TaskParent { thread } => self.handle_task_parent(thread, log),
             ClientRequest::Promote { .. } if from_thread => error_outcome(
                 ErrorCode::Unauthorized,
                 "Only the person can make a thread independent.",
             ),
             ClientRequest::Promote { thread, task } => self.handle_promote(&thread, &task),
-            ClientRequest::ReviewEvidence { thread } => self.handle_task_evidence(peer_id, thread, EvidenceOp::Review),
-            ClientRequest::TaskEvidence { thread } => self.handle_task_evidence(peer_id, thread, EvidenceOp::Task),
+            ClientRequest::TaskEvidence { thread } => self.handle_task_evidence(peer_id, thread),
             ClientRequest::Recheck { thread, task, text, .. } => {
                 let mut request = match SendRequest::to_thread(&thread, &text) {
                     Ok(request) => request,
@@ -724,20 +716,10 @@ impl Service {
                 )
             }
             ClientRequest::LaunchThread(request) => self.handle_launch(peer_id, request, None),
-            ClientRequest::Review(_)
-            | ClientRequest::Research(_)
-            | ClientRequest::Work(_)
-            | ClientRequest::Delegate(_)
-                if from_thread =>
-            {
-                error_outcome(
-                    ErrorCode::Unauthorized,
-                    "Only the person can give a task from the terminal.",
-                )
-            }
-            ClientRequest::Review(review) => self.handle_review(peer_id, review.into()),
-            ClientRequest::Research(task) => self.handle_review(peer_id, task.into()),
-            ClientRequest::Work(task) => self.handle_review(peer_id, task.into()),
+            ClientRequest::Delegate(_) if from_thread => error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can give a task from the terminal.",
+            ),
             ClientRequest::Delegate(request) => self.handle_review(peer_id, request.into()),
             ClientRequest::DelegateTargets {
                 thread,
@@ -749,30 +731,9 @@ impl Service {
             } => self.handle_targets(
                 peer_id,
                 TargetsQuery {
-                    list: TargetList::Delegates,
                     thread: thread.as_deref(),
                     cwd: cwd.as_deref(),
                     in_copy,
-                    parent_instance: parent_instance.as_deref(),
-                    parent_mode: parent_mode.as_deref(),
-                    instance: instance.as_deref(),
-                },
-                None,
-            ),
-            ClientRequest::ReviewTargets {
-                thread,
-                cwd,
-                parent_instance,
-                parent_mode,
-                instance,
-                work,
-            } => self.handle_targets(
-                peer_id,
-                TargetsQuery {
-                    list: if work { TargetList::Work } else { TargetList::Reviews },
-                    thread: thread.as_deref(),
-                    cwd: cwd.as_deref(),
-                    in_copy: false,
                     parent_instance: parent_instance.as_deref(),
                     parent_mode: parent_mode.as_deref(),
                     instance: instance.as_deref(),
@@ -894,9 +855,6 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         op if capability_operation(op) => is_person,
         "agent-home"
         | "delegate"
-        | "review"
-        | "research"
-        | "work"
         | "set-project-delegation"
         | "set-project-start"
         | "set-delegation"
@@ -923,9 +881,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "open-video"
         | "search-history"
         | "open-history"
-        | "review-parent"
         | "task-parent"
-        | "review-evidence"
         | "task-evidence"
         | "recheck"
         | "resolve-draft"

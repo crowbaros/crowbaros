@@ -225,11 +225,11 @@ impl AgentState {
             | AgentEvent::ViewedImage(_)
             | AgentEvent::ViewedImageLaunch { .. }
             | AgentEvent::ProjectScript(_)
-            | AgentEvent::ReviewParent { .. } => false,
+            | AgentEvent::TaskParent { .. } => false,
             AgentEvent::History(_)
             | AgentEvent::RequestSource { .. }
             | AgentEvent::Changes { .. }
-            | AgentEvent::ReviewEvidence { .. }
+            | AgentEvent::TaskEvidence { .. }
             | AgentEvent::Guidance(_)
             | AgentEvent::GuidanceRefused(_)
             | AgentEvent::DraftStorage { .. }

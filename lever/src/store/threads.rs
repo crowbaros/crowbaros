@@ -21,8 +21,8 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskHistory, TaskKind, TaskParent,
-    TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
+    ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskHistory, TaskParent, TaskState,
+    TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -135,11 +135,11 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
 }
 
 pub(in crate::store::threads) const REVIEW_THREADS: &str = "WITH reviews AS (
-    SELECT child_thread,parent_thread,parent_turn,group_id,task_id,kind,limited_to,instance,model,effort,cwd,folder_id,access,1 AS independent,
+    SELECT child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,folder_id,access,1 AS independent,
            discussion_profile
       FROM promotions
     UNION ALL
-    SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,g.kind,t.limited_to,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0,
+    SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,t.limited_to,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0,
            EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)
       FROM tasks t JOIN task_groups g ON g.id=t.group_id
      WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
@@ -258,7 +258,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='failed' THEN (SELECT ct.failure FROM turns ct
                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
                     END AS turn_failure,
-                    coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode,g.kind";
+                    coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -352,9 +352,8 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }
         _ => None,
     };
-    let access = limited_to(r)?;
     Ok(TaskSummary {
-        access,
+        access: limited_to(r)?,
         mode: r.get("mode")?,
         changes: None,
         discussion: r
@@ -369,12 +368,10 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
                 })
             })
             .transpose()?,
-        tools: access.tools(),
         recovery,
         retry,
         waiting: r.get("waiting_for_person")?,
         independent,
-        kind: TaskKind::from(r.get::<_, String>("kind")?),
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,
         id: r.get(3)?,
@@ -416,15 +413,12 @@ fn limited_to(row: &rusqlite::Row<'_>) -> rusqlite::Result<DelegateAccess> {
 }
 
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
-    let access = limited_to(row)?;
     Ok(TaskParent {
-        access,
-        tools: access.tools(),
+        access: limited_to(row)?,
         thread: row.get("parent_thread")?,
         turn: row.get::<_, i64>("parent_turn")? as u64,
         group: row.get("group_id")?,
         task: row.get("task_id")?,
-        kind: TaskKind::from(row.get::<_, String>("kind")?),
         independent: row.get("independent")?,
         activity: None,
     })
@@ -509,9 +503,9 @@ impl Store {
         self.all_or_none("make the thread independent", || {
             let changed = self.conn.execute(
                 &format!("{REVIEW_THREADS}
-                 INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,limited_to,instance,model,effort,cwd,access,
+                 INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,access,
                                          child_turn,folder_id,discussion_profile)
-                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.limited_to,r.instance,r.model,r.effort,r.cwd,
+                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.limited_to,r.instance,r.model,r.effort,r.cwd,
                         CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,g.folder_id,r.discussion_profile
                  FROM reviews r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
@@ -781,7 +775,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,kind,stopped,delivery,recovery_version,report FROM task_groups
+             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,stopped,delivery,recovery_version,report FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g
@@ -2882,7 +2876,7 @@ impl Store {
                         COALESCE(p.parent_turn,g.parent_turn) AS parent_turn,
                         COALESCE(p.group_id,a.group_id) AS group_id,
                         COALESCE(p.task_id,a.id) AS task_id,
-                        COALESCE(p.kind,g.kind) AS kind,COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
+                        COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,

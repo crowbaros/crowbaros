@@ -145,8 +145,8 @@ fn a_child_uses_its_own_window(model: &str) {
     task["instance"] = json!("real");
     task["model"] = json!(model);
     let receipt = call(&mut peer, task);
-    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_within(PATIENCE, "the app to launch for the child", || {
         dir.0.join("launched").exists()
     });
@@ -447,8 +447,8 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
     let parent = sent["thread"].as_str().unwrap().to_owned();
     let events = turn_events(&mut person, &parent, 1);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
-    let targets = call(&mut person, json!({"op":"review-targets","thread":parent,"work":true}));
-    assert_eq!(targets["required_access"], mode, "{targets}");
+    let targets = call(&mut person, json!({"op":"delegate-targets","thread":parent}));
+    assert_eq!(targets["parent_mode"], mode, "{targets}");
     let effort = targets["targets"][0]["models"]
         .as_array()
         .unwrap()
@@ -457,10 +457,12 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
         .unwrap()["efforts"][0]
         .clone();
     let give = |key: &str, child: Option<&str>| {
-        let mut request = json!({"op":"work","thread":parent,"turn":1,"key":key,"instance":"real",
-            "model":CODE_MODE,"effort":effort,"brief":"Change the draft and check it."});
+        let mut request = json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":[
+            {"instance":"real","model":CODE_MODE,"effort":effort,
+             "brief":"Change the draft and check it.","access":"parent"}]});
         if let Some(child) = child {
-            request["reuse_child"] = json!(child);
+            request["assignments"][0]["continue_child"] = json!(child);
+            request["assignments"][0].as_object_mut().unwrap().remove("access");
         }
         request
     };
@@ -468,8 +470,8 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
     let receipt = call(&mut person, give("one", None));
-    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap().to_owned();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
     let ended = review_ended(&mut watcher, &receipt);
     let record = resume(&mut person, &child);
     assert_eq!(ended["state"], "done", "{ended} {record}");
@@ -481,7 +483,7 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
     let report = resume(&mut person, &parent)["turns"][1]["message"].clone();
     assert!(report.as_str().unwrap().starts_with("Results for turn 1."), "{report}");
     let again = call(&mut person, give("two", Some(&child)));
-    assert_eq!(again["child"], child.as_str(), "{again}");
+    assert_eq!(again["tasks"][0]["child"], child.as_str(), "{again}");
     wait_within(PATIENCE, "the correction to end", || {
         resume(&mut person, &child)["turns"][1]["state"] == "done"
     });
@@ -892,12 +894,12 @@ fn a_review_can_only_read(model: &str) {
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
     let mut request = review(&parent, "real", "Check the draft.");
-    request["instance"] = json!("real");
-    request["model"] = json!(model);
+    request["assignments"][0]["instance"] = json!("real");
+    request["assignments"][0]["model"] = json!(model);
     let receipt = call(&mut peer, request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let ended = review_ended(&mut watcher, &receipt);
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
     let heard = heard(&mut peer, child);
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");

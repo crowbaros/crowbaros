@@ -903,7 +903,6 @@ fn a_chosen_target_keeps_its_place_until_the_parent_read_what_became_of_it_and_t
         if way == "message" {
             let discusses = "INSERT INTO task_discussions (group_id) VALUES ('group')";
             scene.db.execute(discusses, []).unwrap();
-            scene.db.execute("UPDATE task_groups SET kind='research'", []).unwrap();
         }
         scene.handle.mark_exited(&scene.children[0]);
         scene.svc.on_harness_readable(&mut scene.log);
@@ -1141,8 +1140,8 @@ fn an_independent_child_still_brings_its_result_to_the_parent_once() {
     scene
         .db
         .execute_batch(
-            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
-             SELECT t.child_thread,'parent',1,'group',t.id,'review',t.instance,t.model,'high',t.cwd,t.access
+            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access)
+             SELECT t.child_thread,'parent',1,'group',t.id,t.instance,t.model,'high',t.cwd,t.access
              FROM tasks t WHERE t.id='first'",
         )
         .unwrap();

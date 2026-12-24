@@ -468,7 +468,7 @@ fn schema_49_keeps_both_attached_and_promoted_children_out_of_discussions() {
     store.promote("one", "first").unwrap();
     store.close().unwrap();
     let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch(super::limits::BEFORE_LIMITS).unwrap();
+    super::limits::before_limits(&old);
     old.execute_batch(
         "DROP TABLE task_messages;
          DROP TABLE task_discussions;

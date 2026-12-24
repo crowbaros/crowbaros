@@ -1,5 +1,4 @@
 mod catalogs;
-mod desktop;
 mod discussion;
 mod forks;
 mod generated_images;
@@ -3371,7 +3370,7 @@ fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_promp
     let path = store.path().to_owned();
     store.close().unwrap();
     let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch(limits::BEFORE_LIMITS).unwrap();
+    limits::before_limits(&old);
     old.execute_batch(
         "DROP INDEX held_task_groups;
          ALTER TABLE turns DROP COLUMN review_admission;
@@ -3505,7 +3504,6 @@ fn check_interrupted_group_recovery(version: u32) {
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = ReviewGroup {
-        kind: Some(crowbar_protocol::lever::TaskKind::Review),
         messages: false,
         earlier_turns: false,
         history: None,
@@ -3571,10 +3569,10 @@ fn check_interrupted_group_recovery(version: u32) {
     assert!(store.finish_task("three", 1, 13).unwrap().unwrap().ready.is_none());
     store.close().unwrap();
     let legacy = Connection::open(&path).unwrap();
-    legacy.execute_batch(limits::BEFORE_LIMITS).unwrap();
+    limits::before_limits(&legacy);
     if version == 19 {
         legacy
-            .execute_batch("ALTER TABLE task_groups DROP COLUMN kind;")
+            .execute_batch("ALTER TABLE task_groups DROP COLUMN kind; DROP TABLE promotions;")
             .unwrap();
     }
     legacy
@@ -3610,9 +3608,7 @@ fn check_interrupted_group_recovery(version: u32) {
                 .conditions
                 .is_none()
         );
-        let link = store.task_parent("one").unwrap().unwrap();
-        assert!(link.kind.is_review());
-        assert!(serde_json::to_value(&link).unwrap().get("kind").is_none());
+        assert!(store.task_parent("one").unwrap().unwrap().access.limited());
         request.assignments.swap(0, 2);
         assert!(!store.prior_review(&request).unwrap().unwrap().1);
         request.assignments.swap(0, 2);
@@ -3624,8 +3620,7 @@ fn check_interrupted_group_recovery(version: u32) {
         for (i, task) in after.iter().enumerate() {
             assert_eq!(task.id, tasks[i].id);
             assert_eq!(task.child, tasks[i].child);
-            assert!(task.kind.is_review());
-            assert!(serde_json::to_value(task).unwrap().get("kind").is_none());
+            assert!(task.access.limited());
         }
         assert!(store.active_reviews("parent").unwrap().is_empty());
         assert_eq!(

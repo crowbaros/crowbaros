@@ -18,7 +18,7 @@ fn a_newer_codex_works_and_reviews_and_an_older_one_says_what_it_needs() {
         let mut watcher = handshake(&lever.person);
         resume(&mut watcher, &parent);
         let receipt = call(&mut peer, review(&parent, "newer", "Check the draft"));
-        assert_eq!(receipt["reply"], "review-accepted", "{version} {receipt}");
+        assert_eq!(receipt["reply"], "delegated", "{version} {receipt}");
         assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done", "{version}");
     }
     let dir = TempDir::new();
@@ -160,12 +160,12 @@ fn a_reviewer_gets_no_brief_until_its_session_confirms_every_feature_is_off() {
         let path = dir.0.join(marker);
         std::fs::write(&path, value).unwrap();
         let receipt = call(&mut peer, review(&parent, &format!("try-{index}"), "Withheld brief"));
-        assert_eq!(receipt["reply"], "review-accepted", "{value} {receipt}");
+        assert_eq!(receipt["reply"], "delegated", "{value} {receipt}");
         let ended = review_ended(&mut watcher, &receipt);
         assert_eq!(ended["state"], "failed", "{value}");
         assert!(ended.to_string().contains(told), "{value} {ended}");
         assert!(!dir.0.join("reviews").exists(), "{value}");
-        let child = resume(&mut peer, receipt["child"].as_str().unwrap());
+        let child = resume(&mut peer, receipt["tasks"][0]["child"].as_str().unwrap());
         assert!(child.to_string().contains(named), "{value} {child}");
         assert_eq!(answer(&mut peer, None, "go on").1, "answered", "{value}");
         std::fs::remove_file(path).unwrap();

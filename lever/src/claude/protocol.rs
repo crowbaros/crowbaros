@@ -87,10 +87,7 @@ pub(crate) fn initialize_request(request_id: &str) -> Value {
 }
 
 pub(super) fn review_initialize_request(request_id: &str) -> Value {
-    control_request_line(
-        request_id,
-        json!({"subtype":"initialize","hooks":null,"title":"Review"}),
-    )
+    control_request_line(request_id, json!({"subtype":"initialize","hooks":null,"title":"Task"}))
 }
 
 pub(crate) fn set_permission_mode_request(request_id: &str, mode: &str) -> Value {

@@ -1673,7 +1673,7 @@ impl Service {
                 .as_deref()
                 .filter(|k| crate::factory::private_review_store(k));
             if private != Some(current.as_str()).filter(|k| crate::factory::private_review_store(k)) {
-                return Err("The configured harness no longer matches the review store. Restore the original harness to continue.".into());
+                return Err("The configured harness no longer matches this session’s store. Restore the original harness to continue.".into());
             }
             Some(session_continuation_key.clone().unwrap_or(current))
         } else {

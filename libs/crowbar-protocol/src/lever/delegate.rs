@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::harness::{ReviewModel, ReviewStatus, ReviewTools};
+use super::harness::{ReviewModel, ReviewStatus};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
@@ -29,12 +29,16 @@ impl DelegateAccess {
         Self::ReadOnly,
     ];
 
+    /// Each access a request can name to give a delegate less than its parent
+    /// has.
+    pub const LIMITS: [Self; 3] = [Self::FilesOnly, Self::Commands, Self::CommandsWithScratch];
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Parent => "parent",
-            Self::FilesOnly => ReviewTools::FilesOnly.id(),
-            Self::Commands => ReviewTools::Commands.id(),
-            Self::CommandsWithScratch => ReviewTools::CommandsWithScratch.id(),
+            Self::FilesOnly => "files-only",
+            Self::Commands => "commands",
+            Self::CommandsWithScratch => "commands-with-scratch",
             Self::ReadOnly => "read-only",
         }
     }
@@ -67,17 +71,12 @@ impl DelegateAccess {
         matches!(self, Self::Commands | Self::CommandsWithScratch)
     }
 
-    /// The read-only tools this names, if any.
-    pub fn tools(self) -> Option<ReviewTools> {
-        ReviewTools::parse(self.id())
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Parent => "The parent’s access",
-            Self::FilesOnly => ReviewTools::FilesOnly.label(),
-            Self::Commands => ReviewTools::Commands.label(),
-            Self::CommandsWithScratch => ReviewTools::CommandsWithScratch.label(),
+            Self::FilesOnly => "Files only",
+            Self::Commands => "Read-only commands",
+            Self::CommandsWithScratch => "Commands and scratch space",
             Self::ReadOnly => "Read only",
         }
     }
@@ -85,20 +84,12 @@ impl DelegateAccess {
     pub fn description(self) -> &'static str {
         match self {
             Self::Parent => "Has the parent’s access.",
-            Self::FilesOnly => ReviewTools::FilesOnly.description(),
-            Self::Commands => ReviewTools::Commands.description(),
-            Self::CommandsWithScratch => ReviewTools::CommandsWithScratch.description(),
+            Self::FilesOnly => "Can read files. Cannot run commands or edit the project.",
+            Self::Commands => "Can read files and run commands offline. The project stays read-only.",
+            Self::CommandsWithScratch => {
+                "Commands run offline with private temporary files. The project stays read-only."
+            }
             Self::ReadOnly => "Can read files. The project stays read-only.",
-        }
-    }
-}
-
-impl From<ReviewTools> for DelegateAccess {
-    fn from(tools: ReviewTools) -> Self {
-        match tools {
-            ReviewTools::FilesOnly => Self::FilesOnly,
-            ReviewTools::Commands => Self::Commands,
-            ReviewTools::CommandsWithScratch => Self::CommandsWithScratch,
         }
     }
 }
@@ -924,10 +915,10 @@ mod tests {
                 let err = resolve_delegate_target(&targets, &req).unwrap_err();
                 assert!(err.contains(status.label()), "status {status:?} req {req:?}: {err}");
                 let mut detailed = targets.clone();
-                detailed[0].detail = Some("Reviews need version 2 or newer.".into());
+                detailed[0].detail = Some("Read-only delegates need version 2 or newer.".into());
                 let err = resolve_delegate_target(&detailed, &req).unwrap_err();
                 assert!(
-                    err.contains("Reviews need version 2 or newer") && !err.contains(".."),
+                    err.contains("Read-only delegates need version 2 or newer") && !err.contains(".."),
                     "{err}"
                 );
             }
@@ -1036,11 +1027,11 @@ mod tests {
         let encoded = serde_json::to_value(&send).unwrap();
         assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), send);
 
-        let old_targets: ClientRequest =
-            serde_json::from_value(json!({"op": "review-targets", "thread": "t-1"})).unwrap();
+        let targets: ClientRequest =
+            serde_json::from_value(json!({"op": "delegate-targets", "thread": "t-1"})).unwrap();
         assert!(matches!(
-            old_targets,
-            ClientRequest::ReviewTargets {
+            targets,
+            ClientRequest::DelegateTargets {
                 thread: Some(ref t),
                 cwd: None,
                 ..

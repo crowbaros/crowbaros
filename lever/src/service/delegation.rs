@@ -19,9 +19,8 @@ use crate::store::{
     GroupStop, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, TaskEvidence, ThreadMeta, WorkFiles,
 };
 use crowbar_protocol::lever::{
-    AccessMode, AskSide, DelegateOutcome, DelegateReceipt, DelegateTarget, ErrorCode, MAX_ACTIVE_REVIEWS,
-    ProjectDelegation, Reply, ReviewCapacity, ReviewMember, ReviewMembers, ReviewReceipt, ReviewStatus, SendDelegate,
-    TaskKind, TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
+    AccessMode, AskSide, DelegateTarget, ErrorCode, MAX_ACTIVE_REVIEWS, ProjectDelegation, Reply, ReviewCapacity,
+    ReviewStatus, SendDelegate, TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
 };
 use std::fmt::Write as _;
 
@@ -219,48 +218,6 @@ pub(super) fn check_recovery_change(
         ));
     }
     check_review_change(record, thread, None)
-}
-
-impl ReviewGroup {
-    pub(super) fn accepted(&self, receipt: DelegateReceipt) -> Reply {
-        let Some(kind) = &self.kind else {
-            return Reply::Delegated(receipt);
-        };
-        let mut members: Vec<_> = receipt
-            .tasks
-            .into_iter()
-            .map(|member| match member.outcome {
-                DelegateOutcome::Started { child, overlaps, .. } => ReviewMember {
-                    task: member.task,
-                    child: Some(child),
-                    refusal: None,
-                    overlaps,
-                },
-                DelegateOutcome::Refused { refusal } => ReviewMember {
-                    task: member.task,
-                    child: None,
-                    refusal: Some(refusal),
-                    overlaps: Vec::new(),
-                },
-            })
-            .collect();
-        let receipt = ReviewReceipt {
-            thread: receipt.thread,
-            turn: receipt.turn,
-            key: receipt.key,
-            group: receipt.group,
-            members: if members.len() == 1 {
-                ReviewMembers::One(members.remove(0))
-            } else {
-                ReviewMembers::Group { tasks: members }
-            },
-        };
-        match kind {
-            TaskKind::Research => Reply::ResearchAccepted(receipt),
-            TaskKind::Work => Reply::WorkAccepted(receipt),
-            _ => Reply::ReviewAccepted(receipt),
-        }
-    }
 }
 
 impl Service {
@@ -589,7 +546,7 @@ impl Service {
                 ));
             }
             return Err(RequestOutcome {
-                reply: Some(request.accepted(receipt).into()),
+                reply: Some(Reply::Delegated(receipt).into()),
                 subscribe: None,
                 broadcasts: Vec::new(),
             });
@@ -1198,7 +1155,7 @@ mod tests {
         use crate::log::Log;
         use crate::service::{HarnessKey, Service, turns::PendingDelete};
         use crate::store::{NewThread, ReviewPlan, Store};
-        use crowbar_protocol::lever::{ReviewRequest, TurnState};
+        use crowbar_protocol::lever::{DelegateRequest, TurnState};
         use serde_json::json;
         use std::time::Duration;
 
@@ -1218,23 +1175,16 @@ mod tests {
             .begin_turn("parent", Some(parent), "Review the worker", None, None, 2)
             .unwrap();
         store.finish_turn("parent", turn, &TurnState::Done, None, 3).unwrap();
-        let request = ReviewRequest {
-            tools: None,
-            thread: "parent".into(),
-            turn,
-            key: "worker".into(),
-            instance: "example".into(),
-            model: "selected".into(),
-            effort: "high".into(),
-            brief: "Check retries".into(),
-            done_when: None,
-            stop_when: None,
-        };
+        let request: DelegateRequest = serde_json::from_value(json!({
+            "thread":"parent","turn":turn,"key":"worker","assignments":[{
+                "instance":"example","model":"selected","effort":"high","brief":"Check retries","access":"files-only"}]
+        }))
+        .unwrap();
         let launch = ReviewPlan::Limited {
             access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
             session_id: None,
             child: "child".into(),
-            name: "Reviewer".into(),
+            name: "Example".into(),
             continuation_key: None,
         };
         let folder = crate::store::ReviewFolder {
@@ -1273,7 +1223,7 @@ mod tests {
                 2,
                 false,
                 false,
-                &json!({"op":"review-evidence","thread":"child"}),
+                &json!({"op":"task-evidence","thread":"child"}),
                 &mut log,
             );
             let send = service.handle_request(2, false, false, &recheck, &mut log);
@@ -1285,7 +1235,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         for (check, send) in responses {
             let check = check.unwrap();
-            assert_eq!(check["reply"], "review-evidence", "{check}");
+            assert_eq!(check["reply"], "task-evidence", "{check}");
             assert!(check["evidence"].is_null());
             let send = send.unwrap();
             assert_eq!(send["code"], "refused", "{send}");

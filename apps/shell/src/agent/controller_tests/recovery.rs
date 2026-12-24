@@ -4,7 +4,7 @@ use crowbar_protocol::lever::{RecoverTasks, RecoveryAction, TaskState};
 use serde_json::{Value, json};
 
 fn assignment(id: &str, position: u64, status: &str) -> Value {
-    json!({"id":id,"group":"check","turn":1,"position":position,"state":"interrupted","started":1,"ended":2,
+    json!({"access":"read-only","mode":"read-only+never","id":id,"group":"check","turn":1,"position":position,"state":"interrupted","started":1,"ended":2,
         "instance":"work","model":"example","child":{"thread":id,"turn":1},
         "recovery":{"revision":4,"state":status}})
 }
@@ -129,11 +129,11 @@ fn the_beside_view_uses_the_parent_and_never_substitutes_the_open_child() {
     act(&mut ctrl, ThreadAction::Open("two".into()));
     ctrl.handle_event(
         parse_agent_event(&json!({"reply":"resumed","thread":"two",
-        "parent":{"thread":"parent","turn":1,"group":"check","task":"two"},
+        "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"two"},
         "turns":[{"turn":1,"state":"interrupted","message":"Check the limit"}]}))
         .unwrap(),
     );
-    ctrl.handle_event(parse_agent_event(&json!({"reply":"review-parent","thread":"two","parent":parent()})).unwrap());
+    ctrl.handle_event(parse_agent_event(&json!({"reply":"task-parent","thread":"two","parent":parent()})).unwrap());
     let report = request(RecoveryAction::ReturnResults {});
     let mut invalid = report.clone();
     invalid.thread = "two".into();

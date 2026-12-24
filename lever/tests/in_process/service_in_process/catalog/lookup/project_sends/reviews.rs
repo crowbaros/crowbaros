@@ -32,11 +32,11 @@ pub(super) fn start_review(
     svc.on_harness_readable(&mut log);
     handle.take_calls();
     read_neon(&mut svc, &handle, &mut log, chapter);
-    let review = json!({"op":"review","thread":parent,"turn":1,"key":"chapter","instance":"fake",
-        "model":"org/neon-8","effort":"high","brief":"Check the ending."});
+    let review = json!({"op":"delegate","thread":parent,"turn":1,"key":"chapter","assignments":[
+        {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Check the ending.","access":"commands"}]});
     let assigned = send_reply(&mut svc, &mut log, &review);
-    assert_eq!(assigned["reply"], "review-accepted", "{assigned}");
-    let child = assigned["child"].as_str().unwrap();
+    assert_eq!(assigned["reply"], "delegated", "{assigned}");
+    let child = assigned["tasks"][0]["child"].as_str().unwrap();
     drive_harness_start(&mut svc, &mut log, child);
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);

@@ -1014,7 +1014,7 @@ impl Service {
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == turn)
         {
-            self.request_kill_for_thread(thread_id, "after review verification failed");
+            self.request_kill_for_thread(thread_id, "after its read-only session could not be verified");
         }
         let failure: Failure = if no_models {
             let empty = ModelCatalog {
@@ -1927,7 +1927,7 @@ impl Service {
             return Effects::default();
         }
         if matches!(outcome, TurnOutcome::Stopped) && self.review_slot(thread_id).is_some() {
-            self.request_kill_for_thread(thread_id, "after the review stopped");
+            self.request_kill_for_thread(thread_id, "after its read-only turn stopped");
         }
         let mut handoff_broadcasts = Vec::new();
         let key = HarnessKey::Thread(thread_id.into());

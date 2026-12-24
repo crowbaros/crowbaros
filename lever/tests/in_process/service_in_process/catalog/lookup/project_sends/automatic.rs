@@ -728,8 +728,8 @@ fn a_promoted_childs_queue_saved_before_an_update_stays_behind_when_its_project_
     rusqlite::Connection::open(dir.0.join("lever.db"))
         .unwrap()
         .execute(
-            "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,child_turn)
-             VALUES (?1,'parent',1,'given','assigned','review','fake','m','high',?2,'plan',1)",
+            "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,child_turn)
+             VALUES (?1,'parent',1,'given','assigned','fake','m','high',?2,'plan',1)",
             [&thread, book.0.to_str().unwrap()],
         )
         .unwrap();

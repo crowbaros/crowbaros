@@ -43,7 +43,7 @@ fn setup_with(cx: &mut TestAppContext, side: bool, record: Value) -> Entity<crat
                     "side":{"thread":"parent","turn":1,"independent":false,"context":"handoff"},
                     "instance":"work","model":"example","effort":"high","mode":"read-only+never",
                     "turns":[{"turn":1,"message":"Which week?","answer":"The first week of May.","state":"working"}]}),
-                json!({"reply":"review-parent","thread":"parent","parent":record}),
+                json!({"reply":"task-parent","thread":"parent","parent":record}),
             ] {
                 m.agent.handle_event(parse_agent_event(&frame).unwrap());
             }
@@ -405,7 +405,7 @@ fn a_quote_from_the_parent_beside_side_names_the_parent_thread_and_its_message(c
                 "side":{"thread":"t-9a","turn":1,"independent":false,"context":"handoff"},
                 "instance":"work","model":"example","effort":"high","mode":"read-only+never",
                 "turns":[{"turn":1,"message":"Which week?","answer":"May.","state":"working"}]}),
-            json!({"reply":"review-parent","thread":"t-9a","parent":parent}),
+            json!({"reply":"task-parent","thread":"t-9a","parent":parent}),
         ] {
             m.agent.handle_event(parse_agent_event(&frame).unwrap());
         }

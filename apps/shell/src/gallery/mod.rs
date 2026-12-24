@@ -588,12 +588,12 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                         }
                         if state.thread() == Some(&child.thread) {
                             handle_agent_event(&model, AgentEvent::Resumed(*child.clone()), cx);
-                            let link = AgentEvent::ReviewParent {
+                            let link = AgentEvent::TaskParent {
                                 thread: child.thread.clone(),
                                 parent: Some(parent.clone()),
                             };
                             handle_agent_event(&model, link, cx);
-                            let evidence = AgentEvent::ReviewEvidence {
+                            let evidence = AgentEvent::TaskEvidence {
                                 thread: child.thread.clone(),
                                 evidence: None,
                             };

@@ -187,7 +187,7 @@ pub(crate) enum AgentEvent {
     },
     Guidance(Box<crowbar_protocol::lever::Guidance>),
     GuidanceRefused(crowbar_protocol::lever::GuidanceTarget),
-    ReviewEvidence {
+    TaskEvidence {
         thread: String,
         evidence: Option<Box<crowbar_protocol::lever::ReviewEvidence>>,
     },
@@ -195,7 +195,7 @@ pub(crate) enum AgentEvent {
     AnswerSlice(crowbar_protocol::lever::TextSliceWire),
     ThoughtSlice(crowbar_protocol::lever::TextSliceWire),
     ActSlice(crowbar_protocol::lever::TextSliceWire),
-    ReviewParent {
+    TaskParent {
         thread: String,
         parent: Option<Box<ResumedThread>>,
     },
@@ -571,7 +571,7 @@ pub(crate) enum AgentCommand {
         text: String,
         request: Option<String>,
     },
-    ReviewEvidence {
+    TaskEvidence {
         thread: String,
     },
     ReadChanges {
@@ -602,7 +602,7 @@ pub(crate) enum AgentCommand {
         subagent: Option<String>,
         offset: u64,
     },
-    ReviewParent {
+    TaskParent {
         thread: String,
     },
     EarlierTurns {

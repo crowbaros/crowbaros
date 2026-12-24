@@ -540,7 +540,7 @@ fn read_only_targets_need_only_access_lever_can_confirm_in_the_parents_folder() 
     assert_eq!(text_of(&turn_events(&mut peer, &tid, n)), "answered");
     call(&mut peer, json!({"op":"instances"}));
     call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
-    let query = json!({"op":"review-targets","thread":tid,"instance":"fixture"});
+    let query = json!({"op":"delegate-targets","thread":tid,"instance":"fixture"});
     let reply = call(&mut peer, query.clone());
     assert_eq!(reply["parent_mode"], "unrestricted");
     assert_eq!(reply["targets"][0]["status"], "available", "{reply}");
@@ -1144,7 +1144,8 @@ fn review_parent_in(dir: &Path, instances: Vec<Value>, cwd: &Path) -> (RunningLe
 }
 
 fn review(thread: &str, key: &str, brief: &str) -> Value {
-    json!({"op":"review","thread":thread,"turn":1,"key":key,"instance":"fixture","model":"fixture","effort":"high","brief":brief})
+    json!({"op":"delegate","thread":thread,"turn":1,"key":key,"assignments":[
+        {"instance":"fixture","model":"fixture","effort":"high","brief":brief,"access":"commands"}]})
 }
 
 #[test]
@@ -1156,8 +1157,8 @@ fn review_on_one_turn_is_recorded_once_and_the_child_gets_only_the_brief() {
     resume(&mut watcher, &parent);
     let request = review(&parent, "check", "Private review");
     let receipt = call(&mut peer, request.clone());
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_ne!(child, parent);
     assert_eq!(receipt["turn"], 1);
     assert_eq!(receipt["thread"], parent);
@@ -1167,7 +1168,7 @@ fn review_on_one_turn_is_recorded_once_and_the_child_gets_only_the_brief() {
     assert_eq!(different["code"], "invalid-request", "{different}");
     let done = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(done["task"]["state"], "done", "{done}");
-    assert_eq!(done["task"]["id"], receipt["task"]);
+    assert_eq!(done["task"]["id"], receipt["tasks"][0]["task"]);
     assert_eq!(done["task"]["group"], receipt["group"]);
     assert_eq!(done["task"]["child"], json!({"thread":child,"turn":1}));
     let events = turn_events(&mut watcher, &parent, 2);
@@ -1216,12 +1217,12 @@ fn a_child_is_continued_only_where_its_own_mode_and_its_parents_both_hold() {
     resume(&mut watcher, &parent);
     let access = || std::fs::read_to_string(dir.0.join("access")).unwrap();
     let mut request = review(&parent, "first", "Count the entries.");
-    request["op"] = json!("work");
+    request["assignments"][0]["access"] = json!("parent");
     let first = call(&mut peer, request.clone());
-    assert_eq!(first["reply"], "work-accepted", "{first}");
+    assert_eq!(first["reply"], "delegated", "{first}");
     assert_eq!(review_ended(&mut watcher, &first)["state"], "done");
     assert_eq!(access(), "workspaceWrite/never");
-    let child = first["child"].as_str().unwrap();
+    let child = first["tasks"][0]["child"].as_str().unwrap();
     let choose = |peer: &mut UnixStream, thread: &str, mode: &str| {
         let request = json!({"op":"set-mode","thread":thread,"mode":mode});
         crate::common::wait_until(&format!("{thread} to be idle and take {mode}"), || {
@@ -1232,10 +1233,11 @@ fn a_child_is_continued_only_where_its_own_mode_and_its_parents_both_hold() {
     let (_, turn) = send(&mut peer, Some(&parent), "go on");
     turn_events(&mut peer, &parent, turn);
     choose(&mut peer, child, "workspace-write");
-    request["reuse_child"] = json!(child);
+    request["assignments"][0].as_object_mut().unwrap().remove("access");
+    request["assignments"][0]["continue_child"] = json!(child);
     request["key"] = json!("asks");
     let second = call(&mut peer, request.clone());
-    assert_eq!(second["reply"], "work-accepted", "{second}");
+    assert_eq!(second["reply"], "delegated", "{second}");
     assert_eq!(review_ended(&mut watcher, &second)["state"], "done");
     assert_eq!(access(), "workspaceWrite/on-request");
 
@@ -1264,18 +1266,18 @@ fn review_evidence_compares_the_assigned_turn_and_a_focused_follow_up_without_co
     let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
     let mut surface = handshake(&lever.surface);
     let receipt = call(&mut peer, review(&parent, "evidence", "Read one file"));
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
     let delivered = turn_events(&mut peer, &parent, 2);
     let prompt = delivered.iter().find(|v| v["event"] == "message").unwrap()["text"]
         .as_str()
         .unwrap();
     assert!(prompt.contains("\"truncated\":true") && !prompt.contains(&old));
-    let query = json!({"op":"review-evidence", "thread":child});
+    let query = json!({"op":"task-evidence", "thread":child});
     assert_eq!(call(&mut peer, query.clone())["code"], "unsupported");
     let check = |peer: &mut UnixStream| call(peer, query.clone())["evidence"].clone();
     let before = check(&mut surface);
-    assert_eq!(before["task"], receipt["task"]);
+    assert_eq!(before["task"], receipt["tasks"][0]["task"]);
     assert_eq!(before["outcome"], "done");
     assert_eq!(before["assigned"]["turn"], 1);
     assert_eq!(before["assigned"]["answer_bytes"], finding.len());
@@ -1361,7 +1363,7 @@ fn review_evidence_identifies_its_own_result_among_groups_on_one_parent_turn() {
             turn_events(&mut peer, &parent, returned).last().unwrap()["event"],
             "done"
         );
-        reports.push(json!({"op":"review-evidence","thread":receipt["child"]}));
+        reports.push(json!({"op":"task-evidence","thread":receipt["tasks"][0]["child"]}));
         if returned == 2 {
             std::fs::write(project.join("worker"), "patched").unwrap();
         }
@@ -1380,10 +1382,10 @@ fn review_evidence_recheck_refuses_to_steer_an_intervening_turn() {
     let (lever, mut peer, parent) = review_parent(&dir.0);
     let mut surface = handshake(&lever.surface);
     let first = call(&mut peer, review(&parent, "first", "Check this change"));
-    let child = first["child"].as_str().unwrap();
+    let child = first["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(review_ended(&mut peer, &first)["state"], "done");
     turn_events(&mut peer, &parent, 2);
-    let recheck = json!({"op":"recheck","thread":child,"task":first["task"],"text":"Check this again"});
+    let recheck = json!({"op":"recheck","thread":child,"task":first["tasks"][0]["task"],"text":"Check this again"});
     let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"wait"}));
     assert_eq!(follow["turn"], 2, "{follow}");
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "waiting");
@@ -1410,7 +1412,7 @@ fn review_evidence_recheck_refuses_to_steer_an_intervening_turn() {
     assert_eq!(sent["reply"], "sent", "{sent}");
     assert_eq!(sent["turn"], 3);
     assert_eq!(turn_events(&mut surface, child, 3).last().unwrap()["event"], "done");
-    let report = call(&mut surface, json!({"op":"review-evidence","thread":child}));
+    let report = call(&mut surface, json!({"op":"task-evidence","thread":child}));
     assert_eq!(report["evidence"]["latest"]["turn"], 3);
     assert!(report["evidence"]["latest"]["source"].is_object());
 }
@@ -1423,7 +1425,7 @@ fn review_commit_failure_creates_neither_a_group_nor_a_child_and_launches_nothin
     db.execute_batch("CREATE TRIGGER refuse_task BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'full'); END;")
         .unwrap();
     let mut request = review(&parent, "atomic", "Check");
-    request["done_when"] = json!("Both examples are covered");
+    request["assignments"][0]["done_when"] = json!("Both examples are covered");
     let result = call(&mut peer, request);
     assert_eq!(result["code"], "storage-error", "{result}");
     for (table, count) in [("threads", 1), ("turns", 1), ("task_groups", 0), ("tasks", 0)] {
@@ -1458,7 +1460,11 @@ fn review_requires_the_person_and_an_exact_available_target_on_an_existing_turn(
         ("cwd", json!("/elsewhere")),
     ] {
         let mut changed = request.clone();
-        changed[name] = value;
+        if ["turn", "key"].contains(&name) {
+            changed[name] = value;
+        } else {
+            changed["assignments"][0][name] = value;
+        }
         let result = call(&mut peer, changed);
         assert_eq!(result["reply"], "error", "{name} {result}");
     }
@@ -1468,8 +1474,9 @@ fn review_requires_the_person_and_an_exact_available_target_on_an_existing_turn(
 }
 
 fn review_ended(watcher: &mut UnixStream, receipt: &Value) -> Value {
+    let given = receipt["tasks"].get(0).unwrap_or(receipt);
     read_until(watcher, |event| {
-        event["event"] == "task" && event["task"]["id"] == receipt["task"] && event["task"]["ended"].is_number()
+        event["event"] == "task" && event["task"]["id"] == given["task"] && event["task"]["ended"].is_number()
     })["task"]
         .clone()
 }
@@ -1503,9 +1510,9 @@ fn review_checks_the_live_session_and_tools_before_sending_any_brief() {
         let path = dir.0.join(marker);
         std::fs::write(&path, "").unwrap();
         let mut request = review(&parent, marker, "Withheld brief");
-        request["done_when"] = json!("Withheld condition");
+        request["assignments"][0]["done_when"] = json!("Withheld condition");
         let receipt = call(&mut peer, request.clone());
-        assert_eq!(receipt["reply"], "review-accepted", "{marker} {receipt}");
+        assert_eq!(receipt["reply"], "delegated", "{marker} {receipt}");
         let task = review_ended(&mut watcher, &receipt);
         assert_eq!(task["state"], "failed", "{marker} {task}");
         assert_eq!(call(&mut peer, request), receipt);
@@ -1526,11 +1533,11 @@ fn review_keeps_its_access_when_codex_cannot_honour_it() {
         let path = dir.0.join(marker);
         std::fs::write(&path, "").unwrap();
         let receipt = call(&mut peer, review(&parent, "first", "Withheld brief"));
-        let child = receipt["child"].as_str().unwrap();
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         assert_eq!(review_ended(&mut watcher, &receipt)["state"], "failed");
         assert_eq!(resume(&mut peer, child)["mode"], "read-only+never", "{marker}");
         let mut surface = handshake(&lever.surface);
-        let evidence = call(&mut surface, json!({"op":"review-evidence","thread":child}));
+        let evidence = call(&mut surface, json!({"op":"task-evidence","thread":child}));
         assert_eq!(evidence["evidence"]["outcome"], "failed");
         assert!(evidence["evidence"]["assigned"]["source"].is_null());
         std::fs::remove_file(path).unwrap();
@@ -1552,18 +1559,21 @@ fn review_checks_the_limit_stop_and_project_again_when_the_session_is_ready() {
         std::fs::write(&hold, "").unwrap();
         let request = review(&parent, "one", "Withheld brief");
         let receipt = call(&mut peer, request.clone());
-        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
         drop(peer);
         crate::common::wait_until("checking the review", || dir.0.join("checking-review").exists());
         let mut peer = handshake(&lever.person);
         assert_eq!(call(&mut peer, request), receipt);
         for key in ["two", "three"] {
             let other = call(&mut peer, review(&parent, key, "Withheld"));
-            assert_eq!(other["reply"], "review-accepted", "{other}");
+            assert_eq!(other["reply"], "delegated", "{other}");
         }
         let other = call(&mut peer, review(&parent, "four", "Fourth review"));
         assert_eq!(other["code"], "refused", "{other}");
-        let nested = call(&mut peer, review(receipt["child"].as_str().unwrap(), "nested", "No"));
+        let nested = call(
+            &mut peer,
+            review(receipt["tasks"][0]["child"].as_str().unwrap(), "nested", "No"),
+        );
         assert_eq!(nested["code"], "refused", "{nested}");
         let change = call(&mut peer, json!({"op":"set-mode","thread":parent,"mode":"read-only"}));
         assert_eq!(change["reply"], "mode-set", "{change}");
@@ -1604,7 +1614,7 @@ fn review_followups_keep_the_ceiling_and_the_assigned_result_after_restart() {
     );
     assert_eq!(setting["reply"], "ok", "{setting}");
     let receipt = call(&mut peer, review(&parent, "one", "Private review"));
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let task = review_ended(&mut watcher, &receipt);
     assert_eq!(task["state"], "done", "{task}");
     for op in [
@@ -1652,15 +1662,15 @@ fn review_offers_only_effort_levels_that_codex_keeps_with_helpers_off() {
     let (_lever, mut peer, parent) = review_parent(&dir.0);
     let target = call(
         &mut peer,
-        json!({"op":"review-targets","thread":parent,"instance":"fixture"}),
+        json!({"op":"delegate-targets","thread":parent,"instance":"fixture"}),
     );
     assert_eq!(
-        target["targets"][0]["models"][0]["efforts"],
+        target["targets"][0]["read_only"]["models"][0]["efforts"],
         json!(["high"]),
         "{target}"
     );
     let mut request = review(&parent, "level", "Check.");
-    request["effort"] = json!("ultra");
+    request["assignments"][0]["effort"] = json!("ultra");
     let result = call(&mut peer, request);
     assert_eq!(result["code"], "refused", "{result}");
     assert!(
@@ -1680,7 +1690,7 @@ fn review_keeps_the_parents_folder_in_place_and_a_stop_reaches_the_working_child
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let receipt = call(&mut peer, review(&parent, "first", "wait"));
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     crate::common::wait_until("the live review", || dir.0.join("reviews").exists());
     let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"move parent"}));
     assert_eq!(next["reply"], "sent", "{next}");
@@ -1693,7 +1703,7 @@ fn review_keeps_the_parents_folder_in_place_and_a_stop_reaches_the_working_child
     let task = review_ended(&mut watcher, &receipt);
     assert_eq!(task["state"], "stopped", "{task}");
     let second = call(&mut peer, review(&parent, "second", "Check again"));
-    assert_eq!(second["reply"], "review-accepted", "{second}");
+    assert_eq!(second["reply"], "delegated", "{second}");
     assert_eq!(second["turn"], 1);
     assert_eq!(review_ended(&mut watcher, &second)["state"], "done");
 }
@@ -1715,7 +1725,7 @@ fn review_stops_on_its_assigned_turn_while_the_parent_keeps_working() {
     assert!(
         db.query_row(
             "SELECT stop_scope='thread' FROM tasks WHERE id=?1",
-            [receipt["task"].as_str().unwrap()],
+            [receipt["tasks"][0]["task"].as_str().unwrap()],
             |r| r.get::<_, bool>(0)
         )
         .unwrap()
@@ -1732,7 +1742,7 @@ fn a_read_only_child_works_on_when_its_parent_gets_less_access_and_its_answer_co
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let receipt = call(&mut peer, review(&parent, "first", "part 1"));
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     crate::common::wait_until("the live review", || dir.0.join("ready-1").exists());
     let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"tighten"}));
     assert_eq!(next["reply"], "sent", "{next}");
@@ -1744,12 +1754,12 @@ fn a_read_only_child_works_on_when_its_parent_gets_less_access_and_its_answer_co
     let events = turn_events(&mut peer, &parent, 3);
     let report = events.iter().find(|event| event["origin"] == "task-result").unwrap();
     assert!(report["text"].as_str().unwrap().contains("Finding 1"), "{report}");
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"Private review"}));
     assert_eq!(follow["reply"], "sent", "{follow}");
     assert_eq!(text_of(&turn_events(&mut peer, child, 2)), "Independent answer");
     let again = call(&mut peer, review(&parent, "next", "Private review"));
-    assert_eq!(again["reply"], "review-accepted", "{again}");
+    assert_eq!(again["reply"], "delegated", "{again}");
     assert_eq!(review_ended(&mut watcher, &again)["state"], "done");
 }
 
@@ -1761,7 +1771,7 @@ fn review_checks_the_project_and_settings_before_steering_an_active_turn() {
         let mut watcher = handshake(&lever.person);
         resume(&mut watcher, &parent);
         let receipt = call(&mut peer, review(&parent, "first", "wait"));
-        let child = receipt["child"].as_str().unwrap();
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         crate::common::wait_until("a working review", || dir.0.join("reviews").exists());
         let change = match action {
             "disable" => json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fixture"]}}),
@@ -1798,14 +1808,14 @@ fn review_followups_and_new_assignments_share_three_places_per_parent() {
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let first = call(&mut peer, review(&parent, "first", "Check this change"));
-    let child = first["child"].as_str().unwrap();
+    let child = first["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(review_ended(&mut watcher, &first)["state"], "done");
     let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"wait"}));
     assert_eq!(follow["reply"], "sent", "{follow}");
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "waiting");
     for key in ["left", "right"] {
         let receipt = call(&mut peer, review(&parent, key, "wait"));
-        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
     }
     let next = review(&parent, "second", "wait");
     let refused = call(&mut peer, next.clone());
@@ -1813,7 +1823,7 @@ fn review_followups_and_new_assignments_share_three_places_per_parent() {
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":child}))["reply"], "ok");
     read_until(&mut peer, |v| v["event"] == "stopped");
     let second = call(&mut peer, next);
-    assert_eq!(second["reply"], "review-accepted", "{second}");
+    assert_eq!(second["reply"], "delegated", "{second}");
     let late = call(&mut peer, json!({"op":"send","thread":child,"text":"Check it again"}));
     assert_eq!(late["code"], "refused", "{late}");
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
@@ -1830,7 +1840,7 @@ fn review_discovery_explains_why_a_reviewer_cannot_give_work() {
     assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
     let response = call(
         &mut peer,
-        json!({"op":"review-targets","thread":receipt["child"],"instance":"fixture"}),
+        json!({"op":"delegate-targets","thread":receipt["tasks"][0]["child"],"instance":"fixture"}),
     );
     assert_eq!(response["code"], "refused", "{response}");
     assert!(
@@ -1853,7 +1863,7 @@ fn review_queued_during_a_failed_start_verifies_a_fresh_session() {
     std::fs::write(&hold, "").unwrap();
     std::fs::write(&tool, "").unwrap();
     let receipt = call(&mut peer, review(&parent, "one", "Withheld brief"));
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     crate::common::wait_until("checking the review", || dir.0.join("checking-review").exists());
     resume(&mut peer, child);
     let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"Try again"}));
@@ -1864,7 +1874,7 @@ fn review_queued_during_a_failed_start_verifies_a_fresh_session() {
     assert_eq!(text_of(&turn_events(&mut peer, child, 2)), "answered");
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "Try again\n");
     let next = call(&mut peer, review(&parent, "two", "Check the next change"));
-    assert_eq!(next["reply"], "review-accepted", "{next}");
+    assert_eq!(next["reply"], "delegated", "{next}");
     assert_eq!(review_ended(&mut watcher, &next)["state"], "done");
 }
 
@@ -1887,7 +1897,7 @@ fn review_requires_codex_to_confirm_the_parents_inline_access_choice() {
     assert_eq!(call(&mut peer, send.clone())["reply"], "sent");
     let events = turn_events(&mut peer, &parent, 2);
     assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
-    let query = json!({"op":"review-targets","thread":parent,"instance":"fixture"});
+    let query = json!({"op":"delegate-targets","thread":parent,"instance":"fixture"});
     let choices = call(&mut peer, query.clone());
     assert_eq!(choices["targets"][0]["status"], "incompatible-access", "{choices}");
     let refusal = call(&mut peer, review(&parent, "one", "Withheld"));
@@ -1918,7 +1928,7 @@ fn review_cannot_borrow_access_from_a_failed_move_to_another_codex_instance() {
         json!({"op":"set-mode","thread":parent,"mode":"unrestricted"}),
     );
     assert_eq!(choice["reply"], "mode-set", "{choice}");
-    let query = json!({"op":"review-targets","thread":parent,"instance":"fixture"});
+    let query = json!({"op":"delegate-targets","thread":parent,"instance":"fixture"});
     assert_eq!(
         call(&mut peer, query.clone())["targets"][0]["status"],
         "incompatible-access"
@@ -2142,7 +2152,7 @@ fn check_bridge_cancellation(scope: &str) {
     let hold = dir.0.join("hold-review");
     std::fs::write(&hold, "").unwrap();
     let receipt = call(&mut peer, review(&parent, "work", "Stop this one"));
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     crate::common::wait_until("the review check", || dir.0.join("checking-review").exists());
     let mut person = handshake(&lever.person);
     let queued = call(
@@ -2152,7 +2162,12 @@ fn check_bridge_cancellation(scope: &str) {
     assert_eq!(queued["reply"], "queued", "{queued}");
     let (other, first) = send(&mut person, None, "Another parent");
     turn_events(&mut person, &other, first);
-    let cancel = json!({"name":"cancel_task","arguments":{(scope):receipt[scope]}});
+    let target = if scope == "group" {
+        &receipt
+    } else {
+        &receipt["tasks"][0]
+    };
+    let cancel = json!({"name":"cancel_task","arguments":{(scope):target[scope]}});
     let attempt = send_calls(&dir.0, &mut person, &other, json!([cancel]));
     let denied = tool_results(&mut person, &other, attempt);
     assert!(denied["replies"][0]["error"].is_string(), "{denied}");
@@ -2198,7 +2213,7 @@ fn a_surface_can_follow_the_parent_beside_a_review_and_only_answer_the_asking_ch
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
     let receipt = call(&mut peer, review(&parent, "one", "Which change?"));
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     crate::common::wait_until("review question", || {
         resume(&mut peer, child)["turns"][0]["requests"][0]["state"] == "waiting"
     });
@@ -2206,13 +2221,16 @@ fn a_surface_can_follow_the_parent_beside_a_review_and_only_answer_the_asking_ch
     let child_record = resume(&mut surface, child);
     let req = &child_record["turns"][0]["requests"][0];
     assert_eq!(req["questions"][0]["prompt"], "Which change should I check?");
-    let context = json!({"op":"review-parent","thread":child});
+    let context = json!({"op":"task-parent","thread":child});
     assert_eq!(call(&mut peer, context.clone())["code"], "unsupported");
     let beside = call(&mut surface, context.clone());
-    assert_eq!(beside["reply"], "review-parent", "{beside}");
+    assert_eq!(beside["reply"], "task-parent", "{beside}");
     assert_eq!(beside["thread"], child);
     assert_eq!(beside["parent"]["thread"], parent);
-    assert_eq!(beside["parent"]["turns"][0]["tasks"][0]["id"], receipt["task"]);
+    assert_eq!(
+        beside["parent"]["turns"][0]["tasks"][0]["id"],
+        receipt["tasks"][0]["task"]
+    );
     assert!(!beside.to_string().contains("Which change?"));
     let respond = |thread: &str| {
         json!({"op":"answer","thread":thread,"request":req["request"],
@@ -2232,7 +2250,7 @@ fn a_surface_can_follow_the_parent_beside_a_review_and_only_answer_the_asking_ch
     drop(surface);
     let mut surface = handshake(&lever.surface);
     assert_eq!(call(&mut surface, context.clone())["parent"]["turns"][1], delivered);
-    assert!(call(&mut surface, json!({"op":"review-parent","thread":parent}))["parent"].is_null());
+    assert!(call(&mut surface, json!({"op":"task-parent","thread":parent}))["parent"].is_null());
     assert_eq!(
         call(&mut peer, json!({"op":"archive","thread":parent}))["reply"],
         "archived"
@@ -2246,7 +2264,7 @@ fn deleting_a_codex_review_leaves_opencode_files_alone() {
     let (_lever, mut peer, parent) = review_parent(&dir.0);
     let receipt = call(&mut peer, review(&parent, "remove", "Review this"));
     assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let other = dir.0.join("state/review-homes").join(child);
     std::fs::create_dir_all(&other).unwrap();
     let reply = call(&mut peer, json!({"op":"delete","thread":child}));

@@ -1,6 +1,6 @@
 use super::super::decode::MainCaller;
 use super::super::delegation::{NO_ELIGIBLE_HARNESS, Proposal, ReviewRequester, TargetsQuery, takes_work};
-use super::super::instances::{ProjectCheck, TargetList};
+use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
@@ -35,7 +35,7 @@ fn bad_request(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, message)
 }
 
-pub(super) const STALE_REVIEW: &str = "A review tool needs the live main session and its current turn.";
+pub(super) const STALE_REVIEW: &str = "This tool needs the live main session and its current turn.";
 
 pub(in super::super) fn stale_review_caller() -> RequestOutcome {
     error_outcome(ErrorCode::Unauthorized, STALE_REVIEW)
@@ -44,7 +44,7 @@ pub(in super::super) fn stale_review_caller() -> RequestOutcome {
 pub(super) fn tool_json(value: &impl Serialize) -> ReplyFrame {
     match serde_json::to_string(value) {
         Ok(text) => mcp_result(true, text, None),
-        Err(_) => mcp_result(false, "Could not encode the review reply.".into(), None),
+        Err(_) => mcp_result(false, "Could not encode the reply.".into(), None),
     }
 }
 
@@ -60,7 +60,7 @@ pub(in super::super) fn review_reply(mut outcome: RequestOutcome) -> RequestOutc
         }
         match reply.as_reply() {
             Some(value) => tool_json(value),
-            None => mcp_result(false, "Could not read the review reply.".into(), None),
+            None => mcp_result(false, "Could not read the reply.".into(), None),
         }
     });
     outcome.subscribe = None;
@@ -266,7 +266,6 @@ impl Service {
                 let outcome = self.handle_targets(
                     peer,
                     TargetsQuery {
-                        list: TargetList::Delegates,
                         thread: Some(thread),
                         cwd: None,
                         in_copy: false,

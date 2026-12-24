@@ -120,7 +120,7 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
         (ReviewStatus::UnsupportedVersion, "Check its version"),
         (ReviewStatus::UnsupportedSettings, "Check its settings"),
     ] {
-        let detail = "Reviews need version 2 or newer.";
+        let detail = "Read-only delegates need version 2 or newer.";
         let mut ctrl = connected_parent_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         ctrl.handle_intent(AgentIntent::DraftChanged("Review @claude".into()));
@@ -620,6 +620,7 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
         let effects = ctrl.handle_event(AgentEvent::Task {
             thread: "t-parent".into(),
             task: serde_json::from_value(serde_json::json!({
+                "access":"read-only","mode":"read-only+never",
                 "id":"task", "group":"group", "turn":1, "position":0,
                 "instance":"codex", "model":"gpt-5.4", "state":state, "started":1,
                 "child":{"thread":"child", "turn":1}

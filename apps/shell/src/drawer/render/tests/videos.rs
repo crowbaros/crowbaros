@@ -210,7 +210,7 @@ fn a_subagents_video_shows_in_its_pane_and_not_in_the_thread(cx: &mut TestAppCon
 #[gpui::test]
 fn a_parents_video_shows_beside_its_child_and_opens_from_the_parent(cx: &mut TestAppContext) {
     let mut drawer = open(cx, 1024., &turn(&[]));
-    let link = json!({"thread":"thread","turn":1,"group":"check","task":"test"});
+    let link = json!({"access":"read-only","thread":"thread","turn":1,"group":"check","task":"test"});
     let threads = json!({"event":"threads","threads":[{"thread":"thread","title":"Demo"},
         {"thread":"child","title":"Review","parent":link}]});
     drawer.event(parse_agent_event(&threads).unwrap());
@@ -221,7 +221,7 @@ fn a_parents_video_shows_beside_its_child_and_opens_from_the_parent(cx: &mut Tes
     for event in [
         json!({"reply":"resumed","thread":"child","parent":link,
             "turns":[{"turn":1,"message":"Review","state":"done","answer":"Fine."}]}),
-        json!({"reply":"review-parent","thread":"child","parent":{"thread":"thread","turns":[turn(&[video(None)])]}}),
+        json!({"reply":"task-parent","thread":"child","parent":{"thread":"thread","turns":[turn(&[video(None)])]}}),
         json!({"event":"video","thread":"thread","turn":1,"video":video(Some(&picture()))}),
     ] {
         drawer.event(parse_agent_event(&event).unwrap());

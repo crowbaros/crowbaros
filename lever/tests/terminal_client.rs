@@ -790,8 +790,8 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     .unwrap();
     if independent {
         tx.execute_batch(
-            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
-             SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
+            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access)
+             SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
              FROM tasks t JOIN task_groups g ON g.id=t.group_id",
         )
         .unwrap();
@@ -1154,7 +1154,7 @@ fn a_result_that_waits_behind_an_unanswered_turn_is_told_once_it_is_there() {
         ("done", "model-unavailable", false),
     ] {
         let lab = Lab::empty();
-        let task = json!({"id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
+        let task = json!({"access":"read-only","mode":"read-only+never","id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
             "independent":true,"return_pending":true,"started":1});
         let turns = json!([
             {"turn":1,"message":"Check the count","state":"done","answer":"Checking","tasks":[task]},

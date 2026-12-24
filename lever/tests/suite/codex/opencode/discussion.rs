@@ -67,7 +67,7 @@ fn relay_an_answer(access: &str, mode: &str) {
             assert_eq!(message["reply_to"], messages[idx - 1]["id"]);
         }
     }
-    let beside = call(&mut drawer, json!({"op":"review-parent","thread":child}));
+    let beside = call(&mut drawer, json!({"op":"task-parent","thread":child}));
     assert_eq!(
         beside["parent"]["turns"][n as usize - 1]["tasks"][0]["discussion"]["messages"],
         *messages,

@@ -206,9 +206,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(*resumed))),
         WireReply::Guidance(guidance) => Some(AgentEvent::Guidance(Box::new(guidance))),
         WireReply::GuidanceRefused { target, .. } => Some(AgentEvent::GuidanceRefused(target)),
-        WireReply::ReviewEvidence { thread, evidence } | WireReply::TaskEvidence { thread, evidence } => {
-            Some(AgentEvent::ReviewEvidence { thread, evidence })
-        }
+        WireReply::TaskEvidence { thread, evidence } => Some(AgentEvent::TaskEvidence { thread, evidence }),
         WireReply::Text(slice) if slice.text == TurnText::Message => Some(AgentEvent::MessageSlice(slice)),
         WireReply::Text(slice) if slice.text == TurnText::Answer => Some(AgentEvent::AnswerSlice(slice)),
         WireReply::Text(slice) if slice.text == TurnText::Thought => Some(AgentEvent::ThoughtSlice(slice)),
@@ -231,12 +229,10 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             link,
             source: source.map(|s| Box::new(resumed_from_wire(*s))),
         }),
-        WireReply::ReviewParent { thread, parent } | WireReply::TaskParent { thread, parent } => {
-            Some(AgentEvent::ReviewParent {
-                thread,
-                parent: parent.map(|p| Box::new(resumed_from_wire(*p))),
-            })
-        }
+        WireReply::TaskParent { thread, parent } => Some(AgentEvent::TaskParent {
+            thread,
+            parent: parent.map(|p| Box::new(resumed_from_wire(*p))),
+        }),
         WireReply::Changes {
             thread,
             turn,
@@ -350,8 +346,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::Forked { key, thread, origin } => Some(AgentEvent::Forked { key, thread, origin }),
         WireReply::ForkFolder { thread, cwd, copy } => Some(AgentEvent::ForkFolder { thread, cwd, copy }),
         WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
-        WireReply::ReviewTargets { .. }
-        | WireReply::DelegateTargets { .. }
+        WireReply::DelegateTargets { .. }
         | WireReply::Delegated(_)
         | WireReply::ProjectCopy { .. }
         | WireReply::WorkFolder(_)
@@ -369,9 +364,6 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::ProjectScript(_)
         | WireReply::Tasks(_)
         | WireReply::ThreadLaunched(_)
-        | WireReply::ReviewAccepted(_)
-        | WireReply::ResearchAccepted(_)
-        | WireReply::WorkAccepted(_)
         | WireReply::McpTools { .. }
         | WireReply::McpResult { .. }
         | WireReply::Instance { .. }
@@ -1017,7 +1009,7 @@ mod tests {
                 "acts": [{"act": "act-1", "kind": "command", "title": "ls", "state": "done", "at": 0, "order": 2}],
                 "thoughts": [{"thought": "th-1", "text": "Plan", "at": 0, "order": 3}],
                 "subagents": [{"subagent": "sub-1", "title": "Helper", "state": "done", "at": 0, "order": 4}],
-                "tasks": [{"id": "task-1", "group": "g-1", "turn": 1, "position": 0, "state": "done", "instance": "codex", "model": "gpt", "started": 10, "ended": 12, "at": 5, "order": 5}],
+                "tasks": [{"access":"read-only","mode":"read-only+never","id": "task-1", "group": "g-1", "turn": 1, "position": 0, "state": "done", "instance": "codex", "model": "gpt", "started": 10, "ended": 12, "at": 5, "order": 5}],
                 "steered": [{"text": "Pivot", "at": 0, "order": 6}]
             }]
         }"#;

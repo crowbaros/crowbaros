@@ -304,16 +304,16 @@ fn evidence_that_cannot_be_read_says_so_unless_the_task_can_have_none(cx: &mut T
         for (field, value) in record.as_object().unwrap() {
             task[field] = value.clone();
         }
-        let record = json!({"reply":"review-parent","thread":"child","parent":parent(&[task])});
+        let record = json!({"reply":"task-parent","thread":"child","parent":parent(&[task])});
         finished_child(&mut drawer, access, independent, turns);
         drawer.hear(&record);
         assert_eq!(drawer.shows("Checking the folder…"), can_have, "{case}");
-        drawer.hear(&json!({"reply":"review-evidence","thread":"child"}));
+        drawer.hear(&json!({"reply":"task-evidence","thread":"child"}));
         assert_eq!(drawer.shows("Evidence unavailable"), can_have, "{case}");
         assert_eq!(drawer.shows("Try again"), can_have, "{case}");
         finished_child(&mut drawer, access, independent, turns);
         drawer.hear(&record);
-        drawer.hear(&json!({"reply":"review-evidence","thread":"child",
+        drawer.hear(&json!({"reply":"task-evidence","thread":"child",
             "evidence":{"task":"fix","outcome":"done","assigned":{"turn":1,"answer_bytes":6},"checked":140}}));
         assert!(drawer.shows("No observation for this turn"), "{case}");
     }

@@ -51,10 +51,10 @@ fn begin(dir: &Path, sent: bool) -> (RunningLever, UnixStream, String) {
     }
     let task = call(
         &mut peer,
-        json!({"op":"review","thread":parent,"turn":1,"key":"chapter",
-        "instance":"checker","model":"sonnet","effort":"high","brief":BRIEF}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"chapter","assignments":[
+            {"instance":"checker","model":"sonnet","effort":"high","brief":BRIEF,"access":"files-only"}]}),
     );
-    assert_eq!(task["reply"], "review-accepted", "{task}");
+    assert_eq!(task["reply"], "delegated", "{task}");
     wait_until("the review session", || {
         count(dir, if sent { BRIEF } else { "/cost" }) == 1
     });
@@ -337,8 +337,8 @@ fn another_assignment_can_reuse_the_recovered_child_only_in_its_original_store()
     assert_eq!(call(&mut peer, choose)["reply"], "ok");
     assert_eq!(report(&mut drawer, &parent, 1)[0]["state"], "done");
     let child = &held["child"]["thread"];
-    let reuse = json!({"op":"research","thread":parent,"turn":1,"key":"another","instance":"checker",
-        "model":"sonnet","effort":"high","brief":"Check the sources","reuse_child":child});
+    let reuse = json!({"op":"delegate","thread":parent,"turn":1,"key":"another","assignments":[
+        {"instance":"checker","model":"sonnet","effort":"high","brief":"Check the sources","continue_child":child}]});
     select(&dir.0, "other");
     let refusal = call(&mut peer, reuse.clone());
     assert_eq!(refusal["code"], "refused", "{refusal}");
@@ -346,7 +346,7 @@ fn another_assignment_can_reuse_the_recovered_child_only_in_its_original_store()
     assert_eq!(count(&dir.0, "Check the sources"), 0);
     select(&dir.0, "original");
     let response = call(&mut peer, reuse);
-    assert_eq!(response["child"], *child, "{response}");
+    assert_eq!(response["tasks"][0]["child"], *child, "{response}");
     let answer = report(&mut drawer, &parent, 2);
     assert_eq!(answer[0]["answer"], "Stub reply (prior=1): Check the sources");
     assert_eq!(count(&dir.0, "Check the sources"), 1);

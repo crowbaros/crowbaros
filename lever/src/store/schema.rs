@@ -11,17 +11,18 @@ pub(super) const SCHEMA_VERSION: u32 = 68;
 const LIMITED_TO: &str = "TEXT NOT NULL DEFAULT 'read-only'
     CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch','read-only'))";
 
-const KEEP_LIMITS: &str = "
+const KEEP_TASK_LIMITS: &str = "
     UPDATE tasks SET limited_to=coalesce(
         (SELECT 'parent' FROM task_groups g WHERE g.id=tasks.group_id AND g.kind='work'),
         (SELECT c.review_tools FROM threads c WHERE c.id=tasks.child_thread
           AND c.review_tools IN ('files-only','commands','commands-with-scratch')),
-        'read-only');
+        'read-only');";
+
+const KEEP_INDEPENDENT_LIMITS: &str = "
     UPDATE promotions SET limited_to=CASE WHEN kind='work' THEN 'parent' ELSE coalesce(
         (SELECT c.review_tools FROM threads c WHERE c.id=promotions.child_thread
           AND c.review_tools IN ('files-only','commands','commands-with-scratch')),
-        'read-only') END;
-    UPDATE turns SET origin='assignment' WHERE origin IN ('review','research','desktop','work');";
+        'read-only') END;";
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -393,7 +394,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "pre_move_kind", "TEXT")?;
     ensure_column(conn, "threads", "pre_move_accent", "TEXT")?;
     ensure_column(conn, "threads", "pre_move_model", "TEXT")?;
-    ensure_column(conn, "threads", "review_tools", "TEXT")?;
     ensure_column(conn, "threads", "pre_move_mode", "TEXT")?;
     ensure_column(conn, "threads", "pre_move_effort", "TEXT")?;
     ensure_column(conn, "threads", "pending_mode_tightened", "INTEGER NOT NULL DEFAULT 0")?;
@@ -531,7 +531,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              parent_turn INTEGER NOT NULL,
              group_id TEXT NOT NULL,
              task_id TEXT NOT NULL,
-             kind TEXT NOT NULL,
              instance TEXT NOT NULL,
              model TEXT NOT NULL,
              effort TEXT NOT NULL,
@@ -562,33 +561,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )?;
     ensure_column(&migration, "promotions", "child_turn", "INTEGER")?;
     ensure_column(&migration, "promotions", "folder_id", "TEXT")?;
-    let upgrade_kind =
-        prev_schema_version.is_none_or(|v| v < 62) && table_has_column(&migration, "task_groups", "kind")?;
-    if upgrade_kind {
-        migration
-            .execute_batch("ALTER TABLE task_groups RENAME COLUMN kind TO previous_kind;")
-            .map_err(|e| format!("could not prepare the assignment kinds: {e}"))?;
-    }
     ensure_column(
         &migration,
         "promotions",
         "discussion_profile",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
-    ensure_column(
-        &migration,
-        "task_groups",
-        "kind",
-        "TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research','desktop','work'))",
-    )?;
-    if upgrade_kind {
-        migration
-            .execute_batch(
-                "UPDATE task_groups SET kind=previous_kind;
-                 ALTER TABLE task_groups DROP COLUMN previous_kind;",
-            )
-            .map_err(|e| format!("could not upgrade the assignment kinds: {e}"))?;
-    }
     ensure_column(&migration, "turns", "review_source", "TEXT")?;
     ensure_column(&migration, "turns", "done_when", "TEXT")?;
     ensure_column(&migration, "turns", "stop_when", "TEXT")?;
@@ -648,12 +626,35 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
             .map_err(|e| format!("could not upgrade the assigned turns: {e}"))?;
     }
     if !table_has_column(&migration, "tasks", "limited_to")? {
-        for table in ["tasks", "promotions"] {
+        for (table, kinds, limits) in [
+            ("tasks", "task_groups", KEEP_TASK_LIMITS),
+            ("promotions", "promotions", KEEP_INDEPENDENT_LIMITS),
+        ] {
             ensure_column(&migration, table, "limited_to", LIMITED_TO)?;
+            if table_has_column(&migration, kinds, "kind")? {
+                ensure_column(&migration, "threads", "review_tools", "TEXT")?;
+                migration
+                    .execute_batch(limits)
+                    .map_err(|e| format!("could not keep what earlier tasks may do: {e}"))?;
+            }
         }
         migration
-            .execute_batch(KEEP_LIMITS)
-            .map_err(|e| format!("could not keep what earlier tasks may do: {e}"))?;
+            .execute(
+                "UPDATE turns SET origin='assignment' WHERE origin IN ('review','research','desktop','work')",
+                [],
+            )
+            .map_err(|e| format!("could not mark the turns of earlier tasks: {e}"))?;
+    }
+    for (table, column) in [
+        ("task_groups", "kind"),
+        ("promotions", "kind"),
+        ("threads", "review_tools"),
+    ] {
+        if table_has_column(&migration, table, column)? {
+            migration
+                .execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))
+                .map_err(|e| format!("could not remove {column} from {table}: {e}"))?;
+        }
     }
     ensure_column(&migration, "task_groups", "report", "TEXT NOT NULL DEFAULT 'group'")?;
     ensure_column(&migration, "task_groups", "on_hold", "INTEGER NOT NULL DEFAULT 0")?;

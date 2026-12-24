@@ -7,8 +7,7 @@ pub(crate) const ACCESS: &str =
 pub(crate) const MODEL: &str = "The requested Model or effort is unavailable. Check the choices in Lever Settings.";
 pub(crate) const SANDBOX: &str =
     "Command isolation could not be verified. Check the harness and sandbox tools before trying again.";
-pub(crate) const START: &str =
-    "Claude Code exited before the command review began. Check its sign-in and the sandbox tools before trying again.";
+pub(crate) const START: &str = "Claude Code exited before the read-only session began. Check its sign-in and the sandbox tools before trying again.";
 pub(crate) const SETTINGS: &str = "The harness could not verify its settings. Check the instance in Lever Settings.";
 pub(crate) const HOOKS: &str =
     "The harness could not confirm that hooks are off. Choose an instance without required hooks.";
@@ -25,9 +24,9 @@ pub(crate) const RECORD: &str = "Antigravity’s own session record did not conf
 pub(crate) const CUSTOMIZED: &str = "Lever cannot confirm a read-only Antigravity session in this folder. It may have its own agent settings, such as an .agents folder, or be reached through a link.";
 pub(crate) const DISCUSSION: &str =
     "The harness could not verify the task message tools. Check the instance’s tool servers.";
-pub(crate) const DESKTOP: &str =
-    "The harness could not verify the desktop tools for this task. Check the instance’s tool servers.";
-pub(crate) const WORKSPACE: &str = "The desktop task lost its workspace or access. No message was sent.";
+const WINDOWS: &str =
+    "The harness could not verify the tools this task needed for windows. Check the instance’s tool servers.";
+const WORKSPACE: &str = "The task lost its workspace or access. No message was sent.";
 pub(crate) const FOLDER_CHECK: &str =
     "Lever could not check the folder in time, so no message was sent. Try again shortly.";
 pub(crate) const UNCHECKED: &str = "Lever could not check this task before its brief was sent. Nothing was sent.";
@@ -93,7 +92,10 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(MODE_CHANGED) => MODE_CHANGED,
         Some(SETTINGS) => SETTINGS,
         Some(SANDBOX) => SANDBOX,
-        Some(START) => START,
+        Some(
+            START
+            | "Claude Code exited before the command review began. Check its sign-in and the sandbox tools before trying again.",
+        ) => START,
         Some(HOOKS) => HOOKS,
         Some(SERVERS) => SERVERS,
         Some(reason) if reason.starts_with(FEATURES) => FEATURES,
@@ -103,8 +105,10 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(RECORD) => RECORD,
         Some(CUSTOMIZED) => CUSTOMIZED,
         Some(DISCUSSION) => DISCUSSION,
-        Some(DESKTOP) => DESKTOP,
-        Some(WORKSPACE) => WORKSPACE,
+        Some("The harness could not verify the desktop tools for this task. Check the instance’s tool servers.") => {
+            WINDOWS
+        }
+        Some("The desktop task lost its workspace or access. No message was sent.") => WORKSPACE,
         Some(FOLDER_CHECK) => FOLDER_CHECK,
         Some(UNCHECKED) => UNCHECKED,
         Some(UNAVAILABLE) => UNAVAILABLE,
@@ -221,8 +225,6 @@ mod tests {
             RECORD,
             CUSTOMIZED,
             DISCUSSION,
-            DESKTOP,
-            WORKSPACE,
             CHANGED,
             HELPER,
             BACKGROUND,
@@ -243,6 +245,18 @@ mod tests {
             (
                 "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.",
                 "update to the harness",
+            ),
+            (
+                "Claude Code exited before the command review began. Check its sign-in and the sandbox tools before trying again.",
+                START,
+            ),
+            (
+                "The harness could not verify the desktop tools for this task. Check the instance’s tool servers.",
+                WINDOWS,
+            ),
+            (
+                "The desktop task lost its workspace or access. No message was sent.",
+                WORKSPACE,
             ),
             (ReviewStatus::NotSignedIn.label(), "needs a sign-in"),
             (ReviewStatus::DelegationOff.label(), "Delegation is disabled"),

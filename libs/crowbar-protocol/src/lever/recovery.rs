@@ -1,4 +1,4 @@
-use super::{RecoveryState, TaskKind, TaskState, TaskSummary};
+use super::{RecoveryState, TaskState, TaskSummary};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,8 +59,6 @@ impl RecoveryAction {
                 t.group_stopped
                     || t.group != first.group
                     || t.turn != first.turn
-                    || t.kind != first.kind
-                    || matches!(t.kind, TaskKind::Other(_))
                     || matches!(t.state, TaskState::Other(_))
                     || t.recovery.is_none_or(|r| r.revision != revision)
             })
@@ -151,7 +149,6 @@ mod proofs {
             mode: String::new(),
             changes: None,
             discussion: None,
-            tools: None,
             group_stopped,
             return_pending,
             report: TaskReport::Group,
@@ -159,7 +156,6 @@ mod proofs {
             retry: None,
             waiting: false,
             independent,
-            kind: TaskKind::Review,
             id: "a".into(),
             group: String::new(),
             group_purpose: None,

@@ -40,7 +40,7 @@ fn antigravity_plan_and_terminal_sandbox_cannot_qualify_a_reviewer_or_its_worker
     call(&mut peer, json!({"op":"efforts","instance":"work","model":model}));
     let targets = call(
         &mut peer,
-        json!({"op":"review-targets","thread":parent,"instance":"work"}),
+        json!({"op":"delegate-targets","thread":parent,"instance":"work"}),
     );
     assert_eq!(targets["parent_mode"], "unrestricted", "{targets}");
     let offered = &targets["targets"][0]["models"][0];
@@ -49,9 +49,10 @@ fn antigravity_plan_and_terminal_sandbox_cannot_qualify_a_reviewer_or_its_worker
         offered["efforts"].as_array().unwrap().contains(&json!("high")),
         "{targets}"
     );
-    assert_eq!(targets["targets"][0]["status"], "unsupported-version", "{targets}");
+    let limited = &targets["targets"][0]["read_only"];
+    assert_eq!(limited["status"], "unsupported-version", "{targets}");
     assert_eq!(
-        targets["targets"][0]["detail"], "Read-only delegates need Antigravity 1.5.30 or newer.",
+        limited["detail"], "Read-only delegates need Antigravity 1.5.30 or newer.",
         "{targets}"
     );
     let log = dir.0.join("stub.log");
@@ -62,10 +63,8 @@ fn antigravity_plan_and_terminal_sandbox_cannot_qualify_a_reviewer_or_its_worker
         ("bad_model", "unknown", "high"),
         ("bad_effort", model, "unsupported"),
     ] {
-        let request = json!({
-            "op":"review","thread":parent,"turn":1,"key":key,"instance":"work",
-            "model":model,"effort":effort,"brief":"Withheld brief"
-        });
+        let request = json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":[
+            {"instance":"work","model":model,"effort":effort,"brief":"Withheld brief","access":"files-only"}]});
         let refused = call(&mut peer, request);
         assert_eq!(refused["code"], "refused", "{refused}");
         assert!(
@@ -86,7 +85,7 @@ fn antigravity_cannot_receive_a_review_followup_when_it_replaces_a_verified_inst
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
     let receipt = call(&mut peer, review(&parent, "first", "Private review"));
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
     lever.kill_and_wait();
     let mut replacement = reviewer(&dir, "fixture");
@@ -122,7 +121,7 @@ fn antigravity_cannot_receive_a_review_followup_when_it_replaces_a_verified_inst
         failure["message"]
             .as_str()
             .unwrap()
-            .contains("no longer matches the review store"),
+            .contains("no longer matches this session’s store"),
         "{events:?}"
     );
     assert_eq!(session_starts(&log), before);
@@ -207,22 +206,22 @@ fn launch(peer: &mut UnixStream, parent: &str, dir: &Path, case: &str) -> Value 
     assert_eq!(catalog["models"][0]["id"], NEON, "{catalog}");
     let efforts = call(peer, json!({"op":"efforts","instance":ID,"model":NEON,"cwd":cwd}));
     assert_eq!(efforts["reply"], "efforts", "{efforts}");
-    let targets = call(peer, json!({"op":"review-targets","thread":parent,"instance":ID}));
+    let targets = call(peer, json!({"op":"delegate-targets","thread":parent,"instance":ID}));
     assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
-    assert_eq!(targets["targets"][0]["capabilities"]["tools"], "files-only");
+    assert_eq!(targets["targets"][0]["read_only"]["access"], json!(["files-only"]));
     assert_eq!(
-        targets["targets"][0]["models"],
+        targets["targets"][0]["read_only"]["models"],
         json!([{"id":NEON,"efforts":["high"]}]),
         "{targets}"
     );
     std::fs::write(dir.join("case"), case).unwrap();
     let receipt = call(
         peer,
-        json!({"op":"review","thread":parent,"turn":1,"key":case,"instance":ID,
-        "model":NEON,"effort":"high","brief":"Review fixture"}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":case,"assignments":[
+            {"instance":ID,"model":NEON,"effort":"high","brief":"Review fixture","access":"files-only"}]}),
     );
-    assert_eq!(receipt["reply"], "review-accepted", "{case} {receipt}");
-    receipt
+    assert_eq!(receipt["reply"], "delegated", "{case} {receipt}");
+    receipt["tasks"][0].clone()
 }
 
 fn calls(dir: &Path) -> String {
@@ -238,13 +237,14 @@ fn antigravity_reassignment_keeps_the_checked_session() {
     turn_events(&mut peer, &parent, 2);
     let receipt = call(
         &mut peer,
-        json!({"op":"research","thread":parent,"turn":1,"key":"again","instance":ID,
-        "model":NEON,"effort":"high","brief":"Check the count","tools":"files-only","reuse_child":first["child"]}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"again","assignments":[
+            {"instance":ID,"model":NEON,"effort":"high",
+             "brief":"Check the count","access":"files-only","continue_child":first["child"]}]}),
     );
-    assert_eq!(receipt["child"], first["child"], "{receipt}");
+    assert_eq!(receipt["tasks"][0]["child"], first["child"], "{receipt}");
     let task = review_ended(&mut peer, &receipt);
     assert_eq!(task["state"], "done", "{task}");
-    assert_eq!(task["tools"], "files-only");
+    assert_eq!(task["access"], "files-only");
     assert_eq!(task["child"]["turn"], 2);
     let log = calls(&dir.0);
     for name in ["session/new", "session/resume", "Check the count"] {
@@ -343,7 +343,11 @@ fn a_reviewer_that_is_off_for_its_settings_says_which() {
         &mut peer,
         json!({"op":"models","instance":ID,"cwd":dir.0.join("example folder")}),
     );
-    let target = call(&mut peer, json!({"op":"review-targets","thread":parent,"instance":ID}))["targets"][0].clone();
+    let target = call(
+        &mut peer,
+        json!({"op":"delegate-targets","thread":parent,"instance":ID}),
+    )["targets"][0]["read_only"]
+        .clone();
     assert_eq!(target["status"], "unsupported-settings", "{target}");
     assert!(target["detail"].as_str().unwrap().contains("Config folder"), "{target}");
 }
@@ -353,7 +357,11 @@ fn an_unreadable_version_is_the_reason_before_the_folder_has_models() {
     let dir = TempDir::new();
     std::fs::write(dir.0.join("version"), "nightly").unwrap();
     let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
-    let target = call(&mut peer, json!({"op":"review-targets","thread":parent,"instance":ID}))["targets"][0].clone();
+    let target = call(
+        &mut peer,
+        json!({"op":"delegate-targets","thread":parent,"instance":ID,"parent_mode":"workspace-write"}),
+    )["targets"][0]
+        .clone();
     assert_eq!(target["status"], "unverified", "{target}");
     assert!(
         target["detail"]

@@ -132,7 +132,7 @@ fn a_resumed_assignment_keeps_the_tools_it_was_given() {
     wait_until("the remaining prompts", || {
         (1..=3).all(|index| dir.0.join(format!("ready-{index}")).exists())
     });
-    assert_eq!(tasks(&mut peer, &parent)[1]["tools"], "commands");
+    assert_eq!(tasks(&mut peer, &parent)[1]["access"], "commands");
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn an_interrupted_reply_returns_a_bounded_utf8_fragment_without_claiming_a_finis
     let fragment = format!("First line\n{}📘more", "a".repeat(4084));
     std::fs::write(dir.0.join("partial-finding"), &fragment).unwrap();
     let accepted = call(&mut peer, review(&parent, "first", "wait"));
-    let child = accepted["child"].as_str().unwrap();
+    let child = accepted["tasks"][0]["child"].as_str().unwrap();
     wait_until("the interrupted reply", || {
         resume(&mut peer, child)["turns"][0]["answer"] == fragment
     });
@@ -245,7 +245,7 @@ fn saved_session_without_a_prompt(dir: &Path) -> (RunningLever, String, Value) {
         "UPDATE OF review_source,state ON turns WHEN OLD.origin='assignment'",
     );
     let receipt = call(&mut peer, review(&parent, "first", "Private review"));
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_until("the session saved before the first prompt", || {
         db.query_row(
             "SELECT COALESCE(h.harness_session_id<>'',0) AND c.review_source IS NULL AND c.state='working'
@@ -288,8 +288,7 @@ fn resuming_an_empty_session_starts_a_fresh_verified_session_without_replaying_a
 
 fn reassign(parent: &str, child: &str, key: &str) -> Value {
     let mut request = review(parent, key, "Private review");
-    request["op"] = json!("research");
-    request["reuse_child"] = json!(child);
+    request["assignments"][0]["continue_child"] = json!(child);
     request
 }
 
@@ -297,18 +296,18 @@ fn interrupted_reassignment(dir: &Path) -> (RunningLever, UnixStream, String, Va
     let (mut lever, mut peer, parent) = review_parent(dir);
     std::fs::write(dir.join("defer-rollout"), "").unwrap();
     let first = call(&mut peer, review(&parent, "first", "Private review"));
-    let child = first["child"].as_str().unwrap();
+    let child = first["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(review_ended(&mut peer, &first)["state"], "done");
     turn_events(&mut peer, &parent, 2);
     let (mut lever, mut peer) = restart(dir, &mut lever);
     std::fs::write(dir.join("hold-review"), "").unwrap();
     let next = call(&mut peer, reassign(&parent, child, "second"));
-    assert_eq!(next["child"], child, "{next}");
+    assert_eq!(next["tasks"][0]["child"], child, "{next}");
     wait_until("checking the reused session", || dir.join("checking-review").exists());
     let (lever, mut peer) = restart(dir, &mut lever);
     std::fs::remove_file(dir.join("hold-review")).unwrap();
     let held = tasks(&mut peer, &parent);
-    assert_eq!(held[0]["id"], next["task"], "{held}");
+    assert_eq!(held[0]["id"], next["tasks"][0]["task"], "{held}");
     assert_eq!(held[0]["recovery"]["state"], "unsent", "{held}");
     (lever, peer, parent, held[0].clone())
 }
@@ -350,7 +349,7 @@ fn a_new_research_assignment_withdraws_the_older_groups_recovery_choice() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
     let first = call(&mut peer, review(&parent, "first", "wait"));
-    let child = first["child"].as_str().unwrap();
+    let child = first["tasks"][0]["child"].as_str().unwrap();
     wait_until("the first partial answer", || {
         resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
     });
@@ -362,7 +361,7 @@ fn a_new_research_assignment_withdraws_the_older_groups_recovery_choice() {
     let hold = dir.0.join("hold-review");
     std::fs::write(&hold, "").unwrap();
     let next = call(&mut peer, reassign(&parent, child, "second"));
-    assert_eq!(next["child"], child, "{next}");
+    assert_eq!(next["tasks"][0]["child"], child, "{next}");
     let current = tasks(&mut peer, &parent)[1].clone();
     check_withdrawn_choice(&mut drawer, &held, &current);
     let stale = decision(&parent, &held, json!({"kind":"return-results"}));
@@ -387,7 +386,7 @@ fn a_saved_answer_can_be_reported_once_and_a_claimed_parent_turn_is_never_replay
     )
     .unwrap();
     let accepted = call(&mut peer, review(&parent, "answer", "Private review"));
-    let child = accepted["child"].as_str().unwrap();
+    let child = accepted["tasks"][0]["child"].as_str().unwrap();
     wait_until("the saved answer before the claim", || {
         tasks(&mut peer, &parent)[0]["state"] == "done"
     });
@@ -476,8 +475,8 @@ fn the_terminal_requires_a_new_decision_to_repeat_each_uncertain_attempt() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
     let accepted = call(&mut peer, review(&parent, "wait", "wait"));
-    let child = accepted["child"].as_str().unwrap();
-    let id = accepted["task"].as_str().unwrap();
+    let child = accepted["tasks"][0]["child"].as_str().unwrap();
+    let id = accepted["tasks"][0]["task"].as_str().unwrap();
     wait_until("the original partial answer", || {
         resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
     });
@@ -679,13 +678,12 @@ fn resuming_research_preserves_the_saved_context_and_completion_conditions() {
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
     std::fs::write(dir.0.join("hold-review"), "").unwrap();
     let mut request = review(&parent, "check", "What was counted?");
-    request["op"] = json!("research");
-    request["context"] = json!("The record contains twelve pears.");
-    request["done_when"] = json!("Name the fruit");
-    request["stop_when"] = json!("No count available");
+    request["assignments"][0]["context"] = json!("The record contains twelve pears.");
+    request["assignments"][0]["done_when"] = json!("Name the fruit");
+    request["assignments"][0]["stop_when"] = json!("No count available");
     let receipt = call(&mut peer, request.clone());
-    assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_until("the original session", || dir.0.join("checking-review").exists());
     let (lever, mut peer) = restart(&dir.0, &mut lever);
     std::fs::remove_file(dir.0.join("hold-review")).unwrap();
@@ -698,14 +696,25 @@ fn resuming_research_preserves_the_saved_context_and_completion_conditions() {
     terminal(
         &dir.0,
         &lever,
-        &["recover", &parent, "--task", receipt["task"].as_str().unwrap()],
+        &[
+            "recover",
+            &parent,
+            "--task",
+            receipt["tasks"][0]["task"].as_str().unwrap(),
+        ],
         "",
         true,
     );
     let results = report(&mut drawer, &parent, 1);
-    assert_eq!(results[0]["kind"], "research");
-    assert_eq!(results[0]["conditions"]["done_when"], request["done_when"]);
-    assert_eq!(results[0]["conditions"]["stop_when"], request["stop_when"]);
+    assert_eq!(results[0]["access"], "commands");
+    assert_eq!(
+        results[0]["conditions"]["done_when"],
+        request["assignments"][0]["done_when"]
+    );
+    assert_eq!(
+        results[0]["conditions"]["stop_when"],
+        request["assignments"][0]["stop_when"]
+    );
     assert_eq!(results[0]["answer"], "Twelve pears");
     assert_eq!(call(&mut peer, request), receipt);
     let record = resume(&mut peer, child);
@@ -837,7 +846,7 @@ fn a_folder_replacement_blocks_both_a_new_prompt_and_a_partial_report() {
     let (mut lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
     std::fs::write(dir.0.join("hold-review"), "").unwrap();
     let receipt = call(&mut peer, review(&parent, "check", "Private review"));
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     wait_until("the first session", || dir.0.join("checking-review").exists());
     let (lever, mut peer) = restart(&dir.0, &mut lever);
     std::fs::remove_file(dir.0.join("hold-review")).unwrap();
@@ -998,8 +1007,8 @@ fn a_full_parent_or_unverified_access_cannot_start_a_subset_of_a_group() {
     let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
     let rest = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
     let more = call(&mut peer, review(&parent, "another", "wait"));
-    assert_eq!(more["reply"], "review-accepted", "{more}");
-    let other = more["child"].as_str().unwrap();
+    assert_eq!(more["reply"], "delegated", "{more}");
+    let other = more["tasks"][0]["child"].as_str().unwrap();
     wait_until("the other assignment", || {
         resume(&mut peer, other)["turns"][0]["answer"] == "waiting"
     });
@@ -1053,7 +1062,7 @@ fn restoring_an_archived_child_keeps_its_partial_answer_without_reopening_the_re
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
     let receipt = call(&mut peer, review(&parent, "wait", "wait"));
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_until("the partial answer", || {
         resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
     });
@@ -1068,7 +1077,11 @@ fn restoring_an_archived_child_keeps_its_partial_answer_without_reopening_the_re
     let restored = tasks(&mut peer, &parent);
     assert_eq!(restored[0]["recovery"]["state"], "held");
     for task in [&held[0], &restored[0]] {
-        let repeat = decision(&parent, task, json!({"kind":"send-again","task":receipt["task"]}));
+        let repeat = decision(
+            &parent,
+            task,
+            json!({"kind":"send-again","task":receipt["tasks"][0]["task"]}),
+        );
         assert_eq!(call(&mut peer, repeat)["code"], "refused");
     }
     let record = resume(&mut peer, child);
@@ -1223,7 +1236,7 @@ fn a_late_session_check_cannot_apply_the_parents_recovery_after_detaching_and_de
     let checking = dir.0.join("checking-review");
     std::fs::write(&hold, "").unwrap();
     let accepted = call(&mut peer, review(&parent, "one", "Private review"));
-    let child = accepted["child"].as_str().unwrap();
+    let child = accepted["tasks"][0]["child"].as_str().unwrap();
     wait_until("the first session check", || checking.exists());
     let (lever, mut peer) = restart(&dir.0, &mut lever);
     std::fs::remove_file(&checking).unwrap();
@@ -1298,7 +1311,7 @@ fn stopping_an_uncertain_assignment_keeps_one_warning_and_withdraws_the_repeat()
         let dir = TempDir::new();
         let (mut lever, mut peer, parent) = review_parent(&dir.0);
         let receipt = call(&mut peer, review(&parent, "wait", "wait"));
-        let child = receipt["child"].as_str().unwrap();
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         wait_until("the partial answer", || {
             resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
         });
@@ -1338,8 +1351,8 @@ fn group_stop_closes_the_terminal_warning_without_waiting_for_a_late_yes() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
     let accepted = call(&mut peer, review(&parent, "wait", "wait"));
-    let child = accepted["child"].as_str().unwrap();
-    let task = accepted["task"].as_str().unwrap();
+    let child = accepted["tasks"][0]["child"].as_str().unwrap();
+    let task = accepted["tasks"][0]["task"].as_str().unwrap();
     wait_until("the partial answer", || {
         resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
     });
@@ -1387,7 +1400,7 @@ fn stopping_a_partial_group_preserves_its_answer_and_only_the_other_group_resume
     std::fs::remove_file(dir.0.join("checking-review")).unwrap();
     std::fs::write(dir.0.join("hold-review"), "").unwrap();
     let other = call(&mut peer, review(&parent, "other", "Private review"));
-    assert_eq!(other["reply"], "review-accepted", "{other}");
+    assert_eq!(other["reply"], "delegated", "{other}");
     wait_until("the second group", || dir.0.join("checking-review").exists());
     let (mut lever, mut peer) = restart(&dir.0, &mut lever);
     std::fs::remove_file(dir.0.join("hold-review")).unwrap();
@@ -1428,7 +1441,7 @@ fn stopping_a_partial_group_preserves_its_answer_and_only_the_other_group_resume
     assert_eq!(reply["reply"], "ok", "{reply}");
     let result = report(&mut drawer, &parent, 2);
     assert_eq!(result.len(), 1);
-    assert_eq!(result[0]["id"], other["task"]);
+    assert_eq!(result[0]["id"], other["tasks"][0]["task"]);
     assert_eq!(result[0]["answer"], "Independent answer");
     assert!(result[0].get("return_pending").is_none());
     assert!(result[0].get("recovery").is_none());

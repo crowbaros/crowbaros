@@ -20,7 +20,7 @@ fn threads() -> Value {
         .collect::<Vec<_>>();
     rows.push(
         json!({"thread":"last-review","title":"Review chapter 16", "waiting":true,
-            "parent":{"thread":"t-16","turn":1,"group":"check","task":"review"},
+            "parent":{"access":"read-only","thread":"t-16","turn":1,"group":"check","task":"review"},
             "pending":[{"link":{"thread":"last-review","turn":1,"request":"same"},"title":"Read?"}]
         }),
     );
@@ -782,7 +782,7 @@ fn a_project_result_shortcut_tracks_the_page_of_an_attached_review(cx: &mut Test
         .collect();
     rows.push(
         json!({"thread":"child","title":"Check the bridge","state":"failed","unread":true,
-        "parent":{"thread":"t-7","turn":1,"group":"check","task":"child"}}),
+        "parent":{"access":"read-only","thread":"t-7","turn":1,"group":"check","task":"child"}}),
     );
     rows[11]["unread"] = json!(true);
     deliver(&view, win, json!({"event":"threads","threads":rows}));

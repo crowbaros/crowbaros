@@ -1914,13 +1914,16 @@ fn sandbox_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
 fn claude_review_command_isolation_is_checked_before_every_message() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = sandbox_parent(&dir.0);
-    let choices = call(&mut peer, json!({"op":"review-targets","thread":parent}));
-    assert_eq!(choices["targets"][0]["capabilities"]["tools"], "commands-with-scratch");
-    let receipt = review(&mut peer, &parent, "command");
+    let choices = call(&mut peer, json!({"op":"delegate-targets","thread":parent}));
+    assert_eq!(
+        choices["targets"][0]["read_only"]["access"],
+        json!(["files-only", "commands-with-scratch"])
+    );
+    let receipt = review_with(&mut peer, &parent, "command", "commands-with-scratch");
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done", "{task}");
-    assert_eq!(task["task"]["tools"], "commands-with-scratch");
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(task["task"]["access"], "commands-with-scratch");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let cfg = dir.0.join("account");
     let log = cfg.join("log");
     let launch = live_log_entries(&log)
@@ -1948,31 +1951,35 @@ fn claude_review_command_isolation_is_checked_before_every_message() {
 fn claude_review_command_isolation_keeps_a_narrower_assignment_on_reuse() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = sandbox_parent(&dir.0);
-    let choices = call(&mut peer, json!({"op":"review-targets","thread":parent}));
-    assert_eq!(choices["targets"][0]["capabilities"]["tools"], "commands-with-scratch");
+    let choices = call(&mut peer, json!({"op":"delegate-targets","thread":parent}));
+    assert_eq!(
+        choices["targets"][0]["read_only"]["access"],
+        json!(["files-only", "commands-with-scratch"])
+    );
     let first = call(
         &mut peer,
-        json!({"op":"review","thread":parent,"turn":1,"key":"narrow",
-        "instance":"claude-code","model":"sonnet","effort":"high","tools":"files-only","brief":"Read fixture"}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"narrow","assignments":[
+            {"instance":"claude-code","model":"sonnet","effort":"high","access":"files-only","brief":"Read fixture"}]}),
     );
-    assert_eq!(first["reply"], "review-accepted", "{first}");
+    assert_eq!(first["reply"], "delegated", "{first}");
     let ended = |peer: &mut UnixStream| read_until(peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     let task = ended(&mut peer);
     assert_eq!(task["task"]["state"], "done", "{task}");
-    assert_eq!(task["task"]["tools"], "files-only");
+    assert_eq!(task["task"]["access"], "files-only");
     turn_events(&mut peer, &parent, 2);
-    let mut request = json!({"op":"research","thread":parent,"turn":1,"key":"again","instance":"claude-code",
-        "model":"sonnet","effort":"high","brief":"Withhold command request","reuse_child":first["child"],"tools":"commands"});
+    let mut request = json!({"op":"delegate","thread":parent,"turn":1,"key":"again","assignments":[
+        {"instance":"claude-code","model":"sonnet","effort":"high",
+         "brief":"Withhold command request","continue_child":first["tasks"][0]["child"],"access":"commands"}]});
     let refused = call(&mut peer, request.clone());
     assert_eq!(refused["code"], "refused", "{refused}");
-    assert!(refused["message"].as_str().unwrap().contains("tools"));
-    request.as_object_mut().unwrap().remove("tools");
-    request["brief"] = json!("Read again");
+    assert!(refused["message"].as_str().unwrap().contains("can only read"));
+    request["assignments"][0].as_object_mut().unwrap().remove("access");
+    request["assignments"][0]["brief"] = json!("Read again");
     let accepted = call(&mut peer, request);
-    assert_eq!(accepted["child"], first["child"], "{accepted}");
+    assert_eq!(accepted["tasks"][0]["child"], first["tasks"][0]["child"], "{accepted}");
     let task = ended(&mut peer);
     assert_eq!(task["task"]["state"], "done", "{task}");
-    assert_eq!(task["task"]["tools"], "files-only");
+    assert_eq!(task["task"]["access"], "files-only");
     let log = live_log_entries(&dir.0.join("account/log"));
     assert!(!log.iter().any(|v| v["text"] == "Withhold command request"));
     let reviews: Vec<_> = log
@@ -2068,11 +2075,16 @@ fn start_review_parent(peer: &mut UnixStream, cwd: &Path) -> String {
 }
 
 fn review(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
+    review_with(peer, parent, key, "files-only")
+}
+
+fn review_with(peer: &mut UnixStream, parent: &str, key: &str, access: &str) -> Value {
     let receipt = call(
         peer,
-        json!({"op":"review","thread":parent,"turn":1,"key":key,"instance":"claude-code","model":"sonnet","effort":"high","brief":"Review fixture"}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":[
+            {"instance":"claude-code","model":"sonnet","effort":"high","brief":"Review fixture","access":access}]}),
     );
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     receipt
 }
 
@@ -2108,14 +2120,15 @@ fn claude_reassignment_keeps_the_childs_conversation() {
     turn_events(&mut peer, &parent, 2);
     let receipt = call(
         &mut peer,
-        json!({"op":"research","thread":parent,"turn":1,"key":"again","instance":"claude-code",
-        "model":"sonnet","effort":"high","brief":"Check the count","reuse_child":first["child"]}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"again","assignments":[
+            {"instance":"claude-code","model":"sonnet","effort":"high",
+             "brief":"Check the count","continue_child":first["tasks"][0]["child"]}]}),
     );
-    assert_eq!(receipt["child"], first["child"], "{receipt}");
+    assert_eq!(receipt["tasks"][0]["child"], first["tasks"][0]["child"], "{receipt}");
     let result = ended(&mut peer);
     assert_eq!(result["task"]["state"], "done", "{result}");
     assert_eq!(result["task"]["child"]["turn"], 2);
-    let child = resume(&mut peer, first["child"].as_str().unwrap());
+    let child = resume(&mut peer, first["tasks"][0]["child"].as_str().unwrap());
     assert_eq!(child["turns"][1]["answer"], "Stub reply (prior=1): Check the count");
     let log = live_log_entries(&dir.0.join("log"));
     let guides: Vec<_> = log
@@ -2134,21 +2147,16 @@ fn claude_reassignment_keeps_the_childs_conversation() {
 fn claude_review_discloses_file_only_access_and_refuses_required_commands() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let choices = call(&mut peer, json!({"op":"review-targets","thread":parent}));
+    let choices = call(&mut peer, json!({"op":"delegate-targets","thread":parent}));
     assert_eq!(choices["capacity"]["available"], 3);
     let target = &choices["targets"][0];
     assert_eq!(target["status"], "available", "{choices}");
-    assert_eq!(
-        target["capabilities"],
-        json!({
-            "tools":"files-only","file_reads":true,"project_writes":false,
-            "command_network":false,"provider_network":true,"integrations":[]
-        })
-    );
-    let mut request = json!({"op":"review","thread":parent,"turn":1,"key":"require","instance":"claude-code",
-        "model":"sonnet","effort":"high","tools":"commands","brief":"Review fixture"});
+    assert_eq!(target["read_only"]["status"], "available", "{choices}");
+    assert_eq!(target["read_only"]["access"], json!(["files-only"]), "{choices}");
+    let mut request = json!({"op":"delegate","thread":parent,"turn":1,"key":"require","assignments":[
+        {"instance":"claude-code","model":"sonnet","effort":"high","access":"commands","brief":"Review fixture"}]});
     for tool in ["commands", "commands-with-scratch"] {
-        request["tools"] = json!(tool);
+        request["assignments"][0]["access"] = json!(tool);
         let reply = call(&mut peer, request.clone());
         assert_eq!(reply["code"], "refused", "{reply}");
         assert!(reply["message"].as_str().unwrap().contains("commands"));
@@ -2158,14 +2166,14 @@ fn claude_review_discloses_file_only_access_and_refuses_required_commands() {
             .iter()
             .any(|v| v["text"] == "Review fixture")
     );
-    request["tools"] = json!("files-only");
+    request["assignments"][0]["access"] = json!("files-only");
     let accepted = call(&mut peer, request.clone());
-    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
+    assert_eq!(accepted["reply"], "delegated", "{accepted}");
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
-    assert_eq!(task["task"]["tools"], "files-only");
+    assert_eq!(task["task"]["access"], "files-only");
     assert_eq!(task["task"]["state"], "done");
-    assert_eq!(call(&mut peer, request.clone())["task"], accepted["task"]);
-    request["tools"] = json!("commands");
+    assert_eq!(call(&mut peer, request.clone()), accepted);
+    request["assignments"][0]["access"] = json!("commands");
     assert_eq!(call(&mut peer, request)["code"], "invalid-request");
 }
 
@@ -2176,7 +2184,7 @@ fn claude_review_verifies_the_session_and_rechecks_before_a_followup() {
     let receipt = review(&mut peer, &parent, "check");
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done", "{task}");
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let record = resume(&mut peer, child);
     assert_eq!(record["mode"], "read-only+never");
     assert_eq!(record["turns"][0]["answer"], "Stub reply (prior=0): Review fixture");
@@ -2322,13 +2330,14 @@ fn claude_review_rechecks_the_working_subfolder_before_sending_a_persons_follow_
         assert_eq!(saved["reply"], "project-saved", "{saved}");
         let parent = start_review_parent(&mut peer, &work);
         let receipt = review(&mut peer, &parent, "chapter");
-        let child = receipt["child"].as_str().unwrap();
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "done", "{task}");
         turn_events(&mut peer, &parent, 2);
         let hold = dir.0.join("account/hold");
         std::fs::write(&hold, "").unwrap();
-        let recheck = json!({"op":"recheck","thread":child,"task":receipt["task"],"text":"Check the ending"});
+        let recheck =
+            json!({"op":"recheck","thread":child,"task":receipt["tasks"][0]["task"],"text":"Check the ending"});
         let sent = call(&mut drawer, recheck);
         assert_eq!(sent["turn"], 2, "{sent}");
         let log = dir.0.join("log");
@@ -2378,10 +2387,10 @@ fn claude_review_denies_permission_updates_and_stop_reaches_the_child() {
     });
     let queued = call(
         &mut peer,
-        json!({"op":"send","thread":receipt["child"],"text":"Wait for verification"}),
+        json!({"op":"send","thread":receipt["tasks"][0]["child"],"text":"Wait for verification"}),
     );
     assert_eq!(queued["reply"], "queued", "{queued}");
-    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
+    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["tasks"][0]["child"]}));
     assert_eq!(stop["reply"], "ok", "{stop}");
     let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "stopped", "{task}");
@@ -2400,7 +2409,7 @@ fn claude_review_stop_during_verification_ends_the_process_without_a_brief() {
         live_log_entries(&log).iter().any(|v| v["text"] == "/cost")
     });
     let pid = review_pid(&log);
-    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
+    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["tasks"][0]["child"]}));
     assert_eq!(stop["reply"], "ok", "{stop}");
     let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "stopped", "{task}");
@@ -2469,7 +2478,7 @@ fn claude_review_cannot_restart_a_missing_session_for_a_followup() {
         .find(|p| p.file_stem().is_some_and(|s| s == sid))
         .unwrap();
     std::fs::remove_file(file).unwrap();
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     assert_eq!(turn_events(&mut peer, child, 2).last().unwrap()["event"], "failed");
@@ -2496,10 +2505,11 @@ fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verifi
     resume(&mut watcher, &parent);
     let receipt = call(
         &mut peer,
-        json!({"op":"review","thread":parent,"turn":1,"key":"swap","instance":"work","model":"sonnet","effort":"high","brief":"Review fixture"}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"swap","assignments":[
+            {"instance":"work","model":"sonnet","effort":"high","brief":"Review fixture","access":"files-only"}]}),
     );
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done", "{task}");
     let hold = cfg.join("hold");
@@ -3269,8 +3279,11 @@ fn claude_promotion_keeps_the_verified_session_and_checks_a_followup_after_the_p
     let receipt = review(&mut peer, &parent, "keep");
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done");
-    let child = receipt["child"].as_str().unwrap();
-    let promoted = call(&mut peer, json!({"op":"promote","thread":child,"task":receipt["task"]}));
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let promoted = call(
+        &mut peer,
+        json!({"op":"promote","thread":child,"task":receipt["tasks"][0]["task"]}),
+    );
     assert_eq!(promoted["reply"], "ok", "{promoted}");
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
     let send = |peer: &mut UnixStream, text: &str| call(peer, json!({"op":"send","thread":child,"text":text}));

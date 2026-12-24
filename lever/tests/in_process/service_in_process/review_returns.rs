@@ -48,8 +48,8 @@ fn second_assignment(
         .to_owned();
     drive_init_and_session(svc, handle, log, &other, "s-next", "ask-first");
     db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-         VALUES ('second',?1,?2,'fake','example','/tmp','read-only','working',4,?3,1)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+         VALUES ('second',?1,?2,'fake','example','/tmp','read-only','files-only','working',4,?3,1)",
         rusqlite::params![group, position, other],
     )
     .unwrap();
@@ -359,8 +359,8 @@ fn only_the_person_can_answer_a_promoted_child_after_its_source_is_deleted() {
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
     db.execute_batch(
-        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
-         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access)
+         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
          FROM tasks t JOIN task_groups g ON g.id=t.group_id;
          DELETE FROM threads WHERE id='parent';"
     ).unwrap();
@@ -447,14 +447,14 @@ fn a_report_claimed_before_the_session_becomes_a_helper_is_withheld_and_never_re
 }
 
 #[test]
-fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message() {
+fn a_return_leaves_the_parents_queued_clipboard_share_with_its_message() {
     let dir = TempDir::new();
     let desktop = FakeShareFulcrum::start(&dir.0);
     let (mut svc, handle, mut log, db, child) =
         assigned_turn_with(|caps| build_service_with_fulcrum(&dir, caps, desktop.sock.clone()));
     db.execute_batch(
         "UPDATE threads SET mode='full-access',harness_instance='fake',session_instance='fake' WHERE id='parent';
-         UPDATE task_groups SET delivery='collecting',kind='research';",
+         UPDATE task_groups SET delivery='collecting';",
     )
     .unwrap();
     working_parent(&mut svc, &handle, &mut log);

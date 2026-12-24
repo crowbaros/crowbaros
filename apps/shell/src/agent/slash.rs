@@ -1508,7 +1508,7 @@ mod tests {
         state.apply(
             crate::agent::wire::parse_agent_event(&serde_json::json!({
                 "reply":"resumed","thread":"child","turns":[{"turn":1,"message":"Check","state":"done"}],
-                "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}
+                "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}
             }))
             .unwrap(),
             true,

@@ -213,12 +213,10 @@ pub(super) fn scene(name: &str) -> Scene {
             wait_child.working = true;
             wait_child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
                 access: crowbar_protocol::lever::DelegateAccess::Parent,
-                tools: None,
                 thread: "t-timeline".into(),
                 turn: 1,
                 group: "retry-council".into(),
                 task: "rev-wait".into(),
-                kind: Default::default(),
                 independent: false,
                 activity: None,
             }));
@@ -2323,12 +2321,10 @@ fn delegates(name: &str) -> Scene {
         };
         let parent = TaskParent {
             access,
-            tools: None,
             independent: false,
             thread: "parent".into(),
             task: id.into(),
             group: "retry".into(),
-            kind: Default::default(),
             turn: 2,
             activity: None,
         };
@@ -2393,7 +2389,6 @@ fn delegates(name: &str) -> Scene {
                 .filter(|changes| *changes != TaskChanges::default())
                 .map(Box::new),
             discussion: None,
-            tools: None,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
             retry,
             waiting: row.waiting,
@@ -2402,7 +2397,6 @@ fn delegates(name: &str) -> Scene {
             report: Default::default(),
             independent: false,
             id: id.into(),
-            kind: Default::default(),
             group: "retry".into(),
             group_purpose: Some(if name == "delegates-continuing" {
                 "Check whether the retry limit holds after a restart and a second worker takes over".into()
@@ -2662,7 +2656,7 @@ fn delegates(name: &str) -> Scene {
     if let Some(child) = front {
         let thread = child.thread.clone();
         events.push(connected(Some(child)));
-        events.push(AgentEvent::ReviewParent {
+        events.push(AgentEvent::TaskParent {
             thread,
             parent: Some(Box::new(parent)),
         });
@@ -2682,7 +2676,7 @@ fn delegates(name: &str) -> Scene {
     if evidence {
         use crowbar_protocol::lever::{ReviewEvidence, ReviewSource, ReviewTurn};
         let revision = (name != "delegate-unknown").then(|| "aed1c7d06b0bf184d3b283e0547c4f906fe7a552".to_string());
-        let report = AgentEvent::ReviewEvidence {
+        let report = AgentEvent::TaskEvidence {
             thread: "restart".into(),
             evidence: Some(Box::new(ReviewEvidence {
                 task: "restart".into(),

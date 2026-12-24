@@ -1488,38 +1488,19 @@ fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
 
 #[test]
 fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
-    words_keep_their_wire_form(TaskKind::KNOWN, &["review", "research", "desktop", "work"]);
     words_keep_their_wire_form(
         ParentActivity::KNOWN,
-        &[
-            "working",
-            "waiting-for-research",
-            "waiting-for-results",
-            "waiting-for-person",
-        ],
+        &["working", "waiting-for-results", "waiting-for-person"],
     );
     words_keep_their_wire_form(
         TurnOrigin::KNOWN,
-        &[
-            "harness",
-            "wait",
-            "launch",
-            "task-result",
-            "assignment",
-            "review",
-            "research",
-            "desktop",
-            "work",
-        ],
+        &["harness", "wait", "launch", "task-result", "assignment"],
     );
     for origin in [
         "harness",
         "wait",
         "task-result",
         "assignment",
-        "review",
-        "research",
-        "desktop",
         "a-word-of-a-later-build",
     ] {
         frame_is_written_as_it_was_read::<Event>(&format!(
@@ -1541,12 +1522,7 @@ fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
 #[test]
 fn only_a_task_from_the_parent_begins_an_assignment() {
     for origin in TurnOrigin::KNOWN {
-        let given = !matches!(
-            origin,
-            TurnOrigin::Harness | TurnOrigin::Wait | TurnOrigin::Launch | TurnOrigin::TaskResult
-        );
-        assert_eq!(origin.is_assignment(), given, "{origin}");
-        assert_eq!(origin.assignment().is_some(), given, "{origin}");
+        assert_eq!(origin.is_assignment(), *origin == TurnOrigin::Assignment, "{origin}");
     }
     assert!(!TurnOrigin::from("a-word-of-a-later-build").is_assignment());
 }
@@ -1594,11 +1570,11 @@ fn every_access_keeps_its_word_and_no_other_word_is_read_as_one() {
         );
         assert_eq!(DelegateAccess::parse(access.id()), Some(access));
         assert_eq!(access.limited(), access != DelegateAccess::Parent);
-        assert!(access.tools().is_none_or(|tools| DelegateAccess::from(tools) == access));
-    }
-    for tools in ReviewTools::ALL {
-        assert_eq!(DelegateAccess::from(tools).tools(), Some(tools));
-        assert_eq!(DelegateAccess::from(tools).id(), tools.id());
+        assert_eq!(
+            DelegateAccess::LIMITS.contains(&access),
+            access.limited() && access != DelegateAccess::ReadOnly,
+            "{access:?}"
+        );
     }
     for unknown in ["", "Parent", "full-access", "read-only+never", "commands "] {
         assert_eq!(DelegateAccess::parse(unknown), None, "{unknown}");
@@ -1771,7 +1747,7 @@ fn changed_files_are_told_as_reported_or_as_nobodys_and_counted_whole() {
 }
 
 #[test]
-fn a_task_says_what_its_child_can_do_and_one_that_does_not_can_only_read() {
+fn a_task_that_does_not_say_what_its_child_can_do_is_not_read() {
     let mut task = held_assignment();
     assert!(task.access.limited());
     task.access = DelegateAccess::Parent;
@@ -1781,13 +1757,19 @@ fn a_task_says_what_its_child_can_do_and_one_that_does_not_can_only_read() {
         (&written["access"], &written["mode"]),
         (&json!("parent"), &json!("full-access"))
     );
+    for part in ["access", "mode"] {
+        let mut without = written.clone();
+        without.as_object_mut().unwrap().remove(part);
+        assert!(serde_json::from_value::<TaskSummary>(without).is_err(), "{part}");
+    }
     assert_eq!(serde_json::from_value::<TaskSummary>(written).unwrap(), task);
-    let link = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
-    let mut parent: TaskParent = serde_json::from_value(link).unwrap();
-    assert!(parent.access.limited());
+    let mut link = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
+    assert!(serde_json::from_value::<TaskParent>(link.clone()).is_err());
     for access in DelegateAccess::ALL {
-        parent.access = access;
-        assert_eq!(serde_json::to_value(&parent).unwrap()["access"], json!(access.id()));
+        link["access"] = json!(access.id());
+        let parent: TaskParent = serde_json::from_value(link.clone()).unwrap();
+        assert_eq!(parent.access, access);
+        assert_eq!(serde_json::to_value(&parent).unwrap(), link);
     }
 }
 
@@ -2398,7 +2380,7 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
 #[test]
 fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattach_it() {
     let original: TaskSummary = serde_json::from_value(json!({
-        "id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
+        "access":"read-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     }))
     .unwrap();
@@ -2440,7 +2422,7 @@ fn the_question_before_independence_says_when_a_child_keeps_its_access_and_when_
 #[test]
 fn what_lever_learns_of_a_task_after_it_ended_reaches_the_person() {
     let ended: TaskSummary = serde_json::from_value(json!({
-        "id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,"access":"parent",
+        "id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,"access":"parent","mode":"full-access",
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     }))
     .unwrap();
@@ -2477,7 +2459,7 @@ fn what_lever_learns_of_a_task_after_it_ended_reaches_the_person() {
 #[test]
 fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
     let mut member: TaskSummary = serde_json::from_value(json!({
-        "id":"check","group":"review","turn":3,"position":0,"state":"working",
+        "access":"read-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"working",
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     }))
     .unwrap();
@@ -2521,20 +2503,6 @@ fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
                 assert!(!stopped.supersedes(&pending));
             }
         }
-    }
-}
-
-#[test]
-fn a_review_receipt_preserves_the_single_task_shape_and_ordered_group_refusals() {
-    for value in [
-        json!({"reply":"review-accepted","thread":"parent","turn":1,"key":"first","group":"group","task":"a","child":"one"}),
-        json!({"reply":"review-accepted","thread":"parent","turn":1,"key":"second","group":"group","tasks":[
-            {"task":"a","refusal":"No such Model."},{"task":"b","child":"two"},{"task":"c"}
-        ]}),
-    ] {
-        let reply: Reply = serde_json::from_value(value.clone()).unwrap();
-        assert!(matches!(reply, Reply::ReviewAccepted(_)));
-        assert_eq!(serde_json::to_value(reply).unwrap(), value);
     }
 }
 
@@ -2594,6 +2562,8 @@ fn thoughts_compactions_act_output_and_task_previews_roundtrip_and_stay_optional
         "thoughts": [{ "thought": "th-1", "text": "Inspecting module", "at": 0 }],
         "compactions": [{ "compaction": "cmp-1", "state": "completed", "started": 10, "ended": 12, "at": 4 }],
         "tasks": [{
+            "access": "files-only",
+            "mode": "read-only+never",
             "id": "task-1",
             "group": "g-1",
             "turn": 2,
@@ -2772,7 +2742,7 @@ fn videos_belong_to_the_text_that_embeds_them_and_open_by_id_only() {
 
 fn held_assignment() -> TaskSummary {
     serde_json::from_value(json!({
-        "id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,
+        "access":"read-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
         "recovery":{"state":"unsent","revision":2}
     }))

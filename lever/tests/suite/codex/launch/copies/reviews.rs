@@ -12,39 +12,22 @@ fn set_limits(peer: &mut UnixStream, old: &Value, new: &Value) {
 }
 
 fn target_status(peer: &mut UnixStream, parent: &str, instance: &str) -> String {
-    let reply = call(peer, json!({"op":"review-targets","thread":parent,"instance":instance}));
-    assert_eq!(reply["reply"], "review-targets", "{reply}");
+    let reply = call(
+        peer,
+        json!({"op":"delegate-targets","thread":parent,"instance":instance}),
+    );
+    assert_eq!(reply["reply"], "delegate-targets", "{reply}");
     reply["targets"][0]["status"].as_str().unwrap().to_owned()
 }
 
 fn review_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str) -> Value {
-    json!({
-        "op": "review",
-        "thread": parent,
-        "turn": turn,
-        "key": key,
-        "instance": instance,
-        "model": "fixture",
-        "effort": "high",
-        "brief": brief
-    })
+    json!({"op":"delegate","thread":parent,"turn":turn,"key":key,"assignments":[
+        {"instance":instance,"model":"fixture","effort":"high","brief":brief,"access":"commands"}]})
 }
 
-fn research_req(parent: &str, turn: u64, key: &str, instance: &str, brief: &str, reuse_child: Option<&str>) -> Value {
-    let mut frame = json!({
-        "op": "research",
-        "thread": parent,
-        "turn": turn,
-        "key": key,
-        "instance": instance,
-        "model": "fixture",
-        "effort": "high",
-        "brief": brief
-    });
-    if let Some(child) = reuse_child {
-        frame["reuse_child"] = json!(child);
-    }
-    frame
+fn continue_req(parent: &str, turn: u64, key: &str, brief: &str, child: &str) -> Value {
+    json!({"op":"delegate","thread":parent,"turn":turn,"key":key,"assignments":[
+        {"instance":"fixture","model":"fixture","effort":"high","brief":brief,"continue_child":child}]})
 }
 
 fn delegate_call(key: &str, instance: &str, brief: &str) -> Value {
@@ -128,7 +111,7 @@ fn folder_identity(path: &Path) -> Value {
 }
 
 #[test]
-fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_verification() {
+fn assignments_and_targets_enforce_source_limits_and_copy_verification() {
     let dir = TempDir::new();
     let shelf = dir.0.join("Shelf");
     let root = shelf.join("Book");
@@ -153,14 +136,10 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
         call(&mut peer, review_req(&parent, 1, "rev-desk", "desk", "Check"))["code"],
         "refused"
     );
-    assert_eq!(
-        call(&mut peer, research_req(&parent, 1, "res-desk", "desk", "Check", None))["code"],
-        "refused"
-    );
 
     let restricted_calls = json!([
         delegate_call("bridge-one-desk", "desk", "Review through bridge"),
-        delegate_call("bridge-two-desk", "desk", "Research through bridge")
+        delegate_call("bridge-two-desk", "desk", "Look through bridge")
     ]);
     let n = send_calls(&dir.0, &mut peer, &parent, restricted_calls);
     let replies = tool_results(&mut peer, &parent, n)["replies"].clone();
@@ -207,13 +186,6 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
         )["code"],
         "refused"
     );
-    assert_eq!(
-        call(
-            &mut peer,
-            research_req(&parent, parent_turns as u64, "bad-branch-r", "fixture", "Check", None)
-        )["code"],
-        "refused"
-    );
     git(&path, &["switch", "edition"]);
 
     let saved = dir.0.join("saved");
@@ -237,38 +209,14 @@ fn review_and_research_assignment_and_targets_enforce_source_limits_and_copy_ver
             "refused",
             "{kind}"
         );
-        assert_eq!(
-            call(
-                &mut peer,
-                research_req(
-                    &parent,
-                    parent_turns as u64,
-                    &format!("{kind}-r"),
-                    "fixture",
-                    "Check",
-                    None
-                )
-            )["code"],
-            "refused",
-            "{kind}"
-        );
         restore_folder(&saved, location, child);
     }
     assert_eq!(target_status(&mut peer, &parent, "fixture"), "available");
 }
 
 #[test]
-fn review_and_research_first_prompt_withholds_when_source_limits_or_copy_change() {
-    for (is_research, action) in [
-        (false, "source-limit"),
-        (true, "source-limit"),
-        (false, "copy-limit"),
-        (false, "branch"),
-        (true, "branch"),
-        (false, "source"),
-        (false, "enclosing"),
-        (false, "copy"),
-    ] {
+fn a_first_prompt_is_withheld_when_source_limits_or_copy_change() {
+    for action in ["source-limit", "copy-limit", "branch", "source", "enclosing", "copy"] {
         let dir = TempDir::new();
         let shelf = dir.0.join("Shelf");
         let root = shelf.join("Book");
@@ -281,22 +229,10 @@ fn review_and_research_first_prompt_withholds_when_source_limits_or_copy_change(
             "models"
         );
         fs::write(dir.0.join("hold-review"), "").unwrap();
-        let req = if is_research {
-            research_req(&parent, 1, "first", "fixture", "Do not send", None)
-        } else {
-            review_req(&parent, 1, "first", "fixture", "Do not send")
-        };
+        let req = review_req(&parent, 1, "first", "fixture", "Do not send");
         let accepted = call(&mut peer, req);
-        assert_eq!(
-            accepted["reply"],
-            if is_research {
-                "research-accepted"
-            } else {
-                "review-accepted"
-            },
-            "{action}: {accepted}"
-        );
-        let child = accepted["child"].as_str().unwrap().to_owned();
+        assert_eq!(accepted["reply"], "delegated", "{action}: {accepted}");
+        let child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();
         wait_until("the review check to pause", || dir.0.join("checking-review").exists());
         let saved = dir.0.join("saved");
         match action {
@@ -316,87 +252,73 @@ fn review_and_research_first_prompt_withholds_when_source_limits_or_copy_change(
         }
         fs::remove_file(dir.0.join("hold-review")).unwrap();
         let settled = turn_done(&mut peer, &child, 1);
-        assert_eq!(settled["state"], "failed", "{is_research}/{action}: {settled}");
+        assert_eq!(settled["state"], "failed", "{action}: {settled}");
         assert!(
             !dir.0.join("reviews").exists(),
-            "{is_research}/{action}: prompt should not have been sent"
+            "{action}: prompt should not have been sent"
         );
     }
 }
 
 #[test]
-fn steering_a_review_or_research_child_in_a_managed_copy_checks_source_limits_and_copy() {
-    for is_research in [false, true] {
-        let dir = TempDir::new();
-        let shelf = dir.0.join("Shelf");
-        let root = shelf.join("Book");
-        let desk = dir.0.join("desk");
-        fs::create_dir(&desk).unwrap();
-        let (_lever, mut peer, _project, parent, path) =
-            launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
-        assert_eq!(
-            call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
-            "models"
-        );
-        let req = if is_research {
-            research_req(&parent, 1, "steer", "fixture", "wait", None)
-        } else {
-            review_req(&parent, 1, "steer", "fixture", "wait")
-        };
-        let accepted = call(&mut peer, req);
-        assert_eq!(
-            accepted["reply"],
-            if is_research {
-                "research-accepted"
-            } else {
-                "review-accepted"
-            },
-            "{accepted}"
-        );
-        let child = accepted["child"].as_str().unwrap().to_owned();
-        wait_until("the child turn to be steerable", || {
-            resume(&mut peer, &child)["turns"][0]["answer"] == "waiting"
-        });
+fn steering_a_child_in_a_managed_copy_checks_source_limits_and_copy() {
+    let dir = TempDir::new();
+    let shelf = dir.0.join("Shelf");
+    let root = shelf.join("Book");
+    let desk = dir.0.join("desk");
+    fs::create_dir(&desk).unwrap();
+    let (_lever, mut peer, _project, parent, path) =
+        launch_copy_parent(&dir.0, vec![codex_instance("desk", "Desk", &desk)], &shelf, &root);
+    assert_eq!(
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":path}))["reply"],
+        "models"
+    );
+    let req = review_req(&parent, 1, "steer", "fixture", "wait");
+    let accepted = call(&mut peer, req);
+    assert_eq!(accepted["reply"], "delegated", "{accepted}");
+    let child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();
+    wait_until("the child turn to be steerable", || {
+        resume(&mut peer, &child)["turns"][0]["answer"] == "waiting"
+    });
 
-        let request = json!({"op":"send","thread":child,"text":"Check the branch"});
-        for folder in [&shelf, &path] {
-            let restricted = json!([{"folder": folder, "allowed": ["desk"]}]);
-            set_limits(&mut peer, &json!([]), &restricted);
-            let refused = call(&mut peer, request.clone());
-            assert_eq!(refused["code"], "refused", "{refused}");
-            assert!(!dir.0.join("review-steer").exists());
-            set_limits(&mut peer, &restricted, &json!([]));
-        }
-
-        git(&path, &["switch", "-c", "other"]);
+    let request = json!({"op":"send","thread":child,"text":"Check the branch"});
+    for folder in [&shelf, &path] {
+        let restricted = json!([{"folder": folder, "allowed": ["desk"]}]);
+        set_limits(&mut peer, &json!([]), &restricted);
         let refused = call(&mut peer, request.clone());
         assert_eq!(refused["code"], "refused", "{refused}");
         assert!(!dir.0.join("review-steer").exists());
-        git(&path, &["switch", "edition"]);
-
-        let saved = dir.0.join("saved");
-        for kind in ["copy", "source", "enclosing"] {
-            let (location, nested) = match kind {
-                "copy" => (path.as_path(), None),
-                "source" => (root.as_path(), None),
-                _ => (shelf.as_path(), Some(root.as_path())),
-            };
-            swap_folder(&saved, location, nested);
-            let refused = call(&mut peer, request.clone());
-            assert_eq!(refused["code"], "refused", "{kind}: {refused}");
-            assert!(!dir.0.join("review-steer").exists());
-            restore_folder(&saved, location, nested);
-        }
-
-        steer(&mut peer, &child, "Check the branch");
-        assert_eq!(
-            fs::read_to_string(dir.0.join("review-steer")).unwrap(),
-            "Check the branch"
-        );
-        let settled = turn_done(&mut peer, &child, 1);
-        assert_eq!(settled["state"], "done", "{settled}");
-        wait_parent_turns(&mut peer, &parent, 2);
+        set_limits(&mut peer, &restricted, &json!([]));
     }
+
+    git(&path, &["switch", "-c", "other"]);
+    let refused = call(&mut peer, request.clone());
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(!dir.0.join("review-steer").exists());
+    git(&path, &["switch", "edition"]);
+
+    let saved = dir.0.join("saved");
+    for kind in ["copy", "source", "enclosing"] {
+        let (location, nested) = match kind {
+            "copy" => (path.as_path(), None),
+            "source" => (root.as_path(), None),
+            _ => (shelf.as_path(), Some(root.as_path())),
+        };
+        swap_folder(&saved, location, nested);
+        let refused = call(&mut peer, request.clone());
+        assert_eq!(refused["code"], "refused", "{kind}: {refused}");
+        assert!(!dir.0.join("review-steer").exists());
+        restore_folder(&saved, location, nested);
+    }
+
+    steer(&mut peer, &child, "Check the branch");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("review-steer")).unwrap(),
+        "Check the branch"
+    );
+    let settled = turn_done(&mut peer, &child, 1);
+    assert_eq!(settled["state"], "done", "{settled}");
+    wait_parent_turns(&mut peer, &parent, 2);
 }
 
 #[test]
@@ -415,9 +337,9 @@ fn later_turns_recheck_and_reuse_enforce_copy_checks_and_limits() {
     );
 
     let accepted = call(&mut peer, review_req(&parent, 1, "rev", "fixture", "First review"));
-    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
-    let rev_child = accepted["child"].as_str().unwrap().to_owned();
-    let rev_task = accepted["task"].as_str().unwrap().to_owned();
+    assert_eq!(accepted["reply"], "delegated", "{accepted}");
+    let rev_child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let rev_task = accepted["tasks"][0]["task"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &rev_child, 1)["state"], "done");
     wait_parent_turns(&mut peer, &parent, 2);
 
@@ -468,20 +390,17 @@ fn later_turns_recheck_and_reuse_enforce_copy_checks_and_limits() {
         set_limits(&mut peer, &restricted, &json!([]));
     }
 
-    let res1 = call(
-        &mut peer,
-        research_req(&parent, 2, "res-1", "fixture", "First question", None),
-    );
-    assert_eq!(res1["reply"], "research-accepted", "{res1}");
-    let res_child = res1["child"].as_str().unwrap().to_owned();
+    let res1 = call(&mut peer, review_req(&parent, 2, "res-1", "fixture", "First question"));
+    assert_eq!(res1["reply"], "delegated", "{res1}");
+    let res_child = res1["tasks"][0]["child"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &res_child, 1)["state"], "done");
     wait_parent_turns(&mut peer, &parent, 3);
 
     let res2 = call(
         &mut peer,
-        research_req(&parent, 3, "res-2", "fixture", "Second question", Some(&res_child)),
+        continue_req(&parent, 3, "res-2", "Second question", &res_child),
     );
-    assert_eq!(res2["reply"], "research-accepted", "{res2}");
+    assert_eq!(res2["reply"], "delegated", "{res2}");
     assert_eq!(turn_done(&mut peer, &res_child, 2)["state"], "done");
     wait_parent_turns(&mut peer, &parent, 4);
 }
@@ -555,10 +474,6 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
             call(&mut peer, review_req(&parent, 1, "rev-desk", "desk", "Check"))["code"],
             "refused"
         );
-        assert_eq!(
-            call(&mut peer, research_req(&parent, 1, "res-desk", "desk", "Check", None))["code"],
-            "refused"
-        );
 
         git(&copy_root, &["switch", "-c", "other"]);
         assert_eq!(target_status(&mut peer, &parent, "fixture"), "project-unavailable");
@@ -573,8 +488,8 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
 
         fs::write(dir.0.join("hold-review"), "").unwrap();
         let held = call(&mut peer, review_req(&parent, 1, "held", "fixture", "Do not send"));
-        assert_eq!(held["reply"], "review-accepted", "{held}");
-        let held_child = held["child"].as_str().unwrap().to_owned();
+        assert_eq!(held["reply"], "delegated", "{held}");
+        let held_child = held["tasks"][0]["child"].as_str().unwrap().to_owned();
         wait_until("the direct copy review check to pause", || {
             dir.0.join("checking-review").exists()
         });
@@ -587,8 +502,8 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
         set_limits(&mut peer, &deny_fixture, &json!([]));
 
         let steerable = call(&mut peer, review_req(&parent, 2, "steer", "fixture", "wait"));
-        assert_eq!(steerable["reply"], "review-accepted", "{steerable}");
-        let child = steerable["child"].as_str().unwrap().to_owned();
+        assert_eq!(steerable["reply"], "delegated", "{steerable}");
+        let child = steerable["tasks"][0]["child"].as_str().unwrap().to_owned();
         wait_until("the direct copy child turn to be steerable", || {
             resume(&mut peer, &child)["turns"][0]["answer"] == "waiting"
         });
@@ -724,8 +639,8 @@ fn direct_copy_trailing_slash_succeeds_and_parent_traversal_is_refused() {
     );
 
     let accepted = call(&mut peer, review_req(&direct, 2, "slash-fix", "fixture", "wait"));
-    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
-    let child = accepted["child"].as_str().unwrap().to_owned();
+    assert_eq!(accepted["reply"], "delegated", "{accepted}");
+    let child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();
     wait_until("the trailing slash child turn to be steerable", || {
         resume(&mut peer, &child)["turns"][0]["answer"] == "waiting"
     });
@@ -839,19 +754,16 @@ fn parent_moved_out_of_copy_blocks_unpromoted_child_synchronously_while_promoted
         &mut peer,
         review_req(&parent, 1, "attached", "fixture", "Attached review"),
     );
-    assert_eq!(attached["reply"], "review-accepted", "{attached}");
-    let unpromoted = attached["child"].as_str().unwrap().to_owned();
-    let unpromoted_task = attached["task"].as_str().unwrap().to_owned();
+    assert_eq!(attached["reply"], "delegated", "{attached}");
+    let unpromoted = attached["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let unpromoted_task = attached["tasks"][0]["task"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &unpromoted, 1)["state"], "done");
     wait_parent_turns(&mut peer, &parent, 2);
 
-    let independent = call(
-        &mut peer,
-        research_req(&parent, 2, "ind", "fixture", "Independent research", None),
-    );
-    assert_eq!(independent["reply"], "research-accepted", "{independent}");
-    let promoted = independent["child"].as_str().unwrap().to_owned();
-    let promoted_task = independent["task"].as_str().unwrap().to_owned();
+    let independent = call(&mut peer, review_req(&parent, 2, "ind", "fixture", "Another question"));
+    assert_eq!(independent["reply"], "delegated", "{independent}");
+    let promoted = independent["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let promoted_task = independent["tasks"][0]["task"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &promoted, 1)["state"], "done");
     wait_parent_turns(&mut peer, &parent, 3);
 
@@ -965,10 +877,10 @@ fn queued_followups_reject_changed_copy_and_settle_cleanly_on_source_folder_reco
         "models"
     );
 
-    let res = call(&mut peer, research_req(&parent, 1, "res", "fixture", "First", None));
-    assert_eq!(res["reply"], "research-accepted", "{res}");
-    let child = res["child"].as_str().unwrap().to_owned();
-    let task = res["task"].as_str().unwrap().to_owned();
+    let res = call(&mut peer, review_req(&parent, 1, "res", "fixture", "First"));
+    assert_eq!(res["reply"], "delegated", "{res}");
+    let child = res["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let task = res["tasks"][0]["task"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &child, 1)["state"], "done");
     wait_parent_turns(&mut peer, &parent, 2);
     assert_eq!(
@@ -1163,9 +1075,9 @@ fn fork_owned_copy_parent_and_removed_copy_row_enforce_copy_checks() {
         &mut peer,
         review_req(&fork_parent, 2, "fork-rev", "fixture", "Review fork copy"),
     );
-    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
-    let child = accepted["child"].as_str().unwrap().to_owned();
-    let task = accepted["task"].as_str().unwrap().to_owned();
+    assert_eq!(accepted["reply"], "delegated", "{accepted}");
+    let child = accepted["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let task = accepted["tasks"][0]["task"].as_str().unwrap().to_owned();
     assert_eq!(turn_done(&mut peer, &child, 1)["state"], "done");
     wait_parent_turns(&mut peer, &fork_parent, 3);
 

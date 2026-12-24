@@ -8,8 +8,7 @@ use super::catalog::{FirstChoices, ModelQuery, PERSON_SWITCHES, StartRequest, tu
 use super::decode::SendRequest;
 use super::delegation::{DelegateCheck, ReviewDelivery, ReviewPlans, ReviewRequester};
 use super::instances::{
-    AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, EvidenceOp, ProjectCheck, ProjectResult,
-    ReviewFolders,
+    AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -2433,15 +2432,15 @@ impl Service {
                 None
             })
         };
-        parent_reply(thread, parent, EvidenceOp::Review)
+        parent_reply(thread, parent)
     }
 
-    pub(super) fn handle_task_parent(&self, thread: String, op: EvidenceOp, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_task_parent(&self, thread: String, log: &mut Log) -> RequestOutcome {
         let parent = self.review_parent_snapshot(&thread).unwrap_or_else(|err| {
             store_failed(log, &err);
             None
         });
-        parent_reply(thread, parent, op)
+        parent_reply(thread, parent)
     }
 
     fn review_parent_snapshot(&self, child: &str) -> Result<Option<ResumedWire>, String> {
@@ -4343,7 +4342,7 @@ impl Service {
             }
         }
         RequestOutcome {
-            reply: Some(request.accepted(receipt).into()),
+            reply: Some(WireReply::Delegated(receipt).into()),
             subscribe: None,
             broadcasts,
         }
@@ -4555,7 +4554,7 @@ impl Service {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
         }
         if self.review_slot(&target.thread_id).is_some() {
-            self.stop_harness_slot(&thread_key, "to verify the review session again", log);
+            self.stop_harness_slot(&thread_key, "to verify the read-only session again", log);
         }
         let harness_start = if target.handoff_kind == Some(HandoffKind::Fork) && !is_slash && handoff_prompt.is_none() {
             Err("Lever could not read the saved fork history. No message was sent.".into())
@@ -4678,15 +4677,14 @@ impl Service {
     }
 }
 
-fn parent_reply(thread: String, parent: Option<ResumedWire>, op: EvidenceOp) -> RequestOutcome {
+fn parent_reply(thread: String, parent: Option<ResumedWire>) -> RequestOutcome {
     let subscribe = parent.as_ref().map(|parent| parent.thread.clone());
-    let parent = parent.map(Box::new);
     RequestOutcome {
         subscribe,
         reply: Some(
-            match op {
-                EvidenceOp::Review => WireReply::ReviewParent { thread, parent },
-                EvidenceOp::Task => WireReply::TaskParent { thread, parent },
+            WireReply::TaskParent {
+                thread,
+                parent: parent.map(Box::new),
             }
             .into(),
         ),

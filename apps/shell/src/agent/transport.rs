@@ -450,10 +450,10 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::EarlierTurns { .. } => "read-turns",
                 AgentCommand::SideParent { .. } => "side-parent",
                 AgentCommand::PromoteSide { .. } => "promote-side",
-                AgentCommand::ReviewParent { .. } => "review-parent",
+                AgentCommand::TaskParent { .. } => "task-parent",
                 AgentCommand::RecoverTasks(_) => "recover-tasks",
                 AgentCommand::Promote { .. } => "promote",
-                AgentCommand::ReviewEvidence { .. } => "review-evidence",
+                AgentCommand::TaskEvidence { .. } => "task-evidence",
                 AgentCommand::Guidance { .. } => "guidance",
                 AgentCommand::ReadChanges { .. } => "read-changes",
                 AgentCommand::ReadMessage { .. }
@@ -559,7 +559,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SideParent { thread } => ClientRequest::SideParent { thread },
                 AgentCommand::AskSide(request) => ClientRequest::AskSide(*request),
                 AgentCommand::PromoteSide { thread, parent } => ClientRequest::PromoteSide { thread, parent },
-                AgentCommand::ReviewParent { thread } => ClientRequest::ReviewParent { thread },
+                AgentCommand::TaskParent { thread } => ClientRequest::TaskParent { thread },
                 AgentCommand::RecoverTasks(request) => ClientRequest::RecoverTasks(request),
                 AgentCommand::Promote { thread, task } => ClientRequest::Promote { thread, task },
                 AgentCommand::Recheck {
@@ -573,7 +573,7 @@ pub(super) fn start_with_stream_clone(
                     text,
                     request,
                 },
-                AgentCommand::ReviewEvidence { thread } => ClientRequest::ReviewEvidence { thread },
+                AgentCommand::TaskEvidence { thread } => ClientRequest::TaskEvidence { thread },
                 AgentCommand::Guidance { thread } => {
                     ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread(thread))
                 }

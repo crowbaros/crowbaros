@@ -1,4 +1,4 @@
-use super::super::instances::{EvidenceOp, ProjectCheck};
+use super::super::instances::ProjectCheck;
 use super::super::record::ReadOnlyLink;
 use super::super::wire::RequestOutcome;
 use super::{Service, refused, storage};
@@ -12,13 +12,12 @@ const INDEPENDENT: &str =
 const CHANGED_FILES: &str =
     "This thread changed files itself, so its answer can’t be compared with the folder. Send it a message instead.";
 
-fn reply(thread: String, evidence: Option<ReviewEvidence>, op: EvidenceOp) -> RequestOutcome {
-    let evidence = evidence.map(Box::new);
+fn reply(thread: String, evidence: Option<ReviewEvidence>) -> RequestOutcome {
     RequestOutcome {
         reply: Some(
-            match op {
-                EvidenceOp::Review => Reply::ReviewEvidence { thread, evidence },
-                EvidenceOp::Task => Reply::TaskEvidence { thread, evidence },
+            Reply::TaskEvidence {
+                thread,
+                evidence: evidence.map(Box::new),
             }
             .into(),
         ),
@@ -49,26 +48,20 @@ impl Service {
         Ok((task, cwd))
     }
 
-    pub(in crate::service) fn handle_task_evidence(
-        &mut self,
-        peer: u64,
-        child: String,
-        op: EvidenceOp,
-    ) -> RequestOutcome {
+    pub(in crate::service) fn handle_task_evidence(&mut self, peer: u64, child: String) -> RequestOutcome {
         let Ok((task, cwd)) = self.evidence_target(&child) else {
-            return reply(child, None, op);
+            return reply(child, None);
         };
         let check = ProjectCheck::Evidence {
             child: child.clone(),
             task: task.id.clone(),
             cwd: cwd.clone(),
-            op,
         };
         let outcome = self.check_project_folders(peer, check);
         if outcome.reply.is_none() {
             return outcome;
         }
-        self.checked_task_evidence(child, &task.id, &cwd, op, None)
+        self.checked_task_evidence(child, &task.id, &cwd, None)
     }
 
     pub(in crate::service) fn checked_task_evidence(
@@ -76,7 +69,6 @@ impl Service {
         child: String,
         task_id: &str,
         cwd: &str,
-        op: EvidenceOp,
         current: Option<&Observation>,
     ) -> RequestOutcome {
         let evidence = self
@@ -84,7 +76,7 @@ impl Service {
             .ok()
             .filter(|(task, folder)| task.id == task_id && folder == cwd)
             .and_then(|(task, _)| self.recorded().review_evidence(&child, &task, current).ok().flatten());
-        reply(child, evidence, op)
+        reply(child, evidence)
     }
 
     pub(in crate::service) fn check_recheck(

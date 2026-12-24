@@ -183,16 +183,8 @@ fn every_member_that_can_write_is_told_which_files_it_may_share() {
 #[test]
 fn a_parent_that_must_ask_can_have_another_harness_read_and_hear_what_it_found() {
     let mut pair = parent_of_codex("ask-first");
-    let mut request = assignment("Read the pages.");
-    for (field, value) in [
-        ("op", json!("review")),
-        ("thread", json!(pair.caller)),
-        ("turn", json!(1)),
-        ("key", json!("read")),
-        ("tools", json!("commands")),
-    ] {
-        request[field] = value;
-    }
+    let mut request = json!({"op":"delegate","thread":pair.caller,"turn":1,"key":"read","assignments":[assignment("Read the pages.")]});
+    request["assignments"][0]["access"] = json!("commands");
     let by_person = |pair: &mut Pair, request: &Value| {
         pair.service
             .handle_request(PERSON, true, false, request, &mut pair.log)
@@ -200,9 +192,8 @@ fn a_parent_that_must_ask_can_have_another_harness_read_and_hear_what_it_found()
             .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON))
     };
     let mut needs_all = request.clone();
-    needs_all["op"] = json!("work");
     needs_all["key"] = json!("write");
-    needs_all.as_object_mut().unwrap().remove("tools");
+    needs_all["assignments"][0]["access"] = json!("parent");
     let refusal = by_person(&mut pair, &needs_all);
     assert_eq!(refusal["code"], "refused", "{refusal}");
     assert!(
@@ -213,8 +204,8 @@ fn a_parent_that_must_ask_can_have_another_harness_read_and_hear_what_it_found()
         "{refusal}"
     );
     let receipt = by_person(&mut pair, &request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap().to_owned();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
     let mut working = Working {
         parent: pair.caller.clone(),
         pair,

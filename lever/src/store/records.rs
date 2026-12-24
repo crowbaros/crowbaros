@@ -3,10 +3,9 @@
 use crate::attachments::PictureFile;
 use crowbar_protocol::lever::{
     ActState, Assignment, CompactionState, DelegateAccess, DelegateRequest, DocumentAttachmentWire, HarnessKind,
-    ImageAttachmentWire, NotePlace, PendingMoveWire, QueuedState, RequestQuestion, RequestState, ResearchRequest,
-    ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskKind,
-    TaskParent, TaskReport, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState, WorkOverlap,
-    WorkRequest,
+    ImageAttachmentWire, NotePlace, PendingMoveWire, QueuedState, RequestQuestion, RequestState, ShareAudit,
+    ShareRequestWire, SubagentState, Switches, TaskChild, TaskParent, TaskReport, TaskSummary, ThreadMoveWire,
+    ThreadState, TurnDelegate, TurnOrigin, TurnState, WorkOverlap,
 };
 
 #[derive(serde::Serialize, PartialEq, Eq)]
@@ -139,8 +138,6 @@ pub(crate) enum TaskEvidence<'a> {
 #[derive(serde::Serialize)]
 pub(crate) struct ReviewGroup {
     #[serde(skip)]
-    pub kind: Option<TaskKind>,
-    #[serde(skip)]
     pub thread: String,
     #[serde(skip)]
     pub turn: u64,
@@ -160,7 +157,6 @@ pub(crate) struct ReviewGroup {
 impl From<DelegateRequest> for ReviewGroup {
     fn from(request: DelegateRequest) -> Self {
         Self {
-            kind: None,
             thread: request.thread,
             turn: request.turn,
             key: request.key,
@@ -172,97 +168,6 @@ impl From<DelegateRequest> for ReviewGroup {
             assignments: request.assignments,
             replaces: Vec::new(),
         }
-    }
-}
-
-impl From<ResearchRequest> for ReviewGroup {
-    fn from(task: ResearchRequest) -> Self {
-        let mut group = Self::from(ReviewRequest {
-            tools: task.tools,
-            thread: task.thread,
-            turn: task.turn,
-            key: task.key,
-            instance: task.instance,
-            model: task.model,
-            effort: task.effort,
-            brief: task.brief,
-            done_when: task.done_when,
-            stop_when: task.stop_when,
-        });
-        group.kind = Some(TaskKind::Research);
-        for assignment in &mut group.assignments {
-            assignment.context.clone_from(&task.context);
-            assignment.continue_child.clone_from(&task.reuse_child);
-        }
-        group
-    }
-}
-
-impl From<WorkRequest> for ReviewGroup {
-    fn from(task: WorkRequest) -> Self {
-        let access = task.reuse_child.is_none().then_some(DelegateAccess::Parent);
-        let mut group = Self::from(ReviewRequest {
-            tools: None,
-            thread: task.thread,
-            turn: task.turn,
-            key: task.key,
-            instance: task.instance,
-            model: task.model,
-            effort: task.effort,
-            brief: task.brief,
-            done_when: task.done_when,
-            stop_when: task.stop_when,
-        });
-        group.kind = Some(TaskKind::Work);
-        for assignment in &mut group.assignments {
-            assignment.access = access;
-            assignment.continue_child.clone_from(&task.reuse_child);
-            assignment.files.clone_from(&task.files);
-        }
-        group
-    }
-}
-
-impl From<ReviewRequest> for ReviewGroup {
-    fn from(request: ReviewRequest) -> Self {
-        Self {
-            kind: Some(TaskKind::Review),
-            thread: request.thread,
-            turn: request.turn,
-            key: request.key,
-            purpose: None,
-            messages: false,
-            earlier_turns: false,
-            history: None,
-            report: TaskReport::Each,
-            assignments: vec![read_only(ReviewAssignment {
-                tools: request.tools,
-                purpose: None,
-                instance: request.instance,
-                model: request.model,
-                effort: request.effort,
-                brief: request.brief,
-                done_when: request.done_when,
-                stop_when: request.stop_when,
-            })],
-            replaces: Vec::new(),
-        }
-    }
-}
-
-pub(crate) fn read_only(choice: ReviewAssignment) -> Assignment {
-    Assignment {
-        instance: choice.instance,
-        model: choice.model,
-        effort: choice.effort,
-        purpose: choice.purpose,
-        brief: choice.brief,
-        access: Some(choice.tools.map_or(DelegateAccess::ReadOnly, DelegateAccess::from)),
-        continue_child: None,
-        context: None,
-        files: Vec::new(),
-        done_when: choice.done_when,
-        stop_when: choice.stop_when,
     }
 }
 

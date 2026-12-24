@@ -386,7 +386,7 @@ impl Service {
         if private && let Err(err) = self.recorded().remove_review_home(side) {
             let _ = log.write(
                 crate::log::Event::Error,
-                &format!("could not remove the private review home for {side}: {err}"),
+                &format!("could not remove the private session folder of {side}: {err}"),
             );
         }
         mode_set(side, mode)

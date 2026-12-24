@@ -105,7 +105,7 @@ else:
 
 pub(super) fn work(parent: &str) -> Value {
     let mut request = review(parent, "windows", BRIEF);
-    request["op"] = json!("work");
+    request["assignments"][0]["access"] = json!("parent");
     request
 }
 
@@ -119,8 +119,8 @@ impl Desk {
 
     fn give(&mut self) -> (Value, String) {
         let receipt = call(&mut self.peer, work(&self.parent));
-        assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
-        let child = receipt["child"].as_str().unwrap().to_owned();
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
+        let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
         (receipt, child)
     }
 
@@ -392,7 +392,7 @@ fn a_saved_desktop_task_opens_with_read_only_commands_and_no_windows() {
             fs::write(dir.0.join("hold-review"), "").unwrap();
         }
         let receipt = call(&mut desk.peer, review(&parent, "saved", "Private review"));
-        let child = receipt["child"].as_str().unwrap();
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         if interrupted {
             wait_until("the session to be checked", || dir.0.join("checking-review").exists());
         } else {
@@ -401,13 +401,17 @@ fn a_saved_desktop_task_opens_with_read_only_commands_and_no_windows() {
         }
         desk.lever.kill_and_wait();
         let db = rusqlite::Connection::open(desk.lever.state.join("lever.sqlite")).unwrap();
-        db.execute_batch(
-            "UPDATE task_groups SET kind='desktop'; UPDATE turns SET origin='desktop' WHERE origin='assignment';
-             UPDATE threads SET review_tools='commands' WHERE id IN (SELECT child_thread FROM tasks);
+        let tools = if interrupted { "NULL" } else { "'commands'" };
+        db.execute_batch(&format!(
+            "ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'desktop';
+             ALTER TABLE promotions ADD COLUMN kind TEXT NOT NULL DEFAULT 'desktop';
+             ALTER TABLE threads ADD COLUMN review_tools TEXT;
+             UPDATE turns SET origin='desktop' WHERE origin='assignment';
+             UPDATE threads SET review_tools={tools} WHERE id IN (SELECT child_thread FROM tasks);
              DROP INDEX tasks_with_parent_access;
              ALTER TABLE tasks DROP COLUMN limited_to;
-             ALTER TABLE promotions DROP COLUMN limited_to;",
-        )
+             ALTER TABLE promotions DROP COLUMN limited_to;"
+        ))
         .unwrap();
         drop(db);
         let _ = fs::remove_file(dir.0.join("hold-review"));
@@ -419,8 +423,8 @@ fn a_saved_desktop_task_opens_with_read_only_commands_and_no_windows() {
         if interrupted {
             let held = call(&mut desk.peer, json!({"op":"tasks","thread":parent}))["tasks"][0].clone();
             assert_eq!(
-                (&held["kind"], &held["state"]),
-                (&json!("desktop"), &json!("interrupted")),
+                (&held["access"], &held["state"]),
+                (&json!("commands"), &json!("interrupted")),
                 "{held}"
             );
             let resumed = json!({"op":"recover-tasks","thread":parent,"group":held["group"],
@@ -441,7 +445,7 @@ fn a_saved_desktop_task_opens_with_read_only_commands_and_no_windows() {
             turn["state"] == "done" && turn["answer"] == expected
         });
         assert_eq!(record["mode"], "read-only+never", "{record}");
-        assert_eq!(record["parent"]["kind"], "desktop", "{record}");
+        assert_eq!(record["parent"]["access"], "commands", "{record}");
         assert_eq!(fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/never");
         assert!(!dir.0.join("review-bridge").exists());
         let sockets = &desk.fulcrum.state.lock().unwrap().thread_socket_paths;

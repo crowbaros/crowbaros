@@ -8177,6 +8177,7 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
     let mut state = connected_state(true);
     let task = |id: &str, turn: u64, position: u64, status: &str| {
         json!({
+            "access":"read-only","mode":"read-only+never",
             "id":id,"group":format!("group-{turn}"),"turn":turn,"position":position,"state":status,
             "instance":"work","model":"example","started":1,"child":{"thread":format!("child-{id}"),"turn":1}
         })
@@ -8243,7 +8244,7 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
 
     let child = parse_agent_event(&json!({
         "reply":"resumed","thread":"child-first",
-        "parent":{"thread":"parent","turn":9,"group":"group-9","task":"first"},
+        "parent":{"access":"read-only","thread":"parent","turn":9,"group":"group-9","task":"first"},
         "turns":[{"turn":1,"message":"Independent review"}]
     }))
     .unwrap();
@@ -8262,7 +8263,7 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
 fn opening_earlier_turns_places_an_older_review_once_and_ignores_late_pages() {
     use serde_json::json;
     let mut state = connected_state(true);
-    let task = json!({"id":"old","group":"check","turn":2,"position":0,"state":"working",
+    let task = json!({"access":"read-only","mode":"read-only+never","id":"old","group":"check","turn":2,"position":0,"state":"working",
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}});
     let parent = json!({"reply":"resumed","thread":"parent","more":true,"earlier_tasks":[task],
         "turns":[{"turn":4,"message":"More"}]});
@@ -8279,6 +8280,7 @@ fn opening_earlier_turns_places_an_older_review_once_and_ignores_late_pages() {
     assert_eq!(state.turns()[0].tasks[0].id, "old");
     assert!(state.earlier_tasks().is_empty());
     let done = parse_agent_event(&json!({"event":"task","thread":"parent","task":{
+        "access":"read-only","mode":"read-only+never",
         "id":"old","group":"check","turn":2,"position":0,"state":"done","started":1,"ended":7,
         "instance":"work","model":"example","child":{"thread":"child","turn":1}}}))
     .unwrap();
@@ -8298,9 +8300,9 @@ fn review_children_stay_reachable_through_search_and_without_a_visible_parent() 
     let mut state = connected_state(true);
     let list = |archived: bool| {
         parse_agent_event(&json!({"event":"threads","threads":[
-        {"thread":"child","working":true,"waiting":true,"parent":{"thread":"parent","task":"review","turn":2,"group":"reviews"}},
+        {"thread":"child","working":true,"waiting":true,"parent":{"access":"read-only","thread":"parent","task":"review","turn":2,"group":"reviews"}},
         {"thread":"parent","archived":archived},
-        {"thread":"other","parent":{"thread":"absent","task":"other-review","turn":3,"group":"old"}}
+        {"thread":"other","parent":{"access":"read-only","thread":"absent","task":"other-review","turn":3,"group":"old"}}
     ]})).unwrap()
     };
     state.apply(list(false), true);
@@ -8351,14 +8353,14 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_an
         }
         for child in ["second", "first"] {
             peer.write_all(&encode_frame(&json!({"reply":"resumed","thread":child,"turns":[],
-                "parent":{"thread":"parent","turn":1,"group":"group","task":format!("task-{child}")}})))
+                "parent":{"access":"read-only","thread":"parent","turn":1,"group":"group","task":format!("task-{child}")}})))
                 .unwrap();
         }
         assert_eq!(
             read_frame(&mut peer).unwrap(),
-            json!({"op":"review-parent","thread":"second"})
+            json!({"op":"task-parent","thread":"second"})
         );
-        peer.write_all(&encode_frame(&json!({"reply":"review-parent","thread":"second",
+        peer.write_all(&encode_frame(&json!({"reply":"task-parent","thread":"second",
             "parent":{"thread":"parent","turns":[]}})))
             .unwrap();
         assert_eq!(
@@ -8367,7 +8369,7 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_an
         );
         peer.write_all(&encode_frame(&json!({"reply":"ok"}))).unwrap();
         peer.write_all(&encode_frame(&json!({"event":"threads","threads":[{"thread":"second",
-            "parent":{"thread":"parent","turn":1,"group":"group","task":"task-second","independent":true}}]})))
+            "parent":{"access":"read-only","thread":"parent","turn":1,"group":"group","task":"task-second","independent":true}}]})))
             .unwrap();
     });
     let (tx, mut rx) = events::channel();
@@ -8381,9 +8383,9 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_an
             }
             AgentEvent::Resumed(record) => {
                 opened.push(record.thread.clone());
-                sender.dispatch(AgentCommand::ReviewParent { thread: record.thread });
+                sender.dispatch(AgentCommand::TaskParent { thread: record.thread });
             }
-            AgentEvent::ReviewParent {
+            AgentEvent::TaskParent {
                 thread,
                 parent: Some(parent),
             } => {
@@ -9263,7 +9265,6 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             mode: "read-only+never".into(),
             changes: None,
             discussion: None,
-            tools: None,
             recovery: None,
             retry: None,
             waiting: false,
@@ -9271,7 +9272,6 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             return_pending: false,
             report: Default::default(),
             independent: false,
-            kind: Default::default(),
             id: "task-mid".into(),
             group: "g-1".into(),
             group_purpose: None,
@@ -9530,7 +9530,6 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 mode: "read-only+never".into(),
                                 changes: None,
                                 discussion: None,
-                                tools: None,
                                 recovery: None,
                                 retry: None,
                                 waiting: false,
@@ -9538,7 +9537,6 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 return_pending: false,
                                 report: Default::default(),
                                 independent: false,
-                                kind: Default::default(),
                                 id: "tk1".into(),
                                 group: "g1".into(),
                                 group_purpose: None,
@@ -10190,9 +10188,9 @@ fn live_footer_splits_active_rows_from_settled_timeline_without_duplication() {
                     {"thought": "th-before-task", "text": "Planning delegation", "at": 0, "order": 1}
                 ],
                 "tasks": [{
+                    "access":"read-only","mode":"read-only+never",
                     "id": "rev-1",
                     "group": "g-1",
-                    "kind": "review",
                     "purpose": "Review patch",
                     "turn": 1,
                     "position": 0,

@@ -156,14 +156,11 @@ pub(crate) fn instance_only_key(key: &str) -> bool {
 }
 
 fn continuation_error(options: &HarnessLaunchOptions) -> &'static str {
-    if options.review.is_none() {
-        return "Restore the original Claude Code account folder to continue this thread.";
-    }
-    match options.session_continuation_key.as_deref() {
-        Some(key) if !key.is_empty() && !instance_only_key(key) => {
-            "Restore the original Claude Code account folder to continue this review."
-        }
-        _ => "Lever can’t identify the original Claude Code session folder. Start a new assignment.",
+    let key = options.session_continuation_key.as_deref();
+    if options.review.is_none() || key.is_some_and(|key| !key.is_empty() && !instance_only_key(key)) {
+        "Restore the original Claude Code account folder to continue this thread."
+    } else {
+        "Lever can’t identify the original Claude Code session folder. Start a new assignment."
     }
 }
 

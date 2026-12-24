@@ -36,7 +36,7 @@ fn is_plain_name(thread: &str) -> bool {
 }
 
 fn review_cleanup_warning(previous: Option<&str>) -> String {
-    let message = "Lever could not remove the private review home. Its files may remain.";
+    let message = "Lever could not remove this thread’s private session folder. Its files may remain.";
     match previous {
         Some(warning) => format!("{warning} {message}"),
         None => message.to_owned(),
@@ -345,7 +345,7 @@ impl Service {
         let warning = if private_review && let Err(err) = self.recorded().remove_review_home(thread) {
             let _ = log.write(
                 Event::Error,
-                &format!("could not remove the private review home for {thread}: {err}"),
+                &format!("could not remove the private session folder of {thread}: {err}"),
             );
             Some(review_cleanup_warning(warning))
         } else {

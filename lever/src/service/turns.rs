@@ -22,8 +22,9 @@ use crate::store::{
     ThreadMeta, ThreadPlace,
 };
 use crowbar_protocol::lever::{
-    ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, FailureCause, HarnessKind, RequestState,
-    ShareAudit, ShareRequestState, StartFailure, SubagentState, TaskSummary, TurnDelegate, TurnOrigin, TurnState,
+    ActState, ChangeSummary, CompactionState, DelegateAccess, ErrorCode, Event as WireEvent, FailureCause, HarnessKind,
+    RequestState, ShareAudit, ShareRequestState, StartFailure, SubagentState, TaskSummary, TurnDelegate, TurnOrigin,
+    TurnState,
 };
 pub(super) use instructions::{Given, SessionStart};
 use retries::AfterFailure;
@@ -3534,7 +3535,7 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
 
 fn delegation_target_prompt(target: &TurnDelegate) -> Option<String> {
     let mut payload = serde_json::to_value(target).ok()?;
-    if target.access.tools().is_none() {
+    if !DelegateAccess::LIMITS.contains(&target.access) {
         payload.as_object_mut()?.remove("access");
     }
     let escaped = crate::format::escape_prompt_json(&payload.to_string());

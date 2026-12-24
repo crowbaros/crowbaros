@@ -1,6 +1,6 @@
 use super::super::decode::MainCaller;
-use super::super::delegate_access::{NO_LIMITED_SESSION, UNCONFIRMED, give, opened, same_harness};
-use super::super::instances::{ProjectCheck, ProjectResult, TargetList};
+use super::super::delegate_access::{NO_LIMITED_SESSION, give, opened, same_harness};
+use super::super::instances::{ProjectCheck, ProjectResult};
 use super::super::proposed::Given;
 use super::super::sides;
 use super::super::wire::{ReplyFrame, RequestOutcome, default_cwd, error_outcome};
@@ -8,12 +8,11 @@ use super::work::Giving;
 use super::{CatalogDirectory, REVIEW_ACCESS, Service, ThreadMeta, factory, storage};
 use crate::project::{Folder, ProjectError};
 use crowbar_protocol::lever::{
-    AccessMode, DelegateAccess, DelegateTarget, ErrorCode, HarnessInstanceConfig, InstanceState, ProjectDelegation,
-    ReadOnlyTarget, Reply, ReviewModel, ReviewStatus, ReviewTarget, mode_can_write,
+    DelegateAccess, DelegateTarget, ErrorCode, HarnessInstanceConfig, InstanceState, ProjectDelegation, ReadOnlyTarget,
+    Reply, ReviewModel, ReviewStatus,
 };
 
 pub(in crate::service) struct TargetsQuery<'a> {
-    pub(in crate::service) list: TargetList,
     pub(in crate::service) thread: Option<&'a str>,
     pub(in crate::service) cwd: Option<&'a str>,
     pub(in crate::service) in_copy: bool,
@@ -88,7 +87,6 @@ impl Service {
         self.check_project_folders(
             peer,
             ProjectCheck::Targets {
-                list: query.list,
                 caller,
                 thread: query.thread.map(str::to_owned),
                 in_copy: query.in_copy,
@@ -251,43 +249,18 @@ impl Service {
         let giving = giving.as_ref();
         let thread = query.thread.unwrap_or_default().to_owned();
         let delegation = self.delegation_settings().map(|settings| settings.when);
-        let capacity = |available: bool| {
-            query
-                .thread
-                .filter(|_| available)
-                .and_then(|thread| self.review_capacity(thread).ok())
-        };
-        if query.list == TargetList::Delegates {
-            let targets: Vec<_> = instances
-                .iter()
-                .map(|inst| self.delegate_target(inst, directory, limits, giving))
-                .collect();
-            return reply(Reply::DelegateTargets {
-                thread,
-                parent_mode: giving.map_or(parent_mode, |giving| giving.mode.clone()),
-                delegation,
-                capacity: capacity(targets.iter().any(takes_work)),
-                targets,
-            });
-        }
-        let work = query.list == TargetList::Work;
         let targets: Vec<_> = instances
             .iter()
-            .map(|inst| {
-                if work {
-                    self.work_target(inst, directory, limits, giving)
-                } else {
-                    self.review_target(inst, directory, limits, giving.is_some())
-                }
-            })
+            .map(|inst| self.delegate_target(inst, directory, limits, giving))
             .collect();
-        let available = targets.iter().any(|t| t.status == ReviewStatus::Available);
-        reply(Reply::ReviewTargets {
+        reply(Reply::DelegateTargets {
             thread,
+            parent_mode: giving.map_or(parent_mode, |giving| giving.mode.clone()),
             delegation,
-            required_access: if work { parent_mode.clone() } else { REVIEW_ACCESS.id() },
-            parent_mode,
-            capacity: capacity(available),
+            capacity: query
+                .thread
+                .filter(|_| targets.iter().any(takes_work))
+                .and_then(|thread| self.review_capacity(thread).ok()),
             targets,
         })
     }
@@ -302,7 +275,7 @@ impl Service {
         if factory::review_efforts(inst, version).is_empty() {
             return Err(factory::review_block(inst, version).map_or(NO_LIMITED_SESSION, |(_, reason)| reason));
         }
-        Ok(factory::review_capabilities(inst, version, cwd).tools.into())
+        Ok(factory::best_limit(inst, version, cwd))
     }
 
     pub(super) fn delegate_target(
@@ -358,7 +331,7 @@ impl Service {
                     Ok(Given::Limited(access, why)) if read_only.status == ReviewStatus::Available => {
                         target.access = Some(access);
                         target.mode = Some(REVIEW_ACCESS.id());
-                        target.allows = Some(self.limited_access(inst, access, cwd));
+                        target.allows = Some(factory::limited_access(inst, access, cwd));
                         target.why = why.map(str::to_owned);
                         target.messages = read_only.messages;
                     }
@@ -373,13 +346,6 @@ impl Service {
             target.read_only = Some(read_only);
         }
         target
-    }
-
-    fn limited_access(&self, inst: &HarnessInstanceConfig, access: DelegateAccess, cwd: &str) -> String {
-        let version = self.instance_status(inst).version;
-        let mut offered = factory::review_capabilities(inst, version.as_deref(), cwd);
-        offered.tools = access.tools().unwrap_or(offered.tools);
-        offered.description()
     }
 
     pub(super) fn read_only_target(
@@ -414,9 +380,9 @@ impl Service {
                 .filter(|(blocked, _)| *blocked == status)
                 .map(|(_, reason)| reason.to_owned()),
             access: offer.ok().filter(|_| available).map_or_default(|best| {
-                DelegateAccess::ALL
+                DelegateAccess::LIMITS
                     .into_iter()
-                    .filter(|access| access.tools().is_some() && opened(inst.kind, best, *access).is_ok())
+                    .filter(|access| opened(inst.kind, best, *access).is_ok())
                     .collect()
             }),
             messages: available && factory::can_collaborate(inst.kind),
@@ -503,68 +469,6 @@ impl Service {
             return Err(ReviewStatus::NoModels);
         }
         Ok(models)
-    }
-
-    fn review_target(
-        &self,
-        inst: &HarnessInstanceConfig,
-        directory: CatalogDirectory<'_>,
-        limits: Option<&[&ProjectDelegation]>,
-        confirmed: bool,
-    ) -> ReviewTarget {
-        let ReadOnlyTarget {
-            mut status,
-            mut detail,
-            models,
-            ..
-        } = self.read_only_target(inst, directory, limits);
-        if !confirmed && !models.is_empty() {
-            status = ReviewStatus::IncompatibleAccess;
-            detail = None;
-        }
-        let version = self.instance_status(inst).version;
-        ReviewTarget {
-            capabilities: (status == ReviewStatus::Available)
-                .then(|| factory::review_capabilities(inst, version.as_deref(), directory.cwd.unwrap_or_default())),
-            instance: inst.id.clone(),
-            name: inst.name.clone(),
-            status,
-            detail,
-            models,
-        }
-    }
-
-    fn work_target(
-        &self,
-        inst: &HarnessInstanceConfig,
-        directory: CatalogDirectory<'_>,
-        limits: Option<&[&ProjectDelegation]>,
-        giving: Option<&Giving<'_>>,
-    ) -> ReviewTarget {
-        let (mut status, models) = self.ordinary_models(inst, directory, limits);
-        let given = giving.and_then(|giving| {
-            let needed = Some(DelegateAccess::Parent);
-            let same = same_harness(giving.instance, inst);
-            give(Some(&giving.giver()), same, inst.kind, needed, Err(UNCONFIRMED)).ok()
-        });
-        let mode = match given {
-            Some(Given::Parent(mode)) => Some(mode),
-            _ => None,
-        };
-        if status == ReviewStatus::Available && mode.is_none() {
-            status = ReviewStatus::IncompatibleAccess;
-        }
-        ReviewTarget {
-            capabilities: mode.filter(|_| status == ReviewStatus::Available).map(|mode| {
-                let network = AccessMode::parse(&mode).is_none_or(|mode| mode.network);
-                factory::work_capabilities(inst, mode_can_write(&mode), network)
-            }),
-            instance: inst.id.clone(),
-            name: inst.name.clone(),
-            status,
-            detail: None,
-            models,
-        }
     }
 }
 

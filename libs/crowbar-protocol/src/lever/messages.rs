@@ -12,8 +12,8 @@ use super::desktop::{McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{
     CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
-    InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewCapacity, ReviewTarget, ReviewTools,
-    SecretValue, StatusInfo, Switches, TitleModel,
+    InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewCapacity, SecretValue, StatusInfo,
+    Switches, TitleModel,
 };
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
@@ -45,99 +45,6 @@ pub struct AskSide {
     pub draft_key: String,
     pub source: super::thread::SideSource,
     pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReviewRequest {
-    pub thread: String,
-    pub turn: u64,
-    pub key: String,
-    pub instance: String,
-    pub model: String,
-    pub effort: String,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub tools: Option<ReviewTools>,
-    pub brief: String,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub done_when: Option<String>,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub stop_when: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ResearchRequest {
-    pub thread: String,
-    pub turn: u64,
-    pub key: String,
-    pub instance: String,
-    pub model: String,
-    pub effort: String,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub tools: Option<ReviewTools>,
-    pub brief: String,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub done_when: Option<String>,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub stop_when: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reuse_child: Option<String>,
-}
-
-/// A task whose child can change files and run commands with the parent's
-/// access.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkRequest {
-    pub thread: String,
-    pub turn: u64,
-    pub key: String,
-    pub instance: String,
-    pub model: String,
-    pub effort: String,
-    pub brief: String,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub done_when: Option<String>,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub stop_when: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reuse_child: Option<String>,
-    /// The files or folders the child is expected to change, relative to the
-    /// thread's folder. They grant and restrict nothing.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewReceipt {
-    pub thread: String,
-    pub turn: u64,
-    pub key: String,
-    pub group: String,
-    #[serde(flatten)]
-    pub members: ReviewMembers,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ReviewMembers {
-    One(ReviewMember),
-    Group { tasks: Vec<ReviewMember> },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewMember {
-    pub task: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub child: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refusal: Option<String>,
-    /// Files this child may share with another thread that works now.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub overlaps: Vec<super::WorkOverlap>,
 }
 
 /// Gives work to one to three other threads.
@@ -259,29 +166,6 @@ pub fn gives_work(title: &str) -> bool {
     title == GIVE_WORK || (2..=MAX_ACTIVE_REVIEWS).any(|threads| title == give_work_title(threads))
 }
 
-/// One independently selected delegate and the brief sent to its session.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReviewAssignment {
-    pub purpose: Option<String>,
-    pub instance: String,
-    pub model: String,
-    pub effort: String,
-    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
-    pub tools: Option<ReviewTools>,
-    pub brief: String,
-    #[serde(default, deserialize_with = "condition")]
-    pub done_when: Option<String>,
-    #[serde(default, deserialize_with = "condition")]
-    pub stop_when: Option<String>,
-}
-
-impl ReviewAssignment {
-    pub fn has_conditions(&self) -> bool {
-        self.done_when.is_some() || self.stop_when.is_some()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadLocation {
@@ -365,9 +249,6 @@ pub enum ClientRequest {
         parent: String,
     },
     RecoverTasks(super::RecoverTasks),
-    ReviewParent {
-        thread: String,
-    },
     /// The thread that gave a delegate its task, read beside the delegate.
     TaskParent {
         thread: String,
@@ -375,9 +256,6 @@ pub enum ClientRequest {
     Promote {
         thread: String,
         task: String,
-    },
-    ReviewEvidence {
-        thread: String,
     },
     /// How a delegate's folder compares with what it was when its answer began.
     TaskEvidence {
@@ -623,9 +501,6 @@ pub enum ClientRequest {
         exact: bool,
     },
     LaunchThread(super::LaunchThread),
-    Review(ReviewRequest),
-    Research(ResearchRequest),
-    Work(WorkRequest),
     Delegate(DelegateRequest),
     /// Who can be given a task, and the access each would have. A thread that
     /// has not started yet is described by its folder, harness and mode.
@@ -644,20 +519,6 @@ pub enum ClientRequest {
         parent_mode: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
-    },
-    ReviewTargets {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        thread: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cwd: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        parent_instance: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        parent_mode: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        instance: Option<String>,
-        #[serde(default, skip_serializing_if = "is_false")]
-        work: bool,
     },
     Models {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -915,16 +776,6 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<Box<ResumedWire>>,
     },
-    ReviewParent {
-        thread: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        parent: Option<Box<ResumedWire>>,
-    },
-    ReviewEvidence {
-        thread: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        evidence: Option<Box<ReviewEvidence>>,
-    },
     TaskParent {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -938,9 +789,6 @@ pub enum Reply {
     Turns(TurnsWire),
     Tasks(TaskHistory),
     ThreadLaunched(super::ThreadLaunch),
-    ReviewAccepted(ReviewReceipt),
-    ResearchAccepted(ReviewReceipt),
-    WorkAccepted(ReviewReceipt),
     Delegated(DelegateReceipt),
     Text(TextSliceWire),
     ForkFolder {
@@ -1089,16 +937,6 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         capacity: Option<ReviewCapacity>,
         targets: Vec<DelegateTarget>,
-    },
-    ReviewTargets {
-        thread: String,
-        parent_mode: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        delegation: Option<DelegationWhen>,
-        required_access: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        capacity: Option<ReviewCapacity>,
-        targets: Vec<ReviewTarget>,
     },
     Models {
         #[serde(flatten)]

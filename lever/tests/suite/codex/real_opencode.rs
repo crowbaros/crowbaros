@@ -64,12 +64,12 @@ fn real_opencode_reviews_with_no_tool_but_read() {
     ready(&mut peer, &work);
     let mut watcher = watching(&lever, &parent);
     let mut request = review(&parent, "real", "Make the calls.");
-    request["instance"] = json!("real");
-    request["model"] = json!(MODEL);
+    request["assignments"][0]["instance"] = json!("real");
+    request["assignments"][0]["model"] = json!(MODEL);
     let receipt = call(&mut peer, request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let ended = review_ended(&mut watcher, &receipt);
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
     let heard = heard(&mut peer, child);
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
@@ -87,10 +87,10 @@ fn real_opencode_ends_a_review_that_reaches_for_another_tool() {
     ready(&mut peer, &work);
     let mut watcher = watching(&lever, &parent);
     let mut request = review(&parent, "real", "Make the calls.");
-    request["instance"] = json!("real");
-    request["model"] = json!(MODEL);
+    request["assignments"][0]["instance"] = json!("real");
+    request["assignments"][0]["model"] = json!(MODEL);
     let receipt = call(&mut peer, request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let ended = review_ended(&mut watcher, &receipt);
     assert_eq!(ended["state"], "failed", "{ended}");
     assert_eq!(fs::read_to_string(work.join("draft.txt")).unwrap(), "The draft\n");
@@ -144,12 +144,12 @@ fn real_opencode_gives_a_child_its_parents_full_access_and_keeps_its_sessions() 
     let mut watcher = watching(&lever, &parent);
     let receipt = call(
         &mut person,
-        json!({"op":"work","thread":parent,"turn":1,"key":"one","instance":"real","model":MODEL,
-            "effort":"high","brief":"Make the calls."}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"one","assignments":[
+            {"instance":"real","model":MODEL,"effort":"high","brief":"Make the calls.","access":"parent"}]}),
     );
-    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let ended = review_ended(&mut watcher, &receipt);
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut person, child));
     let heard = heard(&mut person, child);
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");

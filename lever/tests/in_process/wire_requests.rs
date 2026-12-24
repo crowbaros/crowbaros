@@ -90,7 +90,6 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::MoveToProject(_)
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
-        | ClientRequest::ReviewTargets { .. }
         | ClientRequest::DelegateTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetFreeModels { .. }
@@ -116,9 +115,6 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetInstanceSecret { .. }
         | ClientRequest::RemoveInstanceSecret { .. }
         | ClientRequest::SetNewThread { .. }
-        | ClientRequest::Review(_)
-        | ClientRequest::Research(_)
-        | ClientRequest::Work(_)
         | ClientRequest::Delegate(_)
         | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetProjectStart(_)
@@ -149,9 +145,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::OpenRequest { .. }
         | ClientRequest::SideParent { .. }
         | ClientRequest::AskSide(_)
-        | ClientRequest::ReviewParent { .. }
         | ClientRequest::TaskParent { .. }
-        | ClientRequest::ReviewEvidence { .. }
         | ClientRequest::TaskEvidence { .. }
         | ClientRequest::Recheck { .. } => SURFACE,
         ClientRequest::McpListTools { .. } | ClientRequest::McpCall { .. } => TOOL,
@@ -228,7 +222,6 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             parent: "source".into(),
         },
         ClientRequest::SideParent { thread: thread() },
-        ClientRequest::ReviewParent { thread: thread() },
         ClientRequest::TaskParent { thread: thread() },
         ClientRequest::RecoverTasks(crowbar_protocol::lever::RecoverTasks {
             thread: thread(),
@@ -240,7 +233,6 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             task: "assigned".into(),
         },
-        ClientRequest::ReviewEvidence { thread: thread() },
         ClientRequest::TaskEvidence { thread: thread() },
         ClientRequest::Recheck {
             thread: thread(),
@@ -516,45 +508,6 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             project: Some("absent".into()),
             ..Default::default()
         }),
-        ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
-            tools: None,
-            thread: thread(),
-            turn: 1,
-            key: "key".into(),
-            instance: "work".into(),
-            model: "chosen".into(),
-            effort: "high".into(),
-            brief: "Check.".into(),
-            done_when: Some("Report missing tests.".into()),
-            stop_when: None,
-        }),
-        ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
-            tools: None,
-            thread: thread(),
-            turn: 1,
-            key: "key".into(),
-            instance: "work".into(),
-            model: "chosen".into(),
-            effort: "high".into(),
-            brief: "Check.".into(),
-            done_when: None,
-            stop_when: Some("Stop at a missing file.".into()),
-            context: Some("Example context".into()),
-            reuse_child: None,
-        }),
-        ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
-            thread: thread(),
-            turn: 1,
-            key: "key".into(),
-            instance: "work".into(),
-            model: "chosen".into(),
-            effort: "high".into(),
-            brief: "Fix the count.".into(),
-            done_when: Some("The test passes.".into()),
-            stop_when: None,
-            reuse_child: Some("t-51c79fa368ab".into()),
-            files: vec!["src/a.rs".into()],
-        }),
         ClientRequest::Delegate(crowbar_protocol::lever::DelegateRequest {
             thread: thread(),
             turn: 1,
@@ -584,14 +537,6 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             parent_instance: None,
             parent_mode: None,
             instance: None,
-        },
-        ClientRequest::ReviewTargets {
-            thread: Some(thread()),
-            cwd: None,
-            parent_instance: None,
-            parent_mode: None,
-            instance: None,
-            work: true,
         },
         ClientRequest::Models {
             instance: None,

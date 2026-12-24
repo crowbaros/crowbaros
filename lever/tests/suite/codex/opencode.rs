@@ -33,21 +33,21 @@ fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     });
     let targets = call(
         &mut peer,
-        json!({"op":"review-targets","thread":parent,"instance":"work"}),
+        json!({"op":"delegate-targets","thread":parent,"instance":"work"}),
     );
     assert_eq!(targets["parent_mode"], "unrestricted", "{targets}");
     assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
-    assert_eq!(targets["targets"][0]["capabilities"]["tools"], "files-only");
-    assert_eq!(targets["targets"][0]["capabilities"]["free_hosted"], true);
+    assert_eq!(targets["targets"][0]["read_only"]["access"], json!(["files-only"]));
     assert_eq!(
-        targets["targets"][0]["models"],
+        targets["targets"][0]["read_only"]["models"],
         json!([{"id":MODEL,"efforts":["high"]}])
     );
     (lever, peer, parent)
 }
 
 fn request(parent: &str, key: &str) -> Value {
-    json!({"op":"review","thread":parent,"turn":1,"key":key,"instance":"work","model":MODEL,"effort":"high","brief":"Review fixture"})
+    json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":[
+        {"instance":"work","model":MODEL,"effort":"high","brief":"Review fixture","access":"files-only"}]})
 }
 
 fn calls(dir: &Path) -> String {
@@ -56,8 +56,8 @@ fn calls(dir: &Path) -> String {
 
 fn launch(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
     let receipt = call(peer, request(parent, key));
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    receipt
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    receipt["tasks"][0].clone()
 }
 
 #[test]
@@ -79,15 +79,13 @@ fn opencode_reassignment_loads_the_review_session_and_checks_the_policy_again() 
     assert_eq!(review_ended(&mut peer, &first)["state"], "done");
     turn_events(&mut peer, &parent, 2);
     let mut next = request(&parent, "again");
-    next["op"] = json!("research");
-    next["reuse_child"] = first["child"].clone();
-    next["brief"] = json!("Check the count");
-    next["tools"] = json!("files-only");
+    next["assignments"][0]["continue_child"] = first["child"].clone();
+    next["assignments"][0]["brief"] = json!("Check the count");
     let receipt = call(&mut peer, next);
-    assert_eq!(receipt["child"], first["child"], "{receipt}");
+    assert_eq!(receipt["tasks"][0]["child"], first["child"], "{receipt}");
     let task = review_ended(&mut peer, &receipt);
     assert_eq!(task["state"], "done", "{task}");
-    assert_eq!(task["tools"], "files-only");
+    assert_eq!(task["access"], "files-only");
     assert_eq!(task["child"]["turn"], 2);
     let log = calls(&dir.0);
     for (name, count) in [
@@ -107,7 +105,7 @@ fn opencode_review_checks_the_saved_policy_again_and_denies_access_requests() {
     let (_lever, mut peer, parent) = setup(&dir.0);
     for (key, value) in [("model", "opencode/paid"), ("effort", "default")] {
         let mut invalid = request(&parent, key);
-        invalid[key] = json!(value);
+        invalid["assignments"][0][key] = json!(value);
         assert_eq!(call(&mut peer, invalid)["code"], "refused");
     }
     assert!(calls(&dir.0).is_empty());
@@ -440,7 +438,7 @@ fn opencode_review_keeps_its_private_store_if_the_instance_changes_during_verifi
     let failure = events.last().unwrap();
     assert_eq!(failure["event"], "failed", "{failure}");
     assert!(
-        failure["message"].as_str().unwrap().contains("review store"),
+        failure["message"].as_str().unwrap().contains("session’s store"),
         "{failure}"
     );
     let reply = call(&mut peer, json!({"op":"delete","thread":child}));

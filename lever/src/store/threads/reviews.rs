@@ -9,8 +9,7 @@ use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateMember, DelegateOutcome, DelegateReceipt, MAX_ACTIVE_REVIEWS,
-    REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewTurn, TaskChild, TaskKind, TaskReport, TaskState, TaskSummary,
-    TurnDelegate,
+    REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewTurn, TaskChild, TaskReport, TaskState, TaskSummary, TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -208,7 +207,7 @@ impl Store {
     }
 
     pub(crate) fn group_tasks(&self, parent: &str, group: &str) -> Result<Vec<TaskSummary>, String> {
-        let failed = |e| format!("could not read the review tasks: {e}");
+        let failed = |e| format!("could not read the tasks: {e}");
         let mut tasks = self
             .conn
             .prepare(&format!(
@@ -233,7 +232,7 @@ impl Store {
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()
-            .map_err(|e| format!("could not read the review receipt: {e}"))?
+            .map_err(|e| format!("could not read the receipt: {e}"))?
         else {
             return Ok(None);
         };
@@ -440,9 +439,9 @@ impl Store {
                     serde_json::to_string(source).map_err(|e| e.to_string())?
                 ],
             )
-            .map_err(|e| format!("could not save the review source: {e}"))?;
+            .map_err(|e| format!("could not save what the task started from: {e}"))?;
         if saved != 1 {
-            return Err("This review no longer matches the turn.".into());
+            return Err("This assignment no longer matches the turn.".into());
         }
         Ok(())
     }
@@ -456,7 +455,7 @@ impl Store {
         let Some(child) = task.child.as_ref().filter(|c| c.thread == thread) else {
             return Ok(None);
         };
-        let failed = |e| format!("could not read the review source: {e}");
+        let failed = |e| format!("could not read what the task started from: {e}");
         let mut query = self
             .conn
             .prepare(
@@ -533,14 +532,31 @@ impl Store {
                 },
             )
             .optional()
-            .map_err(|e| format!("could not check the review assignment: {e}"))?
+            .map_err(|e| format!("could not check the assignment: {e}"))?
             .map(|(id, session, access)| {
                 if id != instance || access != crate::harness::REVIEW_ACCESS.id() {
-                    return Err("The harness or access does not match the review.".into());
+                    return Err("The harness or access does not match the assignment.".into());
                 }
                 Ok(session)
             })
             .transpose()
+    }
+
+    pub(crate) fn name_saved_limits(&self, instance: &str, limit: DelegateAccess) -> Result<(), String> {
+        self.all_or_none("name what earlier children may do", || {
+            for table in ["tasks", "promotions"] {
+                self.conn
+                    .execute(
+                        &format!(
+                            "UPDATE {table} SET limited_to=?1
+                             WHERE limited_to='read-only' AND instance=?2 AND child_thread IS NOT NULL"
+                        ),
+                        params![limit.id(), instance],
+                    )
+                    .map_err(|e| format!("could not name what earlier children may do: {e}"))?;
+            }
+            Ok(())
+        })
     }
 
     fn saved_limit(&self, child: &str) -> Result<DelegateAccess, String> {
@@ -642,14 +658,14 @@ impl Store {
             .iter()
             .filter(|p| !matches!(p, ReviewPlan::Refused { .. }))
             .count();
-        self.all_or_none("record the review", || {
+        self.all_or_none("record the tasks", || {
             if count == 0
                 || plans.len() != request.assignments.len()
                 || plans.len() > MAX_ACTIVE_REVIEWS
                 || self.active_reviews(&request.thread)?.len() + count > MAX_ACTIVE_REVIEWS
                 || self.task_parent(&request.thread)?.is_some()
             {
-                return Err("This parent cannot take the requested reviews.".into());
+                return Err("This parent cannot take the requested tasks.".into());
             }
             let person_chose = if by_person {
                 Some(true)
@@ -667,16 +683,11 @@ impl Store {
                     )
                     .map_err(|e| format!("could not record which chosen target this replaces: {e}"))?;
             }
-            let kind = if plans.iter().any(|plan| matches!(plan, ReviewPlan::Parent { .. })) {
-                &TaskKind::Work
-            } else {
-                request.kind.as_ref().unwrap_or(&TaskKind::Review)
-            };
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
-                                           created_at,purpose,kind,folder_id,report)
-                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9,?10
+                                           created_at,purpose,folder_id,report)
+                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9
                  FROM threads WHERE id=?2 AND archived=0",
                     params![
                         group,
@@ -686,12 +697,11 @@ impl Store {
                         request_hash(request)?,
                         now,
                         request.purpose,
-                        kind.as_str(),
                         folder.identity,
                         request.report.as_str(),
                     ],
                 )
-                .map_err(|e| format!("could not save the review group: {e}"))?;
+                .map_err(|e| format!("could not save the group: {e}"))?;
             if request.messages {
                 self.conn
                     .execute("INSERT INTO task_discussions (group_id) VALUES (?1)", [&group])
@@ -745,10 +755,7 @@ impl Store {
                     if choice.continue_child.is_some() {
                         return Err("The selected child cannot be replaced by a new one.".into());
                     }
-                    let title = choice.purpose.clone().unwrap_or_else(|| {
-                        let kind = request.kind.as_ref().map_or("Task", |_| kind.label());
-                        format!("{kind} with {name}")
-                    });
+                    let title = choice.purpose.clone().unwrap_or_else(|| format!("Task with {name}"));
                     let thread = NewThread {
                         project: None,
                         title: &title,
@@ -826,7 +833,7 @@ impl Store {
                             plan.access().id(),
                         ],
                     )
-                    .map_err(|e| format!("could not save the review task: {e}"))?;
+                    .map_err(|e| format!("could not save the task: {e}"))?;
                 if let ReviewPlan::Parent { own_mode, .. } = plan {
                     self.conn
                         .execute(
@@ -839,7 +846,7 @@ impl Store {
             }
             let tasks = self.group_tasks(&request.thread, &group)?;
             if tasks.len() != plans.len() {
-                return Err("The review group is incomplete.".into());
+                return Err("The group is incomplete.".into());
             }
             Ok((receipt(request, group, &tasks), tasks))
         })
@@ -863,7 +870,7 @@ impl Store {
                    AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=?1 AND ended_at IS NULL)",
                 [&task.group],
             )
-            .map_err(|e| format!("could not mark the review ready: {e}"))?;
+            .map_err(|e| format!("could not mark the results ready: {e}"))?;
         self.conn
             .execute(
                 "UPDATE task_groups SET on_hold=0 WHERE id=?1 AND report='each' AND delivery IN ('collecting','held')",
@@ -889,7 +896,7 @@ impl Store {
                 },
             )
             .optional()
-            .map_err(|e| format!("could not mark the review ready: {e}"))
+            .map_err(|e| format!("could not mark the results ready: {e}"))
     }
 
     pub(crate) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
@@ -908,7 +915,7 @@ impl Store {
     ) -> Result<Vec<ReviewResult>, String> {
         let task = page.map(|p| &p.task);
         let offset = page.map_or(0, |p| p.offset);
-        let failed = |e| format!("could not read the review results: {e}");
+        let failed = |e| format!("could not read the results: {e}");
         let mut statement = self
             .conn
             .prepare(&format!(
@@ -996,11 +1003,11 @@ impl Store {
                 params![target.group, target.parent],
             )
             .map(|_| ())
-            .map_err(|e| format!("could not hold the review: {e}"))
+            .map_err(|e| format!("could not hold the results: {e}"))
     }
 
     pub(crate) fn begin_result_turn(&self, target: &ReviewReturn, message: &str, now: i64) -> Result<u64, String> {
-        self.all_or_none("return the review", || {
+        self.all_or_none("return the results", || {
             let turn = self.create_turn(&target.parent, message, None, Some(TurnOrigin::TaskResult), now)?;
             let tasks = serde_json::to_string(&target.tasks).map_err(|e| e.to_string())?;
             let claimed = self.conn.execute(
@@ -1013,9 +1020,9 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?2 AND state='working' AND turn_number<>?3)"
                 ),
                 params![target.group, target.parent, turn as i64, target.instance, tasks],
-            ).map_err(|e| format!("could not claim the review: {e}"))?;
+            ).map_err(|e| format!("could not claim the results: {e}"))?;
             if claimed == 0 || claimed != target.tasks.len() {
-                return Err("The review is no longer ready to return.".into());
+                return Err("The results are no longer ready to return.".into());
             }
             self.conn
                 .execute(
