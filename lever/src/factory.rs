@@ -306,6 +306,17 @@ pub(crate) fn review_block(
     }
 }
 
+/// Whether a harness that is not running yet can tell Lever its main agent
+/// from its helpers. A version not read yet counts, because the harness is
+/// asked again once it runs.
+pub(crate) fn identifies_callers(kind: HarnessKind, version: Option<&str>) -> bool {
+    let old = kind == HarnessKind::Antigravity
+        && version
+            .and_then(crate::version::parse_semver)
+            .is_some_and(|version| version < antigravity::NAMES_CALLERS);
+    describe(kind).identifies_review_caller && !old
+}
+
 pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
     if review_block(instance, version).is_some() {
         return &[];
@@ -587,6 +598,24 @@ mod tests {
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
         instance.program = "./opencode".into();
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+    }
+
+    #[test]
+    fn only_an_antigravity_too_old_to_name_callers_cannot_identify_them() {
+        for (version, named) in [
+            (None, true),
+            (Some("1.5.29"), false),
+            (Some("1.5.30"), true),
+            (Some("9.0.0"), true),
+        ] {
+            assert_eq!(
+                identifies_callers(HarnessKind::Antigravity, version),
+                named,
+                "{version:?}"
+            );
+            assert!(identifies_callers(HarnessKind::OpenCode, version));
+            assert!(!identifies_callers(HarnessKind::Acp, version));
+        }
     }
 
     #[test]

@@ -725,7 +725,7 @@ with separate guides for [system actions](../base/desktop/skills/crowbaros/syste
 [delegation](../base/desktop/skills/crowbaros/delegation.md).
 
 The [council skill](../base/desktop/skills/council/SKILL.md) is separate. Say
-“Run the council” in an eligible OpenCode, Codex or Claude Code thread.
+“Run the council” in an eligible OpenCode, Codex, Claude Code or Antigravity thread.
 Name three reviewers in the request or in standing instructions. The skill asks
 for missing choices and checks the [review targets](#review-targets)
 for the current folder. [Eligible harnesses](../docs/development/lever-plan.md#what-works-today)
@@ -3706,9 +3706,10 @@ root, has no parent and is the thread's current session. A native subagent
 names itself and its parent, so Lever refuses it, new or returning. The IDs
 come from the CLI. A Model can put the same names only in the arguments,
 which Lever does not read for this. This needs Antigravity 1.5.30 or later.
-If a version stops naming callers, the thread loses the assignment, message
-and thread tools and is told why. Its other Crowbar tools and Swarm workers
-keep working. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
+If a version stops naming callers, the thread loses the assignment, message,
+thread and project action tools and is told why. Its other Crowbar tools and
+Swarm workers keep working. A named helper also cannot make the thread into a
+project or ask the person for another thread. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
 
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available
@@ -4042,9 +4043,9 @@ The result includes `thread_id`, `link`, `state` and `stopped`. A true
 while a harness cancels. A thread's Stop stands until the person sends
 another message.
 
-Both tools require a live main turn in OpenCode, Codex or Claude Code
-with caller verification. A subagent, an attached reviewer, a Plan or
-read-only caller and a harness without proof of the main session cannot
+Both tools require a live main turn in OpenCode, Codex, Claude Code or
+Antigravity with caller verification. A subagent, an attached reviewer, a
+Plan or read-only caller and a harness without proof of the main session cannot
 use them. Both independent threads must belong to the same known project.
 A reviewer’s thread and an attached or read-only Side are never destinations.
 A thread ID, a link or two threads without a project give no authority.

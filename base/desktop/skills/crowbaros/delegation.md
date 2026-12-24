@@ -60,8 +60,8 @@ blocked it. Never use a terminal command to bypass that decision.
 
 ## Giving work
 
-Only an eligible parent session in OpenCode, Codex or Claude Code can
-give work through Lever.
+Only an eligible parent session in OpenCode, Codex, Claude Code or
+Antigravity can give work through Lever.
 
 Check `review_targets` for the parent's folder. Honor the person's exact
 instance, Model and effort. If access cannot be verified, ask the person

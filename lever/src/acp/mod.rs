@@ -978,6 +978,10 @@ impl Harness for AcpHarness {
         std::task::Poll::Ready(self.dialect.callers_unknown().is_none())
     }
 
+    fn requires_session_token(&self) -> bool {
+        self.dialect.requires_session_token()
+    }
+
     fn caller_not_named(&mut self) {
         self.dialect.caller_not_named();
     }

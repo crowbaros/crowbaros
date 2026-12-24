@@ -37,6 +37,11 @@ thread's current session in its working turn. A worker that gains access to
 these tools later names itself, and is refused. A call without the IDs turns
 the tools off for that process, with the reason.
 
+The same names stop a helper from making the thread into a project or asking
+the person for another thread. Every tool call must also carry the token of
+the thread's current session, because Lever gives each Antigravity session its
+own. These two rules have scripted tests and did not run on the real CLI.
+
 ## Through Lever on 1.6.3
 
 | Tried | Result |

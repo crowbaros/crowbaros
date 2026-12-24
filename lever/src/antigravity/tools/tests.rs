@@ -68,9 +68,11 @@ fn a_threads_server_keeps_a_name_of_its_own() {
             "rawInput":{"ServerName":name(bare),"ToolName":"list_waits","Arguments":{}}});
         assert!(dialect(bare).lever_call(&update).is_none());
     }
-    let mut other = spec();
-    other.name = "pictures".into();
-    assert_eq!(dialect(Some("t-1")).enrich_mcp_server(&other), other);
+    for unrelated in ["pictures", "crowbar_notes"] {
+        let mut other = spec();
+        other.name = unrelated.into();
+        assert_eq!(dialect(Some("t-1")).enrich_mcp_server(&other), other);
+    }
 }
 
 #[test]

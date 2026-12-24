@@ -1937,7 +1937,7 @@ state kept inside its part.
   name for that thread, never by the title. A tool that the CLI's own `deny` or
   `ask` rules name still waits for the person. A mode the CLI changes itself
   ends Full access until the person chooses it again. Full access that Lever provides
-  does not qualify a parent for tasks.
+  does not qualify a parent for desktop tasks.
   Lever scopes continuation to the instance and folder.
   Neither identifies an account. Separate settings folders can use the
   same sign-in through the desktop keyring.

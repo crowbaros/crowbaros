@@ -1099,6 +1099,12 @@ pub trait Harness {
         std::task::Poll::Ready(true)
     }
 
+    /// Whether every tool call has to carry the token of the thread's current
+    /// session.
+    fn requires_session_token(&self) -> bool {
+        false
+    }
+
     /// A call that only the main session may make came without saying who
     /// made it.
     fn caller_not_named(&mut self) {}

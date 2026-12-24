@@ -13,7 +13,7 @@ use crate::harness::{
     instance_home_dir,
 };
 use crate::keyring::Keyring;
-use crate::mcp::{ENV_MCP_META_SESSION_KEY, MCP_SERVER_NAME, McpServerSpec, conversation_meta_key};
+use crate::mcp::{MCP_SERVER_NAME, McpServerSpec, conversation_meta_key};
 use agent_client_protocol_schema::v1::{
     Error as AcpError, ErrorCode, Implementation, PermissionOption, ToolCallUpdateFields, ToolKind,
 };
@@ -118,14 +118,14 @@ pub(crate) struct AntigravityDialect {
     store_key: Option<String>,
     folder: Option<PathBuf>,
     worker_links: bool,
-    names_callers: bool,
+    callers_unnamed: bool,
     server: Option<tools::LeverServer>,
 }
 
 const CALLERS_UNKNOWN: &str = "This Antigravity version does not say which agent made a call, so its threads cannot start or direct other work. Everything else in the thread keeps working.";
 
 /// The oldest CLI seen to tell the main agent's tool calls from a helper's.
-const NAMES_CALLERS: (u64, u64, u64) = (1, 5, 30);
+pub(crate) const NAMES_CALLERS: (u64, u64, u64) = (1, 5, 30);
 
 fn server_version(agent: Option<&Implementation>) -> Option<(u64, u64, u64)> {
     let info = agent.filter(|info| info.name == "Antigravity ACP Server")?;
@@ -196,7 +196,7 @@ impl AcpDialect for AntigravityDialect {
 
     fn on_initialize(&mut self, agent: Option<&Implementation>) {
         self.worker_links = supported_server(agent);
-        self.names_callers = server_version(agent).is_some_and(|version| version >= NAMES_CALLERS);
+        self.callers_unnamed = server_version(agent).is_none_or(|version| version < NAMES_CALLERS);
     }
 
     fn worker_caller<'a>(&self, call: &'a str) -> Option<&'a str> {
@@ -264,24 +264,25 @@ impl AcpDialect for AntigravityDialect {
 
     fn enrich_mcp_server(&self, spec: &McpServerSpec) -> McpServerSpec {
         let mut spec = spec.clone();
-        if let Some(server) = &self.server
-            && spec.name == MCP_SERVER_NAME
-        {
-            server.name().clone_into(&mut spec.name);
-        }
-        if spec.name.starts_with(MCP_SERVER_NAME) && !spec.env.iter().any(|(name, _)| name == ENV_MCP_META_SESSION_KEY)
-        {
+        if spec.name == MCP_SERVER_NAME {
+            if let Some(server) = &self.server {
+                server.name().clone_into(&mut spec.name);
+            }
             spec.env.push(conversation_meta_key("antigravity.google/"));
         }
         spec
     }
 
+    fn requires_session_token(&self) -> bool {
+        true
+    }
+
     fn caller_not_named(&mut self) {
-        self.names_callers = false;
+        self.callers_unnamed = true;
     }
 
     fn callers_unknown(&self) -> Option<&'static str> {
-        (!self.names_callers).then_some(CALLERS_UNKNOWN)
+        self.callers_unnamed.then_some(CALLERS_UNKNOWN)
     }
 
     fn lever_call<'a>(&self, update: &'a Value) -> Option<acp::LeverCall<'a>> {

@@ -1763,9 +1763,10 @@ fn serve_input(
                     continue;
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let named = |prefix| extra_meta_session_key.is_some_and(|key: &str| key.starts_with(prefix));
                 let meta_session = if is_main_tool(tool_name)
-                    || (matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD)
-                        && extra_meta_session_key.is_some_and(|key| key.starts_with(REVIEW_META_KEY)))
+                    || matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD) && named(REVIEW_META_KEY)
+                    || matches!(tool_name, TOOL_MAKE_PROJECT | TOOL_REQUEST_THREAD) && named(CONVERSATION_META_KEY)
                 {
                     extra_meta_session_key.and_then(|key| {
                         let meta = params.get("_meta")?;
@@ -1944,7 +1945,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_conversation_fields_do_not_establish_a_review_caller() {
+    fn antigravity_conversation_fields_name_only_the_main_caller() {
         use crate::acp::AcpDialect;
         use crate::antigravity::AntigravityDialect;
         use agent_client_protocol_schema::v1::Implementation;
@@ -1985,7 +1986,7 @@ mod tests {
             None,
             None,
         ];
-        for &tool in MAIN_TOOLS {
+        for &tool in MAIN_TOOLS.iter().chain(&[TOOL_MAKE_PROJECT, TOOL_REQUEST_THREAD]) {
             let input = metadata
                 .iter()
                 .map(|meta| {

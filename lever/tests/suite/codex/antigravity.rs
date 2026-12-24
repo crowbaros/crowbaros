@@ -546,11 +546,13 @@ fn antigravity_promotion_preserves_the_read_only_session_and_stop_in_the_new_roo
 
 const MAIN: &str = "0a1b2c3d-0000-4000-8000-000000000001";
 const HELPER: &str = "0a1b2c3d-0000-4000-8000-000000000002";
-const MAIN_ONLY: [&str; 9] = [
+const MAIN_ONLY: [&str; 11] = [
     "review_targets",
     "delegate",
     "task_result",
     "cancel_task",
+    "task_message",
+    "task_messages",
     "launch_thread",
     "send_thread",
     "stop_thread",
@@ -560,7 +562,7 @@ const MAIN_ONLY: [&str; 9] = [
 
 /// A working Antigravity thread and the tool socket its CLI was given.
 struct Caller {
-    _lever: RunningLever,
+    lever: RunningLever,
     peer: UnixStream,
     bridge: UnixStream,
     thread: String,
@@ -584,6 +586,9 @@ impl Caller {
             }),
         );
         let instance = crate::harness_instances::antigravity_stub_instance(&dir, &script);
+        let program = dir.0.join("agy");
+        let named = std::fs::read_to_string(&program).unwrap().replace("1.5.28", version);
+        std::fs::write(&program, named).unwrap();
         let lever = start_with_instances(&dir.0, vec![instance]);
         let mut peer = handshake(&lever.person);
         call(&mut peer, json!({"op":"instances"}));
@@ -611,7 +616,7 @@ impl Caller {
             auth: field("CROWBAR_MCP_AUTH"),
             token: field("CROWBAR_MCP_SESSION"),
             thread: sent["thread"].as_str().unwrap().into(),
-            _lever: lever,
+            lever,
             peer,
             dir,
         }
@@ -663,6 +668,23 @@ fn only_the_main_antigravity_agent_can_delegate_and_it_gets_the_report() {
             );
         }
     }
+    for tool in ["make_project", "request_thread"] {
+        let refused = caller.call(tool, Some("other-agent"), &json!({"name":"Book","reason":"Compare"}));
+        assert_eq!(refused["ok"], false, "{tool}");
+        assert!(refused["text"].as_str().unwrap().contains("Only the main"), "{refused}");
+    }
+    for token in ["", "earlier-token"] {
+        let mut request = caller.request("review_targets", Some(MAIN), &json!({}));
+        request["session"] = token.into();
+        for tool in MAIN_ONLY
+            .into_iter()
+            .chain(["list_waits", "make_project", "request_thread"])
+        {
+            request["tool"] = tool.into();
+            let refused = call(&mut caller.bridge, request.clone());
+            assert_eq!(refused["text"], "The tool session has ended.", "{tool} {token}");
+        }
+    }
     assert_eq!(caller.tasks(), json!([]));
     let targets = caller.call("review_targets", Some(MAIN), &json!({}));
     assert!(targets["text"].as_str().unwrap().contains("fixture"), "{targets}");
@@ -696,9 +718,40 @@ fn a_cli_that_stops_naming_callers_loses_only_what_the_main_agent_may_do() {
             );
         }
         assert!(caller.offered().is_empty(), "{version}");
+        let mention = json!({"op":"send","thread":caller.thread,"text":"Check this",
+            "delegate":{"kind":"exact","instance":"fixture","model":"fixture","effort":"high"}});
+        let refused = call(&mut caller.peer, mention);
+        assert!(
+            refused.to_string().contains("cannot delegate tasks"),
+            "{version} {refused}"
+        );
         let waits = caller.call("list_waits", None, &json!({}));
         assert_eq!(waits["ok"], true, "{version} {waits}");
         assert_eq!(caller.tasks(), json!([]));
+    }
+}
+
+#[test]
+fn an_antigravity_side_is_told_it_can_message_its_parent_only_when_callers_are_named() {
+    for (version, named) in [("1.6.3", true), ("1.5.29", false)] {
+        let mut caller = Caller::start(version, "full-access");
+        let parent = resume(&mut caller.peer, &caller.thread);
+        let source = json!({"thread":caller.thread,"instance":parent["instance"],"cwd":parent["cwd"],
+            "model":parent["model"],"effort":parent["effort"],"project":null});
+        let ask = json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"Which day?","source":source});
+        let script = caller.dir.0.join("script.json");
+        let own_session = std::fs::read_to_string(&script).unwrap().replace(MAIN, HELPER);
+        std::fs::write(&script, own_session).unwrap();
+        let mut drawer = handshake(&caller.lever.surface);
+        let side = call(&mut drawer, ask);
+        assert_eq!(side["reply"], "sent", "{side}");
+        read_until(&mut drawer, |event| {
+            event["event"] == "text" && event["thread"] == side["thread"]
+        });
+        let log = std::fs::read_to_string(caller.dir.0.join("stub.log")).unwrap();
+        assert!(log.contains("This is Side"), "{version}");
+        assert_eq!(log.contains("use send_thread with"), named, "{version}");
+        assert_eq!(log.contains("you can’t message the parent"), !named, "{version}");
     }
 }
 

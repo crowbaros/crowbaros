@@ -149,6 +149,11 @@ pub(crate) trait AcpDialect: Send + Sync {
         false
     }
 
+    /// See [`crate::harness::Harness::requires_session_token`].
+    fn requires_session_token(&self) -> bool {
+        false
+    }
+
     /// See [`crate::harness::Harness::caller_not_named`].
     fn caller_not_named(&mut self) {}
 

@@ -1404,6 +1404,20 @@ impl Service {
         Ok((query_cwd, needs_check))
     }
 
+    /// Whether Lever can tell this instance's main agent from its helpers. The
+    /// thread's running harness answers for itself, and the version otherwise.
+    pub(super) fn identifies_callers(&self, thread: Option<&str>, instance: &HarnessInstanceConfig) -> bool {
+        let running = thread
+            .filter(|thread| self.review_parent_slot(thread) == Some(instance.id.as_str()))
+            .and_then(|thread| self.thread_harness(thread));
+        match running {
+            Some(harness) => {
+                harness.callers_unknown().is_none() && factory::describe(instance.kind).identifies_review_caller
+            }
+            None => factory::identifies_callers(instance.kind, self.instance_status(instance).version.as_deref()),
+        }
+    }
+
     pub(super) fn resolve_send_delegate(&self, check: &DelegateCheck<'_>) -> Result<TurnDelegate, RequestOutcome> {
         let (parent, effective_cwd) = match check.thread {
             Some(tid) => {
@@ -1418,9 +1432,7 @@ impl Service {
                     .or_else(|| self.resolve_thread_instance(&parent))
                     .or_else(|| self.resolve_session_instance(&parent))
                     .and_then(|id| self.instance_config(&id));
-                if !parent_inst
-                    .is_some_and(|inst| inst.enabled && factory::describe(inst.kind).identifies_review_caller)
-                {
+                if !parent_inst.is_some_and(|inst| inst.enabled && self.identifies_callers(Some(tid), inst)) {
                     return Err(refused("This thread’s harness cannot delegate tasks through Lever."));
                 }
                 let cwd = parent.cwd.clone();
@@ -1432,9 +1444,7 @@ impl Service {
                     .map(str::to_owned)
                     .or_else(|| self.default_instance_id());
                 let parent_inst = inst_id.as_deref().and_then(|id| self.instance_config(id));
-                if !parent_inst
-                    .is_some_and(|inst| inst.enabled && factory::describe(inst.kind).identifies_review_caller)
-                {
+                if !parent_inst.is_some_and(|inst| inst.enabled && self.identifies_callers(None, inst)) {
                     return Err(refused("This thread’s harness cannot delegate tasks through Lever."));
                 }
                 (None, check.cwd.to_owned())
