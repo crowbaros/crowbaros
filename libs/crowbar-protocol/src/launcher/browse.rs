@@ -13,19 +13,9 @@ pub struct ThemeGuide {
 pub struct ThemeHint {
     pub id: String,
     pub design: [u8; 32],
-    pub personal_theme: bool,
     pub favorite: Option<bool>,
     pub recent_rank: Option<usize>,
     pub background: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub accent: Option<AccentHint>,
-}
-
-/// The requested sRGB accent before Studio Mode and contrast adjustments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccentHint {
-    pub rgb: [u8; 3],
-    pub locked: bool,
 }
 
 /// A single thumbnail with tightly packed, base64-encoded RGBA bytes.

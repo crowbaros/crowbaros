@@ -29,19 +29,18 @@ mod browse;
 mod trial;
 mod usage;
 pub use activation::ActivationToken;
-pub use browse::{AccentHint, ThemeGuide, ThemeHint, ThemePicture};
+pub use browse::{ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
-    DraftChoice, DraftReview, EditPreview, EditReady, EditSettings, TrialApplied, TrialCanceled, TrialCommand,
-    TrialDraft, TrialInfo, TrialLock, TrialPalette, TrialReview, TrialStatus,
+    EditPreview, EditReady, EditSettings, TrialApplied, TrialCanceled, TrialCommand, TrialInfo, TrialLock,
+    TrialPalette, TrialReview, TrialStatus,
 };
 pub use usage::{LauncherUsage, UsageEntry, usage_token};
 
-/// Single-use invitation sent only to the editor started by Customize.
-pub const TRIAL_INVITATION_ENV: &str = "CROWBAR_THEME_INVITATION";
 pub const VIEWER_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Viewer.desktop";
 pub const FILES_DESKTOP: &str = "/usr/share/applications/com.crowbaros.Files.desktop";
 pub const STUDIO_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.StudioSettings.desktop";
 pub const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
+pub const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
 
 use crowbar_ipc::root_helper::PowerAct;
 use serde::de::DeserializeOwned;
@@ -158,6 +157,26 @@ pub const MAX_LAUNCH_ARG_BYTES: usize = 4096;
 /// Returns the host a person will open, without credentials or a port.
 pub fn web_url_host(url: &str) -> Option<&str> {
     (url.len() <= MAX_LAUNCH_ARG_BYTES).then(|| crate::lever::web_host(url))?
+}
+
+const THEME_LINK: &str = "crowbar-theme-studio://";
+
+/// The link that opens Theme Studio with the theme of this ID. A picture opens with its own path.
+pub fn theme_link(id: &str) -> String {
+    format!("{THEME_LINK}{id}")
+}
+
+/// The theme ID in a [`theme_link`], or none if the text is anything else.
+pub fn linked_theme(link: &str) -> Option<&str> {
+    let id = link.strip_prefix(THEME_LINK)?;
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    (!id.is_empty() && id.len() <= 64 && id.bytes().all(plain) && !id.starts_with('-') && !id.ends_with('-'))
+        .then_some(id)
+}
+
+/// Whether the text claims to be a [`theme_link`].
+pub fn is_theme_link(text: &str) -> bool {
+    text.starts_with(THEME_LINK)
 }
 
 /// How long the launcher service lets an app take to start before it
@@ -353,18 +372,7 @@ pub enum Request {
     ThemeTrial {
         command: TrialCommand,
     },
-    /// Open Studio Settings with this connected shell preview. Replies with [`Done`].
-    CustomizeTheme {
-        trial_id: String,
-        /// Fulcrum's token for this launch, when the shell has one.
-        #[serde(
-            default,
-            deserialize_with = "deserialize_non_null",
-            skip_serializing_if = "Option::is_none"
-        )]
-        activation_token: Option<ActivationToken>,
-    },
-    /// Request favorites, recent choices, accents and remembered backgrounds. Replies with [`ThemeGuide`].
+    /// Request favorites, recent choices and remembered backgrounds. Replies with [`ThemeGuide`].
     BrowseThemes {},
     /// Ask for the named artwork from the reviewed catalog entry. Replies with [`ThemePicture`].
     ThemeThumbnail {
@@ -372,10 +380,9 @@ pub enum Request {
         design: [u8; 32],
         background: String,
     },
-    /// Set the favorite mark without applying the design.
+    /// Set the favorite mark without applying the theme.
     FavoriteTheme {
         id: String,
-        design: [u8; 32],
         favorite: bool,
     },
     /// Use an installed theme. Replies with [`ThemeApplied`].
@@ -861,7 +868,7 @@ pub struct ResetRefusal {
 pub struct Themes<Active, Theme> {
     /// The theme in use, with no path to its background.
     pub active: Active,
-    /// Whether the catalog matches the active design, including its origin and unmasked colors.
+    /// Whether the catalog still lists the active theme with the name, tone and colors shown.
     #[serde(default)]
     pub active_in_catalog: bool,
     /// The installed themes, built-in ones first.
@@ -1320,7 +1327,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 59;
+    const REQUEST_VARIANTS: usize = 58;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1356,7 +1363,6 @@ mod tests {
             Request::ResetAppearance {} => 30,
             Request::SetBackground { .. } => 31,
             Request::FollowThemeWallpaper { .. } => 32,
-            Request::CustomizeTheme { .. } => 33,
             Request::BrowseThemes {} => 34,
             Request::ThemeThumbnail { .. } => 35,
             Request::FavoriteTheme { .. } => 36,
@@ -1380,7 +1386,7 @@ mod tests {
             Request::TrashRecording { .. } => 55,
             Request::FindRecording { .. } => 56,
             Request::TrimRecording { .. } => 57,
-            Request::CheckClone { .. } => 58,
+            Request::CheckClone { .. } => 33,
             Request::OpenBrowser { .. } => 52,
             Request::WatchTimeFormat {} => 53,
         }
@@ -1461,13 +1467,6 @@ mod tests {
                 },
                 json!({"op":"follow_theme_wallpaper","id":"nord","appearance_revision":7,"wallpaper_revision":REVISION}),
             ),
-            (
-                Request::CustomizeTheme {
-                    trial_id: REVISION.into(),
-                    activation_token: Some(token()),
-                },
-                json!({"op":"customize_theme","trial_id":REVISION,"activation_token":TOKEN}),
-            ),
             (Request::BrowseThemes {}, json!({"op": "browse_themes"})),
             (
                 Request::ThemeThumbnail {
@@ -1480,10 +1479,9 @@ mod tests {
             (
                 Request::FavoriteTheme {
                     id: "nord".into(),
-                    design: [19; 32],
                     favorite: true,
                 },
-                json!({"op":"favorite_theme","id":"nord","design":vec![19;32],"favorite":true}),
+                json!({"op":"favorite_theme","id":"nord","favorite":true}),
             ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
             (
@@ -1853,23 +1851,35 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_preview_identifies_a_reviewed_tone_without_paths_or_authority_to_apply() {
-        let command = json!({"action":"preview_draft","review":{
-            "choice":{"id":"estuary","revision":9,"variant":"warm-paper"},
-            "fingerprint": vec![9;32]
-        },"connected":true});
-        let request = json!({"op":"theme_trial","command":command});
-        let decoded: PersonRequest = serde_json::from_value(request.clone()).unwrap();
-        assert_eq!(serde_json::to_value(decoded).unwrap(), request);
-        for (field, value) in [("path", json!("picture")), ("apply", json!(true)), ("owner", json!(2))] {
-            let mut invalid = command.clone();
-            invalid["review"]["choice"][field] = value;
-            assert!(serde_json::from_value::<TrialCommand>(invalid).is_err());
+    fn a_theme_link_names_one_theme_and_nothing_else() {
+        assert_eq!(theme_link("nord"), "crowbar-theme-studio://nord");
+        for id in ["nord", "a", "high-contrast-dark", &"n".repeat(64)] {
+            assert_eq!(linked_theme(&theme_link(id)), Some(id));
         }
-        for field in ["choice", "fingerprint"] {
-            let mut invalid = command.clone();
-            invalid["review"][field] = Value::Null;
-            assert!(serde_json::from_value::<TrialCommand>(invalid).is_err());
+        for id in ["", "-nord", "nord-", "Nord", "nord/..", "nord?x", "no rd", &"n".repeat(65)] {
+            assert!(is_theme_link(&theme_link(id)));
+            assert_eq!(linked_theme(&theme_link(id)), None, "{id}");
+        }
+        for text in ["nord", "/pictures/sea.png", "crowbar-studio-settings://appearance"] {
+            assert!(!is_theme_link(text));
+            assert_eq!(linked_theme(text), None);
+        }
+    }
+
+    #[test]
+    fn a_desktop_edit_says_whether_it_holds_unsaved_preferences() {
+        let theme = json!({"base_revision":4,"active":"nord","keep_wallpaper":true,"wallpaper_bytes":0});
+        let read = |line: &Value| serde_json::from_value::<EditPreview<String>>(line.clone());
+        let decoded = read(&theme).unwrap();
+        assert_eq!(decoded.reduced_motion, None);
+        assert_eq!(serde_json::to_value(decoded).unwrap(), theme);
+        let mut preferences = theme;
+        preferences["reduced_motion"] = json!(false);
+        assert_eq!(read(&preferences).unwrap().reduced_motion, Some(false));
+        for (field, value) in [("reduced_motion", Value::Null), ("path", json!("picture"))] {
+            let mut invalid = preferences.clone();
+            invalid[field] = value;
+            assert!(read(&invalid).is_err(), "{field}");
         }
     }
 
@@ -1879,11 +1889,7 @@ mod tests {
         let apply = json!({"op":"theme_trial","command":{"action":"apply","id":"nord","trial_id":REVISION}});
         let cancel = json!({"op":"theme_trial","command":{"action":"cancel","trial_id":REVISION}});
         let current = json!({"op":"theme_trial","command":{"action":"current"}});
-        let accept = json!({"op":"theme_trial","command":{"action":"accept","invitation":REVISION,"base_revision":7}});
-        let customize = json!({"op":"customize_theme","trial_id":REVISION});
-        assert!(serde_json::from_value::<PersonRequest>(customize.clone()).is_err());
-        assert!(serde_json::from_value::<Request>(customize).is_ok());
-        for request in [preview.clone(), apply, cancel, current, accept] {
+        for request in [preview.clone(), apply, cancel, current] {
             let person = serde_json::from_value::<PersonRequest>(request.clone()).unwrap();
             let shell = serde_json::from_value::<Request>(request.clone()).unwrap();
             assert_eq!(serde_json::to_value(person).unwrap(), request);
@@ -2126,7 +2132,6 @@ mod tests {
             json!({"op": "open_terminal"}),
             json!({"op": "open_browser"}),
             json!({"op": "open_folder", "folder": selected_folder()}),
-            json!({"op": "customize_theme", "trial_id": REVISION}),
         ] {
             assert!(serde_json::from_value::<Request>(line.clone()).is_ok(), "{line}");
             line["activation_token"] = json!(TOKEN);

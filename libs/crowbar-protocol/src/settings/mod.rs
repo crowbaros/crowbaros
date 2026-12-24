@@ -288,7 +288,6 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 12] = [
             "typography",
             "contrast",
             "motion",
-            "studio mode",
         ],
     },
     SettingsPageEntry {
