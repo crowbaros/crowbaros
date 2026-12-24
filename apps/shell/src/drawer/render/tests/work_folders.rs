@@ -436,7 +436,7 @@ fn a_focused_control_that_goes_by_itself_leaves_the_keyboard_working(cx: &mut Te
                 "models":[{"id":"zen/big-pickle","name":"Big Pickle"}],"default":"zen/big-pickle"}),
         );
         model.read_with(win, |m, _| {
-            assert_eq!(m.agent.render_snapshot().send_blocker(), None, "{gone}")
+            assert_eq!(m.agent.render_snapshot().send_blocker(), None, "{gone}");
         });
         win.simulate_keystrokes("enter");
         model.read_with(win, |m, _| assert!(!m.agent.state().sending(), "{gone}"));
