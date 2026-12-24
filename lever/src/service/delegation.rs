@@ -1404,17 +1404,23 @@ impl Service {
         Ok((query_cwd, needs_check))
     }
 
-    /// Whether Lever can tell this instance's main agent from its helpers. The
-    /// thread's running harness answers for itself, and the version otherwise.
-    pub(super) fn identifies_callers(&self, thread: Option<&str>, instance: &HarnessInstanceConfig) -> bool {
+    /// Why Lever cannot tell this instance's main agent from its helpers, if it
+    /// cannot. The thread's running harness answers for itself, and the version
+    /// otherwise.
+    pub(super) fn callers_unknown(
+        &self,
+        thread: Option<&str>,
+        instance: &HarnessInstanceConfig,
+    ) -> Option<&'static str> {
+        if !factory::describe(instance.kind).identifies_review_caller {
+            return Some("This thread’s harness cannot delegate tasks through Lever.");
+        }
         let running = thread
             .filter(|thread| self.review_parent_slot(thread) == Some(instance.id.as_str()))
             .and_then(|thread| self.thread_harness(thread));
         match running {
-            Some(harness) => {
-                harness.callers_unknown().is_none() && factory::describe(instance.kind).identifies_review_caller
-            }
-            None => factory::identifies_callers(instance.kind, self.instance_status(instance).version.as_deref()),
+            Some(harness) => harness.callers_unknown(),
+            None => factory::callers_unknown(instance.kind, self.instance_status(instance).version.as_deref()),
         }
     }
 
@@ -1432,8 +1438,11 @@ impl Service {
                     .or_else(|| self.resolve_thread_instance(&parent))
                     .or_else(|| self.resolve_session_instance(&parent))
                     .and_then(|id| self.instance_config(&id));
-                if !parent_inst.is_some_and(|inst| inst.enabled && self.identifies_callers(Some(tid), inst)) {
+                let Some(parent_inst) = parent_inst.filter(|inst| inst.enabled) else {
                     return Err(refused("This thread’s harness cannot delegate tasks through Lever."));
+                };
+                if let Some(reason) = self.callers_unknown(Some(tid), parent_inst) {
+                    return Err(refused(reason));
                 }
                 let cwd = parent.cwd.clone();
                 (Some(parent), cwd)
@@ -1444,8 +1453,11 @@ impl Service {
                     .map(str::to_owned)
                     .or_else(|| self.default_instance_id());
                 let parent_inst = inst_id.as_deref().and_then(|id| self.instance_config(id));
-                if !parent_inst.is_some_and(|inst| inst.enabled && self.identifies_callers(None, inst)) {
+                let Some(parent_inst) = parent_inst.filter(|inst| inst.enabled) else {
                     return Err(refused("This thread’s harness cannot delegate tasks through Lever."));
+                };
+                if let Some(reason) = self.callers_unknown(None, parent_inst) {
+                    return Err(refused(reason));
                 }
                 (None, check.cwd.to_owned())
             }

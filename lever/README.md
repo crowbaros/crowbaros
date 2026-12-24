@@ -3673,8 +3673,9 @@ and [checks with reused and independent children](../docs/development/lever-hand
 
 #### Reviews through the Crowbar bridge
 
-A main OpenCode, Codex, Claude Code or Antigravity session can ask for a review,
-[research](#research) or a [desktop task](#desktop) while it works.
+A main OpenCode, Codex, Claude Code or Antigravity session can ask for a
+review or [research](#research) while it works. All but Antigravity can also
+ask for a [desktop task](#desktop).
 Lever offers four assignment tools and two [message tools](#task-messages)
 on eligible parent threads. Native subagents and independent reviewers
 cannot use them. The authenticated

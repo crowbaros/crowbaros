@@ -122,7 +122,7 @@ pub(crate) struct AntigravityDialect {
     server: Option<tools::LeverServer>,
 }
 
-const CALLERS_UNKNOWN: &str = "This Antigravity version does not say which agent made a call, so its threads cannot start or direct other work. Everything else in the thread keeps working.";
+pub(crate) const CALLERS_UNKNOWN: &str = "This Antigravity version does not say which agent made a call, so its threads cannot start or direct other work. Everything else in the thread keeps working.";
 
 /// The oldest CLI seen to tell the main agent's tool calls from a helper's.
 pub(crate) const NAMES_CALLERS: (u64, u64, u64) = (1, 5, 30);

@@ -563,6 +563,8 @@ const MAIN_ONLY: [&str; 11] = [
 /// A working Antigravity thread and the tool socket its CLI was given.
 struct Caller {
     lever: RunningLever,
+    instance: Value,
+    socket: std::path::PathBuf,
     peer: UnixStream,
     bridge: UnixStream,
     thread: String,
@@ -589,7 +591,7 @@ impl Caller {
         let program = dir.0.join("agy");
         let named = std::fs::read_to_string(&program).unwrap().replace("1.5.28", version);
         std::fs::write(&program, named).unwrap();
-        let lever = start_with_instances(&dir.0, vec![instance]);
+        let lever = start_with_instances(&dir.0, vec![instance.clone()]);
         let mut peer = handshake(&lever.person);
         call(&mut peer, json!({"op":"instances"}));
         call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
@@ -611,8 +613,11 @@ impl Caller {
             let value = &env.iter().find(|value| value["name"] == name).unwrap()["value"];
             value.as_str().unwrap().to_owned()
         };
+        let socket = std::path::PathBuf::from(field("CROWBAR_MCP_SOCKET"));
         Self {
-            bridge: handshake(Path::new(&field("CROWBAR_MCP_SOCKET"))),
+            bridge: handshake(&socket),
+            socket,
+            instance,
             auth: field("CROWBAR_MCP_AUTH"),
             token: field("CROWBAR_MCP_SESSION"),
             thread: sent["thread"].as_str().unwrap().into(),
@@ -722,7 +727,7 @@ fn a_cli_that_stops_naming_callers_loses_only_what_the_main_agent_may_do() {
             "delegate":{"kind":"exact","instance":"fixture","model":"fixture","effort":"high"}});
         let refused = call(&mut caller.peer, mention);
         assert!(
-            refused.to_string().contains("cannot delegate tasks"),
+            refused.to_string().contains("does not say which agent"),
             "{version} {refused}"
         );
         let waits = caller.call("list_waits", None, &json!({}));
@@ -756,25 +761,49 @@ fn an_antigravity_side_is_told_it_can_message_its_parent_only_when_callers_are_n
 }
 
 #[test]
-fn a_review_antigravity_asks_for_expires_with_its_turn_while_the_person_decides() {
-    let mut caller = Caller::start("1.6.3", "full-access");
-    let ask = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
-    assert_eq!(call(&mut caller.peer, ask)["reply"], "ok");
-    let request = caller.request("delegate", Some(MAIN), &arguments("delegate"));
-    crate::common::write_frame(&mut caller.bridge, &request).unwrap();
-    let asked = read_until(&mut caller.peer, |event| event["event"] == "request");
-    assert_eq!(asked["title"], "delegate", "{asked}");
-    let thread = caller.thread.clone();
-    assert_eq!(
-        call(&mut caller.peer, json!({"op":"stop","thread":thread}))["reply"],
-        "ok"
-    );
-    let ended = read_until(&mut caller.bridge, |reply| reply.get("ok").is_some());
-    assert_eq!(ended["ok"], false, "{ended}");
-    let late = call(
-        &mut caller.peer,
-        json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"once"}),
-    );
-    assert_eq!(late["reply"], "error", "{late}");
-    assert_eq!(caller.tasks(), json!([]));
+fn a_held_antigravity_review_expires_when_its_turn_session_harness_or_caller_names_change() {
+    for change in ["none", "turn", "session", "harness", "names"] {
+        let mut caller = Caller::start("1.6.3", "full-access");
+        let ask = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+        assert_eq!(call(&mut caller.peer, ask)["reply"], "ok");
+        let mut held = caller.bridge.try_clone().unwrap();
+        caller.bridge = handshake(&caller.socket);
+        let request = caller.request("delegate", Some(MAIN), &arguments("delegate"));
+        crate::common::write_frame(&mut held, &request).unwrap();
+        let asked = read_until(&mut caller.peer, |event| event["event"] == "request");
+        assert_eq!(asked["title"], "delegate", "{asked}");
+        let thread = caller.thread.clone();
+        match change {
+            "turn" => {
+                let stopped = call(&mut caller.peer, json!({"op":"stop","thread":thread}));
+                assert_eq!(stopped["reply"], "ok");
+            }
+            "session" => {
+                let moved = json!({"name":"Book","place":caller.dir.0});
+                let moved = caller.call("make_project", Some(MAIN), &moved);
+                assert_eq!(moved["ok"], true, "{moved}");
+            }
+            "harness" => {
+                let mut settings = caller.instance.clone();
+                settings["env"]["EXAMPLE_SETTING"] = "changed".into();
+                let changed = call(&mut caller.peer, json!({"op":"update-instance","instance":settings}));
+                assert_eq!(changed["reply"], "instance", "{changed}");
+            }
+            "names" => {
+                assert_eq!(caller.call("review_targets", None, &json!({}))["ok"], false);
+            }
+            _ => {}
+        }
+        let answer = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"once"});
+        let answered = call(&mut caller.peer, answer);
+        assert_eq!(answered["reply"] == "error", change == "turn", "{change} {answered}");
+        let ended = read_until(&mut held, |reply| reply.get("ok").is_some());
+        assert_eq!(ended["ok"], change == "none", "{change} {ended}");
+        let tasks = caller.tasks();
+        assert_eq!(
+            tasks.as_array().unwrap().len(),
+            usize::from(change == "none"),
+            "{change} {tasks}"
+        );
+    }
 }

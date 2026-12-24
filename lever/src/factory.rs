@@ -306,15 +306,12 @@ pub(crate) fn review_block(
     }
 }
 
-/// Whether a harness that is not running yet can tell Lever its main agent
-/// from its helpers. A version not read yet counts, because the harness is
-/// asked again once it runs.
-pub(crate) fn identifies_callers(kind: HarnessKind, version: Option<&str>) -> bool {
-    let old = kind == HarnessKind::Antigravity
-        && version
-            .and_then(crate::version::parse_semver)
-            .is_some_and(|version| version < antigravity::NAMES_CALLERS);
-    describe(kind).identifies_review_caller && !old
+/// Why a harness that is not running yet will not tell Lever its main agent
+/// from its helpers, if it will not. A version not read yet passes, because
+/// the harness is asked again once it runs.
+pub(crate) fn callers_unknown(kind: HarnessKind, version: Option<&str>) -> Option<&'static str> {
+    let version = version.and_then(crate::version::parse_semver)?;
+    (kind == HarnessKind::Antigravity && version < antigravity::NAMES_CALLERS).then_some(antigravity::CALLERS_UNKNOWN)
 }
 
 pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
@@ -601,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_antigravity_too_old_to_name_callers_cannot_identify_them() {
+    fn only_an_antigravity_too_old_to_name_callers_is_refused_before_it_runs() {
         for (version, named) in [
             (None, true),
             (Some("1.5.29"), false),
@@ -609,12 +606,11 @@ mod tests {
             (Some("9.0.0"), true),
         ] {
             assert_eq!(
-                identifies_callers(HarnessKind::Antigravity, version),
+                callers_unknown(HarnessKind::Antigravity, version).is_none(),
                 named,
                 "{version:?}"
             );
-            assert!(identifies_callers(HarnessKind::OpenCode, version));
-            assert!(!identifies_callers(HarnessKind::Acp, version));
+            assert!(callers_unknown(HarnessKind::OpenCode, version).is_none());
         }
     }
 
