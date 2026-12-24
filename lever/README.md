@@ -7886,7 +7886,8 @@ Two unfinished steps are forgotten as well:
 
 - **A Provider's key that was waiting for removal** stays in the keyring, and
   Lever no longer reports it. With the keyring unlocked, the person can remove
-  it in a terminal. `<id>` is the ID the Provider had in `lever.json`:
+  it in a terminal. `<id>` is the ID the Provider had in `lever.json`. The
+  command also removes the key of a Provider that uses that ID now:
 
   ```sh
   secret-tool clear crowbaros lever-provider provider <id>
