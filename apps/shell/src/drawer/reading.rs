@@ -76,7 +76,7 @@ pub(super) struct ScrollState {
     pub(super) beside: Reading,
     pub(super) changes: ScrollHandle,
     pub(super) change_turn: Option<u64>,
-    pub(super) subagent: ScrollHandle,
+    pub(super) subagent: Reading,
     pub(super) subagent_id: Option<String>,
     pub(super) live_motion: LiveMotion,
     pub(super) composer_focused: bool,
@@ -119,6 +119,17 @@ pub(super) struct Reading {
 }
 
 impl Reading {
+    pub(super) fn open(thread: Option<&str>, at_end: bool) -> Self {
+        let reading = Self {
+            thread: thread.map(str::to_owned),
+            ..Self::default()
+        };
+        if at_end {
+            reading.to_bottom();
+        }
+        reading
+    }
+
     pub(super) fn width(&self) -> Pixels {
         self.column.map_or(px(0.), |column| column.width)
     }

@@ -228,6 +228,7 @@ pub(super) fn subagent() -> ResumedThread {
     let said = |role: &str, text: &str| SubagentMessage {
         role: role.into(),
         text: text.into(),
+        seq: None,
         videos: Vec::new(),
     };
     let mut review = turn(

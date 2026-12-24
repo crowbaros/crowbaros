@@ -200,6 +200,12 @@ pub(crate) enum ShowGuidance {
     Everything,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum BriefPlace {
+    Turn(u64),
+    Prompt { subagent: String, message: usize },
+}
+
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
@@ -368,6 +374,8 @@ pub(crate) enum ThreadAction {
     WorkBurst(String),
     /// Expand or collapse one settled reasoning trace row.
     Thought(String),
+    Brief(BriefPlace),
+    BriefWhole(BriefPlace),
     /// Load the next page of a truncated reasoning trace from Lever.
     ReadThought {
         thread: String,
@@ -428,6 +436,7 @@ pub(crate) enum ThreadAction {
     Waits,
     /// Collapse or expand the active turn's `Working for <elapsed>` live footer.
     ToggleLiveFooter(u64),
+    ToggleSubagentFooter(String),
     /// Stop a specific delegated child thread from the unified `Waiting` row.
     StopWaitingChild(String),
     /// Interrupt the active turn from an in-turn waiting command in the unified `Waiting` row.

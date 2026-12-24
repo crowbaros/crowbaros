@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::agent::controller::{DraftRecovery, NoteAction};
+use crate::agent::controller::{BriefPlace, DraftRecovery, NoteAction};
 use crowbar_protocol::lever::NoteKind;
 
 const LOG_LINE: f32 = 17.;
@@ -266,6 +266,12 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
         ThreadAction::WorkBurst(key) => key.clone(),
         ThreadAction::Thought(id) => format!("thought:{id}"),
+        ThreadAction::Brief(BriefPlace::Turn(turn)) => format!("brief:{turn}"),
+        ThreadAction::Brief(BriefPlace::Prompt { subagent, message }) => format!("prompt:{subagent}:{message}"),
+        ThreadAction::BriefWhole(BriefPlace::Turn(turn)) => format!("brief-whole:{turn}"),
+        ThreadAction::BriefWhole(BriefPlace::Prompt { subagent, message }) => {
+            format!("prompt-whole:{subagent}:{message}")
+        }
         ThreadAction::ReadThought { turn, thought, .. } => format!("read-thought:{turn}:{thought}"),
         ThreadAction::ReadAct {
             turn,
@@ -318,6 +324,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::ReadAnswer { turn, .. } => format!("read-answer:{turn}"),
         ThreadAction::Waits => "waits".into(),
         ThreadAction::ToggleLiveFooter(turn) => format!("working-footer:{turn}"),
+        ThreadAction::ToggleSubagentFooter(id) => format!("working-footer:{id}"),
         ThreadAction::StopWaitingChild(thread) => format!("stop-wait-child:{thread}"),
         ThreadAction::StopWaitingTurn => "stop-wait-turn".into(),
         ThreadAction::HeaderMenu => "thread-more".into(),
