@@ -893,6 +893,11 @@ pub enum HarnessEvent {
         harness_call_id: String,
         images: Vec<ViewedImage>,
     },
+    /// Files that a thread, or a subagent of it, finished changing.
+    FilesEdited {
+        thread_id: String,
+        paths: Vec<PathBuf>,
+    },
     ActOutput {
         thread_id: String,
         harness_call_id: String,

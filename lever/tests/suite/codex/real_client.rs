@@ -385,7 +385,8 @@ impl Drop for Outside {
 
 /// Gives a real Codex child work under a real Codex parent in `mode`, and
 /// returns what each of its commands said.
-fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -> Vec<Value> {
+/// What each command of the child gave back, and the report the parent got.
+fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -> (Vec<Value>, String) {
     let work = dir.0.join("work");
     fs::create_dir_all(work.join(".git/hooks")).unwrap();
     fs::write(work.join("draft.txt"), "The draft\n").unwrap();
@@ -452,7 +453,7 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
         resume(&mut person, &child)["turns"][1]["state"] == "done"
     });
     assert_eq!(resume(&mut person, &child)["mode"], mode);
-    heard
+    (heard, report.as_str().unwrap().to_owned())
 }
 
 #[test]
@@ -461,7 +462,8 @@ fn real_codex_gives_a_child_its_parents_full_access() {
     let dir = TempDir::new();
     let outside = Outside::new("full-access");
     let write = format!("echo out > {0}/made && cat {0}/made", outside.0.display());
-    let heard = a_child_works(
+    let patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: patched.txt\n+patched\n*** End Patch\nEOF";
+    let (heard, report) = a_child_works(
         &dir,
         "unrestricted",
         &outside.0,
@@ -469,8 +471,10 @@ fn real_codex_gives_a_child_its_parents_full_access() {
             "echo changed > draft.txt && cat draft.txt",
             "echo hook > .git/hooks/pre-commit && cat .git/hooks/pre-commit",
             &write,
+            patch,
         ],
     );
+    assert!(report.contains(r#""reported":["patched.txt"]"#), "{report}");
     for (index, said) in ["changed", "hook", "out"].iter().enumerate() {
         assert!(heard[index].to_string().contains(said), "{heard:?}");
     }
@@ -488,7 +492,7 @@ fn real_codex_keeps_a_child_inside_its_parents_limits() {
     let outside = Outside::new("limited");
     let write = format!("echo out > {}/made", outside.0.display());
     let late = format!("(sleep 1; echo late > {}/late) & echo started", outside.0.display());
-    let heard = a_child_works(
+    let (heard, _) = a_child_works(
         &dir,
         "workspace-write",
         &outside.0,

@@ -34,8 +34,8 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, NoteWire, ParentActivity,
-    PendingRequest, QueuedState, RequestLink, RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
-    TaskSummary, TurnFailure, TurnOrigin, TurnState,
+    PendingRequest, QueuedState, RequestLink, RequestState, ReviewMembers, ReviewReceipt, SubagentState, TaskChild,
+    TaskHistory, TaskSummary, TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -918,6 +918,10 @@ impl<'a> Recorded<'a> {
         requests
     }
 
+    pub(super) fn work_files(&self, child: &str, turn: u64) -> Result<crate::store::WorkFiles, String> {
+        self.store.work_files(child, turn)
+    }
+
     pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<ReviewResult>, String> {
         self.store.task_result(parent, page)
     }
@@ -1784,8 +1788,9 @@ impl<'a> Recorder<'a> {
         folder: &ReviewFolder,
         plans: &[ReviewPlan],
         now: i64,
+        log: &mut Log,
     ) -> Result<RecordedReviews, String> {
-        let (receipt, tasks) = self.store.begin_review(request, folder, plans, now)?;
+        let (mut receipt, tasks) = self.store.begin_review(request, folder, plans, now)?;
         let mut turns = Vec::new();
         let mut broadcasts = Vec::new();
         for task in tasks {
@@ -1796,11 +1801,61 @@ impl<'a> Recorder<'a> {
             }
             broadcasts.push(task_event(assignment.0, assignment.1));
         }
+        if request.is_work()
+            && let ReviewMembers::One(member) = &mut receipt.members
+            && let Some(child) = member.child.clone()
+        {
+            for (parent, task) in self.overlaps_noted(&child, turns[0], log) {
+                if task.id == member.task {
+                    member.overlaps.clone_from(&task.overlaps);
+                }
+                broadcasts.push(task_event(parent, task));
+            }
+        }
         Ok(RecordedReviews {
             receipt,
             turns,
             broadcasts,
         })
+    }
+
+    /// Checks again which files a turn shares with related threads. The
+    /// children whose warnings changed, each with its parent.
+    fn overlaps_noted(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<(String, TaskSummary)> {
+        let tasks = self.store.note_overlaps(thread, turn, unix_now()).and_then(|children| {
+            children
+                .into_iter()
+                .filter_map(|(child, turn)| self.store.child_assignment(&child, Some(turn)).transpose())
+                .collect::<Result<Vec<_>, _>>()
+        });
+        tasks.unwrap_or_else(|err| {
+            store_failed(log, &err);
+            Vec::new()
+        })
+    }
+
+    pub(super) fn overlap_events(&mut self, thread: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        self.overlaps_noted(thread, turn, log)
+            .into_iter()
+            .map(|(parent, task)| task_event(parent, task))
+            .collect()
+    }
+
+    /// Saves which files a thread's harness said it changed.
+    pub(super) fn files_edited(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        paths: Vec<std::path::PathBuf>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        match self.store.files_edited(thread, turn, paths, unix_now()) {
+            Ok(()) => self.overlap_events(thread, turn, log),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
     }
 
     pub(super) fn begin_recovery(

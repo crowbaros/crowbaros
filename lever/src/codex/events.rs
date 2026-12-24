@@ -983,7 +983,27 @@ impl Protocol {
                 images,
             });
         }
+        if state == "done" && kind == "edit" {
+            let paths: Vec<_> = edited_files(&item["changes"], &self.cwd).collect();
+            if !paths.is_empty() {
+                self.events.push(Event::FilesEdited {
+                    thread_id: self.thread.clone(),
+                    paths,
+                });
+            }
+        }
     }
+}
+
+fn edited_files<'a>(changes: &'a Value, cwd: &'a str) -> impl Iterator<Item = std::path::PathBuf> + 'a {
+    changes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|change| [change["path"].as_str(), change["kind"]["move_path"].as_str()])
+        .flatten()
+        .filter(|path| !path.is_empty())
+        .map(move |path| Path::new(cwd).join(path))
 }
 
 fn viewed_images(item: &Value, cwd: &str) -> Vec<ViewedImage> {

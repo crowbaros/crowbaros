@@ -2668,12 +2668,14 @@ impl Service {
             store_failed(log, error.message());
             Vec::new()
         });
+        let overlaps = self.record().overlap_events(&thread, turn, log);
         std::iter::once(changes_event(&thread, turn, summary))
             .chain(
                 beside
                     .into_iter()
-                    .map(|(side, turn, summary)| changes_event(&side, turn, Some(summary))),
+                    .map(|(other, turn, summary)| changes_event(&other, turn, Some(summary))),
             )
+            .chain(overlaps)
             .collect()
     }
 
@@ -3037,6 +3039,7 @@ impl Service {
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = matches!(state, TurnState::Done | TurnState::Failed);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
+        broadcasts.extend(self.record().overlap_events(thread_id, turn, log));
         if goes_on && self.recorded().has_queued(thread_id) && !self.recorded().waits_for_retry(thread_id) {
             self.turns.want_drain(thread_id.to_string());
         }
@@ -3338,7 +3341,7 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
             changes: summary.unwrap_or(ChangeSummary {
                 files: 0,
                 incomplete: true,
-                with_parent: 0,
+                with_others: 0,
             }),
         }
         .into(),

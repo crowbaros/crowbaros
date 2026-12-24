@@ -785,17 +785,15 @@ fn files_a_side_changed_while_its_parent_worked_are_counted_whichever_finishes_f
         let files = if parent_first { 3 } else { 2 };
         assert_eq!(
             last["changes"],
-            json!({"files":files,"incomplete":false,"with_parent":2}),
+            json!({"files":files,"incomplete":false,"with_others":2}),
             "{parent_first} {seen:?}"
         );
         let saved = h.person(json!({"op":"resume","thread":side}));
         assert_eq!(saved["turns"][0]["changes"], last["changes"]);
-        assert!(
-            seen.iter()
-                .filter(|event| event["thread"] == parent)
-                .all(|event| event["changes"].get("with_parent").is_none())
-        );
+        let last = seen.iter().rfind(|event| event["thread"] == parent).unwrap();
+        assert_eq!(last["changes"]["with_others"], 2, "{parent_first} {seen:?}");
         let earlier = h.person(json!({"op":"resume","thread":parent}));
-        assert!(earlier["turns"][0]["changes"].get("with_parent").is_none());
+        assert!(earlier["turns"][0]["changes"].get("with_others").is_none());
+        assert_eq!(earlier["turns"][1]["changes"], last["changes"]);
     }
 }

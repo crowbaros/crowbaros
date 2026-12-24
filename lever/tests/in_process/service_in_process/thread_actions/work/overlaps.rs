@@ -1,0 +1,155 @@
+use super::*;
+
+struct Two {
+    working: Working,
+    second: String,
+}
+
+fn give_files(pair: &Pair, key: &str, files: &Value) -> Value {
+    tool(
+        pair,
+        "main",
+        "delegate",
+        json!({"key":key,"work":{"files":files},"assignments":[
+            {"instance":"fake","model":MODEL,"effort":"high","brief":"Fix the notes.","purpose":"Notes"}]}),
+    )
+}
+
+impl Two {
+    fn new(files: &Value) -> (Self, Value) {
+        let mut working = Working::new("full-access");
+        let call = give_files(&working.pair, "two", files);
+        let reply = working.pair.response(&call);
+        let second = accepted(&reply);
+        let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+        let pair = &mut working.pair;
+        pair.harness.set_session_effort(
+            "second",
+            EffortSelector {
+                current: "high".into(),
+                options: vec![EffortOption {
+                    id: "high".into(),
+                    name: "High".into(),
+                }],
+            },
+        );
+        drive_init_and_session(
+            &mut pair.service,
+            &pair.harness,
+            &mut pair.log,
+            &second,
+            "second",
+            "full-access",
+        );
+        let prompt = working.prompt_in(&second, 1).unwrap();
+        for file in files.as_array().unwrap() {
+            assert!(prompt.contains(file.as_str().unwrap()), "{prompt}");
+        }
+        (Self { working, second }, receipt)
+    }
+
+    /// Writes a file in the project, and has the harness of `thread` say so.
+    fn edit(&mut self, thread: &str, file: &str, text: &str) -> Vec<Value> {
+        let pair = &mut self.working.pair;
+        let path = pair.project.join(file);
+        std::fs::write(&path, text).unwrap();
+        pair.harness.push_event(HarnessEvent::FilesEdited {
+            thread_id: thread.to_owned(),
+            paths: vec![path],
+        });
+        let effects = pair.service.on_harness_readable(&mut pair.log);
+        effects
+            .broadcasts
+            .iter()
+            .filter(|event| event.message["event"] == "task")
+            .map(|event| event.message["task"].clone())
+            .collect()
+    }
+
+    fn overlaps(&mut self) -> Vec<Value> {
+        let parent = self.working.parent.clone();
+        let reply = person(&mut self.working.pair, &json!({"op":"resume","thread":parent}));
+        let tasks = reply["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|turn| turn["tasks"].as_array().cloned().unwrap_or_default());
+        tasks.map(|task| task["overlaps"].clone()).collect()
+    }
+}
+
+#[test]
+fn separate_edits_are_quiet_and_a_shared_file_names_both_children_and_keeps_the_persons_edit() {
+    let (mut two, receipt) = Two::new(&json!([]));
+    assert!(receipt.get("overlaps").is_none(), "{receipt}");
+    let (first, second) = (two.working.child.clone(), two.second.clone());
+    assert!(two.edit(&first, "chapter.md", "one\n").is_empty());
+    assert!(two.edit(&second, "notes.md", "two\n").is_empty());
+    assert_eq!(two.overlaps(), [Value::Null, Value::Null]);
+
+    let warned = two.edit(&second, "chapter.md", "one and two\n");
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    for (task, other) in [(&first, &second), (&second, &first)] {
+        let task = warned.iter().find(|t| t["child"]["thread"] == **task).unwrap();
+        assert_eq!(task["state"], "working");
+        assert_eq!(task["overlaps"][0]["thread"], **other);
+        assert_eq!(task["overlaps"][0]["evidence"], "reported");
+        assert_eq!(task["overlaps"][0]["files"], json!(["chapter.md"]));
+    }
+    let chapter = two.working.pair.project.join("chapter.md");
+    std::fs::write(&chapter, "one, two and the person\n").unwrap();
+    std::fs::write(two.working.pair.project.join("ideas.md"), "mine\n").unwrap();
+    let parent = two.working.parent.clone();
+    two.working.end(&first, 1);
+    two.working.end(&second, 1);
+    two.working.end(&parent, 1);
+    let results = two.working.prompt_in(&parent, 2).unwrap();
+    let evidence: Value = serde_json::from_str(
+        results
+            .lines()
+            .find(|line| line.starts_with('['))
+            .unwrap_or_else(|| panic!("{results}")),
+    )
+    .unwrap();
+    assert_eq!(evidence[0]["files"]["reported"], json!(["chapter.md"]), "{results}");
+    assert_eq!(evidence[0]["files"]["comparison"], "complete", "{results}");
+    let unattributed = evidence[0]["files"]["unattributed"].to_string();
+    assert!(unattributed.contains("ideas.md"), "{results}");
+    assert_eq!(evidence[0]["overlaps"][0]["evidence"], "reported", "{results}");
+    assert!(results.contains("keep the person’s"), "{results}");
+    assert_eq!(std::fs::read_to_string(&chapter).unwrap(), "one, two and the person\n");
+}
+
+#[test]
+fn expected_files_warn_at_the_start_and_stop_still_ends_the_work() {
+    let (mut two, _) = Two::new(&json!(["drafts"]));
+    let first = two.working.child.clone();
+    let warned = two.edit(&first, "drafts", "a file named as the folder\n");
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(warned.iter().all(|t| t["overlaps"][0]["evidence"] == "expected"));
+    let call = give_files(&two.working.pair, "three", &json!(["drafts/one.md"]));
+    let reply = two.working.pair.response(&call);
+    let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    let evidence: Vec<_> = receipt["overlaps"].as_array().unwrap().iter().collect();
+    assert_eq!(evidence.len(), 2, "{receipt}");
+    assert!(evidence.iter().all(|o| o["evidence"] == "expected"), "{receipt}");
+    let parent = two.working.parent.clone();
+    let stopped = person(&mut two.working.pair, &json!({"op":"stop","thread":parent}));
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+}
+
+#[test]
+fn files_outside_the_folder_are_refused() {
+    let working = &mut Working::new("full-access");
+    for files in [
+        json!(["../other"]),
+        json!(["/etc/hosts"]),
+        json!([""]),
+        json!(["a\nb"]),
+        json!("src"),
+    ] {
+        let call = give_files(&working.pair, "bad", &files);
+        let reply = working.pair.response(&call);
+        assert_eq!(reply["ok"], false, "{files} {reply}");
+    }
+}

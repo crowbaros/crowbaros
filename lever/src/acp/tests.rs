@@ -1670,6 +1670,31 @@ fn an_acp_picture_follows_its_act_and_its_tool_is_forgotten_with_the_session() {
             } if thread_id == "t" && harness_call_id == "c" && images.len() == 1));
         }
     }
+    let edited = |events: Vec<HarnessEvent>| -> Vec<std::path::PathBuf> {
+        let paths = events.into_iter().filter_map(|event| match event {
+            HarnessEvent::FilesEdited { paths, .. } => Some(paths),
+            _ => None,
+        });
+        paths.flatten().collect()
+    };
+    for (kind, status, reported) in [
+        ("edit", "completed", true),
+        ("delete", "completed", true),
+        ("edit", "failed", false),
+        ("read", "completed", false),
+    ] {
+        let begun = json!({"sessionUpdate":"tool_call","toolCallId":"e","title":"notes","kind":kind,"status":"in_progress",
+            "locations":[{"path":"/work/a.rs"}]});
+        assert!(edited(send(&mut harness, begun)).is_empty());
+        let ended = json!({"sessionUpdate":"tool_call_update","toolCallId":"e","status":status,
+            "content":[{"type":"diff","path":"/work/b.rs","oldText":"a","newText":"b"}]});
+        let expected: &[&str] = if reported { &["/work/a.rs", "/work/b.rs"] } else { &[] };
+        assert_eq!(
+            edited(send(&mut harness, ended)),
+            expected.iter().map(std::path::PathBuf::from).collect::<Vec<_>>(),
+            "{kind} {status}"
+        );
+    }
     send(&mut harness, named("crowbar_capture_window"));
     harness.forget_session("t");
     assert!(harness.share_tool_calls.is_empty());

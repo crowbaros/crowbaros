@@ -1,7 +1,6 @@
 use super::{ChangeData, ChangeTarget, Store};
 use crate::project::history::{Comparison, Scope};
 use crate::project::{Folder, ProjectError};
-use crate::store::threads::WITH_PARENT;
 use crowbar_protocol::lever::ChangeSummary;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
@@ -105,7 +104,7 @@ impl Store {
         let mut summary = ChangeSummary {
             files: files.len() as u32,
             incomplete: result.incomplete,
-            with_parent: 0,
+            with_others: 0,
         };
         let encoded = serde_json::to_string(&files)
             .map_err(|_| ProjectError::Storage("Could not encode file changes.".into()))?;
@@ -126,11 +125,11 @@ impl Store {
                 }
             }
         }
-        summary.with_parent = tx.query_row(
-            &format!("SELECT {WITH_PARENT} FROM turn_changes c WHERE c.turn_id=?1"),
-            [target.id],
-            |row| row.get(0),
-        )?;
+        let (thread, turn) = self.turn_of(target.id)?;
+        summary.with_others = self
+            .shared_counts(&thread, turn, turn)?
+            .remove(&turn)
+            .unwrap_or_default();
         tx.commit()?;
         Ok(summary)
     }
@@ -139,25 +138,39 @@ impl Store {
         &self,
         target: &ChangeTarget,
     ) -> Result<Vec<(String, u64, ChangeSummary)>, ProjectError> {
-        let mut query = self.conn.prepare_cached(&format!(
-            "SELECT o.thread_id,o.turn_number,c.file_count,c.incomplete,{WITH_PARENT} AS shared
-             FROM turns p JOIN thread_sides s ON s.parent=p.thread_id
-             JOIN turns o ON o.thread_id=s.child AND p.created_at<=o.ended_at AND p.ended_at>=o.created_at
-             JOIN turn_changes c ON c.turn_id=o.id AND c.project=?2
-             WHERE p.id=?1 AND shared>0"
-        ))?;
-        let rows = query.query_map(params![target.id, target.project], |row| {
-            Ok((
-                row.get(0)?,
-                row.get::<_, i64>(1)? as u64,
-                ChangeSummary {
-                    files: row.get(2)?,
-                    incomplete: row.get(3)?,
-                    with_parent: row.get(4)?,
-                },
-            ))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut query = self.conn.prepare_cached(
+            "SELECT o.turn_number,c.file_count,c.incomplete FROM turns p
+             JOIN turns o ON o.thread_id=?2 AND p.created_at<=o.ended_at AND p.ended_at>=o.created_at
+             JOIN turn_changes c ON c.turn_id=o.id AND c.project=?3 AND c.files IS NOT NULL WHERE p.id=?1",
+        )?;
+        let mut beside = Vec::new();
+        for thread in self.related_threads(&self.turn_of(target.id)?.0)? {
+            let turns = query
+                .query_map(params![target.id, thread, target.project], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)? as u64,
+                        ChangeSummary {
+                            files: row.get(1)?,
+                            incomplete: row.get(2)?,
+                            with_others: 0,
+                        },
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (turn, summary) in turns {
+                if let Some(with_others) = self.shared_counts(&thread, turn, turn)?.remove(&turn) {
+                    beside.push((thread.clone(), turn, ChangeSummary { with_others, ..summary }));
+                }
+            }
+        }
+        Ok(beside)
+    }
+
+    fn turn_of(&self, id: i64) -> rusqlite::Result<(String, u64)> {
+        self.conn
+            .query_row("SELECT thread_id,turn_number FROM turns WHERE id=?1", [id], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)? as u64))
+            })
     }
 
     pub(crate) fn read_changes(

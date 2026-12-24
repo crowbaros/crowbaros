@@ -480,6 +480,9 @@ fn listed_thread(value: &Value) -> Decoded<String> {
 
 const INSTANCE_OR_NULL: &str = "Expected instance to be a non-empty string or null.";
 
+const MAX_EXPECTED_FILES: usize = 32;
+const MAX_EXPECTED_FILE_BYTES: usize = 1024;
+
 pub(super) fn research_fields(value: &Value) -> bool {
     value.is_object()
         && value.get("context").is_none_or(Value::is_string)
@@ -513,6 +516,19 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
         return Err(error_outcome(
             ErrorCode::InvalidRequest,
             "Give the child thread ID or omit reuse_child to start fresh.",
+        ));
+    }
+    let named = |file: &String| {
+        valid(file, MAX_EXPECTED_FILE_BYTES)
+            && std::path::Path::new(file)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))
+    };
+    let expected = review.expected_files();
+    if expected.len() > MAX_EXPECTED_FILES || !expected.iter().all(named) {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Give files as up to 32 paths inside this thread’s folder, such as src/main.rs or docs. Omit it when you don’t know.",
         ));
     }
     if let Some(research) = review.research() {
@@ -2263,6 +2279,7 @@ mod tests {
                 done_when: some("The test passes."),
                 stop_when: None,
                 reuse_child: some("t-child"),
+                files: vec!["src/a.rs".into()],
             }),
             ClientRequest::ReviewTargets {
                 thread: Some(thread()),

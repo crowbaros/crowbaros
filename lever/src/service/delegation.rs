@@ -1247,6 +1247,12 @@ impl Service {
         }
         for result in &mut results {
             result.task.return_pending = false;
+            if let Some(child) = result.task.child.as_ref().filter(|_| only_work) {
+                if record.comparing_turn(&child.thread, child.turn) {
+                    return Ok(ReviewDelivery::Wait);
+                }
+                result.files = Some(record.work_files(&child.thread, child.turn)?);
+            }
         }
         let Some(first) = results.first() else {
             return Ok(ReviewDelivery::Hold);
@@ -1257,7 +1263,10 @@ impl Service {
              missing answers and truncated excerpts."
         } else if only_work {
             "A child changed files for this request. Check what it changed and run what proves it before you rely on it. \
-             Other threads and the person may have edited the same files, so read them again before you edit. \
+             In files, reported is what its harness said it changed. Lever can’t tell who changed what unattributed lists: \
+             a command, the person or another program. A comparison that isn’t complete can miss files. \
+             overlaps lists files that another thread changed too, or may have. Before you combine or replace such an edit, \
+             read the file again, keep the person’s and other threads’ changes, and tell the person what you can’t account for. \
              Finish what remains or give the same child a correction, following the person's latest instructions."
         } else {
             "Use the evidence for any remaining work on the request, following the person's latest instructions. \

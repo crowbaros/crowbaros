@@ -337,6 +337,18 @@ impl Service {
                 harness_call_id,
                 text,
             } => self.on_act_output(&thread_id, &harness_call_id, &text, log),
+            HarnessEvent::FilesEdited { thread_id, paths } => {
+                let turn = self
+                    .turns
+                    .working_turn_number(&thread_id)
+                    .or_else(|| Some(self.recorded().latest_turn(&thread_id).ok()??.0));
+                Effects {
+                    broadcasts: turn.map_or_else(Vec::new, |turn| {
+                        self.record().files_edited(&thread_id, turn, paths, log)
+                    }),
+                    replies: Vec::new(),
+                }
+            }
             HarnessEvent::ActImages {
                 thread_id,
                 harness_subagent_id,

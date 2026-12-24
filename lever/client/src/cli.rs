@@ -74,7 +74,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                      [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give a fresh child its own desktop workspace
        crowbar-agent work THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF
+                     [--key KEY] [--reuse-child ID] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give a child work that changes files, with the
                                               parent's access
        TOOLS is files-only, commands or commands-with-scratch
@@ -517,7 +517,7 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
             "Use desktop THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF."
         }
         "work" => {
-            "Use work THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF."
+            "Use work THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--reuse-child ID] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
         }
         _ => {
             "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF."
@@ -534,8 +534,14 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
         return Err(usage.into());
     }
     let mut values = BTreeMap::new();
+    let mut files = Vec::new();
     let mut rest = options;
     while let [name, value, tail @ ..] = rest {
+        if op == "work" && name == "--file" && valid(value) {
+            files.push(value.clone());
+            rest = tail;
+            continue;
+        }
         let allowed = match name.as_str() {
             "--harness" | "--model" | "--effort" | "--key" => valid(value),
             "--tools" if !matches!(op, "desktop" | "work") => {
@@ -562,6 +568,7 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
     } else if op == "work" {
         Assignment::Work {
             reuse_child: values.remove("--reuse-child"),
+            files,
         }
     } else if op == "desktop" {
         Assignment::Desktop
@@ -1436,15 +1443,19 @@ mod tests {
             }
             if op == "work" {
                 assert!(parse(&["--context", "anything"]).is_err());
-                let Command::Assign(_, kind) = parse(&["--reuse-child", "t-child"]).unwrap() else {
+                let flags = ["--file", "src", "--reuse-child", "t-child", "--file", "docs/a.md"];
+                let Command::Assign(_, kind) = parse(&flags).unwrap() else {
                     panic!("expected an assignment");
                 };
                 assert_eq!(
                     kind,
                     Assignment::Work {
-                        reuse_child: Some("t-child".into())
+                        reuse_child: Some("t-child".into()),
+                        files: vec!["src".into(), "docs/a.md".into()],
                     }
                 );
+            } else {
+                assert!(parse(&["--file", "src"]).is_err());
             }
             assert_eq!(request.done_when.as_deref(), Some("Give a total"));
             assert_eq!(request.stop_when.as_deref(), Some("No source"));

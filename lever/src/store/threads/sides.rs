@@ -6,13 +6,6 @@ use crowbar_protocol::lever::{SideContext, SideOrigin, SideSource};
 use rusqlite::{OptionalExtension, Row, params};
 use std::path::Path;
 
-pub(in crate::store) const WITH_PARENT: &str = "(SELECT count(DISTINCT json_extract(f.value,'$.path'))
-    FROM turns o JOIN thread_sides s ON s.child=o.thread_id JOIN json_each(c.files) f
-    JOIN turns p ON p.thread_id=s.parent AND p.created_at<=o.ended_at AND p.ended_at>=o.created_at
-    JOIN turn_changes pc ON pc.turn_id=p.id AND pc.project=c.project
-    JOIN json_each(pc.files) g ON json_extract(g.value,'$.path')=json_extract(f.value,'$.path')
-    WHERE o.id=c.turn_id)";
-
 pub(super) fn origin(row: &Row<'_>) -> rusqlite::Result<Option<SideOrigin>> {
     let Some(thread) = row.get("side_parent")? else {
         return Ok(None);

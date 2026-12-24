@@ -17,9 +17,9 @@ pub(super) fn label(summary: ChangeSummary) -> String {
     } else {
         count
     };
-    match summary.with_parent {
+    match summary.with_others {
         0 => count,
-        shared => format!("{count} · {shared} may be the parent’s"),
+        shared => format!("{count} · {shared} may be another thread’s"),
     }
 }
 

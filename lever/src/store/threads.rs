@@ -10,8 +10,6 @@ mod reviews;
 mod search;
 mod sides;
 
-pub(super) use sides::WITH_PARENT;
-
 use super::Store;
 use super::records::*;
 use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
@@ -235,7 +233,18 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
                           AND ct.review_source IS NOT NULL
                     ) END AS checked_folder,
-                    (SELECT c.review_tools FROM threads c WHERE c.id=t.child_thread) AS review_tools";
+                    (SELECT c.review_tools FROM threads c WHERE c.id=t.child_thread) AS review_tools,
+                    CASE WHEN g.kind='work' THEN (
+                        SELECT json_group_array(json(o.entry)) FROM (
+                            SELECT json_object('thread',p.thread_id,
+                                'title',CASE WHEN p.thread_id<>g.parent_thread THEN coalesce(
+                                    (SELECT nullif(trim(h.title),'') FROM threads h WHERE h.id=p.thread_id),'another thread') END,
+                                'evidence',w.evidence,'files',json_group_array(DISTINCT w.path),
+                                'count',count(DISTINCT w.path)) AS entry
+                            FROM work_overlaps w JOIN turns p ON p.id=w.turn_id
+                            WHERE w.task=t.id AND (w.evidence<>'expected' OR t.ended_at IS NULL AND p.state='working')
+                            GROUP BY p.thread_id,w.evidence) o)
+                    END AS overlaps";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -356,6 +365,10 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
         group_stopped: r.get("stopped")?,
         return_pending: delivery == "ready" || (delivery == "collecting" && independent && ended.is_none()),
+        overlaps: overlaps(r.get("overlaps")?).map_err(|error| {
+            let column = r.as_ref().column_index("overlaps").unwrap_or_default();
+            rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
+        })?,
     })
 }
 
@@ -618,7 +631,11 @@ impl Store {
             .map_err(failed)
     }
 
-    fn child_assignment(&self, thread: &str, turn: Option<u64>) -> Result<Option<(String, TaskSummary)>, String> {
+    pub(crate) fn child_assignment(
+        &self,
+        thread: &str,
+        turn: Option<u64>,
+    ) -> Result<Option<(String, TaskSummary)>, String> {
         self.conn
             .query_row(
                 &format!(
@@ -3129,16 +3146,19 @@ impl Store {
             return Ok(None);
         };
 
+        let shared = self
+            .shared_counts(thread_id, first as u64, last as u64)
+            .map_err(|e| format!("could not compare the thread's changes: {e}"))?;
         let mut turn_stmt = self
             .conn
-            .prepare(&format!(
+            .prepare(
                 "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
-                        c.file_count, c.incomplete, {WITH_PARENT}, failure, turns.incomplete
+                        c.file_count, c.incomplete, failure, turns.incomplete
                  FROM turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
                      SELECT project_id FROM threads WHERE id=?1 AND archived=0 AND project_choices IS NULL
                      AND project_state IN ('matched','chosen')
-                 ) WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC"
-            ))
+                 ) WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC",
+            )
             .map_err(|e| format!("could not prepare turns query: {e}"))?;
         let turn_rows = turn_stmt
             .query_map(params![thread_id, first, last], |r| {
@@ -3164,7 +3184,7 @@ impl Store {
                         Some(files) => Some(crowbar_protocol::lever::ChangeSummary {
                             files,
                             incomplete: r.get(15)?,
-                            with_parent: r.get(16)?,
+                            with_others: shared.get(&(r.get::<_, i64>(0)? as u64)).copied().unwrap_or_default(),
                         }),
                         None => None,
                     },
@@ -3179,9 +3199,9 @@ impl Store {
                     state: TurnState::from(r.get::<_, String>(5)?),
                     error: r.get(6)?,
                     failure: r
-                        .get::<_, Option<String>>(17)?
+                        .get::<_, Option<String>>(16)?
                         .and_then(|failure| serde_json::from_str(&failure).ok()),
-                    incomplete: r.get(18)?,
+                    incomplete: r.get(17)?,
                     mode: r.get(7)?,
                     started: r.get(8)?,
                     ended: r.get(9)?,

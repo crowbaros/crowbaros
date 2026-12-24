@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 62;
+pub(super) const SCHEMA_VERSION: u32 = 63;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -589,6 +589,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "tasks", "seq", "INTEGER")?;
     ensure_column(&migration, "tasks", "stop_queue_through", "INTEGER")?;
     ensure_column(&migration, "tasks", "chosen", "TEXT")?;
+    ensure_column(&migration, "tasks", "files", "TEXT")?;
     ensure_column(&migration, "tasks", "progress_turn", "INTEGER")?;
     ensure_column(
         &migration,
@@ -693,7 +694,21 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  diff TEXT NOT NULL,
                  PRIMARY KEY(turn_id,file)
              );
-             CREATE INDEX IF NOT EXISTS folders_by_path ON project_folders(path);",
+             CREATE INDEX IF NOT EXISTS folders_by_path ON project_folders(path);
+             CREATE TABLE IF NOT EXISTS turn_edits (
+                 turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+                 path TEXT NOT NULL,
+                 edited_at INTEGER NOT NULL,
+                 PRIMARY KEY(turn_id,path)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS work_overlaps (
+                 task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                 turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+                 path TEXT NOT NULL,
+                 evidence TEXT NOT NULL CHECK(evidence IN ('reported','unattributed','expected')),
+                 PRIMARY KEY(task,turn_id,path)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS overlaps_by_turn ON work_overlaps(turn_id);",
         )
         .map_err(|e| format!("could not prepare turn changes: {e}"))?;
     ensure_column(
@@ -802,7 +817,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  context TEXT NOT NULL DEFAULT 'checking' CHECK(context IN ('checking','handoff','native')),
                  history TEXT
              );
-             CREATE INDEX IF NOT EXISTS attached_sides ON thread_sides(parent) WHERE independent=0;",
+             CREATE INDEX IF NOT EXISTS attached_sides ON thread_sides(parent) WHERE independent=0;
+             CREATE INDEX IF NOT EXISTS sides_by_parent ON thread_sides(parent);",
         )
         .map_err(|e| format!("could not prepare Side threads: {e}"))?;
     ensure_column(&migration, "thread_sides", "read_only", "INTEGER NOT NULL DEFAULT 1")?;

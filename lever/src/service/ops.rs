@@ -4111,8 +4111,12 @@ impl Service {
         if let Err(err) = self.record().record_review_source(child, turn, source) {
             return self.fail_turn(child, turn, &err, log);
         }
+        let expected = match self.recorded().work_files(child, turn) {
+            Ok(files) => files.expected,
+            Err(err) => return self.fail_turn(child, turn, &err, log),
+        };
         let guide = match self.recorded().work_link(child) {
-            Ok(link) => link.map(|link| handoff::work_guide(&link.parent)),
+            Ok(link) => link.map(|link| handoff::work_guide(&link.parent, &expected)),
             Err(err) => return self.fail_turn(child, turn, &err, log),
         };
         self.send_ready_prompt(child, session, guide, log)
@@ -4254,7 +4258,7 @@ impl Service {
             receipt,
             mut broadcasts,
             turns,
-        } = match self.record().begin_review(request, folder, &plans, started_at) {
+        } = match self.record().begin_review(request, folder, &plans, started_at, log) {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };

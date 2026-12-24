@@ -1,4 +1,5 @@
-//! Which pictures an ACP tool call holds, and whether Lever may show them.
+//! Which pictures an ACP tool call holds, whether Lever may show them, and
+//! which files the call changed.
 
 use crate::harness::{HarnessEvent, MAX_IMAGES_IN_ACT, ViewedImage};
 use crate::{fulcrum, mcp};
@@ -7,6 +8,7 @@ use agent_client_protocol_schema::v1::{
 };
 use crowbar_protocol::lever::{MCP_SERVER_NAME, MCP_TOOL_PREFIX};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -16,6 +18,8 @@ pub(super) struct CallFacts {
     named: bool,
     ours: bool,
     read: bool,
+    edits: bool,
+    edited: BTreeSet<PathBuf>,
     file: Option<PathBuf>,
     file_told: bool,
     told: bool,
@@ -50,13 +54,34 @@ impl CallFacts {
         self.ours |= input.is_some_and(|input| input["ServerName"] == MCP_SERVER_NAME);
         if let Some(kind) = kind {
             self.read = kind == ToolKind::Read;
+            self.edits = matches!(kind, ToolKind::Edit | ToolKind::Delete | ToolKind::Move);
         }
+        let changed = content.iter().filter_map(|content| match content {
+            ToolCallContent::Diff(diff) => Some(diff.path.clone()),
+            _ => None,
+        });
+        self.edited.extend(
+            changed
+                .chain(locations.iter().map(|location| location.path.clone()))
+                .chain(opened_file(&[], input, &[])),
+        );
         if let Some(file) = opened_file(locations, input, content)
             && self.file.as_ref() != Some(&file)
         {
             self.file = Some(file);
             self.file_told = false;
         }
+    }
+
+    /// The files the call changed, once it has.
+    pub(super) fn edited(&mut self, thread: &str, status: Option<ToolCallStatus>) -> Option<HarnessEvent> {
+        if self.ours || !self.edits || status != Some(ToolCallStatus::Completed) || self.edited.is_empty() {
+            return None;
+        }
+        Some(HarnessEvent::FilesEdited {
+            thread_id: thread.to_owned(),
+            paths: std::mem::take(&mut self.edited).into_iter().collect(),
+        })
     }
 
     /// What to report after an update, if anything. A call that turns out to

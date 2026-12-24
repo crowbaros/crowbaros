@@ -28,7 +28,7 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
 }
 
 #[test]
-fn a_store_from_the_version_before_keeps_its_tasks_and_takes_work() {
+fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
     let store = store_in_temp("work-upgrade");
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check");
@@ -48,10 +48,7 @@ fn a_store_from_the_version_before_keeps_its_tasks_and_takes_work() {
         )
         .unwrap();
     earlier
-        .execute(
-            "UPDATE meta SET value=?1 WHERE key='schema_version'",
-            [(super::super::schema::SCHEMA_VERSION - 1).to_string()],
-        )
+        .execute("UPDATE meta SET value=?1 WHERE key='schema_version'", ["61"])
         .unwrap();
     drop(earlier);
     let store = Store::open(&path, 20).unwrap();
@@ -111,4 +108,189 @@ fn only_children_of_parents_that_changed_are_checked_again() {
     assert_eq!(checked(&store), ["child"], "once after Lever starts");
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+struct Family {
+    store: Store,
+}
+
+impl Family {
+    fn new(name: &str) -> Self {
+        let store = store_in_temp(name);
+        begin_thread(&store, "parent", "Check");
+        store.finish_turn("parent", 1, &TurnState::Done, None, 5).unwrap();
+        Self { store }
+    }
+
+    /// Gives `child` work at 12 with the files the parent expects it to change.
+    fn give(&self, child: &str, files: &[&str]) {
+        let mut request = work(child);
+        request.assignment = AssignmentKind::Work(Work {
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+            ..Work::default()
+        });
+        let plan = ReviewPlan::Work {
+            child: child.into(),
+            name: child.into(),
+            mode: "full-access".into(),
+            own_mode: "full-access".into(),
+            session_id: None,
+        };
+        let folder = ReviewFolder {
+            cwd: "/tmp".into(),
+            identity: "folder".into(),
+        };
+        self.store.begin_review(&request, &folder, &[plan], 12).unwrap();
+        self.store.note_overlaps(child, 1, 12).unwrap();
+    }
+
+    fn edits(&self, thread: &str, turn: u64, path: &str, at: i64) -> Vec<(String, u64)> {
+        self.store.files_edited(thread, turn, vec![path.into()], at).unwrap();
+        self.store.note_overlaps(thread, turn, at).unwrap()
+    }
+
+    fn ends(&self, thread: &str, at: i64) {
+        self.store.finish_turn(thread, 1, &TurnState::Done, None, at).unwrap();
+        self.store.finish_task(thread, 1, at).unwrap();
+        self.store.note_overlaps(thread, 1, at).unwrap();
+    }
+
+    fn compares(&self, thread: &str, files: &[&str]) {
+        let files: Vec<_> = files
+            .iter()
+            .map(|path| serde_json::json!({"path":path,"kind":"modified","detail":"text"}))
+            .collect();
+        self.store
+            .conn
+            .execute("INSERT OR IGNORE INTO projects(id,name) VALUES ('p','Example')", [])
+            .unwrap();
+        self.store
+            .conn
+            .execute(
+                "INSERT INTO turn_changes(turn_id,project,files,file_count,incomplete)
+                 SELECT id,'p',?2,?3,0 FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1",
+                rusqlite::params![thread, serde_json::json!(files).to_string(), files.len() as i64],
+            )
+            .unwrap();
+        self.store.note_overlaps(thread, 1, 40).unwrap();
+    }
+
+    fn warnings(&self, child: &str) -> Vec<String> {
+        let (_, task) = self.store.child_assignment(child, Some(1)).unwrap().unwrap();
+        task.overlaps
+            .iter()
+            .map(crowbar_protocol::lever::WorkOverlap::warning)
+            .collect()
+    }
+
+    fn close(self) {
+        let path = self.store.path().to_owned();
+        self.store.close().unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn two_children_are_warned_about_the_file_both_edited_and_about_nothing_else() {
+    let family = Family::new("overlap-edited");
+    family.give("one", &[]);
+    family.give("two", &[]);
+    assert!(family.edits("one", 1, "/tmp/src/a.rs", 13).is_empty());
+    assert!(family.edits("two", 1, "/tmp/src/b.rs", 14).is_empty());
+    assert!(family.warnings("one").is_empty() && family.warnings("two").is_empty());
+    let mut changed = family.edits("two", 1, "/tmp/src/../src/a.rs", 15);
+    changed.sort();
+    assert_eq!(changed, [("one".to_owned(), 1), ("two".to_owned(), 1)]);
+    assert_eq!(family.warnings("one"), ["src/a.rs also edited by “Work with two”."]);
+    assert_eq!(family.warnings("two"), ["src/a.rs also edited by “Work with one”."]);
+    assert!(family.edits("two", 1, "src/a.rs", 16).is_empty());
+    family.ends("one", 20);
+    family.ends("two", 21);
+    assert_eq!(family.warnings("one").len(), 1);
+    family.close();
+}
+
+#[test]
+fn an_edit_the_parent_made_before_the_child_began_or_after_it_reported_is_no_overlap() {
+    let family = Family::new("overlap-order");
+    family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
+    family.edits("parent", 2, "/tmp/a.rs", 11);
+    family.give("one", &[]);
+    assert!(family.edits("one", 1, "/tmp/a.rs", 13).is_empty());
+    assert_eq!(family.edits("parent", 2, "/tmp/a.rs", 14), [("one".to_owned(), 1)]);
+    assert_eq!(family.warnings("one"), ["a.rs also edited by the parent."]);
+    family.close();
+
+    let family = Family::new("overlap-return");
+    family.give("one", &[]);
+    family.edits("one", 1, "/tmp/a.rs", 13);
+    family.store.finish_turn("one", 1, &TurnState::Done, None, 14).unwrap();
+    let ready = family.store.finish_task("one", 1, 14).unwrap().unwrap().ready.unwrap();
+    family.store.begin_result_turn(&ready, "Results", 14).unwrap();
+    assert!(family.edits("parent", 2, "/tmp/a.rs", 14).is_empty());
+    assert!(family.warnings("one").is_empty());
+    family.close();
+}
+
+#[test]
+fn files_the_parent_expects_two_children_to_change_warn_only_while_both_work() {
+    for (one, two, meets) in [
+        ("src", "src/a.rs", Some("src/a.rs")),
+        ("./docs/a.md", "docs/a.md", Some("docs/a.md")),
+        ("src", "src2/a.rs", None),
+        ("docs/a.md", "docs/b.md", None),
+    ] {
+        let family = Family::new("overlap-expected");
+        family.give("one", &[one]);
+        assert!(family.warnings("one").is_empty());
+        family.give("two", &[two]);
+        let expected: Vec<_> = meets
+            .map(|file| format!("{file} may also be changed by “Work with one”."))
+            .into_iter()
+            .collect();
+        assert_eq!(family.warnings("two"), expected, "{one} {two}");
+        assert_eq!(family.warnings("one").len(), expected.len());
+        family.ends("one", 20);
+        assert!(family.warnings("one").is_empty() && family.warnings("two").is_empty());
+        family.close();
+    }
+}
+
+#[test]
+fn what_was_only_expected_is_not_repeated_after_lever_was_killed() {
+    let family = Family::new("overlap-killed");
+    family.give("one", &["a.md"]);
+    family.give("two", &["a.md"]);
+    assert_eq!(family.warnings("one").len(), 1);
+    family
+        .store
+        .conn
+        .execute(
+            "UPDATE turns SET state='interrupted',ended_at=20 WHERE thread_id='two'",
+            [],
+        )
+        .unwrap();
+    assert!(family.warnings("one").is_empty());
+    family.close();
+}
+
+#[test]
+fn a_change_nobody_reported_is_unattributed_and_a_reported_one_belongs_to_who_said_so() {
+    let family = Family::new("overlap-unknown");
+    family.give("one", &[]);
+    family.give("two", &[]);
+    family.edits("one", 1, "/tmp/a.rs", 13);
+    for child in ["one", "two"] {
+        family.ends(child, 20);
+        family.compares(child, &["a.rs", "notes.md"]);
+    }
+    assert_eq!(
+        family.warnings("one"),
+        ["notes.md changed while “Work with two” worked too. Lever can’t tell who changed it."]
+    );
+    let files = serde_json::json!(family.store.work_files("one", 1).unwrap());
+    assert_eq!(files["reported"], serde_json::json!(["a.rs"]));
+    assert_eq!(files["unattributed"], serde_json::json!(["notes.md"]));
+    assert_eq!(files["comparison"], "complete");
+    family.close();
 }
