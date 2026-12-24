@@ -3738,12 +3738,12 @@ every crate and saves the build cache. `Interface` starts only the legs a change
 | `Shell`, `Viewer` | The tests of that one app |
 | `Desktop` | The saved appearance and spelling checks |
 
-The slow legs of `Rust` and `Interface` run on [Depot](https://depot.dev) for a
-pull request from this repository while the repository variable `CI_DEPOT` is
-`on`. Every other run and every other job uses GitHub's runners. `Crates` and
-`Apps` stay there because their tests need the fine file times of Linux 6.13,
-which Depot's kernel is too old for, and `Base boots` because Depot has no KVM.
-Depot keeps its own cache, so on `main` a `Depot cache` leg refreshes it, and
+The `Codex`, `Lint`, `Shell`, `Viewer` and `Desktop` legs run on
+[Depot](https://depot.dev) for a pull request from this repository while the
+repository variable `CI_DEPOT` is `on`. Every other run and every other job uses
+GitHub's runners. `Crates`, `Lever` and `Apps` stay there because some of their
+tests need a newer kernel than Depot's Linux 6.12, and `Base boots` because
+Depot has no KVM. Depot keeps its own cache, so on `main` a `Depot cache` leg refreshes it, and
 its failure does not fail the run.
 
 [`prune_builds.py`](../.github/workflows/prune_builds.py) removes the builds that CI's

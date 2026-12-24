@@ -318,12 +318,11 @@ def on_depot(env):
 
 
 def depot_runner(leg):
-    """The runner for a leg while Depot is on. Lever's tests wait on each other and on
-    Codex, so eight CPUs would cost twice as much for little. Tests in Crates and Apps
-    need the fine file times of Linux 6.13, and Depot runs 6.12."""
-    if leg in ("Crates", "Apps"):
+    """The runner for a leg while Depot is on. Some tests in Crates, Lever and Apps need
+    a newer kernel than Depot's Linux 6.12. The Codex leg mostly waits on Codex."""
+    if leg.startswith(("Crates", "Lever", "Apps")):
         return GITHUB
-    return DEPOT_SMALL if leg.startswith(("Lever", "Codex")) else DEPOT
+    return DEPOT_SMALL if leg == "Codex" else DEPOT
 
 
 def with_runners(legs, env):

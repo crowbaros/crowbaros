@@ -882,7 +882,7 @@ class Changes(unittest.TestCase):
                             self.assertEqual(chosen, [*free, ('Depot cache', classify.DEPOT)])
                         elif source == ours['REPO']:
                             self.assertEqual([runner for _, runner in chosen], [
-                                free_of_charge, small, small, large, free_of_charge, large, large, large])
+                                free_of_charge, free_of_charge, small, large, free_of_charge, large, large, large])
                         else:
                             self.assertEqual(chosen, free)
                         self.assertEqual(classify.with_runners([], env), [])
