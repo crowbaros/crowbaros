@@ -116,10 +116,9 @@ def borrow(stub, parent):
         if c['class'] == 'com.crowbaros.Editor' and c.get('thread') == parent), None))
     completed(stub, parent, sent['turn'])
     side.fixture_file(stub, 'window-calls', json.dumps([{'name': 'key', 'arguments': {'id': window, 'key': 'Return'}}]))
-    receipt = side.person(stub, op='work', thread=parent, turn=sent['turn'], key='borrow', instance='fixture',
-                          model='fixture', effort='high', brief='Open the sample app.')
-    session.check('Lever accepts work for a child', receipt['reply'] == 'work-accepted')
-    child = receipt['child']
+    task = side.delegate(stub, parent, 'borrow', 'Open the sample app.', turn=sent['turn'])
+    session.check('The child has its parent’s access', task['access'] == 'parent')
+    child = task['child']
     card = session.wait('The child asks for its own share', lambda: next((
         card for card in side.record(stub, child)['turns'][0].get('share_requests', [])
         if card['state'] == 'waiting'), None))

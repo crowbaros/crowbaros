@@ -2,7 +2,7 @@ import json
 
 from scenarios import drafts, drawer, side
 
-TARGET = dict(instance='fixture', model='fixture', effort='high')
+ACCESS = 'commands'
 PARTS = ['part 1', 'part 2', 'part 3']
 
 
@@ -62,8 +62,8 @@ def resume_unsent(stub, parent):
         if len(group) == 3 and all((t.get('recovery') or {}).get('state') == 'unsent' for t in group):
             return group
 
-    reviews = [dict(TARGET, brief=part, purpose='Read ' + part) for part in PARTS]
-    request = dict(key='draft', purpose='Review the draft', report='group', assignments=reviews)
+    assignments = [dict(side.TARGET, brief=part, purpose='Read ' + part, access=ACCESS) for part in PARTS]
+    request = dict(key='draft', purpose='Review the draft', report='group', assignments=assignments)
     side.fixture_file(stub, 'council', json.dumps(request))
     side.fixture_file(stub, 'hold-review', '')
     side.send(stub, 'Run the council', parent)
@@ -101,7 +101,7 @@ def resume_unsent(stub, parent):
 
 def cancel_repeat(stub, parent):
     session = stub.session
-    receipt = side.person(stub, op='review', thread=parent, turn=1, key='uncertain', brief='wait', **TARGET)
+    receipt = side.delegate(stub, parent, 'uncertain', 'wait', access=ACCESS)
     ask = 'ask-repeat:' + receipt['task']
     session.wait('the child starts its reply',
                  lambda: side.record(stub, receipt['child'])['turns'][0]['answer'] == 'waiting')
