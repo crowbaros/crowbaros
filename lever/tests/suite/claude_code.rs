@@ -2010,7 +2010,7 @@ fn claude_review_command_isolation_refuses_missing_or_contradictory_evidence() {
         script["version"] = json!("2.1.353");
         let cfg = dir.0.join("account");
         common::write_script(&cfg, &script);
-        review(&mut peer, &parent, "bad");
+        review_with(&mut peer, &parent, "bad", "commands-with-scratch");
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{script} {task}");
         let reason = task["task"]["error"].as_str().unwrap();

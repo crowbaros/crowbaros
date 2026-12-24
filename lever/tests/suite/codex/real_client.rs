@@ -142,8 +142,8 @@ fn a_child_uses_its_own_window(model: &str) {
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
     let mut task = windows::assignment(&parent);
-    task["instance"] = json!("real");
-    task["model"] = json!(model);
+    task["assignments"][0]["instance"] = json!("real");
+    task["assignments"][0]["model"] = json!(model);
     let receipt = call(&mut peer, task);
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let child = receipt["tasks"][0]["child"].as_str().unwrap();

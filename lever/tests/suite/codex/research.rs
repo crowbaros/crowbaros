@@ -93,8 +93,12 @@ fn a_task_rejects_unknown_targets_and_incompatible_access_before_launch() {
     assert_eq!(call(&mut peer, request)["code"], "refused");
     for field in ["shares", "access", "history", "mode", "child"] {
         let mut request = with_context(&parent, "invalid");
-        request[field] = json!("forbidden");
-        assert_eq!(call(&mut peer, request)["code"], "invalid-request", "{field}");
+        let mut whole = request.clone();
+        whole[field] = json!("forbidden");
+        request["assignments"][0][field] = json!("forbidden");
+        for request in [whole, request] {
+            assert_eq!(call(&mut peer, request)["code"], "invalid-request", "{field}");
+        }
     }
     for context in [
         Value::Null,

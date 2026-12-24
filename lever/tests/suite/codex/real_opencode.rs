@@ -66,6 +66,7 @@ fn real_opencode_reviews_with_no_tool_but_read() {
     let mut request = review(&parent, "real", "Make the calls.");
     request["assignments"][0]["instance"] = json!("real");
     request["assignments"][0]["model"] = json!(MODEL);
+    request["assignments"][0]["access"] = json!("files-only");
     let receipt = call(&mut peer, request);
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let ended = review_ended(&mut watcher, &receipt);
@@ -89,6 +90,7 @@ fn real_opencode_ends_a_review_that_reaches_for_another_tool() {
     let mut request = review(&parent, "real", "Make the calls.");
     request["assignments"][0]["instance"] = json!("real");
     request["assignments"][0]["model"] = json!(MODEL);
+    request["assignments"][0]["access"] = json!("files-only");
     let receipt = call(&mut peer, request);
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
     let ended = review_ended(&mut watcher, &receipt);
