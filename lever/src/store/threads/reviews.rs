@@ -1,4 +1,4 @@
-use super::returns::{Arrival, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
+use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
     GroupStop, NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store,
     TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, first_line_preview,
@@ -38,11 +38,6 @@ const PARTIAL_ANSWER: &str = "COALESCE(
 
 const TOLD_TURN: &str = "COALESCE(t.return_turn,t.read_turn,(
     SELECT COALESCE(g.heard_turn,g.parent_turn) FROM task_arrivals WHERE task=t.id AND arrival='never'))";
-
-pub(super) const CHOICE_CAN_STAND: &str = "t.person_chose IS NOT 0 AND t.state<>'done'
-    AND (t.ended_at IS NOT NULL OR t.stop_scope IS NOT NULL OR EXISTS (
-        SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-          AND c.state NOT IN ('working','done')))";
 
 fn standing_choices_of(columns: &str) -> String {
     format!(
