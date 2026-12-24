@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 pub(crate) use crate::launcher_client::git::{CloneJob, ClonePlan};
 use crowbar_protocol::lever::{
-    DirectoryIdentity, ProjectSummary, RequestLink, Switches, TaskParent, TaskSummary, TurnOrigin,
+    DirectoryIdentity, ProjectSummary, RequestLink, RetryOffer, SendRetry, Switches, TaskParent, TaskSummary,
+    TurnFailure, TurnOrigin,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -383,10 +384,14 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
         message: String,
+        failure: Option<TurnFailure>,
+        retry: Option<RetryOffer>,
     },
     Interrupted {
         thread: String,
         turn: u64,
+        failure: Option<TurnFailure>,
+        retry: Option<RetryOffer>,
     },
     Catalog {
         scope: CatalogScope,
@@ -444,6 +449,7 @@ pub(crate) enum AgentEvent {
         working: Vec<String>,
         waiting: Vec<String>,
     },
+    ProjectScript(Box<crowbar_protocol::lever::ProjectScriptRun>),
     /// Every wait that outlasts its turn.
     Waits(Vec<WaitWire>),
     /// One wait changed, or ended.
@@ -684,6 +690,10 @@ pub(crate) enum AgentCommand {
         images: Vec<SendImage>,
         documents: Vec<SendDocument>,
         delegate: Option<SendDelegate>,
+    },
+    Retry {
+        thread: String,
+        retry: SendRetry,
     },
     ReadAttachment {
         thread: String,

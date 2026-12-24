@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod projects;
+
 use super::turn::{failure_card, field_fill, yolo_amber};
 use super::*;
 use crate::agent::controller::review::RecheckState;
@@ -8,7 +9,7 @@ use crate::drawer::{
     waits::{wait_title, wait_when},
 };
 use crowbar_actions::time_format::TimeFormat;
-pub(super) use projects::project_items;
+pub(super) use projects::action_notice;
 use std::fmt::Write as _;
 
 pub(super) fn wait_came_line(message: &str) -> String {
@@ -2820,6 +2821,7 @@ impl AgentSurface {
                 .when_some(self.message_check(controller, p, cx), gpui::ParentElement::child)
                 .when(!minimal && !tools && !list_open && ask.is_none(), |area| {
                     area.when_some(self.launch_notice(controller, p, cx), gpui::ParentElement::child)
+                        .children(action_notice(self, controller, p, cx))
                 })
                 .child(
                     div()
@@ -3072,10 +3074,23 @@ impl AgentSurface {
         }
     }
 
-    fn fixed_harness_actions(&self, problem: agent::InstanceUnusable, p: Palette, cx: &mut Context<Self>) -> Div {
+    fn fixed_harness_actions(
+        &self,
+        state: &agent::AgentState,
+        problem: agent::InstanceUnusable,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let status = problem.chip_label();
         let hint = problem.fixed_harness_hint();
-        let (id, label, glyph, action) = if problem.fixable_in_settings() {
+        let (id, label, glyph, action) = if let Some(harness) = state.active_needs_sign_in() {
+            (
+                "sign-in",
+                "Sign in",
+                "terminal",
+                ThreadAction::SignIn(Some(harness.config.id.clone())),
+            )
+        } else if problem.fixable_in_settings() {
             (
                 "composer-lever-settings",
                 "Lever Settings",
@@ -3125,7 +3140,7 @@ impl AgentSurface {
         if controller.pending_question.is_none()
             && let Some(problem) = state.fixed_harness_problem()
         {
-            return Some(self.fixed_harness_actions(problem, p, cx));
+            return Some(self.fixed_harness_actions(state, problem, p, cx));
         }
         if state.takes_text_only() {
             return None;

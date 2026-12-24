@@ -6,12 +6,13 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
-    RequestWire, SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK, TOOL_KEEP_NOTE,
-    TOOL_REQUEST_THREAD, TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnOrigin,
-    TurnWire, canonical_mode_name, steer_offset,
+    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply,
+    RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK,
+    TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire,
+    TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint,
+    steer_offset,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Result, Write, stderr};
 
 /// The answer as it is written out, which knows whether its last line has ended.
@@ -286,6 +287,8 @@ pub(crate) struct ThreadActivity {
     pub(crate) working: HashMap<String, String>,
     /// Answers written so far, shown when the subagent ends, by Lever ID.
     answers: HashMap<String, SubagentAnswer>,
+    prompted: bool,
+    queued: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -294,7 +297,67 @@ struct SubagentAnswer {
     body: String,
 }
 
+pub(crate) fn no_answer(failure: Option<&TurnFailure>, message: Option<&str>) -> String {
+    let message = message.map(str::trim).filter(|text| !text.is_empty());
+    let reason = failure
+        .and_then(TurnFailure::reason)
+        .filter(|_| !message.is_some_and(is_instance_sign_in_hint));
+    match (reason, message) {
+        (Some(reason), Some(message)) => format!("{} ({})", plain(&reason), plain(message)),
+        (Some(reason), None) => plain(&reason).into_owned(),
+        (None, message) => plain(message.unwrap_or_default()).into_owned(),
+    }
+}
+
 impl ThreadActivity {
+    pub(crate) fn for_lines(prompted: bool) -> Self {
+        Self {
+            prompted,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn show_queued(&mut self, answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
+        if queued.state == QueuedState::Queued {
+            self.queued.insert(queued.id.clone());
+        } else {
+            self.queued.remove(&queued.id);
+        }
+        show_queued(answer, queued, thread)
+    }
+
+    pub(crate) fn unanswered(
+        &self,
+        thread: &str,
+        state: &TurnState,
+        failure: Option<&TurnFailure>,
+        message: Option<&str>,
+        offer: Option<&RetryOffer>,
+    ) {
+        if let Some(instance) = failure.and_then(TurnFailure::sign_in)
+            && !message.is_some_and(is_instance_sign_in_hint)
+        {
+            eprintln!("Sign in with `crowbar-agent login --harness {}`.", plain(instance));
+        }
+        let Some(offer) = offer else { return };
+        if self.prompted {
+            eprintln!("Send it again with /retry.");
+        } else {
+            eprintln!("Send it again with `crowbar-agent retry {}`.", plain(thread));
+        }
+        if let Some(says) = offer.leaves_out() {
+            eprintln!("{says}");
+        }
+        if !self.queued.is_empty()
+            && (*state == TurnState::Interrupted || failure.is_some_and(TurnFailure::stops_queue))
+        {
+            eprintln!("What waits behind it goes after that, or once you send another message.");
+        }
+        if failure.is_some_and(TurnFailure::stops_queue) && self.tasks.values().any(TaskSummary::result_waits) {
+            eprintln!("{RESULT_WAITS}");
+        }
+    }
+
     fn should_print_task(&self, task: &TaskSummary) -> bool {
         match self.tasks.get(&task.id) {
             None => true,
@@ -734,7 +797,7 @@ fn delegate_label(delegate: &TurnDelegate) -> String {
 }
 
 /// Prints a queued message's state change to standard error.
-pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
+fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
     let target = queued
         .delegate
         .as_ref()
@@ -890,8 +953,32 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{after_way, format_move_line, format_pending_move_line, refusal_message};
-    use crowbar_protocol::lever::{ErrorCode, HarnessKind, PendingMoveWire, ThreadMoveWire};
+    use super::{after_way, format_move_line, format_pending_move_line, no_answer, refusal_message};
+    use crowbar_protocol::lever::{ErrorCode, FailureCause, HarnessKind, PendingMoveWire, ThreadMoveWire, TurnFailure};
+
+    #[test]
+    fn an_unanswered_turn_gives_the_cause_and_the_harness_words_and_a_sign_in_once() {
+        let failure = |cause| TurnFailure {
+            cause,
+            instance: Some("work".into()),
+            harness: "Codex".into(),
+            offers_sign_in: false,
+        };
+        let signed_out = failure(FailureCause::NotSignedIn);
+        assert_eq!(
+            no_answer(Some(&signed_out), Some("401 Unauthorized")),
+            "Codex needs you to sign in. (401 Unauthorized)"
+        );
+        let hint = crowbar_protocol::lever::instance_sign_in_hint("work").unwrap();
+        assert_eq!(no_answer(Some(&signed_out), Some(&hint)), hint);
+        assert_eq!(no_answer(None, Some(" It broke\n")), "It broke");
+        let later = failure(FailureCause::from("a-later-cause"));
+        assert_eq!(no_answer(Some(&later), Some("It broke")), "It broke");
+        assert_eq!(
+            no_answer(Some(&failure(FailureCause::HarnessStopped)), None),
+            "Codex stopped before it finished."
+        );
+    }
 
     #[test]
     fn an_agent_launch_is_distinct_from_a_persons_message() {

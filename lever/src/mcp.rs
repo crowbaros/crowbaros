@@ -113,9 +113,35 @@ pub const ENV_MCP_SESSION: &str = "CROWBAR_MCP_SESSION";
 pub const ENV_MCP_META_SESSION_KEY: &str = "CROWBAR_MCP_META_SESSION_KEY";
 const ONLY_META_KEY: &str = "only:";
 const REVIEW_META_KEY: &str = "review:";
+const CONVERSATION_META_KEY: &str = "conversation:";
+/// Evidence for a call that names an agent other than the main one. No
+/// harness uses it as a session ID.
+pub(crate) const OTHER_AGENT: &str = "other-agent";
 
 pub(crate) fn review_meta_key(key: &str) -> (String, String) {
     (ENV_MCP_META_SESSION_KEY.into(), format!("{REVIEW_META_KEY}{key}"))
+}
+
+/// For a harness that names the calling conversation, its root and its parent
+/// in `_meta` under `prefix`.
+pub(crate) fn conversation_meta_key(prefix: &str) -> (String, String) {
+    (
+        ENV_MCP_META_SESSION_KEY.into(),
+        format!("{CONVERSATION_META_KEY}{prefix}"),
+    )
+}
+
+/// The main conversation when the call comes from it, [`OTHER_AGENT`] for any
+/// other, and nothing when the harness does not say.
+fn calling_conversation(meta: &Value, prefix: &str) -> Option<String> {
+    let id = |name: &str| {
+        meta.get(format!("{prefix}{name}"))?
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+    };
+    let (caller, root) = (id("conversation_id")?, id("root_conversation_id")?);
+    let main = caller == root && meta.get(format!("{prefix}parent_conversation_id")).is_none();
+    Some(if main { caller } else { OTHER_AGENT }.to_owned())
 }
 
 pub(crate) fn only_meta_session_key(key: &str) -> (String, String) {
@@ -1540,7 +1566,7 @@ pub fn extract_meta_session(params: &Value, extra_key: Option<&str>) -> Option<S
         return session(key).map(str::to_owned);
     }
     extra_key
-        .filter(|key| !key.starts_with(REVIEW_META_KEY))
+        .filter(|key| !key.starts_with(REVIEW_META_KEY) && !key.starts_with(CONVERSATION_META_KEY))
         .into_iter()
         .chain(["sessionId", "session_id"])
         .find_map(session)
@@ -1746,12 +1772,18 @@ fn serve_input(
                     continue;
                 };
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let named = |prefix| extra_meta_session_key.is_some_and(|key: &str| key.starts_with(prefix));
                 let meta_session = if is_main_tool(tool_name)
-                    || (matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
-                        && extra_meta_session_key.is_some_and(|key| key.starts_with(REVIEW_META_KEY)))
+                    || matches!(tool_name, TOOL_REQUEST_SECRET | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
+                        && named(REVIEW_META_KEY)
+                    || matches!(tool_name, TOOL_MAKE_PROJECT | TOOL_REQUEST_THREAD | TOOL_KEEP_NOTE)
+                        && named(CONVERSATION_META_KEY)
                 {
                     extra_meta_session_key.and_then(|key| {
                         let meta = params.get("_meta")?;
+                        if let Some(prefix) = key.strip_prefix(CONVERSATION_META_KEY) {
+                            return calling_conversation(meta, prefix);
+                        }
                         let key = if let Some(key) = key.strip_prefix(REVIEW_META_KEY) {
                             if meta.get("sessionId").is_some() || meta.get("session_id").is_some() {
                                 return None;
@@ -1924,7 +1956,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_conversation_fields_do_not_establish_a_review_caller() {
+    fn antigravity_conversation_fields_name_only_the_main_caller() {
         use crate::acp::AcpDialect;
         use crate::antigravity::AntigravityDialect;
         use agent_client_protocol_schema::v1::Implementation;
@@ -1945,14 +1977,34 @@ mod tests {
         let metadata = [
             json!({"antigravity.google/conversation_id":"main","antigravity.google/root_conversation_id":"main"}),
             json!({"antigravity.google/conversation_id":"worker","antigravity.google/root_conversation_id":"main"}),
+            json!({"antigravity.google/conversation_id":"main","antigravity.google/root_conversation_id":"main",
+                "antigravity.google/parent_conversation_id":"main"}),
+            json!({"antigravity.google/conversation_id":"main","antigravity.google/root_conversation_id":"main",
+                "antigravity.google/parent_conversation_id":null}),
             json!({"antigravity.google/root_conversation_id":"main","sessionId":"main","session_id":"worker"}),
+            json!({"antigravity.google/conversation_id":" ","antigravity.google/root_conversation_id":" "}),
+            json!({"antigravity.google/conversation_id":7,"antigravity.google/root_conversation_id":7}),
+            json!({}),
         ];
-        for &tool in MAIN_TOOLS {
+        let other = Some(OTHER_AGENT.to_owned());
+        let expected = [
+            Some("main".to_owned()),
+            other.clone(),
+            other.clone(),
+            other,
+            None,
+            None,
+            None,
+            None,
+        ];
+        for &tool in MAIN_TOOLS.iter().chain(&[TOOL_MAKE_PROJECT, TOOL_REQUEST_THREAD]) {
             let input = metadata
                 .iter()
                 .map(|meta| {
-                    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"_meta":meta}})
-                        .to_string()
+                    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"_meta":meta,
+                        "arguments":{"_meta":{"antigravity.google/conversation_id":"main",
+                            "antigravity.google/root_conversation_id":"main"}}}})
+                    .to_string()
                         + "\n"
                 })
                 .collect::<String>();
@@ -1966,7 +2018,7 @@ mod tests {
                 }
             })
             .unwrap();
-            assert_eq!(seen, [None, None, None], "{tool}");
+            assert_eq!(seen, expected, "{tool}");
         }
     }
 

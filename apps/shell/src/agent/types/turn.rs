@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
-    CompactionState, GeneratedImageLaunchStatus, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW,
+    CompactionState, GeneratedImageLaunchStatus, RetryOffer, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW,
     TOOL_DESKTOP_CONTEXT, TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE,
-    TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, VideoWire, ViewedImageWire, names_tool,
+    TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, TurnFailure, VideoWire, ViewedImageWire,
+    names_tool,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -829,6 +830,10 @@ pub(crate) struct Turn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cut_answer: Option<u64>,
     pub(crate) state: TurnState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) failure: Option<TurnFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) retry: Option<RetryOffer>,
     /// When the turn began and ended, in seconds: Lever's for a turn read
     /// from its record, and the shell's clock for one it watched.
     #[serde(skip_serializing_if = "Option::is_none")]

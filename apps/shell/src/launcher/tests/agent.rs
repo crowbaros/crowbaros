@@ -1634,7 +1634,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
         assert!(tree.find(Role::MenuItem, row).is_some(), "{row}");
     }
     win.simulate_keystrokes("escape");
-    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    assert!(model.read_with(cx, |m, _| m.scripts.runs.is_empty()));
     let original = model.read_with(cx, |m, _| m.scripts.saved[1].clone());
     let command = format!("make {} --title 'résumé 第三版'", "long-target".repeat(20));
     model.update(cx, |m, _| {
@@ -1663,7 +1663,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     );
     win.simulate_keystrokes("up enter");
     win.run_until_parked();
-    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    assert!(model.read_with(cx, |m, _| m.scripts.runs.is_empty()));
     win.simulate_keystrokes("pageup");
     win.run_until_parked();
     let previous = super::control_center(&mut win, Role::Button, "Previous action");
@@ -1699,7 +1699,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
         assert!(needed <= frame.size.width, "{label:?} needs {needed:?} in {frame:?}");
         win.simulate_keystrokes("enter");
         win.run_until_parked();
-        assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+        assert!(model.read_with(cx, |m, _| m.scripts.runs.is_empty()));
     }
     let tree = crowbar_ui::assert_window_tree(&mut win);
     assert!(tree.find(Role::MenuItem, run).is_some());
@@ -1710,7 +1710,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     assert!(tree.find(Role::Status, "Action unavailable").is_some());
     win.simulate_keystrokes("enter");
     win.run_until_parked();
-    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    assert!(model.read_with(cx, |m, _| m.scripts.runs.is_empty()));
     win.simulate_keystrokes("escape");
     win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
     win.simulate_keystrokes("tab");
@@ -1725,7 +1725,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     let pending = crowbar_ui::assert_window_tree(&mut win);
     win.simulate_keystrokes("down down down enter");
     win.run_until_parked();
-    assert!(model.read_with(cx, |m, _| m.scripts.last.is_none()));
+    assert!(model.read_with(cx, |m, _| m.scripts.runs.is_empty()));
     model.update(cx, |m, _| assert!(m.scripts.receive(Some(actions))));
     cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
     win.run_until_parked();
@@ -1741,10 +1741,10 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     model.update(cx, |m, _| m.tx = events);
     win.simulate_keystrokes("enter");
     win.run_until_parked();
-    assert!(model.read_with(cx, |m, _| m.scripts.running));
+    assert!(model.read_with(cx, |m, _| m.scripts.runs[0].active()));
     service.join().unwrap();
     model.read_with(cx, |m, _| {
-        assert_eq!(m.scripts.status(&m.scripts.saved[1]), Some("Running"));
+        assert_eq!(m.scripts.status(&m.scripts.saved[1]), Some("Starting"));
     });
     win.simulate_keystrokes("ctrl-a backspace");
     win.simulate_input(">screenshot");
@@ -1755,7 +1755,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     let event = replies.recv_blocking().unwrap();
     cx.update(|cx| crate::handle_events(&model, vec![event], cx));
     model.read_with(cx, |m, _| {
-        assert!(!m.scripts.running);
+        assert!(!m.scripts.runs[0].active());
         assert_eq!(m.scripts.status(&m.scripts.saved[1]), Some("Succeeded"));
         assert_eq!(
             m.launcher_history.usage.entries()[0].id,
@@ -1788,7 +1788,7 @@ fn named_actions_review_the_project_folder_and_command_before_a_revision_bound_r
     win.run_until_parked();
     model.read_with(cx, |m, _| {
         assert!(m.scripts.loading && m.agent.project().saved.is_empty());
-        assert!(!m.scripts.running);
+        assert!(!m.scripts.runs[0].active());
         assert_eq!(m.scripts.status(&m.scripts.saved[1]), Some("Succeeded"));
     });
 }

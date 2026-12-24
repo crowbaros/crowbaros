@@ -190,8 +190,8 @@ impl PendingLaunch {
 
 impl Service {
     pub(super) fn launch_from_bridge(&mut self, peer: u64, thread: String, call: &McpCall<'_>) -> RequestOutcome {
-        let Some(source) = self.main_source(thread, call) else {
-            return respond(error_outcome(ErrorCode::Unauthorized, STALE), true);
+        let Some(source) = self.main_source(thread.clone(), call) else {
+            return respond(self.not_main(&thread, STALE), true);
         };
         let Some(args) = crate::mcp::parse_launch(call.arguments) else {
             return respond(

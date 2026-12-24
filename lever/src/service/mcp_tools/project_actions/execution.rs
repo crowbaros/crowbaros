@@ -2,7 +2,7 @@ use super::{
     Caller, CheckedActions, Operation, Plan, RequestOutcome, Service, UNAVAILABLE, WireReply, invalid, mcp_result,
     project_error, refused, respond,
 };
-use super::{label, selected_project};
+use super::{label, selected_project, stale};
 use crate::actions::project::Script;
 use crate::service::wire::{Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, ok_reply};
 use crowbar_protocol::lever::{
@@ -49,10 +49,12 @@ pub(super) fn prepare_run(
     }
     let project = selected_project(service, caller, &request.project)?;
     let revision = project.revision().map_err(project_error)?;
-    if (matches!(caller, Caller::Person) || request.expected_revision.is_some())
+    if (caller.thread().is_none() || request.expected_revision.is_some())
         && request.expected_revision.as_ref() != Some(&revision)
     {
-        return Err(invalid(
+        return Err(stale(
+            caller,
+            "The project changed after this action was reviewed. Review its command and folder, then run it again.",
             "Check the current command and folder with list_projects and give its revision as expected_revision.",
         ));
     }
@@ -94,7 +96,7 @@ pub(super) fn prepare_run(
             }
             Some(main.thread.clone())
         }
-        Caller::Person => {
+        Caller::Person | Caller::Shell => {
             if request.setup && request.thread_id.is_none() {
                 return Err(refused(THREAD));
             }
@@ -322,7 +324,7 @@ impl Service {
                 let Some(thread) = thread else { return true };
                 match &action.caller {
                     Caller::Main(main) => main.thread == thread && turn.is_none_or(|n| main.caller.turn == n),
-                    Caller::Person => {
+                    Caller::Person | Caller::Shell => {
                         turn.is_none()
                             && matches!(&action.plan, Plan::Run(run) if run.thread.as_deref() == Some(thread))
                     }

@@ -7,7 +7,7 @@
 
 use crate::mcp::McpServerSpec;
 use crowbar_protocol::lever::{
-    AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, Review, TurnOrigin, WriteScope,
+    AccessMode, FailureCause, HarnessInstanceConfig, HarnessKind, InstanceState, Review, TurnOrigin, WriteScope,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -241,6 +241,8 @@ pub struct HarnessLaunchOptions {
 #[derive(Debug)]
 pub enum HarnessSpawnError {
     Cgroup(std::io::Error),
+    /// The harness's program is not there, or cannot be executed.
+    Missing(String),
     Harness(String),
 }
 
@@ -248,7 +250,7 @@ impl std::fmt::Display for HarnessSpawnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cgroup(err) => write!(f, "control group placement failed: {err}"),
-            Self::Harness(msg) => f.write_str(msg),
+            Self::Missing(msg) | Self::Harness(msg) => f.write_str(msg),
         }
     }
 }
@@ -448,7 +450,49 @@ pub struct ModelCatalog {
 pub enum TurnOutcome {
     Done,
     Stopped,
-    Failed(String),
+    Failed(Failure),
+}
+
+/// Why a harness did not finish a turn: what it said, and its cause when the
+/// adapter can tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub message: String,
+    pub cause: Option<FailureCause>,
+}
+
+impl Failure {
+    pub fn new(message: impl Into<String>, cause: Option<FailureCause>) -> Self {
+        Self {
+            message: message.into(),
+            cause,
+        }
+    }
+}
+
+impl From<HarnessSpawnError> for Failure {
+    fn from(err: HarnessSpawnError) -> Self {
+        let cause = matches!(err, HarnessSpawnError::Missing(_)).then_some(FailureCause::HarnessMissing);
+        Self::new(err.to_string(), cause)
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::new(message, None)
+    }
+}
+
+impl From<&String> for Failure {
+    fn from(message: &String) -> Self {
+        Self::new(message, None)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        Self::new(message, None)
+    }
 }
 
 /// One session reported by a harness's own store or listing command, before
@@ -654,7 +698,7 @@ pub enum HarnessEvent {
     SessionFailed {
         thread_id: String,
         turn: u64,
-        message: String,
+        failure: Failure,
         no_models: bool,
     },
     ModelSet {
@@ -1053,6 +1097,21 @@ pub trait Harness {
 
     fn review_calls_ready(&self) -> std::task::Poll<bool> {
         std::task::Poll::Ready(true)
+    }
+
+    /// Whether every tool call has to carry the token of the thread's current
+    /// session.
+    fn requires_session_token(&self) -> bool {
+        false
+    }
+
+    /// A call that only the main session may make came without saying who
+    /// made it.
+    fn caller_not_named(&mut self) {}
+
+    /// Why the main session cannot be told from its helpers, if it cannot.
+    fn callers_unknown(&self) -> Option<&'static str> {
+        None
     }
 
     /// Adapters that identify individual calls must reserve each one once.

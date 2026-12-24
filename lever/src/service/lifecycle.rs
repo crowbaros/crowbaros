@@ -674,7 +674,7 @@ impl Service {
                 self.refresh_idle_timers();
                 return Effects {
                     broadcasts: Vec::new(),
-                    replies: pending.replies(error_reply(ErrorCode::HarnessError, &err)),
+                    replies: pending.replies(error_reply(ErrorCode::HarnessError, &err.message)),
                 };
             }
             self.turns.pending_delete_at_mut(i).harness_key = harness_key.clone();

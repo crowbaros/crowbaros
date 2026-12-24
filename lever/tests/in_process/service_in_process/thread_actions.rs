@@ -3917,3 +3917,28 @@ fn removal_preserves_a_verified_owners_project_actions_and_pending_approval() {
     assert_eq!(listed["projects"], json!([]));
     assert_eq!(listed["hidden"][0]["id"], id);
 }
+
+#[test]
+fn a_send_behind_messages_that_wait_for_the_person_says_so() {
+    let mut pair = Pair::new("full-access");
+    pair.harness.set_decline_steer(true);
+    let first = pair.send("queue");
+    assert_eq!(result(&pair.response(&first))["delivered"], "queued");
+    pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: pair.target.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Failed(crowbar_lever::harness::Failure::new(
+            "ECONNREFUSED",
+            Some(crowbar_protocol::lever::FailureCause::Unreachable),
+        )),
+    });
+    pair.service.on_harness_readable(&mut pair.log);
+    for delivery in ["auto", "queue"] {
+        let again = pair.send(delivery);
+        let refused = pair.response(&again).to_string();
+        assert!(
+            refused.contains("This thread waits for the person."),
+            "{delivery}: {refused}"
+        );
+    }
+}

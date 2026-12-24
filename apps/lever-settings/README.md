@@ -202,6 +202,31 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   their own choices. If a saved choice is unavailable, choose another
   value or reset it. A project cannot switch on a harness, widen access,
   allow delegation or grant a Share or root allowance.
+- **Actions** under **Projects** names the commands this project can run,
+  such as **Build PDF** or **Run tests**. Choose **Add action** and give it
+  a name and one line of shell. If the project has several folders, choose
+  the one it runs in. **Edit**, **Remove** and the arrows change the list.
+  **Undo** brings back the action you just removed. Saving runs nothing.
+  Run an action from the project menu in the drawer, from the launcher or
+  by asking the Agent. The Agent can also prepare actions, which appear
+  here like your own.
+  If the project's actions or folders change while you edit, your text stays
+  in the form. The form shows the version saved now and waits for
+  **Save again**. A move,
+  switch or removal that meets a change saves nothing and shows the new list.
+  If Lever disconnects during a save, the page checks the list when it
+  reconnects and closes the form if the action was saved.
+  **Run after creating a copy** proposes the action when the Agent starts
+  a thread in a new copy. It trusts nothing. You approve the exact command
+  before it runs. That approval covers one launch and saves no trust. A
+  fork's separate copy never runs setup. **Trusted copies** lists only the
+  [saved grants](../../lever/README.md#list-projects-and-update-project)
+  and lets you revoke them. Editing an action revokes its trust.
+  If the project is archived or removed while you edit, the form keeps
+  your text until you choose **Cancel**.
+  A project holds up to 16 actions and 12 KB of definitions. A command
+  can take 4 KB. Put longer work in a script file. Keep passwords and
+  keys out of commands. See [how Lever runs an action](../../lever/README.md#run-project-script-and-cancel-project-script).
 - **Image generation** under **Projects** applies to a folder and its
   subfolders. Choose **Manage**. The **Folder** menu includes the project's
   folders, saved limits and **Another folder…** for browsing to a folder or

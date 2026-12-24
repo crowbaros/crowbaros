@@ -5,9 +5,9 @@
 mod drafts;
 mod images;
 mod project_actions;
+pub(crate) use project_actions::ProjectActions;
 #[cfg(test)]
-pub(crate) use project_actions::tests::project_service;
-pub(crate) use project_actions::{ProjectActions, SavedAction};
+pub(crate) use project_actions::tests::{project_service, serve_actions};
 
 use crate::agent::controller::{AgentController, DraftArchive};
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
@@ -468,7 +468,10 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::ChooseProject { .. } => "choose-project",
                 AgentCommand::MakeProject { .. } => "make-project",
                 AgentCommand::ListDirs { .. } => "list-dirs",
-                AgentCommand::Send { .. } | AgentCommand::AskSide(_) | AgentCommand::Recheck { .. } => "send",
+                AgentCommand::Send { .. }
+                | AgentCommand::Retry { .. }
+                | AgentCommand::AskSide(_)
+                | AgentCommand::Recheck { .. } => "send",
                 AgentCommand::ReadAttachment { .. } => "read-attachment",
                 AgentCommand::SetModel { .. } => "set-model",
                 AgentCommand::SetEffort { .. } => "set-effort",
@@ -678,6 +681,24 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::ListDirs { path, exact } => ClientRequest::ListDirs { path, exact },
                 AgentCommand::ResolveDraft { key } => ClientRequest::ResolveDraft { key },
+                AgentCommand::Retry { thread, retry } => ClientRequest::Send {
+                    draft_key: None,
+                    expected_start: None,
+                    thread: Some(thread),
+                    retry: Some(retry),
+                    project: None,
+                    text: String::new(),
+                    cwd: None,
+                    instance: None,
+                    mode: None,
+                    model: None,
+                    effort: None,
+                    switches: None,
+                    shares: Vec::new(),
+                    images: Vec::new(),
+                    documents: Vec::new(),
+                    delegate: None,
+                },
                 AgentCommand::Send {
                     draft_key,
                     project,
@@ -698,6 +719,7 @@ pub(super) fn start_with_stream_clone(
                     cwd: project.as_ref().map(|p| p.primary.clone()),
                     project: project.map(|p| p.id),
                     thread,
+                    retry: None,
                     text,
                     instance,
                     mode,

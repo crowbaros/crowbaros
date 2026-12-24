@@ -283,6 +283,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             expected_start: None,
             project: None,
             thread: Some(thread()),
+            retry: None,
             text: "hello".into(),
             cwd: None,
             instance: None,

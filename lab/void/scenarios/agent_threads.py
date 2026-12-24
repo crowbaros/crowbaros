@@ -519,11 +519,15 @@ class StubModelSession:
 
     def refresh_lever_models(self):
         """Runs the exact `models` refresh `crowbar-agent login` sends on Lever's person socket."""
+        return self.lever_person({'op': 'models', 'refresh': True}, timeout=60)
+
+    def lever_person(self, request, timeout=10):
+        """Send one framed request on Lever's person socket as the person."""
         return self.session.ask_framed(
             f'/run/user/{void_base.PERSON_UID}/crowbar-lever/person',
-            {'op': 'models', 'refresh': True},
+            request,
             user=self.person,
-            timeout=60,
+            timeout=timeout,
         )
 
     def lever_surface(self, request):
@@ -2203,11 +2207,11 @@ def _unreachable_and_no_model(stub):
     )
     time.sleep(0.3)
     s.capture('37-drawer-model-unreachable')
-    unreachable_msg = unreachable['state']['turns'][0]['state'].get('message', '')
+    failure = unreachable['state']['turns'][0].get('failure') or {}
     s.check(
         'with no Model reachable, the drawer reports why the message could not be answered',
-        'Could not reach the Model right now' in unreachable_msg,
-        unreachable_msg,
+        failure.get('cause') == 'unreachable',
+        json.dumps(unreachable['state']['turns'][0]['state']),
     )
     s.run(f'rm -f {stub.home}/.config/opencode/opencode.json')
     stub.refresh_lever_models()

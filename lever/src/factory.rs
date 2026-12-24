@@ -306,6 +306,14 @@ pub(crate) fn review_block(
     }
 }
 
+/// Why a harness that is not running yet will not tell Lever its main agent
+/// from its helpers, if it will not. A version not read yet passes, because
+/// the harness is asked again once it runs.
+pub(crate) fn callers_unknown(kind: HarnessKind, version: Option<&str>) -> Option<&'static str> {
+    let version = version.and_then(crate::version::parse_semver)?;
+    (kind == HarnessKind::Antigravity && version < antigravity::NAMES_CALLERS).then_some(antigravity::CALLERS_UNKNOWN)
+}
+
 pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
     if review_block(instance, version).is_some() {
         return &[];
@@ -587,6 +595,23 @@ mod tests {
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
         instance.program = "./opencode".into();
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+    }
+
+    #[test]
+    fn only_an_antigravity_too_old_to_name_callers_is_refused_before_it_runs() {
+        for (version, named) in [
+            (None, true),
+            (Some("1.5.29"), false),
+            (Some("1.5.30"), true),
+            (Some("9.0.0"), true),
+        ] {
+            assert_eq!(
+                callers_unknown(HarnessKind::Antigravity, version).is_none(),
+                named,
+                "{version:?}"
+            );
+            assert!(callers_unknown(HarnessKind::OpenCode, version).is_none());
+        }
     }
 
     #[test]

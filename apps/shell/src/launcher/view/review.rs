@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Layout, Palette, Window, px};
-use crate::agent::transport::SavedAction;
+use crate::agent::types::SavedAction;
 use gpui::TextRun;
 
 pub(super) fn lines(action: &SavedAction, layout: Layout, p: Palette, w: &Window) -> Option<Vec<String>> {
     let width = px(layout.width - 2. * (layout.inset() + layout.row_start()) - 6.);
     let mut out = Vec::new();
-    for text in [
-        format!("Project · {}", action.project_name),
-        format!("Folder · {}", action.folder),
-        format!("Command · {}", action.command),
-    ] {
+    for text in action.review(None) {
         let run = TextRun {
             len: text.len(),
             font: p.mono.font(),

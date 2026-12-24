@@ -826,6 +826,9 @@ pub struct TurnRecord {
     pub videos: Vec<crowbar_protocol::lever::VideoWire>,
     pub state: TurnState,
     pub error: Option<String>,
+    pub failure: Option<crowbar_protocol::lever::TurnFailure>,
+    /// Whether the turn ended with something of it missing from the record.
+    pub incomplete: bool,
     /// The mode the turn began in, absent for turns recorded before modes.
     pub mode: Option<String>,
     /// `harness` for a turn the harness began itself, with no message from

@@ -114,6 +114,7 @@ impl Service {
                 .ok()
                 .flatten()
                 .is_none_or(|(_, state, _)| matches!(state, TurnState::Done | TurnState::Failed))
+            && !self.recorded().waits_for_retry(thread_id)
     }
 
     /// Re-arms pending waits and queued messages for `thread_id` once its

@@ -57,8 +57,12 @@ fn opening_and_saving_actions_is_inert_and_discovery_pages_only_registered_proje
     );
     let event = read_until(&mut drawer, |f| f["event"] == "projects");
     assert_eq!(event["projects"][0]["name"], "Manuscript");
-    let page = ask_lever(&mut drawer, json!({"op":"list-projects","limit":1}));
+    let shown = ask_lever(&mut drawer, json!({"op":"list-projects","limit":1}));
+    let page = ask_lever(&mut peer, json!({"op":"list-projects","limit":1}));
     let first = &page["projects"][0];
+    let mut without_trust = first.clone();
+    without_trust.as_object_mut().unwrap().remove("trusted_setup");
+    assert_eq!(shown["projects"], json!([without_trust]));
     assert_eq!(first["id"], id);
     assert_eq!(first["name"], "Manuscript");
     assert_eq!(first["pinned"], true);
@@ -128,6 +132,78 @@ fn opening_and_saving_actions_is_inert_and_discovery_pages_only_registered_proje
     assert_eq!(shown["icon"], "pencil");
     assert_eq!(relabeled["scripts"], first["scripts"]);
     assert_eq!(relabeled["exists_on_disk"], false);
+}
+
+#[test]
+fn the_shell_changes_a_projects_labels_and_never_its_actions_trust_or_starting_choices() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let mut drawer = handshake(&lever.surface);
+    let id = open(&mut peer, &book);
+    let revision = save(
+        &mut peer,
+        json!({"op":"update-project","project":id,"scripts":[build()]}),
+    );
+    let before = list(&mut peer);
+    for change in [
+        json!({"scripts":[]}),
+        json!({"scripts":[{"id":"other","name":"Other","command":"touch other"}]}),
+        json!({"trusted_setup":[]}),
+        json!({"defaults":{}}),
+        json!({"name":"Mixed","scripts":[build()]}),
+        json!({"pinned":true,"defaults":{"mode":"full-access"}}),
+    ] {
+        let mut request = json!({"op":"update-project","project":id,"expected_revision":revision});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        let refused = ask_lever(&mut drawer, request.clone());
+        assert_eq!(refused["code"], "unauthorized", "{request} {refused}");
+        assert!(
+            refused["message"].as_str().unwrap().contains("Lever Settings"),
+            "{refused}"
+        );
+        assert_eq!(list(&mut peer), before, "{request}");
+    }
+    save(
+        &mut drawer,
+        json!({"op":"update-project","project":id,"name":"Manuscript","pinned":true,"icon":"pencil"}),
+    );
+    let after = &list(&mut peer)[0];
+    assert_eq!(after["name"], "Manuscript");
+    assert_eq!(after["pinned"], true);
+    assert_eq!(after["scripts"], json!([build()]));
+}
+
+#[test]
+fn a_project_saved_from_an_old_view_is_refused_with_its_own_code_and_words_for_the_person() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let id = open(&mut peer, &book);
+    save(
+        &mut peer,
+        json!({"op":"update-project","project":id,"scripts":[build()]}),
+    );
+    for change in [
+        json!({"op":"update-project","project":id,"scripts":[]}),
+        json!({"op":"update-project","project":id,"expected_revision":"old","scripts":[]}),
+        json!({"op":"update-project","project":id,"expected_revision":"old","name":"Other"}),
+    ] {
+        let refused = ask_lever(&mut peer, change);
+        assert_eq!(refused["code"], "project-changed", "{refused}");
+        assert_eq!(
+            refused["message"],
+            "The project changed, so nothing was saved. Check its actions and try again."
+        );
+    }
+    assert_eq!(list(&mut peer)[0]["scripts"], json!([build()]));
 }
 
 #[test]
@@ -379,9 +455,11 @@ fn setup_trust_names_the_exact_saved_command_and_copy_and_never_follows_a_replac
     lever.signal(libc::SIGTERM);
     assert!(lever.wait().success());
     let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
-    let mut peer = handshake(&lever.surface);
+    let mut peer = handshake(&lever.person);
+    let mut drawer = handshake(&lever.surface);
     let saved = &list(&mut peer)[0];
     assert_eq!(saved["trusted_setup"], exact["trusted_setup"]);
+    assert!(list(&mut drawer)[0].get("trusted_setup").is_none());
     assert_eq!(saved["copies"][0]["path"], *path);
     assert_eq!(saved["copies"][0]["folder"], json!(book));
     let mut revision = revision;

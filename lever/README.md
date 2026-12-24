@@ -725,7 +725,7 @@ with separate guides for [system actions](../base/desktop/skills/crowbaros/syste
 [delegation](../base/desktop/skills/crowbaros/delegation.md).
 
 The [council skill](../base/desktop/skills/council/SKILL.md) is separate. Say
-“Run the council” in an eligible OpenCode, Codex or Claude Code thread.
+“Run the council” in an eligible OpenCode, Codex, Claude Code or Antigravity thread.
 Name three reviewers in the request or in standing instructions. The skill asks
 for missing choices and checks the [review targets](#review-targets)
 for the current folder. [Eligible harnesses](../docs/development/lever-plan.md#what-works-today)
@@ -880,6 +880,35 @@ ACP today:
   reason, and any other error, is `failed`, whether or not a stop was asked
   for. When Lever cancels a stuck prompt itself, the cancellation is a
   failure with a reason. A person’s Stop takes precedence.
+- **Why a turn was not answered.** A failed or interrupted turn carries a
+  `failure` when Lever knows the cause. Its `cause` is `unreachable`,
+  `not-signed-in`, `usage-limit`, `model-unavailable`, `harness-missing` (the
+  program is not there or cannot be executed) or `harness-stopped` (it exited
+  with the message). `instance` and `harness` name what the turn ran on, even
+  after the thread moves. `offers_sign_in` is there when Lever has a way to
+  sign in to that instance. Each adapter reads the cause from the harness's own error codes, or
+  from an exact message the harness is known to write. Anything else has no
+  `failure`. The harness's words stay in `error` either way.
+- **A Model out of reach.** Harnesses try again by themselves, some without
+  end and most without a word to the person. Lever ends the turn as
+  `unreachable` at OpenCode's third try, Claude Code's fifth, or Codex's second
+  notice that it waits for the network. That takes 5 to 12 seconds when the
+  connection is refused, and longer when each try waits for a name lookup.
+  Lever ends a turn in the same way at the fifth try with a sign-in Claude Code's
+  provider refuses. The count starts over when the Model answers. What a
+  command prints meanwhile does not count as an answer. Other trouble, such as
+  a busy server, stays the harness's to wait out. In Codex, each helper has a
+  count of its own. A helper that cannot reach its Model fails alone, and its
+  parent goes on. It stays failed when the parent waits for it again or closes
+  it, and works again only once Codex starts another turn for it. When Lever
+  ends the parent's turn, it also stops the helpers that turn started.
+  Antigravity says nothing for about two minutes and then reports the network
+  trouble as a reply, which Lever records as the failure it is.
+  See [what each harness reported](../docs/development/lever-unanswered-turns-2026-12-23.md).
+- **The Model stays the person's choice.** Lever starts Claude Code with
+  `CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK=1`. Without it, Claude Code moves
+  to another Model by itself when the account cannot use the chosen one. Set
+  the variable to `0` in the instance's environment to allow that.
 - **Empty shell calls.** If OpenCode starts more than 64 distinct pending
   shell calls in a row with no command or output, Lever cancels that
   prompt. A tool update, a populated call, a permission request or text
@@ -3393,8 +3422,8 @@ on the person socket.
 ```
 
 The parent needs confirmed Full access in the same folder. Antigravity's
-Full access does not qualify, so do the work in that thread. A plain
-folder works. The usual [delegation limits](#review), account, Model,
+Full access does not qualify for a desktop task, so do that work in the
+parent. A plain folder works. The usual [delegation limits](#review), account, Model,
 effort and project checks apply. The child must use Codex with verified
 read-only commands, disabled helpers and only Lever’s restricted Crowbar
 bridge. Lever checks the actual tools, thread socket, control group and
@@ -3506,7 +3535,8 @@ A reviewer cannot request another review or list review targets.
 
 Once the outcome is saved, Lever starts one turn on the parent to sum up
 the review. The person's queued messages go first. Requests, native
-subagents, captures and unsaved endings must finish too. Reviews and
+subagents, captures and unsaved endings must finish too. A parent turn that
+[waits for a retry](#sending-a-message-again) goes before it. Reviews and
 waits take turns when both are ready. If the parent's
 harness is disabled the result waits. Lever holds a result that no longer
 fits the parent's folder, harness or access. A parent Stop or archive
@@ -3713,8 +3743,9 @@ and [checks with reused and independent children](../docs/development/lever-hand
 
 #### Reviews through the Crowbar bridge
 
-A main OpenCode, Codex or Claude Code session can ask for a review,
-[research](#research) or a [desktop task](#desktop) while it works.
+A main OpenCode, Codex, Claude Code or Antigravity session can ask for a
+review or [research](#research) while it works. All but Antigravity can also
+ask for a [desktop task](#desktop).
 Lever offers four assignment tools and two [message tools](#task-messages)
 on eligible parent threads. Native subagents and independent reviewers
 cannot use them. The authenticated
@@ -3740,11 +3771,16 @@ prompt. If the recorded references or call IDs cannot be read, review
 tools stay unavailable. Lever retires calls on conflicting evidence,
 withdrawal or refusal. Ordinary tools and native tasks keep working.
 
-Antigravity keeps its ordinary Crowbar tools and Swarm workers. Lever
-withholds assignment and message tools. In the [caller checks](../docs/development/lever-antigravity-caller-2026-12-13.md),
-the coordinator's call carried the expected session ID. No worker call
-reached the tool for comparison. The records used to display a worker's questions
-and report cannot authorize a review.
+Antigravity names the calling conversation, its root and any parent in each
+call's `_meta`. Lever accepts a call only when the conversation is its own
+root, has no parent and is the thread's current session. A native subagent
+names itself and its parent, so Lever refuses it, new or returning. The IDs
+come from the CLI. A Model can put the same names only in the arguments,
+which Lever does not read for this. This needs Antigravity 1.5.30 or later.
+If a version stops naming callers, the thread loses the assignment, message,
+thread and project action tools and is told why. Its other Crowbar tools and
+Swarm workers keep working. A named helper also cannot make the thread into a
+project or ask the person for another thread. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
 
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available
@@ -4008,7 +4044,9 @@ uses a saved confirmation only for the session, harness instance and
 folder that confirmed it. Choosing a mode or cancelling a failed move
 cannot transfer another session's confirmation. For a harness
 with named modes alone, only Full access passes this comparison.
-Antigravity's does not, since the CLI can still limit the session.
+For Antigravity, Lever provides that mode, and a `deny` rule in the CLI's own
+settings can still keep files from the parent. A reviewer from another harness
+does not follow that rule and could read them.
 An `available` entry offers only Models and efforts the adapter can check
 for a review. See the checks for
 [Codex](../docs/development/lever-codex-review-2026-12-13.md),
@@ -4046,6 +4084,8 @@ Use `send_thread` with a thread ID and a plain message. Omit `delivery` for
 A restart waits for cancellation. Finish active assignments and pending
 steers and clear the queue before restarting. If delivery is uncertain,
 Lever will not send the message again. Check the thread before retrying.
+A send to an idle thread is refused while its queued messages
+[wait for the person](#sending-a-message-again). The refusal says so.
 
 Pass `instance`, `model`, `effort` or `mode` only when idle or restarting.
 Use IDs from [`list_harnesses`](#list_harnesses). Lever checks the choices
@@ -4074,9 +4114,9 @@ The result includes `thread_id`, `link`, `state` and `stopped`. A true
 while a harness cancels. A thread's Stop stands until the person sends
 another message.
 
-Both tools require a live main turn in OpenCode, Codex or Claude Code
-with caller verification. A subagent, an attached reviewer, a Plan or
-read-only caller and a harness without proof of the main session cannot
+Both tools require a live main turn in OpenCode, Codex, Claude Code or
+Antigravity with caller verification. A subagent, an attached reviewer, a
+Plan or read-only caller and a harness without proof of the main session cannot
 use them. Both independent threads must belong to the same known project.
 A reviewer’s thread and an attached or read-only Side are never destinations.
 A thread ID, a link or two threads without a project give no authority.
@@ -5004,7 +5044,7 @@ Each entry in the `project-list` reply's `projects` has an `id`, a
 and `is_git_repo`. The Git flag checks for a local Git marker. The
 `copies` field lists verified destinations on the newest page of managed
 copies. Use `copies_before` as `before` with [`project-copies`](#create-project-copy-project-copies-cancel-project-copy)
-for earlier pages. Only the person sees `trusted_setup`.
+for earlier pages. Only the person socket includes `trusted_setup`.
 
 ```json
 {"op":"update-project","project":"p-book","name":"Book","pinned":true,"scripts":[{"id":"pdf","name":"Build PDF","command":"make pdf","run_on_copy_create":true}]}
@@ -5016,6 +5056,11 @@ The reply includes the project's ID and its new revision.
 ```json
 {"reply":"project-updated","project":"p-book","revision":"<revision>"}
 ```
+
+On the surface socket only `name`, `pinned` and `icon` can change. A
+request there with `scripts`, `trusted_setup` or `defaults` changes
+nothing and gives `unauthorized`. The person sets those in Lever
+Settings or on the person socket.
 
 A name is a single line of up to 128 bytes. The person can also set
 `icon` to `folder`, `pencil`, `image`, `terminal` or `file`. A label
@@ -5030,7 +5075,9 @@ A [project watcher](#projects-open-project-add-project-folder-choose-project)
 receives the latest summaries and can read the details again. Give
 the revision from discovery as
 `expected_revision` to guard an edit. Lever requires it to replace
-existing actions, set `defaults` or change setup trust. The person's
+existing actions, set `defaults` or change setup trust. An edit from an
+older revision saves nothing and gives `project-changed`. Read the
+project again before another try. The person's
 `defaults` field follows [`set-project-start`](#set-project-start),
 including its checks on advertised choices and access.
 
@@ -5125,7 +5172,8 @@ Errors: `refused` with what to change, `invalid-request`, `unauthorized`,
 
 To run **Build PDF**, check the saved command and folder with
 [`list-projects`](#list-projects-and-update-project). The person and
-the drawer send the revision they inspected.
+the drawer send the revision they inspected. If the project changed
+since, nothing runs and the code is `project-changed`.
 
 ```json
 {"op":"run-project-script","project":"p-book","script_id":"pdf","expected_revision":"<revision>","thread_id":"t-new"}
@@ -5187,13 +5235,18 @@ Lever runs up to four commands concurrently and one at a time per
 thread. Each command has a 170-second execution limit. A stopped or
 failed action can leave files behind. Inspect them before retrying.
 
+The surface socket runs a saved action apart from any thread. With
+`thread_id` or `"setup":true` it gives `unauthorized` and runs nothing.
+
 For an explicit setup run, the person supplies `"setup":true`, the exact
 `copy_path` and the new `thread_id` in addition to the reviewed action
 and revision. The thread must be in that copy and have no turns. Each
 destination needs its own [grant](#list-projects-and-update-project).
 A setup failure keeps the copy and reports how to retry. Copy creation
-alone never invokes this operation. The action controls in the drawer
-and Settings remain separate work.
+alone never invokes this operation.
+
+Define actions in [Lever Settings](../apps/lever-settings/README.md) and
+run them from the [project menu in the drawer](../apps/shell/README.md#how-it-behaves-on-the-desktop).
 
 #### Folder identity
 
@@ -5322,6 +5375,8 @@ An attached Side doesn’t block recovery of its parent. It stays in its
 old folder and can't send again; archive it or make it independent.
 A single transaction updates all reviewed owners and their working
 directories, preserving relative subfolders and separate registrations.
+A project's actions that name the old path move to the new one. Setup
+trust for the old folder no longer applies.
 It applies the same wait, grant and handoff rules as a move. Tasks
 still running block the change. Finished results not yet returned are
 held, as after a move, and a pending harness choice stays in place,
@@ -5884,6 +5939,9 @@ Request:
   for a chosen project or a single matching project. Pass explicit
   choices separately.
 - `text`: message text (may be empty when `images` is non-empty).
+- `retry`: `{"turn":3}` sends [the message of an unanswered
+  turn](#sending-a-message-again) again. `thread` goes with it and `text` is
+  empty. Any other field gets `invalid-request`, and the message names it.
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
 - `{"op":"read-viewed-image","thread":"...","id":"viewed-..."}`, on the surface socket alone, reads the larger copy of a picture the Agent looked at. The reply is `{"reply":"viewed-image","thread":"...","id":"...","copy":{...},"original":true}`. `copy` has `"state":"kept"` with `width`, `height` and `data_base64` (a PNG of at most 1920 px and 2 MiB), `"state":"removed"` when only the thumbnail is left, or `"state":"unavailable"` when Lever has no such picture or cannot answer. `original` says that a file the picture came from is still there and unchanged.
@@ -5982,7 +6040,7 @@ with Lever's ID for the message and the turn it waits behind, and a
 
 Messages that wait go one at a time, in the order sent, each as its own
 turn, in the thread's mode, Model, and effort as they are when it goes. One goes when the turn before it ends
-`done` or `failed`, and nothing of the thread works, asks, or waits on the
+`done` or `failed`, unless [Retry goes first](#sending-a-message-again), and nothing of the thread works, asks, or waits on the
 harness to say whether it took a message: one it had yet to answer keeps its
 place ahead of those sent after it. Stop drops the messages waiting
 on the thread and keeps them in the record as `dropped`. A message
@@ -6006,6 +6064,59 @@ queued before Lever could check the folder stays queued if the folder
 becomes part of a project. Take it back with `unqueue`, check the
 destination and send it again.
 
+##### Sending a message again
+
+A thread's newest turn carries `"retry":{}` when it failed or was interrupted
+and the person may send its message again. Only the person can, and Lever
+never does it by itself.
+
+```json
+{"op":"send","thread":"t-01a2b3c4d5e6","text":"","retry":{"turn":1}}
+```
+
+The reply is `sent` with a new turn. It holds the same message, attachments
+and requested delegate, and keeps its origin, so a message another Agent wrote
+stays that Agent's. It runs on the thread's harness, Model, effort and
+mode as they are now. The earlier turn keeps its place in the record with what
+it ran. Shares, desktop context and allowances for one use are not repeated.
+
+`"retry":{"ask":"..."}` says that work may happen twice. Lever asks unless the
+record shows that nothing ran. It asks after any act, subagent, assignment,
+changed file, partial reply or later message the turn took, and after a request
+the person answered. It also asks when the turn was cut off, when something of
+it is missing from the record, and for a turn that failed before Lever kept
+track of that. `ask` is a question for the person that names the first act it
+has. Without `"repeat":true`, Lever refuses the request with `may-repeat` and
+the question as it then stands. That can be a new one, such as while Lever
+still compares the files of the turn.
+
+`"retry":{"leaves_out_shares":true}` says that the message had Shares, which
+the person must share again.
+
+Lever checks the turn again as it begins the new one, so a second request, from
+the same surface or another, is `refused`. It gets `working` while a turn or a
+subagent of the thread works. Also refused are a turn the person stopped, an
+assignment's own turn, a turn a wait or the harness began, and one a fork
+copied. [Recovery](#recover-tasks) is for assignments.
+
+Messages that wait behind the turn keep their order. They wait for the person
+after an interruption. They also wait after a turn that can be sent again and
+failed as `unreachable`, `not-signed-in`, `usage-limit` or `harness-missing`,
+since the next message would meet the same trouble. The message sent again goes
+before them, and they follow as its turn and theirs end. The person can instead
+send another message, which goes last and lets them all go, or take them back.
+
+[Results of assignments](#review) wait behind such a failed turn too, even when
+no message does, and come after the messages. The drawer and the terminal say
+that a result waits. The person can also drop it with [Stop group](#stop-group).
+A [wait](#the-harness) that comes due follows the queued messages. When none are
+queued it starts its turn at once, since the person set it to run without them.
+Its turn is then the newest, so the failed one can no longer be sent again.
+
+After any other failure the next message or result goes at once, and its turn
+is then the newest. So does what waits behind a failed turn that has no
+`retry`, such as an assignment's own.
+
 A message that would change the thread's mode, Model, effort, or switches while it
 works is refused with `working`: a turn runs in what it began with, and one
 that waits goes in what the thread is at. So is one sent after the person
@@ -6028,7 +6139,7 @@ says to send it again, and what the harness says is a turn of its own. If the
 harness had already begun answering in that turn, the message took that
 answer over: the turn keeps it, and its prompt goes once the request ends.
 
-Errors include `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `subagent-asks`,
+Errors include `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `may-repeat`, `subagent-asks`,
 `project-error`, `invalid-model`, `invalid-mode`, `invalid-effort`,
 `invalid-switch`, `invalid-request`, and `storage-error` when Lever's database does not take the turn, or has yet to
 take how the thread's last turn ended.
@@ -6215,7 +6326,9 @@ Reply:
 ```
 
 When a turn ended with `"state":"failed"`, the turn object also carries
-`"error":"..."`. When a thread has a saved Model,
+`"error":"..."`. A turn with a [known cause](#the-harness) carries
+`"failure":{...}`, and the newest turn carries `"retry":{...}` when its message
+[can be sent again](#sending-a-message-again). When a thread has a saved Model,
 the reply also carries `"model":"..."`, and when it has an effort,
 `"effort":"..."`. `"switches":{...}` has each switch the person chose or the
 harness reported on, and is omitted when there is none. When a thread has run at least one turn, `"session_instance"`
@@ -6972,17 +7085,20 @@ which the examples below leave out:
 - **`failed`** — the turn failed with a reason. A turn the harness finished
   also fails, with "Lever could not save all of this turn.", when Lever's
   database did not take all of it: the answer still reached who was watching,
-  and the record does not have all of it.
+  and the record does not have all of it. `failure` is there when the
+  [cause is known](#the-harness), and `retry` when the message
+  [can be sent again](#sending-a-message-again).
 
   ```json
-  {"event":"failed","thread":"t-01a2b3c4d5e6","turn":1,"message":"The harness reported an error."}
+  {"event":"failed","thread":"t-01a2b3c4d5e6","turn":1,"message":"ECONNREFUSED: Unable to connect.","failure":{"cause":"unreachable","instance":"opencode","harness":"OpenCode"},"retry":{}}
   ```
 
 - **`interrupted`** — the harness exited unexpectedly mid-turn, or Lever
-  stopped or restarted with the turn still working:
+  stopped or restarted with the turn still working. It carries `failure` and
+  `retry` as `failed` does:
 
   ```json
-  {"event":"interrupted","thread":"t-01a2b3c4d5e6","turn":1}
+  {"event":"interrupted","thread":"t-01a2b3c4d5e6","turn":1,"failure":{"cause":"harness-stopped","instance":"opencode","harness":"OpenCode"},"retry":{"ask":"This turn ran “make install”. Retry may repeat that work."}}
   ```
 
 The last frame on a connection Lever closes though its peer did nothing

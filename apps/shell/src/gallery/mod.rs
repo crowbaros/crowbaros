@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 117] = [
+pub(crate) const SCENES: [&str; 127] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -138,6 +138,7 @@ pub(crate) const SCENES: [&str; 117] = [
     "list-delete",
     "empty",
     "first-run",
+    "first-run-signed-out",
     "first-run-no-harness",
     "commands",
     "models",
@@ -174,10 +175,19 @@ pub(crate) const SCENES: [&str; 117] = [
     "subagents",
     "subagents-open",
     "failed",
+    "failed-ask",
+    "failed-queued",
+    "failed-sign-in",
+    "signed-out",
     "offline",
     "project",
     "project-name",
     "project-folder",
+    "project-actions",
+    "action-review",
+    "action-running",
+    "action-failed",
+    "action-notice",
     "project-clone",
     "project-clone-parent",
     "notes",
@@ -225,6 +235,7 @@ pub(super) enum Then {
     /// Take one of the project popup's ways.
     ProjectSource(&'static str),
     ProjectName(&'static str),
+    SavedActions(Vec<std::sync::Arc<crate::agent::types::SavedAction>>),
     CloneRemote(&'static str),
     BrowseParent,
     /// Open one of the staged quotes, by its place in the tray, to edit it.
@@ -596,6 +607,9 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 Then::ProjectSource(source) => {
                     let _ = window.update(cx, |view, window, cx| view.project_pick(source, window, cx));
                 }
+                Then::SavedActions(actions) => {
+                    model.update(cx, |m, _| m.scripts.receive(Some(actions)));
+                }
                 Then::CloneRemote(text) => {
                     let _ = window.update(cx, |view, _, cx| view.set_clone_remote(text, cx));
                 }
@@ -782,6 +796,7 @@ mod tests {
                         crowbar_fs::new_folder::PROJECTS_PLACE.into(),
                     )),
                     Then::ProjectSource(_) => AgentIntent::Action(ThreadAction::ToggleProjectBrowse),
+                    Then::SavedActions(_) => continue,
                     Then::ProjectName(text) => AgentIntent::ProjectNameChanged(text.into()),
                     Then::CloneRemote(text) => AgentIntent::ProjectRemoteChanged(text.into()),
                     Then::BrowseParent => AgentIntent::Action(ThreadAction::BrowseProjectParent),
@@ -850,6 +865,20 @@ mod tests {
             }
             match name {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
+                "first-run-signed-out" => {
+                    assert!(
+                        state.needs_first_run_card() && state.no_harness_signed_in().is_some(),
+                        "{name}"
+                    );
+                }
+                "signed-out" => {
+                    assert!(state.no_harness_signed_in().is_some() && !state.can_send(), "{name}");
+                    assert_eq!(controller.current_draft(), "Find the largest folders", "{name}");
+                }
+                "failed-ask" => assert!(controller.confirming_retry(), "{name}"),
+                "failed-queued" => {
+                    assert!(state.queue_waits_for_person() && state.result_waits_behind(1), "{name}");
+                }
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
                 "viewed-image"
                 | "viewed-images"
@@ -1164,6 +1193,7 @@ mod tests {
                     let ask = controller.render_snapshot().pending_ask;
                     assert!(ask.is_some_and(|ask| ask.note_request().is_some()), "{name}");
                 }
+                "action-notice" => assert!(controller.state().list_view(), "{name}"),
                 "notes"
                 | "notes-empty"
                 | "notes-forgotten"
@@ -1173,7 +1203,11 @@ mod tests {
                 | "project-name"
                 | "project-folder"
                 | "project-clone"
-                | "project-clone-parent" => {
+                | "project-clone-parent"
+                | "project-actions"
+                | "action-review"
+                | "action-running"
+                | "action-failed" => {
                     assert!(controller.project_form_open(), "{name}");
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),

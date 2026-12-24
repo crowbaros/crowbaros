@@ -4,7 +4,7 @@ use super::super::instances::{ScopeCheck, ScopeStart};
 use super::super::thread_access::{
     InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances,
     checking_instances_timed_out, live_mode, live_session, parent_stopped, parent_unavailable, stale, unavailable,
-    within,
+    waits_for_person, within,
 };
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure};
@@ -186,7 +186,9 @@ impl Action {
     }
 
     fn start(service: &mut Service, owner: &str, call: &McpCall<'_>) -> Result<Started, RequestOutcome> {
-        let caller = service.claim_main_call(owner, call, None).ok_or_else(stale)?;
+        let Some(caller) = service.claim_main_call(owner, call, None) else {
+            return Err(service.not_main(owner, super::caller::STALE));
+        };
         let mut args = ThreadAction::parse(call.tool, call.arguments).map_err(invalid)?;
         let to_parent = service
             .recorded()
@@ -359,6 +361,10 @@ impl Action {
             return Err(invalid(
                 "A message is already queued. Let it run or remove it before restarting.",
             ));
+        }
+        if prior.working_turn.is_none() && !target.queue.is_empty() && service.recorded().queue_waits_for_person(thread)
+        {
+            return Err(waits_for_person());
         }
         if prior.working_turn.is_none() && (!service.free_for_machine_turn(thread) || !target.queue.is_empty()) {
             return Err(stale());

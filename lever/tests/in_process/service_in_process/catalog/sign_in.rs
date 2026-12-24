@@ -522,7 +522,7 @@ fn the_clis_own_refusal_reaches_the_thread_of_a_signed_out_antigravity() {
         HarnessEvent::SessionFailed {
             thread_id: thread.clone(),
             turn: 1,
-            message: message.into(),
+            failure: message.into(),
             no_models: false,
         },
     ]);

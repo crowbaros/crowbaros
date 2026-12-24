@@ -8,6 +8,7 @@ use crate::agent::{
         SubagentState, ThreadSummary, Turn, TurnState, WaitWire, unix_now,
     },
 };
+use crowbar_protocol::lever::{FailureCause, RetryOffer, TurnFailure};
 
 use crowbar_protocol::lever::SwitchInfo;
 
@@ -229,6 +230,8 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
@@ -572,12 +575,19 @@ pub(super) fn trouble_thread() -> ResumedThread {
         1,
         "Find out why the nightly backup has not run since Tuesday.",
         "",
-        TurnState::Failed(
-            "The Model stopped answering: the provider returned 529 (overloaded). Send the message again to retry."
-                .into(),
-        ),
+        TurnState::Failed("ECONNREFUSED: Unable to connect. Is the computer able to access the url?".into()),
         (4000, 3970),
     );
+    first.failure = Some(TurnFailure {
+        cause: FailureCause::Unreachable,
+        instance: Some("opencode".into()),
+        harness: "OpenCode".into(),
+        offers_sign_in: false,
+    });
+    first.retry = Some(RetryOffer {
+        ask: Some("This turn ran “sv status backup”. Retry may repeat that work.".into()),
+        leaves_out_shares: false,
+    });
     first.acts = vec![act(
         "a1",
         "command",
@@ -1205,6 +1215,47 @@ pub(super) fn on(mut thread: ThreadSummary, instance: &str, harness: &str, model
     thread.harness_name = Some(harness.into());
     thread.model = Some(model.into());
     thread
+}
+
+pub(super) fn holds_messages(turn: &mut Turn) {
+    turn.acts.clear();
+    turn.retry = Some(RetryOffer {
+        ask: None,
+        leaves_out_shares: true,
+    });
+    turn.queued = vec![Queued {
+        id: "q1".into(),
+        text: "Then tell me how much room the backups take.".into(),
+        state: "queued".into(),
+        images: Vec::new(),
+        documents: Vec::new(),
+        delegate: None,
+    }];
+    let mut result = timeline_thread().turns.remove(0).tasks.remove(0);
+    result.return_pending = true;
+    turn.tasks = vec![result];
+}
+
+pub(super) fn needs_sign_in(turn: &mut Turn) {
+    turn.acts.clear();
+    turn.state = TurnState::Failed("Not logged in · Please run /login".into());
+    turn.failure = Some(TurnFailure {
+        cause: FailureCause::NotSignedIn,
+        instance: Some("claude-code".into()),
+        harness: "Claude Code".into(),
+        offers_sign_in: true,
+    });
+    turn.retry = Some(RetryOffer::default());
+}
+
+pub(super) fn signed_out() -> AgentEvent {
+    let mut event = instances();
+    if let AgentEvent::Instances(snapshot) = &mut event {
+        for instance in snapshot.instances.iter_mut().filter(|instance| instance.config.enabled) {
+            instance.state = crowbar_protocol::lever::InstanceState::NotSignedIn;
+        }
+    }
+    event
 }
 
 /// The harness instances Lever has: OpenCode, a Claude Code, and a second
@@ -1873,4 +1924,56 @@ pub(super) fn project_list(concurrent: bool) -> Vec<AgentEvent> {
         offer(),
         efforts(),
     ]
+}
+
+pub(super) fn project_actions() -> (
+    Vec<std::sync::Arc<crate::agent::types::SavedAction>>,
+    crowbar_protocol::lever::ProjectScriptRun,
+    crowbar_protocol::lever::ProjectScriptRun,
+) {
+    use crate::agent::types::SavedAction;
+    use crowbar_protocol::lever::{ProjectCopyLocation, ProjectScriptRun, ProjectScriptStatus};
+
+    let folder = format!("{HOME}/Writing/Manuscript");
+    let mut pdf = SavedAction::sample("book", "pdf", &folder);
+    pdf.project_name = "Manuscript".into();
+    pdf.command =
+        "pandoc chapters/*.md --toc --pdf-engine=xelatex --metadata title='The Harbor' -o build/book.pdf".into();
+    pdf.copies.push(ProjectCopyLocation {
+        id: "c-book".into(),
+        path: format!("{HOME}/Copies/c-book/Manuscript"),
+        folder: folder.clone(),
+        branch: Some("shorter-opening".into()),
+    });
+    let mut tests = pdf.clone();
+    tests.script_id = "tests".into();
+    tests.name = "Run tests".into();
+    tests.command = "make check".into();
+    let running = ProjectScriptRun {
+        run_id: "a-1".into(),
+        project: "book".into(),
+        script_id: "pdf".into(),
+        name: pdf.name.clone(),
+        command: pdf.command.clone(),
+        cwd: folder,
+        thread_id: None,
+        setup: false,
+        status: ProjectScriptStatus::Running,
+        elapsed_ms: 74_000,
+        stdout: (1..=14).map(|n| format!("Reading chapters/{n:02}.md\n")).collect(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+        exit_code: None,
+        signal: None,
+        diagnostic: None,
+    };
+    let failed = ProjectScriptRun {
+        status: ProjectScriptStatus::Failed,
+        stderr: "chapters/09.md:41: missing figure harbor-map.png\nError producing PDF.\n".into(),
+        exit_code: Some(43),
+        diagnostic: Some("The command failed (exit status: 43). Check its output before retrying.".into()),
+        ..running.clone()
+    };
+    (vec![pdf.into(), tests.into()], running, failed)
 }

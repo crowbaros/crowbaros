@@ -52,7 +52,7 @@ pub(crate) mod testing {
 
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    Departing, EffortSelector, EffortTarget, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities,
+    Departing, EffortSelector, EffortTarget, ExternalSession, Failure, FirstTitleTiming, Harness, HarnessCapabilities,
     HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
 use crate::harness_process::HarnessProcess;
@@ -183,7 +183,8 @@ pub(super) struct PromptCalls {
     stopping: bool,
     worker_statuses: HashMap<String, ToolCallStatus>,
     empty_calls: HashSet<String>,
-    cancel_reason: Option<String>,
+    cancel_reason: Option<Failure>,
+    notice: Option<Failure>,
 }
 
 pub(super) enum PendingRpc {
@@ -971,6 +972,22 @@ impl Harness for AcpHarness {
 
     fn session_current_model(&self, session_id: &str) -> Option<&str> {
         self.session_models.get(session_id).map(String::as_str)
+    }
+
+    fn review_calls_ready(&self) -> std::task::Poll<bool> {
+        std::task::Poll::Ready(self.dialect.callers_unknown().is_none())
+    }
+
+    fn requires_session_token(&self) -> bool {
+        self.dialect.requires_session_token()
+    }
+
+    fn caller_not_named(&mut self) {
+        self.dialect.caller_not_named();
+    }
+
+    fn callers_unknown(&self) -> Option<&'static str> {
+        self.dialect.callers_unknown()
     }
 
     fn session_current_mode(&self, session_id: &str) -> Option<&str> {

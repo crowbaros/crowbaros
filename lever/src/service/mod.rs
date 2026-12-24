@@ -32,6 +32,7 @@ mod queue;
 mod record;
 mod record_parts;
 mod requests;
+mod retry;
 mod root_asks;
 mod secrets;
 mod share_audit_state;
@@ -190,6 +191,9 @@ mod tests {
         drop(db);
         let effects = service.wake(&mut log);
         assert_eq!(effects.broadcasts.len(), 1);
+        let ended = serde_json::to_value(&effects.broadcasts[0].message).unwrap();
+        assert_eq!(ended["event"], "interrupted");
+        assert!(ended["retry"]["ask"].is_string(), "{ended}");
         let db = rusqlite::Connection::open(&db_path).unwrap();
         assert_eq!(
             db.query_row("SELECT state FROM turns WHERE thread_id='thread'", [], |row| row
@@ -198,6 +202,36 @@ mod tests {
             "interrupted"
         );
         assert_eq!(service.journal.retry_wait(), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_act_of_levers_own_that_is_not_saved_marks_the_turn_incomplete() {
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-lost-act-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("lever.sqlite"), 1).unwrap();
+        let mut turns = turns::TurnTracker::default();
+        let mut journal = journal::WriteBehindJournal::default();
+        let db = rusqlite::Connection::open(dir.join("lever.sqlite")).unwrap();
+        db.execute_batch(
+            "INSERT INTO threads (id, title, cwd, created_at, updated_at) VALUES ('thread', 'Thread', '/', 1, 1);
+             INSERT INTO turns (thread_id, turn_number, message, state, created_at) VALUES ('thread', 1, 'Message', 'failed', 1);
+             CREATE TRIGGER refuse BEFORE INSERT ON acts BEGIN SELECT RAISE(ABORT, 'full'); END;",
+        )
+        .unwrap();
+        let act = own_act::OwnAct {
+            call_id: "input-1",
+            kind: "input",
+            title: "Click",
+            state: &crowbar_protocol::lever::ActState::Done,
+            detail: None,
+        };
+        let told = record::Recorder::new(&store, &mut journal, &mut turns).own_act("thread", 1, None, act);
+        assert!(told.is_empty());
+        assert_eq!(journal.retry_wait(), Some(journal::UNSAVED_RETRY));
+        journal.flush(&store);
+        assert_eq!(journal.retry_wait(), None);
+        assert!(store.get_thread("thread").unwrap().unwrap().turns[0].incomplete);
         let _ = std::fs::remove_dir_all(dir);
     }
 

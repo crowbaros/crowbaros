@@ -611,6 +611,7 @@ pub(crate) enum MenuItem {
     RemoveProject,
     ConfirmRemoval,
     CancelRemoval,
+    ProjectActions,
     ProjectSettings,
     ProjectNotes,
     PinProject,
@@ -653,6 +654,7 @@ impl MenuItem {
             MenuItem::RemoveProject => "remove-project",
             MenuItem::CancelRemoval => "cancel-removal",
             MenuItem::ConfirmRemoval => "confirm-removal",
+            MenuItem::ProjectActions => "project-actions",
             MenuItem::ProjectSettings => "project-settings",
             MenuItem::ProjectNotes => "project-notes",
             MenuItem::KeepNote => "keep-note",
@@ -728,6 +730,7 @@ pub(crate) fn project_menu(
                 if focused { "All projects" } else { "Focus on project" },
                 ready,
             ),
+            entry(MenuItem::ProjectActions, "Actions…", connected && ready),
             entry(MenuItem::ProjectNotes, "Notes…", connected && ready),
         ],
         vec![

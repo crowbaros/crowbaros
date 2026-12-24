@@ -123,6 +123,9 @@ wire_word! {
         InvalidSwitch => "invalid-switch",
         KeyringError => "keyring-error",
         Locked => "locked",
+        /// Sending a message again may repeat work, and the person has yet to
+        /// choose that.
+        MayRepeat => "may-repeat",
         NeedsHistory => "needs-history",
         NoHarness => "no-harness",
         NoInstance => "no-instance",
@@ -133,6 +136,8 @@ wire_word! {
         NoWait => "no-wait",
         NotInstalled => "not-installed",
         NotShared => "not-shared",
+        /// The project changed after the caller read it. Read it again.
+        ProjectChanged => "project-changed",
         ProjectError => "project-error",
         Refused => "refused",
         SettingsError => "settings-error",
@@ -173,6 +178,25 @@ wire_word! {
         Stopped => "stopped",
         /// Lever or its harness went away while it worked.
         Interrupted => "interrupted",
+    }
+}
+
+wire_word! {
+    /// Why a turn was not answered, where the harness said so in a way Lever
+    /// knows. Any other failure has the harness's message alone.
+    FailureCause {
+        /// The harness could not reach its Model.
+        Unreachable => "unreachable",
+        /// The harness has no sign-in, or its provider refused the one it has.
+        NotSignedIn => "not-signed-in",
+        /// The account has reached a usage or spending limit.
+        UsageLimit => "usage-limit",
+        /// The Model does not exist for this account, or is out of capacity.
+        ModelUnavailable => "model-unavailable",
+        /// The harness's program could not be started.
+        HarnessMissing => "harness-missing",
+        /// The harness exited while it had the message.
+        HarnessStopped => "harness-stopped",
     }
 }
 

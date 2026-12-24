@@ -154,7 +154,7 @@ impl ClaudeHarness {
                     events.push(HarnessEvent::SessionFailed {
                         thread_id: spawn.thread_id,
                         turn: spawn.turn,
-                        message: message.into(),
+                        failure: message.into(),
                         no_models: false,
                     });
                 } else if let Some((turn, thread_id)) = self.active_turn.take() {
@@ -365,7 +365,7 @@ impl ClaudeHarness {
                     events.push(HarnessEvent::SessionFailed {
                         thread_id,
                         turn,
-                        message,
+                        failure: message.into(),
                         no_models: false,
                     });
                     return;
@@ -379,7 +379,7 @@ impl ClaudeHarness {
                     events.push(HarnessEvent::SessionFailed {
                         thread_id,
                         turn,
-                        message: msg,
+                        failure: msg.into(),
                         no_models: false,
                     });
                     return;
@@ -832,6 +832,9 @@ impl ClaudeHarness {
         let Some(ev_type) = ev.get("type").and_then(Value::as_str) else {
             return;
         };
+        if parent_id.is_none() && ev_type.starts_with("content_block") {
+            self.api_failure.heard_from_model();
+        }
         match ev_type {
             "message_start" => {
                 if let Some(pid) = parent_id {
@@ -922,6 +925,15 @@ impl ClaudeHarness {
         let parent_id = value.get("parent_tool_use_id").and_then(Value::as_str);
         if parent_id.is_none() && self.active_turn.is_none() {
             return;
+        }
+        if parent_id.is_none() {
+            if value["is_api_error_message"] == true {
+                self.api_failure.reported(value);
+                return;
+            }
+            if value["aborted"] != true {
+                self.api_failure.heard_from_model();
+            }
         }
         if let Some(pid) = parent_id
             && !self.launcher_to_task.contains_key(pid)
@@ -1226,6 +1238,14 @@ impl ClaudeHarness {
         };
 
         match subtype {
+            "api_retry"
+                if value["parent_tool_use_id"].is_null()
+                    && self.active_turn.is_some()
+                    && !self.stop_requested
+                    && self.api_failure.gives_up_on(value) =>
+            {
+                self.interrupt();
+            }
             "init" => self.read_fast_state(&thread_id, value, events),
             "compact_boundary" if value["parent_tool_use_id"].is_null() => {
                 self.forget_context_request();
@@ -1482,6 +1502,16 @@ impl ClaudeHarness {
         }
     }
 
+    pub(super) fn interrupt(&mut self) {
+        let Some(transport) = self.transport.as_mut() else {
+            return;
+        };
+        self.caller.end();
+        let req_id = transport.next_request_id();
+        transport.send_json(&interrupt_request(&req_id));
+        self.pending_controls.insert(req_id, PendingControl::Interrupt);
+    }
+
     pub(super) fn send_cancel_for_pending_steers(&mut self) {
         let mut to_cancel = Vec::new();
         for steer in &mut self.pending_steers {
@@ -1556,7 +1586,8 @@ impl ClaudeHarness {
                     .unwrap_or("Claude Code did not finish the turn.")
                     .to_string()
             };
-            TurnOutcome::Failed(self.redact_for_thread(Some(&thread_id), &raw_msg))
+            let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
+            TurnOutcome::Failed(self.api_failure.end(value, message))
         } else {
             TurnOutcome::Done
         };

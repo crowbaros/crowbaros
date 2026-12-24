@@ -36,6 +36,7 @@ pub(crate) enum ProjectError {
     MissingFolder(String),
     Filesystem(String),
     Storage(String),
+    Changed(&'static str),
 }
 
 impl ProjectError {
@@ -48,6 +49,7 @@ impl ProjectError {
             Self::Cancelled => ErrorCode::Cancelled,
             Self::Storage(_) => ErrorCode::StorageError,
             Self::Invalid(_) => ErrorCode::InvalidRequest,
+            Self::Changed(_) => ErrorCode::ProjectChanged,
             Self::MissingFolder(_) | Self::Filesystem(_) => ErrorCode::ProjectError,
         }
     }
@@ -55,6 +57,7 @@ impl ProjectError {
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Cancelled => "The copy was cancelled. The original is unchanged.",
+            Self::Changed(msg) => msg,
             Self::Invalid(msg) | Self::MissingFolder(msg) | Self::Filesystem(msg) | Self::Storage(msg) => msg,
         }
     }

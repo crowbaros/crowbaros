@@ -3,7 +3,7 @@ use super::{AgentIntent, AgentSurface, PROJECT_NAME_FIELD};
 use crate::theme::Palette;
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_ui::{TextInput, TextInputEvent};
-use gpui::{App, AppContext, Context, Entity, Focusable, ScrollHandle, Subscription, Window, px};
+use gpui::{App, AppContext, Context, Entity, Focusable, Pixels, ScrollHandle, Subscription, Window};
 
 pub(super) struct ProjectFolderInput {
     pub(super) remote: Entity<TextInput>,
@@ -63,8 +63,8 @@ impl ProjectFolderInput {
         self.note.set_palette(palette, cx);
     }
 
-    pub(super) fn scroll_review(&self, key: &str) -> bool {
-        super::reading::scroll_by_key(&self.review_scroll, key, px(18.))
+    pub(super) fn scroll_review(&self, key: &str, line: Pixels) -> bool {
+        super::reading::scroll_by_key(&self.review_scroll, key, line)
     }
 
     pub(super) fn can_review(&self, name: &Entity<TextInput>, window: &Window, cx: &App) -> bool {

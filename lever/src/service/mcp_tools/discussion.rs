@@ -2,7 +2,7 @@ use super::super::decode::{DiscussionAction, DiscussionCall};
 use super::super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
 use super::super::wire::Effects;
 use super::reviews::tool_json;
-use super::{McpCall, RequestOutcome, Service, mcp, mcp_result, review_reply, stale_review_caller};
+use super::{McpCall, RequestOutcome, Service, mcp, mcp_result, review_reply};
 use crate::store::{DiscussionScope, NewTaskMessage, PostResult, ReviewFolder, TaskEvidence};
 use crowbar_protocol::lever::TaskChild;
 use std::time::{Duration, Instant};
@@ -67,7 +67,7 @@ fn parse(call: &McpCall<'_>) -> Option<(Option<String>, DiscussionAction)> {
 impl Service {
     pub(super) fn start_discussion(&mut self, peer: u64, thread: &str, call: &McpCall<'_>) -> RequestOutcome {
         let Some(caller) = self.claim_main_call(thread, call, None) else {
-            return review_reply(stale_review_caller());
+            return review_reply(self.not_main(thread, super::reviews::STALE_REVIEW));
         };
         if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
             return refused("Keep private input and shares out of task messages.");

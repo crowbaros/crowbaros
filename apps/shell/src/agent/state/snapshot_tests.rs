@@ -223,6 +223,8 @@ fn full_turn() -> Turn {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         steered: vec![
             Steer {
@@ -317,6 +319,8 @@ fn bare_turn(turn: u64, state: TurnState) -> Turn {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),

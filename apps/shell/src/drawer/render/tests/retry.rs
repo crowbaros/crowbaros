@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::agent::AgentIntent;
+use crate::agent::types::AgentCommand;
+use crate::agent::wire::parse_agent_event;
+use crate::model::Model;
+use crowbar_protocol::lever::{CONTINUE_MESSAGE, RESULT_WAITS, SendRetry};
+use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
+use serde_json::{Value, json};
+use std::sync::mpsc::Receiver;
+
+const RAN: &str = "This turn ran “make install”. Retry may repeat that work.";
+
+struct Drawer<'a> {
+    model: Entity<Model>,
+    view: Entity<super::super::AgentSurface>,
+    win: &'a mut VisualTestContext,
+    commands: Receiver<AgentCommand>,
+}
+
+impl<'a> Drawer<'a> {
+    fn open(cx: &'a mut TestAppContext, width: f32) -> Self {
+        cx.update(crate::ui::bind_keys);
+        cx.update(crate::composer::bind);
+        let model = review_drawer(cx);
+        let (tx, commands) = crate::agent::CommandSender::capture_commands();
+        model.update(cx, |m, _| m.agent_tx = Some(tx));
+        let surface = model.clone();
+        let (view, win) = cx.add_window_view(|_, cx| {
+            super::super::AgentSurface::new(surface, "Virtual-1".into(), 0., width, false, cx)
+        });
+        win.simulate_resize(size(px(width), px(720.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        Self {
+            model,
+            view,
+            win,
+            commands,
+        }
+    }
+
+    fn hear(&mut self, event: &Value) {
+        let event = parse_agent_event(event).unwrap();
+        self.model.update(self.win, |m, _| {
+            let _ = m.agent.handle_event(event);
+        });
+        self.win.update(|w, _| w.refresh());
+        self.win.run_until_parked();
+    }
+
+    fn turn(&mut self, turn: &Value) {
+        self.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[turn]}));
+    }
+
+    fn labels(&mut self) -> Vec<String> {
+        let tree = crowbar_ui::capture_window_tree(self.win).unwrap();
+        tree.nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect()
+    }
+
+    fn shows(&mut self, label: &str) -> bool {
+        self.labels().iter().any(|shown| shown == label)
+    }
+
+    fn offers(&mut self, name: &str) -> bool {
+        let tree = crowbar_ui::capture_window_tree(self.win).unwrap();
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Button && node.label() == Some(name))
+    }
+
+    fn click(&mut self, control: &str) {
+        click_drawer_control(&self.view, self.win, control);
+    }
+
+    fn type_draft(&mut self, text: &str) {
+        let input = self.view.read_with(self.win, |v, _| v.input.clone());
+        input.update(self.win, |input, cx| input.set_text(text, cx));
+        self.win.run_until_parked();
+    }
+
+    fn draft(&mut self) -> String {
+        self.model
+            .read_with(self.win, |m, _| m.agent.current_draft().to_owned())
+    }
+
+    fn composer_focused(&mut self) -> bool {
+        let view = self.view.clone();
+        self.win
+            .update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w))
+    }
+
+    fn retries(&self) -> Vec<(String, SendRetry)> {
+        let sent = self.commands.try_iter().filter_map(|command| match command {
+            AgentCommand::Retry { thread, retry } => Some((thread, retry)),
+            AgentCommand::Send { text, .. } => panic!("sent {text}"),
+            _ => None,
+        });
+        sent.collect()
+    }
+}
+
+fn failed(turn: u64, failure: Value, retry: Value) -> Value {
+    json!({"turn":turn,"message":"Install it","state":"failed","error":"ECONNREFUSED 10.0.0.1","failure":failure,"retry":retry})
+}
+
+fn cause(cause: &str) -> Value {
+    json!({"cause":cause,"instance":"work","harness":"Codex"})
+}
+
+#[gpui::test]
+fn an_unanswered_message_says_why_and_retry_sends_it_once_leaving_the_draft_alone(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    drawer.turn(&failed(1, cause("unreachable"), json!({})));
+    let says = "Not answered. Codex could not reach its Model. Check your connection.";
+    assert!(drawer.shows(says), "{:?}", drawer.labels());
+    drawer.type_draft("Something else");
+    drawer.click("retry:1");
+    let retry = SendRetry { turn: 1, repeat: false };
+    assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
+    assert_eq!(drawer.draft(), "Something else");
+    assert!(!drawer.offers("Retry"), "a second press has nothing to press");
+    assert!(drawer.composer_focused());
+    drawer.hear(&json!({"reply":"sent","thread":"parent","turn":2}));
+    drawer.hear(&json!({"event":"message","thread":"parent","turn":2,"text":"Install it"}));
+    assert_eq!(drawer.draft(), "Something else");
+    assert!(drawer.shows(says), "the failed turn stays");
+    assert!(!drawer.offers("Retry"));
+}
+
+#[gpui::test]
+fn retry_works_from_the_keyboard_and_a_held_key_sends_once(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    drawer.turn(&failed(1, cause("usage-limit"), json!({})));
+    focus_button(drawer.win, "Retry");
+    press_and_hold(drawer.win, "enter");
+    assert_eq!(drawer.retries().len(), 1);
+}
+
+#[gpui::test]
+fn work_that_ran_is_named_and_a_second_press_never_repeats_it(cx: &mut TestAppContext) {
+    for width in [320., 440., 900.] {
+        let mut drawer = Drawer::open(cx, width);
+        drawer.turn(&failed(1, cause("unreachable"), json!({"ask":RAN})));
+        assert!(!drawer.shows(RAN));
+        focus_button(drawer.win, "Retry");
+        press_and_hold(drawer.win, "enter");
+        press_and_hold(drawer.win, "enter");
+        assert!(drawer.shows(RAN), "{:?}", drawer.labels());
+        assert!(drawer.retries().is_empty());
+        drawer.win.simulate_keystrokes("escape");
+        drawer.win.run_until_parked();
+        assert!(!drawer.shows(RAN), "Escape takes the question back");
+        assert!(drawer.offers("Retry"));
+        assert!(drawer.composer_focused());
+        drawer.click("retry:1");
+        drawer.click("cancel-retry");
+        assert!(!drawer.shows(RAN));
+        drawer.click("retry:1");
+        focus_button(drawer.win, "Retry anyway");
+        press_and_hold(drawer.win, "enter");
+        let retry = SendRetry { turn: 1, repeat: true };
+        assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
+    }
+}
+
+#[gpui::test]
+fn continuing_instead_writes_an_editable_message_and_never_takes_the_place_of_a_draft(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    drawer.turn(&failed(1, cause("unreachable"), json!({"ask":RAN})));
+    drawer.click("retry:1");
+    drawer.type_draft("Mine");
+    assert!(!drawer.offers("Continue instead"));
+    drawer.type_draft("");
+    drawer.click("continue-turn:1");
+    assert_eq!(drawer.draft(), CONTINUE_MESSAGE);
+    assert!(drawer.composer_focused());
+    assert!(!drawer.shows(RAN));
+    assert!(drawer.retries().is_empty());
+}
+
+#[gpui::test]
+fn a_partial_reply_is_kept_and_called_unfinished(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    let mut turn = failed(1, cause("unreachable"), json!({"ask":"Asked."}));
+    turn["answer"] = json!("The first half");
+    drawer.turn(&turn);
+    assert!(drawer.shows("Not finished. Codex could not reach its Model. Check your connection."));
+    let answer = |m: &Model| m.agent.state().turns()[0].answer.clone();
+    assert_eq!(drawer.model.read_with(drawer.win, |m, _| answer(m)), "The first half");
+}
+
+#[gpui::test]
+fn an_interrupted_turn_offers_retry_and_a_stopped_one_does_not(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    let ended = |state: &str, failure: Value, retry: Value| json!({"turn":1,"message":"Install it","state":state,"failure":failure,"retry":retry});
+    drawer.turn(&ended("interrupted", Value::Null, json!({"ask":"Asked."})));
+    assert!(
+        drawer.shows("Not answered. It was interrupted."),
+        "{:?}",
+        drawer.labels()
+    );
+    assert!(drawer.offers("Retry"));
+    drawer.turn(&ended("interrupted", cause("harness-stopped"), json!({"ask":"Asked."})));
+    assert!(drawer.shows("Not answered. Codex stopped before it finished."));
+    drawer.turn(&ended("stopped", Value::Null, Value::Null));
+    assert!(!drawer.offers("Retry"));
+}
+
+#[gpui::test]
+fn an_unknown_cause_shows_the_harness_words_and_keeps_the_whole_diagnostic(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let mut turn = failed(1, Value::Null, json!({}));
+    turn["error"] = json!("Session ended");
+    drawer.turn(&turn);
+    assert!(drawer.shows("Session ended"));
+    assert!(!drawer.offers("Show technical details"));
+    let error = "Cannot read /tmp/example";
+    turn["error"] = json!(error);
+    drawer.turn(&turn);
+    assert!(!drawer.shows(error));
+    drawer.click("failure-details:1");
+    assert!(drawer.shows(error));
+    focus_button(drawer.win, "Hide technical details");
+    press_and_hold(drawer.win, "space");
+    assert!(!drawer.shows(error));
+    focus_button(drawer.win, "Choose model");
+    press_and_hold(drawer.win, "space");
+    assert!(drawer.view.read_with(drawer.win, |v, _| v.picker_open));
+}
+
+#[gpui::test]
+fn retry_waits_while_something_else_must_be_answered_and_shows_only_where_lever_offers_it(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    drawer.turn(&failed(1, cause("unreachable"), Value::Null));
+    assert!(
+        !drawer.offers("Retry"),
+        "an assignment, say, is not the person's to retry here"
+    );
+    drawer.turn(&failed(1, cause("unreachable"), json!({})));
+    assert!(drawer.offers("Retry"));
+    drawer.hear(&json!({"event":"thread-updated","thread":"parent","mode":"choose-access"}));
+    assert!(!drawer.offers("Retry"));
+    drawer.hear(&json!({"event":"thread-updated","thread":"parent","mode":"ask-first"}));
+    assert!(drawer.offers("Retry"));
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[
+        failed(1, cause("unreachable"), json!({})),
+        {"turn":2,"message":"Next","state":"done","answer":"Yes"}
+    ]}));
+    assert!(!drawer.offers("Retry"));
+}
+
+fn instances(states: &[(&str, &str, &str, &str)]) -> Value {
+    let list: Vec<Value> = states
+        .iter()
+        .map(|(id, kind, name, state)| {
+            json!({"id":id,"kind":kind,"name":name,"program":kind,"enabled":true,"state":state})
+        })
+        .collect();
+    json!({"reply":"instances","instances":list})
+}
+
+#[gpui::test]
+fn a_turn_refused_for_want_of_a_sign_in_offers_that_instance_even_after_a_move(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    drawer.hear(&instances(&[
+        ("work", "codex", "Codex", "signed-in"),
+        ("claude", "claude-code", "Claude Code", "signed-in"),
+    ]));
+    let mut turn = failed(1, cause("not-signed-in"), json!({}));
+    turn["failure"]["instance"] = json!("claude");
+    turn["failure"]["harness"] = json!("Claude Code");
+    turn["failure"]["offers_sign_in"] = json!(true);
+    drawer.turn(&turn);
+    drawer.type_draft("Keep this");
+    assert!(drawer.shows("Not answered. Claude Code needs you to sign in."));
+    assert!(drawer.offers("Retry"));
+    drawer.click("sign-in:1:claude");
+    drawer
+        .model
+        .read_with(drawer.win, |m, _| assert!(m.agent.state().sign_in_launched()));
+    assert_eq!(drawer.draft(), "Keep this");
+    assert!(drawer.retries().is_empty(), "signing in sends nothing");
+}
+
+#[gpui::test]
+fn with_no_harness_signed_in_the_drawer_says_so_offers_it_and_keeps_the_draft(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    let (signed_out, signed_in) = (
+        instances(&[("work", "codex", "Codex", "not-signed-in")]),
+        instances(&[("work", "codex", "Codex", "signed-in")]),
+    );
+    drawer.hear(&signed_out);
+    drawer.model.update(drawer.win, |m, _| {
+        let _ = m
+            .agent
+            .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
+    });
+    drawer.type_draft("Write this down");
+    assert!(drawer.shows("No harness is signed in"), "{:?}", drawer.labels());
+    let shown = drawer.labels();
+    assert!(shown.iter().any(|label| label == "Codex (Not signed in)"), "{shown:?}");
+    focus_button(drawer.win, "Sign in");
+    press_and_hold(drawer.win, "enter");
+    drawer
+        .model
+        .read_with(drawer.win, |m, _| assert!(m.agent.state().sign_in_launched()));
+    assert_eq!(drawer.draft(), "Write this down");
+    drawer.hear(&signed_in);
+    assert!(!drawer.shows("No harness is signed in"));
+    assert!(!drawer.offers("Sign in"));
+    assert_eq!(drawer.draft(), "Write this down");
+}
+
+#[gpui::test]
+fn a_harness_that_is_not_installed_does_not_hide_the_one_to_sign_in_to(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    drawer.hear(&instances(&[
+        ("work", "claude-code", "Claude Code", "not-installed"),
+        ("codex", "codex", "Codex", "not-signed-in"),
+    ]));
+    drawer.model.update(drawer.win, |m, _| {
+        let _ = m
+            .agent
+            .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
+    });
+    drawer.type_draft("Write this down");
+    assert!(drawer.shows("No harness is signed in"), "{:?}", drawer.labels());
+    assert!(drawer.offers("Sign in to Codex"), "{:?}", drawer.labels());
+    drawer.click("sign-in");
+    drawer
+        .model
+        .read_with(drawer.win, |m, _| assert!(m.agent.state().sign_in_launched()));
+    assert_eq!(drawer.draft(), "Write this down");
+    drawer.hear(&instances(&[
+        ("work", "claude-code", "Claude Code", "not-installed"),
+        ("codex", "codex", "Codex", "signed-in"),
+    ]));
+    assert!(!drawer.shows("No harness is signed in"));
+    assert!(!drawer.offers("Sign in to Codex"));
+}
+
+#[gpui::test]
+fn work_heard_of_only_when_retry_is_pressed_still_asks_first(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    drawer.turn(&failed(1, cause("unreachable"), json!({})));
+    drawer.click("retry:1");
+    assert_eq!(drawer.retries().len(), 1);
+    drawer.hear(&json!({"reply":"error","code":"may-repeat","message":RAN}));
+    assert!(drawer.shows(RAN), "{:?}", drawer.labels());
+    drawer.click("confirm-retry:1");
+    let retry = SendRetry { turn: 1, repeat: true };
+    assert_eq!(drawer.retries(), [("parent".to_owned(), retry)]);
+}
+
+#[gpui::test]
+fn retry_waits_for_the_failed_turns_own_helper(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    let mut turn = failed(1, cause("unreachable"), json!({"ask":RAN}));
+    turn["subagents"] = json!([{"id":"sub-1","title":"Search","state":"working","started":1}]);
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","working":true,"turns":[turn]}));
+    assert!(!drawer.offers("Retry"));
+    for repeat in [false, true] {
+        let press = crate::agent::ThreadAction::RetryTurn { turn: 1, repeat };
+        drawer.model.update(drawer.win, |m, _| {
+            let _ = m.agent.handle_intent(AgentIntent::Action(press));
+        });
+    }
+    assert!(drawer.retries().is_empty());
+    turn["subagents"][0]["state"] = json!("interrupted");
+    drawer.turn(&turn);
+    assert!(drawer.offers("Retry"));
+}
+
+#[gpui::test]
+fn shares_left_out_and_messages_that_wait_are_told(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let mut turn = failed(1, cause("unreachable"), json!({"leaves_out_shares":true}));
+    turn["queued"] = json!([{"queued":"q-1","text":"Then list it","state":"queued"}]);
+    drawer.turn(&turn);
+    let held = "Waiting, because the last turn did not finish. Retry it or send another message.";
+    assert!(drawer.shows("Retry leaves out what you shared with this message."));
+    assert!(drawer.shows(held), "{:?}", drawer.labels());
+    turn["failure"] = cause("model-unavailable");
+    turn["retry"] = json!({});
+    drawer.turn(&turn);
+    assert!(!drawer.shows(held));
+    assert!(drawer.shows("Queued for a later turn"));
+    assert!(!drawer.shows("Retry leaves out what you shared with this message."));
+    turn["state"] = json!("interrupted");
+    turn["retry"] = Value::Null;
+    drawer.turn(&turn);
+    assert!(drawer.shows("Waiting, because the last turn did not finish. Send another message to go on."));
+}
+
+#[gpui::test]
+fn a_result_that_waits_behind_the_turn_is_told_until_the_person_goes_on(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let task = |state: &str| {
+        json!({"id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
+            "independent":true,"return_pending":true,"started":1})
+    };
+    let mut shown = |state: &str, cause: Value, more: bool| {
+        let asked =
+            json!({"turn":1,"message":"Check the count","state":"done","answer":"Checking","tasks":[task(state)]});
+        let mut turns = vec![asked, failed(2, cause, json!({}))];
+        if more {
+            turns.push(json!({"turn":3,"message":"Go on","state":"working"}));
+        }
+        drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":turns}));
+        drawer.shows(RESULT_WAITS)
+    };
+    assert!(shown("done", cause("unreachable"), false));
+    assert!(!shown("working", cause("unreachable"), false), "it has no result yet");
+    assert!(!shown("done", cause("model-unavailable"), false));
+    assert!(!shown("done", cause("unreachable"), true));
+}
+
+#[gpui::test]
+fn two_turns_that_need_the_same_sign_in_have_a_control_each(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 440.);
+    drawer.hear(&instances(&[("work", "codex", "Codex", "signed-in")]));
+    let mut turns = [1, 2].map(|turn| failed(turn, cause("not-signed-in"), Value::Null));
+    for turn in &mut turns {
+        turn["failure"]["offers_sign_in"] = json!(true);
+    }
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":turns}));
+    for turn in [1, 2] {
+        drawer.click(&format!("sign-in:{turn}:work"));
+    }
+    let shown = drawer.labels();
+    assert_eq!(shown.iter().filter(|label| *label == "Sign in").count(), 2, "{shown:?}");
+}
+
+#[gpui::test]
+fn a_long_harness_name_never_pushes_sign_in_out_of_a_narrow_drawer(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let name = "Codex for the garden and the greenhouse";
+    drawer.hear(&instances(&[
+        ("work", "claude-code", "Claude Code at the workshop", "not-installed"),
+        ("codex", "codex", name, "not-signed-in"),
+    ]));
+    drawer.model.update(drawer.win, |m, _| {
+        let _ = m
+            .agent
+            .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
+    });
+    drawer.win.run_until_parked();
+    assert!(drawer.offers(&format!("Sign in to {name}")), "{:?}", drawer.labels());
+    let bounds = drawer.view.read_with(drawer.win, |v, _| {
+        let frame = v.frame.borrow();
+        frame.controls.iter().find(|(id, ..)| id == "sign-in").unwrap().1
+    });
+    assert!(bounds.right() <= px(344.), "{bounds:?}");
+    assert!(bounds.size.width >= px(60.), "{bounds:?}");
+}

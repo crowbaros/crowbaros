@@ -319,6 +319,9 @@ impl Store {
                 "UPDATE project_folders SET path=?3,identity=?4 WHERE path=?1 AND same_folder(identity,?2)",
                 params![request.path, request.identity.0, folder.path, folder.identity],
             )?;
+            for id in &owners {
+                super::actions::relocate(&tx, id, &request.path, &folder.path)?;
+            }
             for thread in threads {
                 held.extend(self.reset_project_session(
                     &thread.id,
