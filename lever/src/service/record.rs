@@ -657,12 +657,12 @@ impl<'a> Recorded<'a> {
 
     /// Whether something of a thread waits or is on its way besides a turn:
     /// a queued message, a steered message the harness has yet to answer, a
-    /// request, or a subagent that works.
+    /// request, a subagent that works, or a command in the background.
     pub(super) fn holds_work(&self, thread_id: &str) -> bool {
         self.has_queued(thread_id)
             || self.turns.has_pending_steer(thread_id)
             || self.turns.has_waiting_request(thread_id)
-            || self.turns.has_working_subagent(thread_id)
+            || self.turns.has_work_beside_a_turn(thread_id)
     }
 
     /// Whether the person's Stop of a thread stands: it holds until their
@@ -753,9 +753,8 @@ impl<'a> Recorded<'a> {
             .map(|sub| sub.thread_id.clone())
     }
 
-    /// Whether a subagent of a thread works.
-    pub(super) fn has_working_subagent(&self, thread_id: &str) -> bool {
-        self.turns.has_working_subagent(thread_id)
+    pub(super) fn has_work_beside_a_turn(&self, thread_id: &str) -> bool {
+        self.turns.has_work_beside_a_turn(thread_id)
     }
 
     /// A subagent that works, by Lever's ID for it.
@@ -794,11 +793,6 @@ impl<'a> Recorded<'a> {
     /// Whether a request of one of the thread's subagents waits.
     pub(super) fn subagent_request_waits(&self, thread_id: &str) -> bool {
         self.turns.has_waiting_subagent_request(thread_id)
-    }
-
-    /// Whether neither a turn nor a subagent of a thread works.
-    pub(super) fn nothing_works_for(&self, thread_id: &str) -> bool {
-        self.turns.nothing_works_for(thread_id)
     }
 
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {

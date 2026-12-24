@@ -535,8 +535,8 @@ Lever starts a dedicated harness process for each active thread when that
 thread needs it (and a short-lived harness process per instance for `models`,
 `efforts`, `commands`, or deleting an idle thread's session), stopping each
 thread's harness after `--idle-timeout-ms` (default `120000`, 2 minutes) with
-no working turn, working subagent, waiting request, or pending Model/mode
-change on that thread, and stopping a short-lived query harness after at most
+no working turn, working subagent, command in the background, waiting request,
+or pending Model/mode change on that thread, and stopping a short-lived query harness after at most
 `min(--idle-timeout-ms, 30000)` idle. When the next message arrives for a
 thread whose harness stopped, Lever starts a fresh harness for that thread and
 picks the session up again via `session/load`.
@@ -1109,10 +1109,28 @@ ACP today:
 
   Lever does not use `interrupt` with `send_now`. In
   [the check](../docs/development/lever-claude-follow-ups-2026-12-24.md) it
-  ended the command and the turn. A Stop of the thread, or of every thread,
-  ends the commands that Lever moved, also once their turn has ended. If one
-  has not ended after `--stop-timeout-ms`, Lever stops the harness. When the
-  harness or Lever ends first, the action is `failed` and says so.
+  ended the command and the turn. A Stop of the thread, of its current turn or
+  of every thread ends all the commands that Lever moved, also once their turn
+  has ended or while the next one is being set up. A Stop of an earlier turn
+  ends that turn's. If one has not ended after `--stop-timeout-ms`, Lever stops
+  the harness. When the harness or Lever ends first, the action is `failed` and
+  says so.
+- **What waits for a thread's work.** A thread's turn, its subagents and the
+  commands that Lever moved are its work. Beside a subagent or a moved command,
+  the person's next message goes ahead, since reading it is why the command
+  moved. So does a change of Model, mode, effort or switch on the same harness.
+  Everything else waits or is refused as `working`: a changed harness setting,
+  another harness, [Retry](#sending-a-message-again), delete, a move to another
+  project, idle compaction, and each turn that Lever begins itself. Those are
+  the turns for a wait that came, a recheck or a report that returns. Such a
+  turn can be about what the command is still doing, and nobody watches for it
+  as the person watches for an answer. Claude Code says that it ends a moved
+  command after 30 minutes, so the turn doesn't wait for good.
+
+  Work that Claude Code left in the background itself, such as a development
+  server, can run for good, and Lever has no Stop for it. It only keeps the
+  harness from idling, and from restarting for a changed setting until the
+  person's next message.
 - **Stop and OpenCode's background work.** OpenCode's `session/cancel` stops
   only a prompt in flight. A subagent that outlives its turn, and a turn the
   harness began, go on when told to stop, so Lever stops the harness after
@@ -1191,7 +1209,7 @@ ACP today:
   Otherwise the message waits behind the turn, or stays visible with delivery
   uncertain (see `send`). An Agent reads a message between two steps, so a
   command it waits on holds the message back. For a message from the person,
-  Lever asks Claude Code to free the step, as its background work says below.
+  Lever asks Claude Code to free the step, as its background work says above.
   Codex and OpenCode take the message at once and have the Agent read it when
   the step ends. For Codex that is at most as long as the command may hold a
   step, ten seconds unless the Agent chose otherwise. A message from another
@@ -6549,8 +6567,8 @@ still compares the files of the turn.
 the person must share again.
 
 Lever checks the turn again as it begins the new one, so a second request, from
-the same surface or another, is `refused`. It gets `working` while a turn or a
-subagent of the thread works. Also refused are a turn the person stopped, an
+the same surface or another, is `refused`. It gets `working` while a turn, a
+subagent or a moved command of the thread works. Also refused are a turn the person stopped, an
 assignment's own turn, a turn a wait or the harness began, and one a fork
 copied. [Recovery](#recover-tasks) is for assignments.
 

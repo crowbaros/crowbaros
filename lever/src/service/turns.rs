@@ -456,13 +456,13 @@ impl TurnTracker {
     /// Forgets the private answers of threads that nothing works for, once
     /// their words were read and their files found, which can hold one too.
     pub(super) fn forget_stopped_secrets(&mut self) {
-        self.secrets.forget_stopped(|thread| {
-            self.working_turns.contains_key(thread)
-                || self.working_subagents.values().any(|child| child.thread_id == thread)
-                || self.moved_commands.contains_key(thread)
+        let mut secrets = std::mem::take(&mut self.secrets);
+        secrets.forget_stopped(|thread| {
+            self.works(thread)
                 || self.words_to_read.keys().any(|speaker| speaker.thread == thread)
                 || self.files_sought.contains(thread)
         });
+        self.secrets = secrets;
     }
 
     pub(super) fn seek_files_of(&mut self, threads: HashSet<String>) {
@@ -784,11 +784,6 @@ impl TurnTracker {
             .collect()
     }
 
-    /// Every thread that works on a turn.
-    pub(super) fn working_thread_ids(&self) -> hash_map::Keys<'_, String, WorkingTurn> {
-        self.working_turns.keys()
-    }
-
     pub(super) fn any_turn_works(&self) -> bool {
         !self.working_turns.is_empty()
     }
@@ -849,11 +844,12 @@ impl TurnTracker {
 
     pub(super) fn note_moved_command(&mut self, thread_id: &str, turn: u64, call_id: &str, state: &ActState) -> bool {
         if *state == ActState::Background {
+            let stop_asked = self.working_turn(thread_id).and_then(|active| active.stop_asked);
             let commands = self.moved_commands.entry(thread_id.to_owned()).or_default();
             let known = commands.contains_key(call_id);
             commands
                 .entry(call_id.to_owned())
-                .or_insert(MovedCommand { turn, stop_asked: None });
+                .or_insert(MovedCommand { turn, stop_asked });
             return !known;
         }
         let Some(commands) = self.moved_commands.get_mut(thread_id) else {
@@ -866,7 +862,7 @@ impl TurnTracker {
         ended
     }
 
-    pub(super) fn has_moved_command(&self, thread_id: &str) -> bool {
+    fn has_moved_command(&self, thread_id: &str) -> bool {
         self.moved_commands.contains_key(thread_id)
     }
 
@@ -878,15 +874,20 @@ impl TurnTracker {
             .collect()
     }
 
-    fn ask_moved_commands_to_stop(&mut self, thread_id: &str, now: Instant) {
-        for command in self
-            .moved_commands
-            .get_mut(thread_id)
-            .into_iter()
-            .flat_map(HashMap::values_mut)
-        {
-            command.stop_asked.get_or_insert(now);
-        }
+    fn ask_moved_commands_to_stop(&mut self, thread_id: &str, turn: Option<u64>, now: Instant) -> Vec<String> {
+        let commands = self.moved_commands.get_mut(thread_id).into_iter().flatten();
+        commands
+            .filter(|(_, command)| turn.is_none_or(|turn| command.turn == turn) && command.stop_asked.is_none())
+            .map(|(call_id, command)| {
+                command.stop_asked = Some(now);
+                call_id.clone()
+            })
+            .collect()
+    }
+
+    fn moved_commands_were_asked_to_stop(&self, thread_id: &str) -> bool {
+        let mut commands = self.moved_commands.get(thread_id).into_iter().flatten();
+        commands.all(|(_, command)| command.stop_asked.is_some())
     }
 
     pub(super) fn moved_command_stops(&self) -> impl Iterator<Item = (&String, Instant)> {
@@ -896,8 +897,19 @@ impl TurnTracker {
         })
     }
 
+    pub(super) fn works(&self, thread_id: &str) -> bool {
+        self.has_working_turn(thread_id) || self.has_work_beside_a_turn(thread_id)
+    }
+
     pub(super) fn has_work_beside_a_turn(&self, thread_id: &str) -> bool {
         self.has_working_subagent(thread_id) || self.has_moved_command(thread_id)
+    }
+
+    pub(super) fn threads_at_work(&self) -> impl Iterator<Item = &String> {
+        self.working_turns
+            .keys()
+            .chain(self.working_subagents.values().map(|subagent| &subagent.thread_id))
+            .chain(self.moved_commands.keys())
     }
 
     /// Notes when a thread's working subagents were asked to stop: those of
@@ -926,12 +938,6 @@ impl TurnTracker {
             }
         }
         child_sessions_to_cancel
-    }
-
-    /// Whether neither a turn nor a subagent of a thread works.
-    pub(super) fn nothing_works_for(&self, thread_id: &str) -> bool {
-        !self.working_turns.contains_key(thread_id)
-            && !self.working_subagents.values().any(|s| s.thread_id == thread_id)
     }
 
     pub(super) fn waiting_request(&self, request_id: &str) -> Option<&Waiting> {
@@ -1328,11 +1334,7 @@ impl TurnTracker {
     /// Whether a thread has active work on its current harness session that
     /// prevents detaching or switching sessions right now.
     pub(super) fn has_live_session_work(&self, thread_id: &str) -> bool {
-        self.working_turns.contains_key(thread_id)
-            || self.working_subagents.values().any(|s| s.thread_id == thread_id)
-            || self.waiting.values().any(|w| w.thread_id == thread_id)
-            || self.shares.waiting_shares().any(|w| w.thread_id == thread_id)
-            || self.pending_steers.iter().any(|p| p.thread_id == thread_id)
+        self.works(thread_id) || self.has_waiting_request(thread_id) || self.has_pending_steer(thread_id)
     }
 
     pub(super) fn has_waiting_subagent_request(&self, thread_id: &str) -> bool {
@@ -1341,7 +1343,7 @@ impl TurnTracker {
             .any(|w| w.thread_id == thread_id && w.record.subagent.is_some())
     }
 
-    pub(super) fn has_working_subagent(&self, thread_id: &str) -> bool {
+    fn has_working_subagent(&self, thread_id: &str) -> bool {
         self.working_subagents.values().any(|s| s.thread_id == thread_id)
     }
 
@@ -1465,14 +1467,7 @@ impl TurnTracker {
     pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
         let has_delete = self.pending_deletes.iter().any(|p| p.harness_key == *key);
         match key {
-            HarnessKey::Thread(tid) => {
-                self.working_turns.contains_key(tid)
-                    || self.has_working_subagent(tid)
-                    || self.has_waiting_request(tid)
-                    || self.shares.waiting_shares().any(|w| w.thread_id == *tid)
-                    || self.has_pending_steer(tid)
-                    || has_delete
-            }
+            HarnessKey::Thread(tid) => self.has_live_session_work(tid) || has_delete,
             HarnessKey::Probe(_) | HarnessKey::Title(_) | HarnessKey::ImageGen(_) => has_delete,
         }
     }
@@ -1508,13 +1503,7 @@ impl TurnTracker {
     /// moved to the background), and threads with a request that waits, each
     /// sorted.
     pub(super) fn current_activity(&self) -> (Vec<String>, Vec<String>) {
-        let mut working: Vec<String> = self
-            .working_turns
-            .keys()
-            .chain(self.working_subagents.values().map(|s| &s.thread_id))
-            .chain(self.moved_commands.keys())
-            .cloned()
-            .collect();
+        let mut working: Vec<String> = self.threads_at_work().cloned().collect();
         working.sort();
         working.dedup();
         let mut waiting: Vec<String> = self
@@ -1615,7 +1604,7 @@ impl TurnTracker {
         if active.stop_asked.is_some()
             || !open_acts.is_empty()
             || self.has_waiting_request(thread_id)
-            || self.has_working_subagent(thread_id)
+            || self.has_work_beside_a_turn(thread_id)
         {
             return None;
         }
@@ -1981,10 +1970,8 @@ impl Service {
     pub(super) fn threads_to_stop(&self, queued: Vec<String>) -> Vec<String> {
         let mut threads: Vec<String> = self
             .turns
-            .working_thread_ids()
+            .threads_at_work()
             .cloned()
-            .chain(self.turns.working_subagents().map(|s| s.thread_id.clone()))
-            .chain(self.turns.moved_commands.keys().cloned())
             .chain(self.turns.waiting_requests().map(|w| w.thread_id.clone()))
             .chain(self.turns.shares().waiting_shares().map(|w| w.thread_id.clone()))
             .chain(self.terminal_reads.thread_ids())
@@ -2007,8 +1994,7 @@ impl Service {
     /// Whether something of a thread works, waits, or is on its way, so
     /// that a Stop of it has something to stop.
     pub(super) fn has_work_to_stop(&self, thread_id: &str) -> bool {
-        self.turns.has_working_turn(thread_id)
-            || self.turns.has_work_beside_a_turn(thread_id)
+        self.turns.works(thread_id)
             || self.turns.has_waiting_request(thread_id)
             || self.terminal_reads.has_work_for_thread(thread_id)
             || self.captures.has_work_for_thread(thread_id)
@@ -2134,15 +2120,19 @@ impl Service {
 
         let now = Instant::now();
         let child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
+        let of_turn = requested_turn.filter(|_| !current);
+        let commands_to_stop = self.turns.ask_moved_commands_to_stop(thread_id, of_turn, now);
         // Hold against post-Stop harness turns (e.g. OpenCode replying to stopped subagents) until user sends next message.
         let leaves_nothing =
             self.turns
                 .working_subagents()
                 .all(|s| s.thread_id != thread_id || s.stop_asked.is_some())
+                && self.turns.moved_commands_were_asked_to_stop(thread_id)
                 && self.turns.working_turn(thread_id).is_none_or(|active| {
                     active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
                 });
-        if hold && leaves_nothing && (current || !child_sessions_to_cancel.is_empty()) {
+        let stops_beside = !child_sessions_to_cancel.is_empty() || !commands_to_stop.is_empty();
+        if hold && leaves_nothing && (current || stops_beside) {
             self.turns.hold_stop(thread_id.to_string());
         }
         let has_working_turn = self.turns.has_working_turn(thread_id);
@@ -2160,14 +2150,13 @@ impl Service {
             }
         }
 
-        if current {
-            self.turns.ask_moved_commands_to_stop(thread_id, now);
-            if !has_working_turn && let Some(harness) = self.thread_harness_mut(thread_id) {
-                harness.stop_moved_work();
-            }
-        }
         self.abandon_run_behind_message(thread_id, requested_turn);
         broadcasts.extend(self.stop_working_turn(thread_id, requested_turn, log));
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
+            for call_id in commands_to_stop {
+                harness.stop_moved_command(&call_id);
+            }
+        }
         broadcasts
     }
 
@@ -2407,9 +2396,8 @@ impl Service {
             .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
         let has_held_history = self.discovery.has_undispatched_history_load(tid);
         let has_held_delete = self.turns.has_undispatched_delete_for(&key);
-        let no_active_work = !self.turns.has_working_subagent(tid)
+        let no_active_work = !self.turns.has_work_beside_a_turn(tid)
             && !self.turns.has_waiting_request(tid)
-            && !self.turns.shares().waiting_shares().any(|w| w.thread_id == tid)
             && !self.turns.has_pending_steer(tid)
             && !self.terminal_reads.has_work_for_thread(tid)
             && !self.captures.has_work_for_thread(tid)
@@ -2423,7 +2411,7 @@ impl Service {
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         if self.turns.session_reset_pending(thread_id) {
-            let blocked = self.turns.has_working_subagent(thread_id)
+            let blocked = self.turns.has_work_beside_a_turn(thread_id)
                 || self.turns.has_waiting_request(thread_id)
                 || self.turns.has_pending_steer(thread_id);
             debug_assert!(

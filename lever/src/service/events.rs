@@ -1882,7 +1882,7 @@ impl Service {
         }
         if moved {
             broadcasts.push(thread_updated(thread_id, ThreadChange::default()));
-            self.forget_stopped_secrets();
+            self.work_beside_a_turn_ended(thread_id);
         }
         Effects {
             broadcasts,

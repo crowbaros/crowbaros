@@ -44,6 +44,10 @@ impl StepWork {
         self.waited_on.remove(call_id);
     }
 
+    pub(super) fn step_ended(&mut self) {
+        self.waited_on.clear();
+    }
+
     pub(super) fn take_waited_on(&mut self) -> Vec<(String, String)> {
         self.waited_on.drain().collect()
     }
@@ -57,10 +61,11 @@ impl StepWork {
         self.moved.contains_key(call_id)
     }
 
-    pub(super) fn take_to_stop(&mut self) -> Vec<String> {
+    pub(super) fn take_to_stop(&mut self, only: Option<&str>) -> Vec<String> {
         self.moved
-            .values_mut()
-            .filter_map(|moved| (!std::mem::replace(&mut moved.stop_asked, true)).then(|| moved.task_id.clone()))
+            .iter_mut()
+            .filter(|(call_id, _)| only.is_none_or(|only| only == call_id.as_str()))
+            .filter_map(|(_, moved)| (!std::mem::replace(&mut moved.stop_asked, true)).then(|| moved.task_id.clone()))
             .collect()
     }
 

@@ -10808,6 +10808,107 @@ fn trying_a_message_again_never_answers_for_a_first_message_that_waits() {
     }
 }
 
+#[test]
+fn a_thread_left_while_it_ends_never_pulls_the_person_back() {
+    for (delete, refused, back) in [false, true]
+        .into_iter()
+        .flat_map(|delete| [(delete, false), (delete, true)])
+        .flat_map(|(delete, refused)| [(delete, refused, false), (delete, refused, true)])
+    {
+        let case = format!("delete {delete}, refused {refused}, back {back}");
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+        ctrl.handle_intent(AgentIntent::DraftChanged("For the first".into()));
+        ctrl.handle_intent(AgentIntent::Enter);
+        act(&mut ctrl, ThreadAction::Open("t-2".into()));
+        ctrl.handle_event(super::tests::lever_event(
+            serde_json::json!({"reply":"resumed","thread":"t-2","turns":[]}),
+        ));
+        ctrl.handle_intent(AgentIntent::DraftChanged("For the second".into()));
+        if delete {
+            act(&mut ctrl, ThreadAction::AskDeleteThread("t-2".into()));
+            act(&mut ctrl, ThreadAction::Delete);
+        } else {
+            act(&mut ctrl, ThreadAction::ArchiveThread("t-2".into()));
+        }
+        assert!(ctrl.state().loading(), "{case}");
+        let there = if back {
+            act(&mut ctrl, ThreadAction::Open("t-1".into()));
+            Some("t-1")
+        } else {
+            act(&mut ctrl, ThreadAction::New);
+            ctrl.handle_intent(AgentIntent::DraftChanged("Start something".into()));
+            None
+        };
+        assert_eq!(ctrl.state().thread(), there, "{case}");
+
+        ctrl.handle_event(if refused {
+            AgentEvent::EndRefused {
+                thread: "t-2".into(),
+                code: "storage-error".into(),
+                message: "The record could not be written.".into(),
+            }
+        } else {
+            AgentEvent::Lifecycle {
+                thread: "t-2".into(),
+                deleted: delete,
+                warning: None,
+                announced: false,
+            }
+        });
+        assert_eq!(ctrl.state().thread(), there, "{case}");
+        assert!(!ctrl.state().list_view(), "{case}");
+        assert_eq!(ctrl.state().loading(), back, "{case}");
+        assert_eq!(ctrl.state().error().is_some(), refused, "{case}");
+        assert!(ctrl.state().sends_from(Some("t-1")), "{case}");
+        let written = if back { "For the first" } else { "Start something" };
+        assert_eq!(ctrl.current_draft(), written, "{case}");
+        let kept = refused || !delete;
+        assert_eq!(ctrl.draft_for("t-2").is_some(), kept, "{case}");
+    }
+}
+
+#[test]
+fn trying_a_message_again_leaves_a_refused_one_in_the_box() {
+    for elsewhere in [false, true] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+        let failed = || {
+            super::tests::lever_event(serde_json::json!({
+                "reply":"resumed","thread":"t-1","turns":[{"turn":1,"message":"Install it","state":"failed",
+                    "error":"Unreachable","failure":{"cause":"unreachable","harness":"Codex"},"retry":{}}]
+            }))
+        };
+        ctrl.handle_event(failed());
+        ctrl.handle_intent(AgentIntent::DraftChanged("Use the mirror".into()));
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        if elsewhere {
+            act(&mut ctrl, ThreadAction::Open("t-2".into()));
+        }
+        ctrl.handle_event(refusal(&sent, "storage-error", "The disk is full."));
+        if elsewhere {
+            act(&mut ctrl, ThreadAction::Open("t-1".into()));
+            ctrl.handle_event(failed());
+        }
+        assert_eq!(ctrl.current_draft(), "Use the mirror");
+
+        let retry = act(&mut ctrl, ThreadAction::RetryTurn { turn: 1, repeat: false });
+        assert!(has_command(&retry, |cmd| matches!(cmd, AgentCommand::Retry { .. })));
+        let answered = ctrl.handle_event(AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 2,
+        });
+        assert!(
+            !answered
+                .iter()
+                .any(|effect| matches!(effect, AgentEffect::SetComposerText(_))),
+            "elsewhere: {elsewhere}, {answered:?}"
+        );
+        assert_eq!(ctrl.current_draft(), "Use the mirror", "elsewhere: {elsewhere}");
+        assert!(!ctrl.state().sending());
+    }
+}
+
 proptest::proptest! {
     #[test]
     fn any_order_of_sends_and_answers_sends_each_message_once_and_clears_only_what_was_saved(

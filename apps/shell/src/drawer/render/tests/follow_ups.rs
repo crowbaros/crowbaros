@@ -178,6 +178,28 @@ fn a_follow_up_moves_to_its_place_once_and_says_when_it_waits_for_a_step(cx: &mu
 }
 
 #[gpui::test]
+fn a_command_that_moved_no_longer_holds_the_message_back(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 430., "source", Some(2));
+    let act = |state: &str| {
+        json!({"event":"act","thread":"source","turn":3,"act":"check","kind":"command","title":"cargo test",
+            "state":state,"order":1,"at":13})
+    };
+    receive(&view, win, act("working"));
+    send_follow_up(&view, win);
+    for message in saved("confirming") {
+        receive(&view, win, message);
+    }
+    receive(&view, win, act("background"));
+    assert_eq!(shown(win, Role::Status, READ_LATER), 1);
+    let taken = json!({"event":"steered","thread":"source","turn":3,"queued":"q-1","text":TEXT,"order":2});
+    receive(&view, win, taken);
+    view.read_with(win, |v, cx| {
+        let turn = v.model.read(cx).agent.state().turns().last().unwrap().clone();
+        assert!(!turn.has_yet_to_read(&turn.steered[0]), "the Agent has it");
+    });
+}
+
+#[gpui::test]
 fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppContext) {
     for width in [360., 1024.] {
         let (view, win) = drawer(cx, width, "source", Some(2));

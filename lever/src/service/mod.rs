@@ -1256,6 +1256,13 @@ impl Service {
         self.turns.forget_stopped_secrets();
     }
 
+    fn work_beside_a_turn_ended(&mut self, thread_id: &str) {
+        if !self.turns.works(thread_id) {
+            self.forget_stopped_secrets();
+            self.end_turn_in_fulcrum(thread_id);
+        }
+    }
+
     fn secret_files(&mut self) -> &mut secrets::Secrets {
         self.turns.secrets_mut()
     }

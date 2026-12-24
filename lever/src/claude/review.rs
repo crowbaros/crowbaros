@@ -593,6 +593,20 @@ mod tests {
     }
 
     #[test]
+    fn a_message_asks_no_command_to_move() {
+        use crate::harness::Harness;
+        let mut harness = working(ReviewTools::CommandsWithScratch);
+        harness.hurry_message();
+        for message in [command("a"), started("a")] {
+            assert_eq!(hear(&mut harness, &message), Ok(()));
+        }
+        assert!(harness.pending_controls.is_empty());
+        harness.review = None;
+        assert_eq!(hear(&mut harness, &started("b")), Ok(()));
+        assert!(!harness.pending_controls.is_empty());
+    }
+
+    #[test]
     fn long_commands_side_by_side_keep_the_session() {
         let mut harness = working(ReviewTools::CommandsWithScratch);
         for message in [

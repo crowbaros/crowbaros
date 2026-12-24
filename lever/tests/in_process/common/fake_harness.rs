@@ -108,8 +108,9 @@ struct Inner {
     review_process_cwds: HashMap<String, std::path::PathBuf>,
     capabilities: HarnessCapabilities,
     decline_steer: bool,
+    background_work: bool,
     hurried: usize,
-    stopped_moved_work: usize,
+    stopped_commands: Vec<String>,
     confirm_bridge: bool,
     planning: HashMap<String, bool>,
     covered_mode: Option<String>,
@@ -364,8 +365,12 @@ impl FakeHarnessHandle {
         std::mem::take(&mut self.inner.lock().unwrap().hurried)
     }
 
-    pub(crate) fn take_stopped_moved_work(&self) -> usize {
-        std::mem::take(&mut self.inner.lock().unwrap().stopped_moved_work)
+    pub(crate) fn take_stopped_commands(&self) -> Vec<String> {
+        std::mem::take(&mut self.inner.lock().unwrap().stopped_commands)
+    }
+
+    pub(crate) fn set_background_work(&self, runs: bool) {
+        self.inner.lock().unwrap().background_work = runs;
     }
 
     pub(crate) fn calls(&self) -> Vec<RecordedCall> {
@@ -915,8 +920,13 @@ impl Harness for FakeHarness {
         self.handle.inner.lock().unwrap().hurried += 1;
     }
 
-    fn stop_moved_work(&mut self) {
-        self.handle.inner.lock().unwrap().stopped_moved_work += 1;
+    fn stop_moved_command(&mut self, harness_call_id: &str) {
+        let mut inner = self.handle.inner.lock().unwrap();
+        inner.stopped_commands.push(harness_call_id.to_owned());
+    }
+
+    fn has_background_work(&self) -> bool {
+        self.handle.inner.lock().unwrap().background_work
     }
 
     fn steer(

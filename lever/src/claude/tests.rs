@@ -2715,6 +2715,42 @@ fn background_work_holds_the_harness_until_the_last_of_it_ends() {
 }
 
 #[test]
+fn a_command_whose_turn_ended_without_its_result_is_not_waited_on() {
+    use crate::harness::Harness;
+    for own in [false, true] {
+        let mut harness = idle_claude();
+        let env = super::transport::SpawnEnv {
+            clear: false,
+            set: &[],
+            remove: &[],
+        };
+        harness.transport =
+            Some(super::ClaudeTransport::spawn("Claude", "/bin/cat", &[], env, None, None, None).unwrap());
+        if own {
+            heard(&mut harness, init());
+        } else {
+            let uuid = send(&mut harness, 1);
+            heard(&mut harness, lifecycle(&uuid, "started"));
+        }
+        heard(
+            &mut harness,
+            json!({"type":"system","subtype":"task_started","task_id":"task","tool_use_id":"call",
+                "task_type":"local_bash","is_backgrounded":false}),
+        );
+        heard(&mut harness, reported("success"));
+        send(&mut harness, 2);
+        harness.hurry_message();
+        assert!(
+            !harness
+                .pending_controls
+                .values()
+                .any(|control| matches!(control, super::PendingControl::MoveToBackground { .. })),
+            "own turn: {own}"
+        );
+    }
+}
+
+#[test]
 fn each_run_of_a_subagent_gives_its_own_prompt_and_one_run_gives_it_once() {
     use crate::harness::HarnessEvent;
     let started = |run: Option<&str>, call: &str, prompt: Option<&str>| {

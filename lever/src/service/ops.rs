@@ -2627,7 +2627,7 @@ impl Service {
             }
         }
         record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
-            || self.turns.has_moved_command(thread_id)
+            || self.turns.has_work_beside_a_turn(thread_id)
             || record
                 .turns
                 .iter()
@@ -2938,7 +2938,7 @@ impl Service {
             switches: Some(parsed.requested_switches),
         };
         if request.retry.is_some()
-            && (busy || steer_pending || self.turns.has_working_subagent(tid) || self.recorded().task_pending(tid))
+            && (busy || steer_pending || self.turns.has_work_beside_a_turn(tid) || self.recorded().task_pending(tid))
         {
             return Err(error_outcome(
                 ErrorCode::Working,

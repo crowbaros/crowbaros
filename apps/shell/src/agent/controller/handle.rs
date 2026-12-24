@@ -481,6 +481,9 @@ impl AgentController {
 
     fn send_refused(&mut self, key: String, code: ErrorCode, message: String) -> Vec<AgentEffect> {
         let from = self.state.unanswered_send(&key).and_then(|sent| sent.thread.clone());
+        if from.is_some() {
+            self.composer.forget_submission(from.as_deref());
+        }
         let mut effects = Vec::new();
         self.shares
             .revoke_unsent_shares(&self.state, from.as_deref(), &mut effects);

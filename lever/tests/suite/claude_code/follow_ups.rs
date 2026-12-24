@@ -28,8 +28,9 @@ fn start(dir: &Path) -> RunningLever {
 fn working(dir: TempDir, steps: Value) -> Working {
     let script = common::write_script(
         &dir.0,
-        &json!({"rules":[
+        &json!({"slow_mode":"bypassPermissions","rules":[
             {"contains":"start","steps":steps},
+            {"contains":"long","steps":[{"step":"text","text":"Busy."},{"step":"sleep_ms","ms":30000}]},
             {"contains":"","steps":[{"step":"text","text":"Next turn."}]}
         ]}),
     );
@@ -252,6 +253,73 @@ fn stop_and_stop_all_end_a_moved_command_after_its_turn() {
         let (_, next) = send(&mut work.person, Some(&thread), "And now?");
         assert_eq!(text_of(&turn_events(&mut work.person, &thread, next)), "Next turn.");
     }
+}
+
+fn with_a_moved_command() -> Working {
+    let dir = TempDir::new();
+    let steps = json!([command(&dir.0, json!({})), {"step":"text","text":"Still running."}]);
+    let mut work = working(dir, steps);
+    let (thread, turn) = (work.thread.clone(), work.turn);
+    steer(&mut work.person, &thread, "How is it going?");
+    let events = turn_events(&mut work.person, &thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    work
+}
+
+#[test]
+fn stop_ends_a_moved_command_once_while_the_next_turn_is_still_being_set_up() {
+    let mut work = with_a_moved_command();
+    let thread = work.thread.clone();
+    let next = json!({"op":"send","thread":thread,"mode":"full-access","text":"And now?"});
+    assert_eq!(call(&mut work.person, next)["turn"], 2);
+    for _ in 0..2 {
+        let stopped = call(&mut work.person, json!({"op":"stop","thread":thread}));
+        assert_eq!(stopped["reply"], "ok", "{stopped}");
+    }
+    common::wait_until("the moved command to end", || work.act()["state"] == "failed");
+    assert_eq!(work.act()["detail"], "one\ntwo\nStopped.");
+    assert_eq!(work.log("stop_task").len(), 1);
+    let record = work.record();
+    assert_eq!(record["turns"][1]["state"], "stopped", "{record}");
+    assert_eq!(record["working"], false, "{record}");
+}
+
+#[test]
+fn stop_of_an_earlier_turn_ends_its_moved_command_and_leaves_the_working_turn() {
+    let mut work = with_a_moved_command();
+    let thread = work.thread.clone();
+    let (_, next) = send(&mut work.person, Some(&thread), "Something long");
+    read_until(&mut work.person, |f| f["event"] == "text" && f["text"] == "Busy.");
+    let stop = json!({"op":"stop","thread":thread,"turn":work.turn});
+    assert_eq!(call(&mut work.person, stop)["reply"], "ok");
+    common::wait_until("the moved command to end", || work.act()["state"] == "failed");
+    assert_eq!(work.act()["detail"], "one\ntwo\nStopped.");
+    assert_eq!(work.log("stop_task").len(), 1);
+    assert_eq!(work.log("interrupt"), [] as [Value; 0]);
+    let record = work.record();
+    assert_eq!(record["turns"][1]["turn"], next, "{record}");
+    assert_eq!(record["turns"][1]["state"], "working", "{record}");
+}
+
+#[test]
+fn a_moved_command_outlives_a_settings_change_and_holds_back_delete_until_it_is_stopped() {
+    let mut work = with_a_moved_command();
+    let thread = work.thread.clone();
+    let mut instance = call(&mut work.person, json!({"op":"instances"}))["instances"][0].clone();
+    instance["env"] = json!({"DEMO_CHANGE":"1"});
+    let saved = call(&mut work.person, json!({"op":"update-instance","instance":instance}));
+    assert_eq!(saved["reply"], "instance", "{saved}");
+    let (_, next) = send(&mut work.person, Some(&thread), "And now?");
+    assert_eq!(text_of(&turn_events(&mut work.person, &thread, next)), "Next turn.");
+    assert_eq!(work.act()["state"], "background");
+    let delete = json!({"op":"delete","thread":thread});
+    assert_eq!(call(&mut work.person, delete.clone())["code"], "working");
+    assert_eq!(
+        call(&mut work.person, json!({"op":"stop","thread":thread}))["reply"],
+        "ok"
+    );
+    common::wait_until("the moved command to end", || work.act()["state"] == "failed");
+    assert_eq!(call(&mut work.person, delete)["reply"], "deleted");
 }
 
 #[test]

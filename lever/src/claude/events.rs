@@ -558,7 +558,7 @@ impl ClaudeHarness {
                 if ok && body["backgrounded"] == true {
                     self.step_work.moved(call_id, task_id);
                     if self.stop_requested {
-                        self.stop_moved_tasks();
+                        self.stop_moved_tasks(None);
                     }
                 }
             }
@@ -1610,8 +1610,8 @@ impl ClaudeHarness {
         self.pending_controls.insert(req_id, PendingControl::StopTask);
     }
 
-    pub(super) fn stop_moved_tasks(&mut self) {
-        for task_id in self.step_work.take_to_stop() {
+    pub(super) fn stop_moved_tasks(&mut self, only: Option<&str>) {
+        for task_id in self.step_work.take_to_stop(only) {
             self.stop_task(&task_id);
         }
     }
@@ -1619,7 +1619,7 @@ impl ClaudeHarness {
     pub(super) fn free_step(&mut self) {
         let waits = self.pending_steers.iter().any(|s| s.hurried && !s.cancel_sent)
             || (self.prompt_hurried && !self.prompt_taken && self.active_turn.is_some());
-        if !waits || self.stop_requested {
+        if !waits || self.stop_requested || self.review.is_some() {
             return;
         }
         let Some(transport) = self.transport.as_mut() else {
@@ -1674,6 +1674,7 @@ impl ClaudeHarness {
     }
 
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
+        self.step_work.step_ended();
         let ends_own_turn = value["origin"]["kind"] == "task-notification"
             || matches!(self.own_turn, OwnTurn::Working | OwnTurn::Abandoned(_));
         if self.active_turn.is_some() && !self.prompt_taken && ends_own_turn {

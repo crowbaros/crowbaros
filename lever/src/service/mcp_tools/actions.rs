@@ -623,7 +623,7 @@ impl Action {
             if service.recorded().working_turn_number(thread) == self.target.meta.working_turn {
                 return Poll::Pending;
             }
-            if service.recorded().has_working_subagent(thread) {
+            if service.recorded().has_work_beside_a_turn(thread) {
                 return Poll::Pending;
             }
             if !service.free_for_machine_turn(thread)
@@ -846,7 +846,7 @@ impl Action {
             Stage::Starting(turn) => service.action_prompt_sent(&self.permit.target, *turn).is_ready(),
             Stage::Restarting => {
                 service.recorded().working_turn_number(&self.permit.target) != self.target.meta.working_turn
-                    && !service.recorded().has_working_subagent(&self.permit.target)
+                    && !service.recorded().has_work_beside_a_turn(&self.permit.target)
             }
             Stage::Catalog | Stage::Confirming => false,
         };

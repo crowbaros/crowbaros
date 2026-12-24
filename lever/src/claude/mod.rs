@@ -1027,8 +1027,8 @@ impl Harness for ClaudeHarness {
         self.free_step();
     }
 
-    fn stop_moved_work(&mut self) {
-        self.stop_moved_tasks();
+    fn stop_moved_command(&mut self, harness_call_id: &str) {
+        self.stop_moved_tasks(Some(harness_call_id));
     }
 
     fn can_steer(&self, session_id: &str) -> bool {
@@ -1078,7 +1078,7 @@ impl Harness for ClaudeHarness {
         if !self.task_to_thread.contains_key(session_id) {
             self.stop_requested = true;
             self.interrupt();
-            self.stop_moved_tasks();
+            self.stop_moved_tasks(None);
             return;
         }
         if self.transport.is_some() {
