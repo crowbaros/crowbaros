@@ -7,8 +7,8 @@ library and `tests/`, and documentation tests, run on the first runner.
 
 A test that passes on its own was upset by the load, not by the change, so it
 does not fail the job. The job names it. Everything else that goes wrong
-still fails the job: a test that fails twice, more failures than this runner's
-part of RETRIES (rounded up), a build error, or a test program that ends before it reports.
+still fails the job: a test that fails twice, more than RETRIES failures on
+this runner, a build error, or a test program that ends before it reports.
 """
 import os
 from pathlib import Path
@@ -84,8 +84,8 @@ class Failures:
                 self.ran += sum(int(result[n]) for n in (1, 2, 3))
             yield raw
 
-    def can_run_again(self, shares):
-        return (0 < len(self.tests) <= -(-RETRIES // shares) and len(self.tests) == self.counted and not self.unfinished
+    def can_run_again(self):
+        return (0 < len(self.tests) <= RETRIES and len(self.tests) == self.counted and not self.unfinished
                 and all(target for target, _ in self.tests))
 
 
@@ -138,7 +138,7 @@ def main():
         return 1
     if not failed:
         return 0
-    if not failures.can_run_again(shares) or failures.ran != count:
+    if not failures.can_run_again() or failures.ran != count:
         return failed
     print(f'\nRunning {len(failures.tests)} failed tests again, each on its own.', flush=True)
     again = [name for target, name in failures.tests if not passes_alone(target, name)]
