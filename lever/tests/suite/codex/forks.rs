@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::steer;
 
 const FORK_ARCHIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -937,8 +938,7 @@ fn a_native_fork_taken_during_a_live_turn_stays_pinned_and_ignores_a_later_stop_
         assert_eq!(event["text"], "waiting", "{event}");
     };
     let finish = |peer: &mut UnixStream, thread: &str| {
-        let response = call(peer, json!({"op":"send","thread":thread,"text":"go"}));
-        assert_eq!(response["reply"], "steered", "{response}");
+        steer(peer, thread, "go");
         assert_eq!(read_until(peer, |v| v["event"] == "done")["thread"], thread);
     };
     waiting(&mut source_peer, &source);
@@ -1101,8 +1101,7 @@ fn parked_orphan_archive_never_dispatches_to_a_slot_with_an_active_turn() {
     assert_eq!(resume(&mut source_peer, &source)["turns"][1]["state"], "working");
     assert!(read_lines(&home_main, "archive-attempted").is_empty());
 
-    let steer = call(&mut source_peer, json!({"op":"send","thread":source,"text":"go"}));
-    assert_eq!(steer["reply"], "steered", "{steer}");
+    steer(&mut source_peer, &source, "go");
     let done = read_until(&mut source_peer, |v| {
         v["thread"] == source
             && v["turn"] == wait_turn

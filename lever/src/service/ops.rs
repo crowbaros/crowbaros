@@ -1864,6 +1864,7 @@ impl Service {
             ),
             ClientRequest::Send {
                 draft_key,
+                request: _,
                 thread,
                 retry,
                 project: _,
@@ -2125,7 +2126,15 @@ impl Service {
     ) -> RequestOutcome {
         let mut outcome = self.send_message(SendOrigin::Client(client), request, attached, pre_thread_id, log);
         let reply = outcome.reply.as_ref().and_then(ReplyFrame::as_reply);
-        if let Some(WireReply::Sent { thread, .. } | WireReply::Queued { thread, .. }) = reply {
+        if let Some(
+            WireReply::Sent { thread, .. }
+            | WireReply::Queued {
+                thread,
+                state: QueuedState::Queued,
+                ..
+            },
+        ) = reply
+        {
             outcome
                 .broadcasts
                 .extend(self.message_accepted(thread, client.caller, log));
@@ -2618,6 +2627,7 @@ impl Service {
             }
         }
         record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
+            || self.turns.has_work_beside_a_turn(thread_id)
             || record
                 .turns
                 .iter()
@@ -2928,7 +2938,7 @@ impl Service {
             switches: Some(parsed.requested_switches),
         };
         if request.retry.is_some()
-            && (busy || steer_pending || self.turns.has_working_subagent(tid) || self.recorded().task_pending(tid))
+            && (busy || steer_pending || self.turns.has_work_beside_a_turn(tid) || self.recorded().task_pending(tid))
         {
             return Err(error_outcome(
                 ErrorCode::Working,
@@ -3357,7 +3367,7 @@ impl Service {
             return error_outcome(ErrorCode::NoThread, "Choose a destination thread.");
         };
         if meta.working_turn.is_none() {
-            if delivery == Delivery::Steer || !self.free_for_machine_turn(thread_id) {
+            if delivery == Delivery::Steer || !self.free_for_thread_message(thread_id) {
                 return error_outcome(ErrorCode::Working, "The destination changed before the send.");
             }
             return self.send_message(

@@ -32,7 +32,6 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) checking_start: bool,
     pub(crate) checking_receipt: bool,
     pub(crate) retryable_receipt: Option<String>,
-    pub(crate) first_send_pending: bool,
     pub(crate) receipt_elsewhere: bool,
     pub(crate) can_change_destination: bool,
     pub(crate) draft_recovery: Option<DraftRecovery>,
@@ -130,7 +129,6 @@ impl AgentRenderSnapshot {
     pub(crate) fn can_retry(&self, turn: u64) -> bool {
         self.state.retry_offer(turn).is_some()
             && !self.state.working()
-            && !self.first_send_pending
             && self.send_blocker().is_none()
             && !self.confirm_promotion
             && self.pending_question.is_none()
@@ -151,9 +149,9 @@ impl AgentRenderSnapshot {
             Some("Answer the question first")
         } else if state.sending() {
             Some("Sending message…")
-        } else if self.checking_receipt {
+        } else if state.thread().is_none() && self.checking_receipt {
             Some("Checking whether Lever saved the message…")
-        } else if self.retryable_receipt.is_some() {
+        } else if state.thread().is_none() && self.retryable_receipt.is_some() {
             Some("Check delivery before sending another message")
         } else if self.intake_progress.is_some() {
             self.intake_progress
@@ -256,7 +254,6 @@ impl AgentController {
             draft: self.composer.current_draft.clone(),
             checking_start: self.checking_start(),
             checking_receipt: self.composer.checking_receipt,
-            first_send_pending: self.composer.pending_key().is_some(),
             retryable_receipt: self.composer.retryable_receipt(&self.state).map(str::to_owned),
             receipt_elsewhere: self.composer.receipt_for_other_draft(&self.state),
             can_change_destination: self.can_change_destination(),

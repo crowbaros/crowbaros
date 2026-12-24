@@ -2,12 +2,17 @@
 use super::*;
 
 impl Shares {
-    pub(in crate::agent::controller) fn sent(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
-        self.pending_once_sends.clear();
-        self.unsent_attach = None;
-        if let Some(pending) = self.pending_new_thread_shares.take()
-            && let Some(thread) = state.thread().map(str::to_string)
-        {
+    pub(in crate::agent::controller) fn sent(
+        &mut self,
+        state: &AgentState,
+        thread: &str,
+        first_message: bool,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let thread = thread.to_owned();
+        self.pending_once_sends.retain(|(key, _)| key.thread != thread);
+        self.unsent_attach.remove(&thread);
+        if first_message && let Some(pending) = self.pending_new_thread_shares.take() {
             let mut any_bind = false;
             for (kind, target, is_allowance) in pending.grants {
                 if kind.is_use() {
@@ -47,23 +52,35 @@ impl Shares {
         }
     }
 
+    pub(in crate::agent::controller) fn sends_with(&self, thread: &str) -> bool {
+        self.pending_once_sends.iter().any(|(key, _)| key.thread == thread)
+    }
+
     /// Revokes the grants staged for a send Lever never took: a new thread's
     /// pending shares and the one-shot grants of an existing thread's send.
     pub(in crate::agent::controller) fn revoke_unsent_shares(
         &mut self,
         state: &AgentState,
+        thread: Option<&str>,
         effects: &mut Vec<AgentEffect>,
     ) {
-        self.unsent_attach = None;
-        if let Some(pending) = self.pending_new_thread_shares.take() {
-            effects.push(AgentEffect::RevokeShare {
-                thread: pending.pending_key,
-                kind: None,
-                target: None,
-                token: None,
-            });
-        }
-        for (key, token) in std::mem::take(&mut self.pending_once_sends) {
+        let Some(thread) = thread else {
+            if let Some(pending) = self.pending_new_thread_shares.take() {
+                effects.push(AgentEffect::RevokeShare {
+                    thread: pending.pending_key,
+                    kind: None,
+                    target: None,
+                    token: None,
+                });
+            }
+            return;
+        };
+        self.unsent_attach.remove(thread);
+        let unsent: Vec<_> = self
+            .pending_once_sends
+            .extract_if(.., |(key, _)| key.thread == thread)
+            .collect();
+        for (key, token) in unsent {
             if token.is_some()
                 || (!state.has_allowance(&key.thread, key.kind, key.target.as_deref())
                     && !self.is_composer_allowance_pending(&key)
@@ -152,7 +169,6 @@ impl Shares {
         let mut shares = Vec::new();
         let mut grants_before_send: Vec<ShareGrant> = Vec::new();
         let mut route_via_share_worker = false;
-        self.unsent_attach = None;
         match thread {
             None => {
                 let clip_mode = self.new_thread_clipboard;
@@ -260,12 +276,12 @@ impl Shares {
                 }
             }
             Some(tid) => {
-                self.unsent_attach = Some(UnsentAttach {
-                    thread: tid.to_string(),
+                let attach = UnsentAttach {
                     clipboard: self.clipboard_attach_on_next_send.contains(tid),
                     visual: self.visual_attach_on_next_send.get(tid).cloned(),
                     use_target: self.use_attach_on_next_send.get(tid).cloned(),
-                });
+                };
+                self.unsent_attach.insert(tid.to_owned(), attach);
                 if self.pending_once_clipboard.remove(tid) {
                     self.pending_share_seq = self.pending_share_seq.wrapping_add(1);
                     let token = Some(format!(
@@ -391,7 +407,7 @@ impl Shares {
 
     /// Picks the composer again for a send that never reached Lever: a new
     /// thread's share modes and an existing thread's one-shot picks.
-    pub(in crate::agent::controller) fn restore_unsent_picks(&mut self) {
+    pub(in crate::agent::controller) fn restore_unsent_picks(&mut self, thread: Option<&str>) {
         fn target_of(kind: ShareKind, target: Option<&String>) -> Option<VisualShareTarget> {
             let target = target?.clone();
             match kind {
@@ -400,7 +416,9 @@ impl Shares {
                 ShareKind::Clipboard | ShareKind::DesktopSound => None,
             }
         }
-        if let Some(pending) = &self.pending_new_thread_shares {
+        if thread.is_none()
+            && let Some(pending) = &self.pending_new_thread_shares
+        {
             for &(kind, ref target, is_allowance) in &pending.grants {
                 if kind == ShareKind::Clipboard {
                     self.new_thread_clipboard = if is_allowance {
@@ -425,7 +443,10 @@ impl Shares {
                 }
             }
         }
-        for (key, _) in &self.pending_once_sends {
+        let Some(thread) = thread else {
+            return;
+        };
+        for (key, _) in self.pending_once_sends.iter().filter(|(key, _)| key.thread == thread) {
             if key.kind == ShareKind::Clipboard {
                 self.pending_once_clipboard.insert(key.thread.clone());
             } else if let Some(target) = target_of(key.kind, key.target.as_ref()) {
@@ -436,15 +457,15 @@ impl Shares {
                 }
             }
         }
-        if let Some(attach) = self.unsent_attach.take() {
+        if let Some(attach) = self.unsent_attach.remove(thread) {
             if attach.clipboard {
-                self.clipboard_attach_on_next_send.insert(attach.thread.clone());
+                self.clipboard_attach_on_next_send.insert(thread.to_owned());
             }
             if let Some(target) = attach.visual {
-                self.visual_attach_on_next_send.insert(attach.thread.clone(), target);
+                self.visual_attach_on_next_send.insert(thread.to_owned(), target);
             }
             if let Some(target) = attach.use_target {
-                self.use_attach_on_next_send.insert(attach.thread, target);
+                self.use_attach_on_next_send.insert(thread.to_owned(), target);
             }
         }
     }

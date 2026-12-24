@@ -2,6 +2,7 @@
 //! (`crowbar-lever` driving `crowbar-stub-claude`).
 
 mod discovery;
+mod follow_ups;
 mod long_commands;
 mod own_turns;
 pub(crate) mod project_actions;
@@ -11,7 +12,7 @@ use crate::common;
 
 use common::fake_fulcrum::FakeFulcrum;
 use common::{
-    RunningLever, TempDir, handshake, live_log_entries, my_uid, read_frame, read_until, resume, stub_claude_bin,
+    RunningLever, TempDir, handshake, live_log_entries, my_uid, read_frame, read_until, resume, steer, stub_claude_bin,
     text_of, turn_events, write_frame,
 };
 use serde_json::{Value, json};
@@ -767,10 +768,7 @@ fn claude_mid_turn_steer_is_accepted_and_recorded() {
     )
     .unwrap();
     let steer_reply = read_until(&mut person, |f| f.get("reply").is_some());
-    assert!(
-        matches!(steer_reply["reply"].as_str(), Some("steered" | "queued")),
-        "{steer_reply}"
-    );
+    assert_eq!(steer_reply["reply"], "queued", "{steer_reply}");
     let ev = turn_events(&mut person, &thread, turn);
     assert!(text_of(&ev).contains("Took steer: change course"), "{ev:?}");
     let resumed = resume(&mut person, &thread);
@@ -847,7 +845,6 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
         panic!("timed out waiting for {min_count} {target_event} log entries");
     };
 
-    // Steer holds its connection until the harness replies, so send Stop from `person` on a separate client.
     let mut steerer = handshake(&lever.person);
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "stop_before_steer", &workdir);
     let _ = read_until(&mut person, |f| f["event"] == "text");
@@ -2981,11 +2978,7 @@ fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
     let mut steerer = handshake(&lever.person);
     let (_, n) = send_to(&mut peer, Some(&parent), None, "Choose a reviewer", &dir.0.join("work"));
     read_until(&mut peer, |v| v["event"] == "text");
-    let steer = call(
-        &mut steerer,
-        json!({"op":"send","thread":parent,"text":"Review the fixture"}),
-    );
-    assert_eq!(steer["reply"], "steered", "{steer}");
+    steer(&mut steerer, &parent, "Review the fixture");
     let events = turn_events(&mut peer, &parent, n);
     assert!(
         events.iter().any(|e| e.to_string().contains("Native reply")),

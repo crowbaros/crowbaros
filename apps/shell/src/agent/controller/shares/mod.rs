@@ -61,7 +61,7 @@ pub(super) struct Shares {
     /// An existing thread's attach-on-next-send flags as they stood when the
     /// send awaiting Lever's `Sent` began, so a send that never reached Lever
     /// can attach its Allowances again.
-    unsent_attach: Option<UnsentAttach>,
+    unsent_attach: HashMap<String, UnsentAttach>,
     /// Active and provisional Allowance holders per `(thread, kind, target)`.
     allowance_holders: HashMap<AllowanceKey, HashSet<AllowanceHolder>>,
     /// Keys where a failed Share card deferred revoking its Allowance because
@@ -93,7 +93,7 @@ impl Shares {
             pending_share_seq: 0,
             pending_new_thread_shares: None,
             pending_once_sends: Vec::new(),
-            unsent_attach: None,
+            unsent_attach: HashMap::new(),
             allowance_holders: HashMap::new(),
             orphaned_allowances: HashSet::new(),
             pending_share_answers: HashMap::new(),
@@ -342,7 +342,6 @@ struct PendingNewThreadShares {
 /// for Lever.
 #[derive(Debug)]
 struct UnsentAttach {
-    thread: String,
     clipboard: bool,
     visual: Option<VisualShareTarget>,
     use_target: Option<VisualShareTarget>,

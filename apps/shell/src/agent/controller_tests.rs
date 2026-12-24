@@ -99,6 +99,25 @@ fn sample_offer() -> Offer {
     }
 }
 
+fn refusal(sent: &[AgentEffect], code: &str, message: &str) -> AgentEvent {
+    let request = sent.iter().find_map(|effect| match effect {
+        AgentEffect::SendLeverCommand(command)
+        | AgentEffect::SendWithShare { command, .. }
+        | AgentEffect::ResumeAndSend { command, .. } => match command {
+            AgentCommand::Send { draft_key, request, .. } => draft_key.clone().or_else(|| request.clone()),
+            AgentCommand::Retry { request, .. } | AgentCommand::Recheck { request, .. } => request.clone(),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert!(request.is_some(), "{sent:?}");
+    AgentEvent::Error {
+        code: code.into(),
+        message: message.into(),
+        request,
+    }
+}
+
 fn has_command(effects: &[AgentEffect], pred: impl Fn(&AgentCommand) -> bool) -> bool {
     effects
         .iter()
@@ -1609,12 +1628,8 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         ClipboardShareMode::Once,
     )));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("will fail".into()));
-    let _ = ctrl.handle_intent(AgentIntent::Enter);
-    let err_effects = ctrl.handle_event(AgentEvent::Error {
-        code: "working".into(),
-        message: "already working".into(),
-        request: None,
-    });
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    let err_effects = ctrl.handle_event(refusal(&sent, "working", "already working"));
     assert!(err_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
@@ -3968,6 +3983,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     assert!(ctrl.state().sending());
 
     let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        thread: None,
         draft_key: None,
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
     });
@@ -4047,6 +4063,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         })
         .unwrap_or_else(|| panic!("an existing thread's once use share is granted by token: {send_effects:?}"));
     let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
+        thread: Some("t-1".into()),
         draft_key: None,
         message: "Could not give the Agent its hands back: timed out".into(),
     });
@@ -4075,6 +4092,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     );
 
     let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        thread: Some("t-1".into()),
         draft_key: None,
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
     });
@@ -4100,6 +4118,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         "the new Allowance attaches to the next message: {first:?}"
     );
     let _ = ctrl.handle_intent(AgentIntent::SendNotSent {
+        thread: Some("t-1".into()),
         draft_key: None,
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
     });
@@ -5804,8 +5823,8 @@ fn a_follow_up_hint_tracks_the_current_turn_and_its_delivery_options() {
         (offer(true), follow),
         (queued(QueuedState::Queued), later),
         (queued(QueuedState::Removed), follow),
-        (queued(QueuedState::Confirming), later),
-        (queued(QueuedState::Uncertain), follow),
+        (queued(QueuedState::Queued), later),
+        (queued(QueuedState::Confirming), follow),
         (queued(QueuedState::Queued), later),
     ] {
         let effects = ctrl.handle_event(event);
@@ -6969,7 +6988,7 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
     effects.extend(ctrl.handle_event(AgentEvent::Error {
         code: "storage-error".into(),
         message: "The record could not be read.".into(),
-        request: None,
+        request: Some("t-2".into()),
     }));
     effects.extend(ctrl.handle_event(list.clone()));
     assert!(!ctrl.state().loading());
@@ -6999,7 +7018,7 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
     effects.extend(ctrl.handle_event(AgentEvent::Error {
         code: "storage-error".into(),
         message: "The record could not be read.".into(),
-        request: None,
+        request: Some("t-1".into()),
     }));
     effects.extend(ctrl.handle_event(front_unread));
     assert!(!seen_first(&effects), "{effects:?}");
@@ -7429,7 +7448,7 @@ fn share_grant_failure_does_not_break_in_flight_send_reconciliation() {
 }
 
 #[test]
-fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
+fn other_threads_open_while_a_send_is_unanswered_and_each_keeps_its_draft() {
     let mut ctrl = controller_with_two_threads();
     let _ = act(&mut ctrl, ThreadAction::New);
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("saved draft".into()));
@@ -7462,13 +7481,17 @@ fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("in flight + more".into()));
 
     let _ = act(&mut ctrl, ThreadAction::New);
-    assert_eq!(ctrl.state().thread(), Some("t-1"));
-    assert_eq!(ctrl.current_draft(), "in flight + more");
+    assert_eq!(ctrl.state().thread(), None);
+    assert!(ctrl.current_draft().is_empty());
+    assert!(ctrl.state().can_send(), "a new thread does not wait for the message");
     assert_eq!(ctrl.draft_for("t-1"), Some("in flight + more"));
 
     let _ = act(&mut ctrl, ThreadAction::OpenDraft(draft_id));
-    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.current_draft(), "saved draft");
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     assert_eq!(ctrl.current_draft(), "in flight + more");
+    assert!(ctrl.state().sending(), "the same message cannot go twice");
 }
 
 #[test]
@@ -10007,18 +10030,13 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
         let send = ctrl.handle_intent(AgentIntent::Enter);
         assert!(
             send.iter().any(|e| matches!(e,
-                AgentEffect::SendLeverCommand(AgentCommand::Recheck {thread:t,task,text}) |
-                AgentEffect::ResumeAndSend{command:AgentCommand::Recheck {thread:t,task,text},..}
+                AgentEffect::SendLeverCommand(AgentCommand::Recheck {thread:t,task,text,..}) |
+                AgentEffect::ResumeAndSend{command:AgentCommand::Recheck {thread:t,task,text,..},..}
                 if t=="child" && task=="retry" && text==focus
             )),
             "{send:?}"
         );
-        ctrl.handle_event(
-            super::wire::parse_agent_event(
-                &serde_json::json!({"reply":"error","code":"working","message":"Still working"}),
-            )
-            .unwrap(),
-        );
+        ctrl.handle_event(refusal(&send, "working", "Still working"));
         assert_eq!(ctrl.current_draft(), focus);
         assert!(ctrl.render_snapshot().recheck.is_some());
     }
@@ -10465,8 +10483,8 @@ fn review_evidence_a_recheck_includes_a_text_quote_without_attaching_images() {
     let send = ctrl.handle_intent(AgentIntent::Enter);
     assert!(
         send.iter().any(|e| matches!(e,
-            AgentEffect::SendLeverCommand(AgentCommand::Recheck {thread,task,text}) |
-            AgentEffect::ResumeAndSend{command:AgentCommand::Recheck {thread,task,text},..}
+            AgentEffect::SendLeverCommand(AgentCommand::Recheck {thread,task,text,..}) |
+            AgentEffect::ResumeAndSend{command:AgentCommand::Recheck {thread,task,text,..},..}
             if thread=="child" && task=="retry" && text==&expected && text.contains("**second**")
         )),
         "{send:?}"
@@ -10608,4 +10626,369 @@ fn spelling_ignores_never_cross_answers_threads_or_the_stashed_draft() {
     assert!(!ctrl.spelling_scope().contains("mistkae"));
     ctrl.handle_event(waiting_review("first"));
     assert!(!ctrl.spelling_scope().contains("mistkae"));
+}
+
+#[test]
+fn answers_reach_the_thread_that_sent_and_leave_the_one_in_view_alone() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("For the first".into()));
+    let first = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &first,
+        |cmd| matches!(cmd, AgentCommand::Send { thread: Some(t), .. } if t == "t-1")
+    ));
+    act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    ctrl.handle_event(super::tests::lever_event(
+        serde_json::json!({"reply":"resumed","thread":"t-2","turns":[]}),
+    ));
+    ctrl.handle_intent(AgentIntent::DraftChanged("For the second".into()));
+    let second = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &second,
+        |cmd| matches!(cmd, AgentCommand::Send { thread: Some(t), .. } if t == "t-2")
+    ));
+
+    let refused = ctrl.handle_event(refusal(&first, "storage-error", "The disk is full."));
+    no_send(&refused);
+    assert_eq!(ctrl.state().thread(), Some("t-2"));
+    assert_eq!(
+        ctrl.state().error(),
+        Some("The message in “First” was not sent. It is still in its message box. The disk is full.")
+    );
+    assert_eq!(ctrl.draft_for("t-1"), Some("For the first"));
+    assert!(ctrl.state().sending(), "the second one still waits for its own answer");
+
+    ctrl.handle_event(super::tests::lever_event(serde_json::json!({
+        "reply":"queued","thread":"t-2","turn":1,"queued":"q-2","state":"steering"
+    })));
+    assert!(!ctrl.state().sending());
+    assert_eq!(ctrl.current_draft(), "");
+    assert_eq!(ctrl.draft_for("t-1"), Some("For the first"));
+}
+
+fn no_send(effects: &[AgentEffect]) {
+    assert!(!has_command(effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+}
+
+#[test]
+fn a_first_message_answered_elsewhere_keeps_the_view_and_its_thread_for_a_reconnect() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    act(&mut ctrl, ThreadAction::New);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Start something".into()));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(&sent, |cmd| matches!(
+        cmd,
+        AgentCommand::Send { thread: None, .. }
+    )));
+    act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    ctrl.handle_event(super::tests::lever_event(
+        serde_json::json!({"reply":"resumed","thread":"t-2","turns":[]}),
+    ));
+    let began = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-3".into(),
+        turn: 1,
+    });
+    assert_eq!(ctrl.state().thread(), Some("t-2"));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+    assert!(has_command(&began, |cmd| matches!(
+        cmd,
+        AgentCommand::RememberThread(source) if source.thread() == "t-2"
+    )));
+}
+
+fn refused_untagged() -> AgentEvent {
+    AgentEvent::Error {
+        code: "invalid-model".into(),
+        message: "Not offered.".into(),
+        request: None,
+    }
+}
+
+#[test]
+fn a_refusal_of_something_else_never_ends_a_message_that_is_on_its_way() {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("For the first".into()));
+    let first = ctrl.handle_intent(AgentIntent::Enter);
+
+    ctrl.handle_event(refused_untagged());
+    assert!(ctrl.state().sending(), "a refused Model is not a refused message");
+    no_send(&ctrl.handle_intent(AgentIntent::Enter));
+
+    act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    ctrl.handle_event(super::tests::lever_event(serde_json::json!({
+        "reply":"error","code":"storage-error","message":"The disk is full.","request":"t-2"
+    })));
+    assert!(!ctrl.state().loading(), "the thread that did not open says so");
+    assert_eq!(ctrl.state().error(), Some("The disk is full."));
+    assert!(ctrl.state().sends_from(Some("t-1")));
+
+    ctrl.handle_intent(AgentIntent::DraftChanged("For the second".into()));
+    let second = ctrl.handle_intent(AgentIntent::Enter);
+    ctrl.handle_event(refusal(&second, "storage-error", "No room."));
+    assert!(!ctrl.state().sending());
+    assert_eq!(ctrl.current_draft(), "For the second");
+    assert!(ctrl.state().sends_from(Some("t-1")), "the first one has no answer yet");
+
+    ctrl.handle_event(refusal(&first, "storage-error", "No room."));
+    assert!(!ctrl.state().sends_from(Some("t-1")));
+    assert_eq!(ctrl.draft_for("t-1"), Some("For the first"));
+}
+
+#[test]
+fn a_late_refusal_to_open_a_thread_leaves_the_one_in_view_alone() {
+    let mut ctrl = controller_with_two_threads();
+    act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    assert!(ctrl.state().loading());
+    let refused = |thread: &str| {
+        super::tests::lever_event(serde_json::json!({
+            "reply":"error","code":"no-thread","message":"There is no such thread.","request":thread
+        }))
+    };
+    ctrl.handle_event(refused("t-2"));
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert!(ctrl.state().loading());
+    assert_eq!(ctrl.state().error(), None);
+    ctrl.handle_event(refused("t-1"));
+    assert_eq!(ctrl.state().thread(), None);
+}
+
+#[test]
+fn trying_a_message_again_never_answers_for_a_first_message_that_waits() {
+    for accepted in [false, true] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+        ctrl.handle_event(super::tests::lever_event(serde_json::json!({
+            "reply":"resumed","thread":"t-1","turns":[{"turn":1,"message":"Install it","state":"failed",
+                "error":"Unreachable","failure":{"cause":"unreachable","harness":"Codex"},"retry":{}}]
+        })));
+        let retry = act(&mut ctrl, ThreadAction::RetryTurn { turn: 1, repeat: false });
+        assert!(
+            has_command(&retry, |cmd| matches!(cmd, AgentCommand::Retry { .. })),
+            "{retry:?} {:?} {:?} {:?}",
+            ctrl.render_snapshot().send_blocker(),
+            ctrl.state().turns(),
+            ctrl.state().working()
+        );
+
+        act(&mut ctrl, ThreadAction::New);
+        ctrl.handle_intent(AgentIntent::DraftChanged("Start something".into()));
+        let first = ctrl.handle_intent(AgentIntent::Enter);
+        let effects = ctrl.handle_event(AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 2,
+        });
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, AgentEffect::SetComposerText(_)))
+        );
+        assert_eq!(ctrl.state().thread(), None);
+        assert!(
+            ctrl.state().sending(),
+            "the first message still waits for its own answer"
+        );
+        assert_eq!(ctrl.current_draft(), "Start something");
+        if accepted {
+            ctrl.handle_event(AgentEvent::Sent {
+                thread: "t-3".into(),
+                turn: 1,
+            });
+            assert_eq!(ctrl.state().thread(), Some("t-3"));
+            assert_eq!(ctrl.current_draft(), "");
+        } else {
+            ctrl.handle_event(refusal(&first, "storage-error", "The disk is full."));
+            assert_eq!(ctrl.current_draft(), "Start something");
+            assert_eq!(ctrl.render_snapshot().unsent_threads.len(), 1);
+        }
+        assert!(!ctrl.state().sending());
+    }
+}
+
+#[test]
+fn a_thread_left_while_it_ends_never_pulls_the_person_back() {
+    for (delete, refused, back) in [false, true]
+        .into_iter()
+        .flat_map(|delete| [(delete, false), (delete, true)])
+        .flat_map(|(delete, refused)| [(delete, refused, false), (delete, refused, true)])
+    {
+        let case = format!("delete {delete}, refused {refused}, back {back}");
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+        ctrl.handle_intent(AgentIntent::DraftChanged("For the first".into()));
+        ctrl.handle_intent(AgentIntent::Enter);
+        act(&mut ctrl, ThreadAction::Open("t-2".into()));
+        ctrl.handle_event(super::tests::lever_event(
+            serde_json::json!({"reply":"resumed","thread":"t-2","turns":[]}),
+        ));
+        ctrl.handle_intent(AgentIntent::DraftChanged("For the second".into()));
+        if delete {
+            act(&mut ctrl, ThreadAction::AskDeleteThread("t-2".into()));
+            act(&mut ctrl, ThreadAction::Delete);
+        } else {
+            act(&mut ctrl, ThreadAction::ArchiveThread("t-2".into()));
+        }
+        assert!(ctrl.state().loading(), "{case}");
+        let there = if back {
+            act(&mut ctrl, ThreadAction::Open("t-1".into()));
+            Some("t-1")
+        } else {
+            act(&mut ctrl, ThreadAction::New);
+            ctrl.handle_intent(AgentIntent::DraftChanged("Start something".into()));
+            None
+        };
+        assert_eq!(ctrl.state().thread(), there, "{case}");
+
+        ctrl.handle_event(if refused {
+            AgentEvent::EndRefused {
+                thread: "t-2".into(),
+                code: "storage-error".into(),
+                message: "The record could not be written.".into(),
+            }
+        } else {
+            AgentEvent::Lifecycle {
+                thread: "t-2".into(),
+                deleted: delete,
+                warning: None,
+                announced: false,
+            }
+        });
+        assert_eq!(ctrl.state().thread(), there, "{case}");
+        assert!(!ctrl.state().list_view(), "{case}");
+        assert_eq!(ctrl.state().loading(), back, "{case}");
+        assert_eq!(ctrl.state().error().is_some(), refused, "{case}");
+        assert!(ctrl.state().sends_from(Some("t-1")), "{case}");
+        let written = if back { "For the first" } else { "Start something" };
+        assert_eq!(ctrl.current_draft(), written, "{case}");
+        let kept = refused || !delete;
+        assert_eq!(ctrl.draft_for("t-2").is_some(), kept, "{case}");
+    }
+}
+
+#[test]
+fn trying_a_message_again_leaves_a_refused_one_in_the_box() {
+    for elsewhere in [false, true] {
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+        let failed = || {
+            super::tests::lever_event(serde_json::json!({
+                "reply":"resumed","thread":"t-1","turns":[{"turn":1,"message":"Install it","state":"failed",
+                    "error":"Unreachable","failure":{"cause":"unreachable","harness":"Codex"},"retry":{}}]
+            }))
+        };
+        ctrl.handle_event(failed());
+        ctrl.handle_intent(AgentIntent::DraftChanged("Use the mirror".into()));
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
+        if elsewhere {
+            act(&mut ctrl, ThreadAction::Open("t-2".into()));
+        }
+        ctrl.handle_event(refusal(&sent, "storage-error", "The disk is full."));
+        if elsewhere {
+            act(&mut ctrl, ThreadAction::Open("t-1".into()));
+            ctrl.handle_event(failed());
+        }
+        assert_eq!(ctrl.current_draft(), "Use the mirror");
+
+        let retry = act(&mut ctrl, ThreadAction::RetryTurn { turn: 1, repeat: false });
+        assert!(has_command(&retry, |cmd| matches!(cmd, AgentCommand::Retry { .. })));
+        let answered = ctrl.handle_event(AgentEvent::Sent {
+            thread: "t-1".into(),
+            turn: 2,
+        });
+        assert!(
+            !answered
+                .iter()
+                .any(|effect| matches!(effect, AgentEffect::SetComposerText(_))),
+            "elsewhere: {elsewhere}, {answered:?}"
+        );
+        assert_eq!(ctrl.current_draft(), "Use the mirror", "elsewhere: {elsewhere}");
+        assert!(!ctrl.state().sending());
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn any_order_of_sends_and_answers_sends_each_message_once_and_clears_only_what_was_saved(
+        steps in proptest::collection::vec((0u8..7, 0usize..4), 1..50)
+    ) {
+        use proptest::prelude::*;
+        let threads = ["t-1", "t-2"];
+        let mut ctrl = controller_with_two_threads();
+        ctrl.handle_event(AgentEvent::Offer(sample_offer()));
+        let mut open = 0;
+        let mut loaded = true;
+        let mut opening = Vec::new();
+        let mut boxes = [String::new(), String::new()];
+        let mut unanswered: Vec<(usize, String, AgentEvent)> = Vec::new();
+        for (step, (action, pick)) in steps.into_iter().enumerate() {
+            match action {
+                0 => {
+                    prop_assert!(ctrl.can_open_from_launcher(), "something unanswered holds the person");
+                    let target = pick % 2;
+                    if open != target {
+                        let effects = act(&mut ctrl, ThreadAction::Open(threads[target].into()));
+                        let asked = has_command(&effects, |cmd| matches!(cmd, AgentCommand::Select { .. }));
+                        prop_assert!(asked, "it asks Lever for the thread at once");
+                        opening.push(target);
+                        (open, loaded) = (target, false);
+                    }
+                }
+                1 => {
+                    boxes[open] = format!("{step}: a message");
+                    ctrl.handle_intent(AgentIntent::DraftChanged(boxes[open].clone()));
+                }
+                2 => {
+                    let effects = ctrl.handle_intent(AgentIntent::Enter);
+                    let may = loaded
+                        && !boxes[open].is_empty()
+                        && !unanswered.iter().any(|(thread, ..)| *thread == open);
+                    let went = effects.iter().find_map(|effect| match effect {
+                        AgentEffect::SendLeverCommand(AgentCommand::Send { thread, text, .. }) => {
+                            Some((thread.clone(), text.clone()))
+                        }
+                        _ => None,
+                    });
+                    prop_assert_eq!(&went, &may.then(|| (Some(threads[open].to_owned()), boxes[open].clone())));
+                    if may {
+                        unanswered.push((open, boxes[open].clone(), refusal(&effects, "storage-error", "Not now.")));
+                    }
+                }
+                3 | 4 if !unanswered.is_empty() => {
+                    let (thread, text, refused) = unanswered.remove(pick % unanswered.len());
+                    if action == 3 {
+                        ctrl.handle_event(super::tests::lever_event(serde_json::json!({
+                            "reply":"queued","thread":threads[thread],"turn":1,"queued":"q","state":"steering"
+                        })));
+                        if boxes[thread] == text {
+                            boxes[thread].clear();
+                        }
+                    } else {
+                        ctrl.handle_event(refused);
+                    }
+                }
+                5 if !opening.is_empty() => {
+                    let thread = opening.remove(pick % opening.len());
+                    ctrl.handle_event(super::tests::lever_event(serde_json::json!({
+                        "reply":"resumed","thread":threads[thread],"turns":[]
+                    })));
+                    loaded |= thread == open;
+                }
+                6 => {
+                    ctrl.handle_event(refused_untagged());
+                }
+                _ => {}
+            }
+            prop_assert_eq!(ctrl.state().thread(), Some(threads[open]));
+            prop_assert_eq!(ctrl.state().loading(), !loaded);
+            prop_assert_eq!(ctrl.current_draft(), boxes[open].as_str());
+            prop_assert_eq!(ctrl.draft_for(threads[1 - open]).unwrap_or_default(), boxes[1 - open].as_str());
+            for (at, thread) in threads.iter().enumerate() {
+                let waits = unanswered.iter().any(|(from, ..)| *from == at);
+                prop_assert_eq!(ctrl.state().sends_from(Some(thread)), waits);
+            }
+        }
+    }
 }

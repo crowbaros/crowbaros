@@ -41,7 +41,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `follow-up`, `follow-up-taken`, `follow-up-runs-on`, `follow-up-list`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `reviews-retrying`, `reviews-retry-spent`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-brief`, `review-brief-whole`, `review-child-retrying`, `review-question`,
@@ -1094,7 +1094,21 @@ exercise the choices and verify which prompts reach the harness.
   harness took it, as the person's message does, set to the right, and stays
   there when the thread is read again. Where the harness cannot take one, or
   did not take this one, it waits under the turn, faded, and goes as its
-  own turn when the turns before it end. **Take back** (`unqueue`) removes
+  own turn when the turns before it end. The text stays in the box until Lever
+  has saved the message. Then the box is empty and the message shows under the
+  turn, while the harness has yet to take it, with **The Agent will read this
+  when the current step ends**. A message the harness took says **To be read
+  after this step** for as long as a command that began before it holds the step
+  and the Agent has done nothing since. A command that moved to the background
+  holds nothing back. A message Lever has yet to answer holds back only the next
+  one from its own thread. The list, **New thread** and every other thread
+  stay open meanwhile. Lever answers one request at a time, so a thread you
+  open then can say **Opening thread…** until it has answered the message. You
+  can leave it for another one. A message that is refused after you left its
+  thread stays in its box, and the drawer names the thread. A command that
+  moved so that the Agent could read your message says **In the background**
+  until it ends. **Stop** stays for that long, also after the Agent has
+  answered. **Take back** (`unqueue`) removes
   a waiting message while connected and returns the keyboard to the
   message box. Anything you were typing stays there. The box says
   **Queue a follow-up** when a message will queue, including while an
@@ -1249,7 +1263,8 @@ exercise the choices and verify which prompts reach the harness.
   one-line row (`Context compacted`, `Compacting…`, `Compaction failed`, or `Compaction
   cancelled`), replacing legacy raw `Compact context` acts when structured compactions exist.
   A turn's `turn.changes` file link stays visible after the answer without opening a burst.
-  The first send shows **Sending message…** until the turn arrives.
+  The first send shows **Sending message…** until the turn arrives. You can open
+  another thread meanwhile, and the new one waits in the list.
   Below the message, **Working** gives way to **Replying** as the answer
   streams in. After ten seconds with no activity from the Agent, the status
   says **Waiting for first response**. The elapsed time covers the whole turn.

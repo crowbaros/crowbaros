@@ -201,16 +201,13 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
     },
-    SteerTaken {
-        thread: String,
-        turn: u64,
-    },
     Steered {
         thread: String,
         turn: u64,
+        queued: Option<String>,
         steer: Steer,
     },
-    QueueTaken {
+    MessageSaved {
         thread: String,
         turn: u64,
     },
@@ -554,6 +551,7 @@ pub(crate) enum AgentCommand {
         thread: String,
         task: String,
         text: String,
+        request: Option<String>,
     },
     ReviewEvidence {
         thread: String,
@@ -684,6 +682,7 @@ pub(crate) enum AgentCommand {
     },
     Send {
         draft_key: Option<String>,
+        request: Option<String>,
         project: Option<Box<ProjectSummary>>,
         thread: Option<String>,
         instance: Option<String>,
@@ -699,6 +698,7 @@ pub(crate) enum AgentCommand {
     },
     Retry {
         thread: String,
+        request: Option<String>,
         retry: SendRetry,
     },
     ReadAttachment {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::steer;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -367,18 +368,18 @@ fn steering_a_review_or_research_child_in_a_managed_copy_checks_source_limits_an
             resume(&mut peer, &child)["turns"][0]["answer"] == "waiting"
         });
 
-        let steer = json!({"op":"send","thread":child,"text":"Check the branch"});
+        let request = json!({"op":"send","thread":child,"text":"Check the branch"});
         for folder in [&shelf, &path] {
             let restricted = json!([{"folder": folder, "allowed": ["desk"]}]);
             set_limits(&mut peer, &json!([]), &restricted);
-            let refused = call(&mut peer, steer.clone());
+            let refused = call(&mut peer, request.clone());
             assert_eq!(refused["code"], "refused", "{refused}");
             assert!(!dir.0.join("review-steer").exists());
             set_limits(&mut peer, &restricted, &json!([]));
         }
 
         git(&path, &["switch", "-c", "other"]);
-        let refused = call(&mut peer, steer.clone());
+        let refused = call(&mut peer, request.clone());
         assert_eq!(refused["code"], "refused", "{refused}");
         assert!(!dir.0.join("review-steer").exists());
         git(&path, &["switch", "edition"]);
@@ -391,14 +392,13 @@ fn steering_a_review_or_research_child_in_a_managed_copy_checks_source_limits_an
                 _ => (shelf.as_path(), Some(root.as_path())),
             };
             swap_folder(&saved, location, nested);
-            let refused = call(&mut peer, steer.clone());
+            let refused = call(&mut peer, request.clone());
             assert_eq!(refused["code"], "refused", "{kind}: {refused}");
             assert!(!dir.0.join("review-steer").exists());
             restore_folder(&saved, location, nested);
         }
 
-        let steered = call(&mut peer, steer);
-        assert_eq!(steered["reply"], "steered", "{steered}");
+        steer(&mut peer, &child, "Check the branch");
         assert_eq!(
             fs::read_to_string(dir.0.join("review-steer")).unwrap(),
             "Check the branch"
@@ -602,18 +602,18 @@ fn direct_threads_in_available_managed_copy_root_and_subfolder_enforce_limits_an
         wait_until("the direct copy child turn to be steerable", || {
             resume(&mut peer, &child)["turns"][0]["answer"] == "waiting"
         });
-        let steer = json!({"op":"send","thread":child,"text":"Steer direct copy"});
+        let request = json!({"op":"send","thread":child,"text":"Steer direct copy"});
         set_limits(&mut peer, &json!([]), &deny_fixture);
-        assert_eq!(call(&mut peer, steer.clone())["code"], "refused");
+        assert_eq!(call(&mut peer, request.clone())["code"], "refused");
         assert!(!dir.0.join("review-steer").exists());
         set_limits(&mut peer, &deny_fixture, &json!([]));
 
         git(&copy_root, &["switch", "other"]);
-        assert_eq!(call(&mut peer, steer.clone())["code"], "refused");
+        assert_eq!(call(&mut peer, request.clone())["code"], "refused");
         assert!(!dir.0.join("review-steer").exists());
         git(&copy_root, &["switch", "edition"]);
 
-        assert_eq!(call(&mut peer, steer)["reply"], "steered");
+        steer(&mut peer, &child, "Steer direct copy");
         assert_eq!(turn_done(&mut peer, &child, 1)["state"], "done");
         wait_parent_turns(&mut peer, &parent, 3);
 
@@ -739,11 +739,7 @@ fn direct_copy_trailing_slash_succeeds_and_parent_traversal_is_refused() {
     wait_until("the trailing slash child turn to be steerable", || {
         resume(&mut peer, &child)["turns"][0]["answer"] == "waiting"
     });
-    let steered = call(
-        &mut peer,
-        json!({"op":"send","thread":child,"text":"Steer trailing slash"}),
-    );
-    assert_eq!(steered["reply"], "steered", "{steered}");
+    steer(&mut peer, &child, "Steer trailing slash");
     assert_eq!(turn_done(&mut peer, &child, 1)["state"], "done");
     wait_parent_turns(&mut peer, &direct, 3);
     let child_followup = call(

@@ -140,6 +140,7 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        request: None,
         draft_key: None,
         expected_start: if thread.is_none() {
             selection.project.clone()
@@ -232,45 +233,33 @@ fn after_delivery(
             },
         });
     }
+    let mut answer = Answer::new();
     let (begun, active_turn) = match reply {
         Reply::Sent { thread, turn, switches } => {
             show_switched_on(&switches);
             (thread, Some(turn))
         }
-        Reply::Steered { thread, turn } => {
-            eprintln!("crowbar-agent: The Agent took your message into the turn it is working on.");
-            (thread, Some(turn))
-        }
         Reply::Queued {
-            thread: begun, queued, ..
+            thread: begun,
+            queued,
+            state,
+            ..
         } => {
-            eprintln!(
-                "crowbar-agent: The Agent is working on this thread. Your message waits, and goes as its own turn when the turns before it end. Ctrl-C takes it back."
-            );
             *thread = Some(begun.clone());
-            let Some(turn) = wait_to_go(lever, &begun, &queued)? else {
-                return Ok(TurnOutcome {
-                    ended: Ended::Stopped,
-                    selection: NextSelection::Clear,
-                });
-            };
-            let mut last = Ended::Done;
-            let ended = watch(
-                lever,
-                &begun,
-                WatchStart {
-                    turn: Some(turn),
-                    answer: Answer::new(),
-                    typing: Typing::Waits,
-                    waiting: Vec::new(),
-                },
-                activity,
-                &mut last,
-            );
-            return ended.map(|ended| TurnOutcome {
-                ended: ended.unwrap_or(last),
-                selection: NextSelection::Clear,
-            });
+            match wait_to_go(lever, &begun, &queued, state)? {
+                Waited::Went(turn) => (begun, Some(turn)),
+                Waited::Taken(turn, text) => {
+                    eprintln!("crowbar-agent: The Agent took your message into the turn it is working on.");
+                    answer.steer(&text)?;
+                    (begun, Some(turn))
+                }
+                Waited::Ended(ended) => {
+                    return Ok(TurnOutcome {
+                        ended,
+                        selection: NextSelection::Clear,
+                    });
+                }
+            }
         }
         _ => {
             return Ok(TurnOutcome {
@@ -286,7 +275,7 @@ fn after_delivery(
         &begun,
         WatchStart {
             turn: active_turn,
-            answer: Answer::new(),
+            answer,
             typing: Typing::Waits,
             waiting: Vec::new(),
         },
@@ -300,14 +289,34 @@ fn after_delivery(
     })
 }
 
-/// Waits for a message that waits behind a turn to go, and says the turn it
-/// went as, or `None` when a Stop dropped it or it was taken back. Ctrl-C
-/// takes it back.
-fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<Option<u64>> {
+enum Waited {
+    Went(u64),
+    Taken(u64, String),
+    Ended(Ended),
+}
+
+/// Waits until a message sent while the thread worked is taken into the turn,
+/// goes as a turn of its own, or will do neither. Ctrl-C takes back one that
+/// waits for its own turn, and leaves one the harness already has.
+fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str, mut state: QueuedState) -> Result<Waited> {
     let mut went = false;
+    if state.awaits_harness() {
+        eprintln!(
+            "crowbar-agent: The Agent is working on this thread. It reads your message when its current step ends."
+        );
+    } else {
+        waits_behind();
+    }
     loop {
         let msg = match lever.next(Typing::Waits)? {
             Happening::Server(msg) => *msg,
+            Happening::Interrupt if state.awaits_harness() => {
+                eprintln!(
+                    "crowbar-agent: Left before the Agent read your message. It may still read it: `crowbar-agent --resume {}` shows what became of it.",
+                    plain(thread)
+                );
+                return Ok(Waited::Ended(Ended::Stopped));
+            }
             Happening::Interrupt => {
                 let reply = lever.request(&ClientRequest::Unqueue {
                     thread: thread.to_string(),
@@ -316,12 +325,12 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
                 match refused(&reply) {
                     None => {
                         eprintln!("Taken back.");
-                        return Ok(None);
+                        return Ok(Waited::Ended(Ended::Stopped));
                     }
                     // Already promoted to a turn; keep waiting for its Message event so watch() follows it.
                     Some(ErrorCode::NoQueued) => continue,
                     // Thread gone or unrecoverable error; stop waiting.
-                    Some(_) => return Ok(None),
+                    Some(_) => return Ok(Waited::Ended(Ended::Stopped)),
                 }
             }
             Happening::EndOfInput | Happening::Line(_) => continue,
@@ -332,31 +341,43 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
         match event {
             Event::Deleted { thread: tid, .. } if tid == thread => {
                 eprintln!("Not sent: the thread was deleted.");
-                return Ok(None);
+                return Ok(Waited::Ended(Ended::Stopped));
             }
             Event::Queued {
                 thread: tid, queued, ..
-            } if tid == thread && queued.id == queued_id => match queued.state {
-                QueuedState::Sent => went = true,
-                QueuedState::Uncertain => {
-                    eprintln!("Delivery uncertain. Lever won't resend this message.");
-                    return Ok(None);
+            } if tid == thread && queued.id == queued_id => {
+                match queued.state {
+                    QueuedState::Sent => went = true,
+                    QueuedState::Uncertain => {
+                        eprintln!(
+                            "Delivery uncertain. The Agent may have your message, and Lever won't send it again. Check the thread first."
+                        );
+                        return Ok(Waited::Ended(Ended::Failed));
+                    }
+                    QueuedState::Dropped => {
+                        eprintln!("Not sent: the turn was stopped.");
+                        return Ok(Waited::Ended(Ended::Stopped));
+                    }
+                    QueuedState::Removed => {
+                        eprintln!("Taken back.");
+                        return Ok(Waited::Ended(Ended::Stopped));
+                    }
+                    QueuedState::Queued if state.awaits_harness() => waits_behind(),
+                    QueuedState::Queued
+                    | QueuedState::Confirming
+                    | QueuedState::Steering
+                    | QueuedState::Going
+                    | QueuedState::Other(_) => {}
                 }
-                QueuedState::Dropped => {
-                    eprintln!("Not sent: the turn before it was stopped.");
-                    return Ok(None);
-                }
-                QueuedState::Removed => {
-                    eprintln!("Taken back.");
-                    return Ok(None);
-                }
-                QueuedState::Queued
-                | QueuedState::Confirming
-                | QueuedState::Steering
-                | QueuedState::Going
-                | QueuedState::Other(_) => {}
-            },
-            Event::Message { thread: tid, turn, .. } if went && tid == thread => return Ok(Some(turn)),
+                state = queued.state;
+            }
+            Event::Steered {
+                thread: tid,
+                turn,
+                queued: Some(taken),
+                steer,
+            } if tid == thread && taken == queued_id => return Ok(Waited::Taken(turn, steer.text)),
+            Event::Message { thread: tid, turn, .. } if went && tid == thread => return Ok(Waited::Went(turn)),
             Event::Failed {
                 thread: tid,
                 message,
@@ -375,6 +396,12 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
             _ => {}
         }
     }
+}
+
+fn waits_behind() {
+    eprintln!(
+        "crowbar-agent: The Agent is working on this thread. Your message waits, and goes as its own turn when the turns before it end. Ctrl-C takes it back."
+    );
 }
 
 fn still_waits(thread: &str, why: &str) {
@@ -1798,6 +1825,7 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                request: None,
                 draft_key: None,
                 expected_start: None,
                 project: None,
@@ -1833,6 +1861,7 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                request: None,
                 draft_key: None,
                 expected_start: None,
                 project: None,
@@ -1910,6 +1939,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                request: None,
                 draft_key: None,
                 expected_start: None,
                 project: None,
@@ -2010,6 +2040,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                request: None,
                 draft_key: None,
                 expected_start: None,
                 project: None,

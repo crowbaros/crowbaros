@@ -50,6 +50,12 @@ enum Started {
 }
 
 #[derive(PartialEq, Eq)]
+enum Ends {
+    Nothing,
+    BackgroundCommands(Vec<String>),
+}
+
+#[derive(PartialEq, Eq)]
 struct Target {
     meta: ThreadMeta,
     launch_folder: Option<SavedFolder>,
@@ -59,6 +65,7 @@ struct Target {
     children: Vec<String>,
     waits: Vec<String>,
     subagents: Vec<String>,
+    ends: Ends,
     steers: Vec<u64>,
     live_model: Option<String>,
     live_effort: Option<String>,
@@ -126,6 +133,7 @@ impl Target {
             live_effort: live_effort.map(str::to_owned),
             access: record.access_config(id).ok()?,
             subagents,
+            ends: Ends::Nothing,
             steers,
             launch_folder,
             meta,
@@ -136,8 +144,25 @@ impl Target {
         })
     }
 
+    fn ending_commands(mut self, service: &Service, id: &str) -> Self {
+        self.ends = Ends::BackgroundCommands(service.turns.moved_command_calls(id));
+        self
+    }
+
     fn unchanged(&self, service: &Service, permit: &ThreadPermit) -> bool {
-        Self::read(service, &permit.target, permit.to_parent()).as_ref() == Some(self)
+        let id = &permit.target;
+        let now = Self::read(service, id, permit.to_parent()).map(|now| match self.ends {
+            Ends::Nothing => now,
+            Ends::BackgroundCommands(_) => now.ending_commands(service, id),
+        });
+        now.as_ref() == Some(self)
+    }
+
+    fn background_commands(&self) -> usize {
+        match &self.ends {
+            Ends::Nothing => 0,
+            Ends::BackgroundCommands(commands) => commands.len(),
+        }
     }
 }
 
@@ -234,6 +259,12 @@ impl Action {
         } else {
             unavailable
         })?;
+        let restarts = args.delivery == Delivery::Restart && target.meta.working_turn.is_some();
+        let target = if args.message.is_none() || restarts {
+            target.ending_commands(service, thread)
+        } else {
+            target
+        };
         let prior = &target.meta;
         let current = prior.harness_instance.as_deref().ok_or_else(unavailable)?;
         let id = args.instance.as_deref().unwrap_or(current);
@@ -366,7 +397,19 @@ impl Action {
         {
             return Err(waits_for_person());
         }
-        if prior.working_turn.is_none() && (!service.free_for_machine_turn(thread) || !target.queue.is_empty()) {
+        if prior.working_turn.is_none() && id != current && service.recorded().has_work_beside_a_turn(thread) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "A subagent or background command of this thread still runs. Wait for it to end before changing the harness, or send without instance.",
+            ));
+        }
+        if prior.working_turn.is_none() && service.turns.has_waiting_subagent_request(thread) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "A subagent of this thread waits for the person to answer a request. Try again after that.",
+            ));
+        }
+        if prior.working_turn.is_none() && (!service.free_for_thread_message(thread) || !target.queue.is_empty()) {
             return Err(stale());
         }
         if prior.working_turn.is_some() && self.delivery != Delivery::Restart && service.turns.delivery_count() >= 64 {
@@ -455,7 +498,9 @@ impl Action {
                 (None, _) => "Start a new turn",
                 (_, Delivery::Steer) => "Steer the running turn",
                 (_, Delivery::Queue) => "Queue behind the running turn",
-                (_, Delivery::Restart) => "Stop the running turn and its subagents, then start a new turn",
+                (_, Delivery::Restart) => {
+                    "Stop the running turn, its subagents and its background commands, then start a new turn"
+                }
                 (_, Delivery::Auto) => "Steer if possible, otherwise queue",
             };
             let _ = write!(detail, "\nDelivery  {description}");
@@ -466,8 +511,9 @@ impl Action {
         } else {
             let _ = write!(
                 detail,
-                "\n\nStop the turn, {} and {}. Drop {} and hold {} until the person's next message.",
+                "\n\nStop the turn, {}, {} and {}. Drop {} and hold {} until the person's next message.",
                 count(target.subagents.len(), "subagent"),
+                count(target.background_commands(), "background command"),
                 count(target.children.len(), "attached task"),
                 count(target.queue.len() + target.steers.len(), "queued message"),
                 count(target.waits.len(), "wait")
@@ -623,7 +669,7 @@ impl Action {
             if service.recorded().working_turn_number(thread) == self.target.meta.working_turn {
                 return Poll::Pending;
             }
-            if service.recorded().has_working_subagent(thread) {
+            if service.recorded().has_work_beside_a_turn(thread) {
                 return Poll::Pending;
             }
             if !service.free_for_machine_turn(thread)
@@ -633,6 +679,7 @@ impl Action {
             }
             self.target.meta.working_turn = None;
             self.target.subagents.clear();
+            self.target.ends = Ends::Nothing;
             self.stage = Stage::Checking(PermissionCheck::default());
         }
         if self.confirming() {
@@ -846,7 +893,7 @@ impl Action {
             Stage::Starting(turn) => service.action_prompt_sent(&self.permit.target, *turn).is_ready(),
             Stage::Restarting => {
                 service.recorded().working_turn_number(&self.permit.target) != self.target.meta.working_turn
-                    && !service.recorded().has_working_subagent(&self.permit.target)
+                    && !service.recorded().has_work_beside_a_turn(&self.permit.target)
             }
             Stage::Catalog | Stage::Confirming => false,
         };

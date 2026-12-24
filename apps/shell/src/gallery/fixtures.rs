@@ -1331,6 +1331,61 @@ pub(super) fn on(mut thread: ThreadSummary, instance: &str, harness: &str, model
     thread
 }
 
+pub(super) fn follow_up_thread(taken: bool, runs_on: bool) -> ResumedThread {
+    let text = "How far along is it? I need the browser in ten minutes.";
+    let mut update = turn(
+        1,
+        "Update Chrome, then make it the default browser.",
+        "There is a newer version. I'm installing it now.",
+        TurnState::Working,
+        (140, 0),
+    );
+    update.acts = vec![Act {
+        seq: Some(1),
+        at: Some(update.answer.len()),
+        ..act(
+            "a1",
+            "command",
+            "crowbar vendor-apps update google-chrome",
+            ActState::Working,
+            None,
+        )
+    }];
+    if taken {
+        update.steered = vec![Steer {
+            text: text.into(),
+            at: update.answer.len(),
+            seq: Some(2),
+            created_at: Some(unix_now() - 20),
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+        }];
+    } else {
+        update.queued = vec![Queued {
+            id: "q1".into(),
+            text: text.into(),
+            state: "confirming".into(),
+            images: Vec::new(),
+            documents: Vec::new(),
+            delegate: None,
+        }];
+    }
+    if runs_on {
+        update.state = TurnState::Done;
+        update.ended = Some(unix_now() - 10);
+        update
+            .answer
+            .push_str("\n\nThe download is about half done. I'll make it the default browser once it's installed.");
+        update.acts[0].state = ActState::Background;
+        update.acts[0].detail = Some(
+            "Moved to the background so that the Agent could read your message. Its output shows here once it ends."
+                .into(),
+        );
+    }
+    resumed("t-chrome", "Set Chrome as the default browser", HOME, vec![update])
+}
+
 pub(super) fn holds_messages(turn: &mut Turn) {
     turn.acts.clear();
     turn.retry = Some(RetryOffer {

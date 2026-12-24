@@ -684,7 +684,7 @@ impl AgentState {
         };
         !self.connected
             || self.no_harness
-            || self.sending.message.is_some()
+            || self.sending.waits_from(self.thread.as_deref())
             || turn_works
             || !self.thread_options_available()
     }
@@ -902,8 +902,8 @@ impl AgentState {
     }
 
     pub(super) fn apply_new_thread_defaults(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) -> bool {
-        let previous =
-            (self.draft_project().is_some() && self.sending.message.is_none()).then(|| self.resolved_start());
+        let previous = (self.draft_project().is_some() && !self.sending.waits_from(self.thread.as_deref()))
+            .then(|| self.resolved_start());
         let previous_instance = self.default_instance.clone();
         let defaults_changed = self.new_thread.settings != *new_thread || self.server_last_pick != *last_pick;
         if defaults_changed {

@@ -385,6 +385,7 @@ impl CatalogFetches {
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
         if state.destination_chosen() && state.offer_known() {
             if !state.is_busy()
+                && !state.sending()
                 && !state.list_view()
                 && state.modes_error().is_none()
                 && state.draft_problem().is_none()

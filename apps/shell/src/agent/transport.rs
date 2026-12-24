@@ -87,6 +87,7 @@ impl CommandSender {
     pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
             draft_key: None,
+            request: None,
             project: None,
             thread,
             instance: None,
@@ -522,7 +523,17 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::ReviewParent { thread } => ClientRequest::ReviewParent { thread },
                 AgentCommand::RecoverTasks(request) => ClientRequest::RecoverTasks(request),
                 AgentCommand::Promote { thread, task } => ClientRequest::Promote { thread, task },
-                AgentCommand::Recheck { thread, task, text } => ClientRequest::Recheck { thread, task, text },
+                AgentCommand::Recheck {
+                    thread,
+                    task,
+                    text,
+                    request,
+                } => ClientRequest::Recheck {
+                    thread,
+                    task,
+                    text,
+                    request,
+                },
                 AgentCommand::ReviewEvidence { thread } => ClientRequest::ReviewEvidence { thread },
                 AgentCommand::Guidance { thread } => {
                     ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread(thread))
@@ -685,8 +696,9 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::ListDirs { path, exact } => ClientRequest::ListDirs { path, exact },
                 AgentCommand::ResolveDraft { key } => ClientRequest::ResolveDraft { key },
-                AgentCommand::Retry { thread, retry } => ClientRequest::Send {
+                AgentCommand::Retry { thread, retry, request } => ClientRequest::Send {
                     draft_key: None,
+                    request,
                     expected_start: None,
                     thread: Some(thread),
                     retry: Some(retry),
@@ -705,6 +717,7 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::Send {
                     draft_key,
+                    request,
                     project,
                     thread,
                     instance,
@@ -719,6 +732,7 @@ pub(super) fn start_with_stream_clone(
                     delegate,
                 } => ClientRequest::Send {
                     draft_key,
+                    request,
                     expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
                     cwd: project.as_ref().map(|p| p.primary.clone()),
                     project: project.map(|p| p.id),
@@ -894,12 +908,16 @@ pub(super) fn start_with_stream_clone(
                         Some(request)
                     }
                     ClientRequest::ResolveDraft { key } => Some(key),
+                    ClientRequest::Send { draft_key, request, .. } => draft_key.or(request),
+                    ClientRequest::AskSide(request) => Some(request.draft_key),
+                    ClientRequest::Recheck { request, .. } => request,
+                    ClientRequest::Resume { thread } => Some(thread),
                     _ => None,
                 };
                 match op {
-                    "send" | "resume" | "lifecycle" | "answer-closing" | "make-project" | "list-dirs" | "rename"
-                    | "regenerate-title" | "transcript" | "read-attachment" | "open-project" | "add-project-folder"
-                    | "choose-project" | "update-project" | "remove-project" | "finish-thread" => {
+                    "lifecycle" | "answer-closing" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
+                    | "transcript" | "read-attachment" | "open-project" | "add-project-folder" | "choose-project"
+                    | "update-project" | "remove-project" | "finish-thread" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
@@ -913,7 +931,9 @@ pub(super) fn start_with_stream_clone(
                             request: None,
                         });
                     }
-                    "fork-thread"
+                    "send"
+                    | "resume"
+                    | "fork-thread"
                     | "preview-project-archive"
                     | "archive-project"
                     | "restore-project"
@@ -1075,12 +1095,17 @@ pub(super) fn start_with_stream_clone(
                                     }
                                     AgentEvent::Error {
                                         code: ErrorCode::NoThread,
+                                        request,
                                         ..
                                     } => {
-                                        if let Ok(mut guard) = active_thread.lock() {
-                                            *guard = None;
+                                        if let Ok(mut active) = active_thread.lock()
+                                            && request
+                                                .as_deref()
+                                                .is_none_or(|id| active.as_ref().map(ThreadSource::thread) == Some(id))
+                                        {
+                                            *active = None;
+                                            save_active_thread(state_path.as_deref(), None);
                                         }
-                                        save_active_thread(state_path.as_deref(), None);
                                     }
                                     AgentEvent::EndRefused { thread, code, .. } => {
                                         if let Ok(mut active) = active_thread.lock()

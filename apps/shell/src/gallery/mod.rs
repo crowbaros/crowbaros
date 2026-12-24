@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 140] = [
+pub(crate) const SCENES: [&str; 144] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -94,6 +94,10 @@ pub(crate) const SCENES: [&str; 140] = [
     "video-failed",
     "timeline",
     "timeline-expanded",
+    "follow-up",
+    "follow-up-taken",
+    "follow-up-runs-on",
+    "follow-up-list",
     "live-reasoning",
     "live-command-tail",
     "live-compaction",
@@ -892,6 +896,13 @@ mod tests {
                     assert!(state.no_harness_signed_in().is_some() && !state.can_send(), "{name}");
                     assert_eq!(controller.current_draft(), "Find the largest folders", "{name}");
                 }
+                "follow-up" => assert_eq!(state.turns()[0].queued.len(), 1, "{name}"),
+                "follow-up-taken" => {
+                    let turn = &state.turns()[0];
+                    assert!(turn.has_yet_to_read(&turn.steered[0]), "{name}");
+                }
+                "follow-up-runs-on" => assert!(state.current_turn().is_none() && state.can_stop(), "{name}"),
+                "follow-up-list" => assert!(state.sending() && state.list_view() && !state.is_busy(), "{name}"),
                 "failed-ask" => assert!(controller.confirming_retry(), "{name}"),
                 "failed-queued" => {
                     assert!(state.queue_waits_for_person() && state.result_waits_behind(1), "{name}");

@@ -11,6 +11,7 @@ mod drafts;
 mod forks;
 mod history;
 mod idle_windows;
+mod moved_work;
 mod recordings;
 mod retry;
 mod review_returns;
@@ -324,7 +325,16 @@ fn in_process_steering_accepted_vs_declined_and_fifo_queue_drain() {
         &json!({ "op": "send", "thread": tid, "text": "keep it brief" }),
         &mut log,
     );
-    assert!(steer1.reply.is_none(), "steering reply waits on harness");
+    let saved = steer1.reply.expect("the reply waits for nothing but the record");
+    assert_eq!(
+        (&saved["reply"], &saved["state"]),
+        (&json!("queued"), &json!("steering"))
+    );
+    let shown = &steer1.broadcasts.last().expect("the message shows at once").message;
+    assert_eq!(
+        (&shown["event"], &shown["state"]),
+        (&json!("queued"), &json!("steering"))
+    );
     let steer_id = handle
         .take_calls()
         .into_iter()
@@ -339,11 +349,12 @@ fn in_process_steering_accepted_vs_declined_and_fifo_queue_drain() {
         taken: Ok(()),
     });
     let effects = svc.on_harness_readable(&mut log);
+    assert!(effects.replies.is_empty(), "the sender was answered already");
     assert!(
         effects
-            .replies
+            .broadcasts
             .iter()
-            .any(|r| r.peer_id == 2 && r.message["reply"] == "steered")
+            .any(|b| b.message["event"] == "steered" && b.message["queued"] == saved["queued"])
     );
 
     let steer2 = svc.handle_request(
@@ -353,7 +364,8 @@ fn in_process_steering_accepted_vs_declined_and_fifo_queue_drain() {
         &json!({ "op": "send", "thread": tid, "text": "second turn queued" }),
         &mut log,
     );
-    assert!(steer2.reply.is_none());
+    let second = steer2.reply.unwrap();
+    assert_eq!(second["state"], "steering", "{second}");
     let steer_id2 = handle
         .take_calls()
         .into_iter()
@@ -369,9 +381,9 @@ fn in_process_steering_accepted_vs_declined_and_fifo_queue_drain() {
     let effects = svc.on_harness_readable(&mut log);
     assert!(
         effects
-            .replies
+            .broadcasts
             .iter()
-            .any(|r| r.peer_id == 3 && r.message["reply"] == "queued")
+            .any(|b| b.message["queued"] == second["queued"] && b.message["state"] == "queued")
     );
 
     let queued3 = svc
@@ -1354,7 +1366,8 @@ fn in_process_unexpected_harness_exit_interrupts_turn_withdraws_request_and_queu
         &json!({ "op": "send", "thread": tid, "text": "mid-crash steer" }),
         &mut log,
     );
-    assert!(steer_out.reply.is_none());
+    let saved = steer_out.reply.unwrap();
+    assert_eq!(saved["state"], "steering", "{saved}");
 
     handle.push_event(HarnessEvent::Exited);
     let effects = svc.on_harness_readable(&mut log);
@@ -1367,9 +1380,9 @@ fn in_process_unexpected_harness_exit_interrupts_turn_withdraws_request_and_queu
     );
     assert!(
         effects
-            .replies
+            .broadcasts
             .iter()
-            .any(|r| r.peer_id == 2 && r.message["reply"] == "queued")
+            .any(|b| b.message["queued"] == saved["queued"] && b.message["state"] == "queued")
     );
 }
 
@@ -4807,7 +4820,7 @@ fn send_rejects_cross_thread_share_thread_and_preserves_queued_one_shot_shares()
         }),
         &mut log,
     );
-    assert!(steer_send.reply.is_none(), "steer awaits harness ack");
+    assert_eq!(steer_send.reply.unwrap()["state"], "steering");
     let steer_id = handle
         .take_calls()
         .into_iter()
@@ -7027,10 +7040,10 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     });
     let queued_eff = svc.on_harness_readable(&mut log);
     let queued_id = queued_eff
-        .replies
+        .broadcasts
         .iter()
-        .find(|r| r.message["reply"] == "queued")
-        .and_then(|r| r.message["queued"].as_str())
+        .find(|b| b.message["event"] == "queued" && b.message["state"] == "queued")
+        .and_then(|b| b.message["queued"].as_str())
         .expect("queued message id")
         .to_string();
     let bad_queue_use = svc.handle_request(
@@ -7957,7 +7970,7 @@ fn archiving_a_thread_with_in_flight_steer_drops_it_instead_of_queueing() {
         &json!({ "op": "send", "thread": tid, "text": "mid-turn steer" }),
         &mut log,
     );
-    assert!(steer_out.reply.is_none(), "steer waits for harness reply");
+    assert_eq!(steer_out.reply.unwrap()["state"], "steering");
 
     let arch = svc.handle_request(1, true, false, &json!({ "op": "archive", "thread": tid }), &mut log);
     assert_eq!(arch.reply.unwrap()["reply"], "archived");
@@ -10589,7 +10602,8 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
         }),
         &mut log,
     );
-    assert!(steer_opt.is_none(), "steer awaits harness answer: {steer_opt:?}");
+    let saved = steer_opt.expect("the message is saved with its capture");
+    assert_eq!(saved["state"], "steering", "{saved}");
     let steer_id = handle
         .take_calls()
         .into_iter()
@@ -10604,10 +10618,10 @@ fn mcp_capture_unchanged_omits_image_and_budget_switches_png_to_jpeg_with_audit(
     });
     let queued_eff = svc.on_harness_readable(&mut log);
     let queued_id = queued_eff
-        .replies
+        .broadcasts
         .iter()
-        .find(|r| r.message["reply"] == "queued")
-        .and_then(|r| r.message["queued"].as_str())
+        .find(|b| b.message["event"] == "queued" && b.message["state"] == "queued")
+        .and_then(|b| b.message["queued"].as_str())
         .expect("queued message id after declined steer")
         .to_string();
     let (while_queued_opt, _, _) = request_with_capture(
@@ -12045,17 +12059,24 @@ fn a_threads_message_cannot_release_the_hold_on_harness_requests() {
 #[test]
 fn only_an_accepted_message_from_the_person_lifts_a_hold_when_steering() {
     for person in [false, true] {
-        for expected in ["steered", "queued", "error"] {
+        for expected in ["steered", "queued", "uncertain"] {
             for stopped in [false, true] {
                 let dir = TempDir::new();
                 let (mut svc, handle, mut log, tid) = thread_send_after_stop(&dir);
                 let send = json!({ "op": "send", "thread": tid, "text": "continue" });
+                handle.take_hurried();
                 let out = if person {
                     svc.handle_request(3, true, false, &send, &mut log)
                 } else {
                     svc.handle_thread_request(3, true, &tid, &send, &mut log)
                 };
-                assert!(out.reply.is_none());
+                assert_eq!(out.reply.unwrap()["state"], "steering");
+                assert_eq!(out.subscribe.is_some(), person);
+                assert_eq!(
+                    handle.take_hurried(),
+                    usize::from(person),
+                    "only the person's message may move what the turn waits on"
+                );
                 let steer = handle
                     .take_calls()
                     .into_iter()
@@ -12077,12 +12098,19 @@ fn only_an_accepted_message_from_the_person_lifts_a_hold_when_steering() {
                     _ => HarnessEvent::SteerUncertain { steer },
                 });
                 let effects = svc.on_harness_readable(&mut log);
-                let reply = effects.replies.iter().find(|r| r.peer_id == 3).unwrap();
-                assert_eq!(reply.message["reply"], expected);
-                if !person {
-                    assert!(reply.subscribe.is_none());
+                assert!(effects.replies.is_empty());
+                let told = &effects.broadcasts[0].message;
+                if expected == "steered" {
+                    assert_eq!(told["event"], expected);
+                } else {
+                    let state = if stopped && expected == "queued" {
+                        "dropped"
+                    } else {
+                        expected
+                    };
+                    assert_eq!(told["state"], state, "{told}");
                 }
-                let lifted = person && !stopped && expected != "error";
+                let lifted = person && !stopped && expected != "uncertain";
                 assert_eq!(first_wait_held(&mut svc, &mut log).is_null(), lifted);
                 assert_eq!(
                     effects
@@ -13308,7 +13336,7 @@ fn in_process_document_attachments_persist_steer_and_clean_up_on_delete() {
         }),
         &mut log,
     );
-    assert!(steer_out.reply.is_none());
+    assert_eq!(steer_out.reply.unwrap()["state"], "steering");
     let steer_calls = handle.take_calls();
     let steer_id = steer_calls
         .iter()
@@ -13328,7 +13356,7 @@ fn in_process_document_attachments_persist_steer_and_clean_up_on_delete() {
         taken: Ok(()),
     });
     let steer_effects = svc.on_harness_readable(&mut log);
-    assert!(steer_effects.replies.iter().any(|r| r.message["reply"] == "steered"));
+    assert!(steer_effects.replies.is_empty());
     assert!(steer_effects.broadcasts.iter().any(|b| {
         b.message["event"] == "steered"
             && b.message["documents"]

@@ -437,6 +437,21 @@ impl Beside {
 }
 
 #[test]
+fn a_side_reaches_its_parent_while_a_moved_command_of_the_parent_runs() {
+    let mut beside = Beside::new("full-access");
+    let parent = beside.parent.clone();
+    beside.run_parent(2);
+    let harness = &beside.pair.harness;
+    harness.push_events([moved_command(&parent, "working"), moved_command(&parent, "background")]);
+    beside.pair.service.on_harness_readable(&mut beside.pair.log);
+    beside.end(&parent, 2);
+    let call = beside.say("Look at chapter two.");
+    let sent = result(&beside.pair.response(&call));
+    assert_eq!((&sent["delivered"], &sent["turn"]), (&json!("started"), &json!(3)));
+    assert!(beside.pair.harness.take_stopped_commands().is_empty());
+}
+
+#[test]
 fn a_side_starts_with_its_parents_mode_and_learns_what_it_can_do() {
     for mode in ["plan", "ask-first", "full-access"] {
         let mut beside = Beside::new(mode);
