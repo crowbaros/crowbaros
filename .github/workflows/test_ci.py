@@ -1621,6 +1621,14 @@ class SuiteTimes(unittest.TestCase):
         self.assertNotIn('Flaky', summary)
         self.assertEqual(self.lever(two_tests, passed[1], suite='Lever 2 of 2')[1], [asked_first[0], asked_first[2]])
 
+        names = [f'm::t{n}' for n in range(9)]
+        for failing, again in ((2, True), (3, False)):
+            mine = names[::3]
+            runs = [self.lever_listing([(suite, name) for name in names]),
+                    self.lever_program(suite, passed=mine[failing:], failed=mine[:failing])]
+            code = self.lever(*runs, *([alone] * failing), suite='Lever 1 of 3')[0].returncode
+            self.assertEqual(code == 0, again, failing)
+
         library = self.lever_listing([(lib, 'three::c')])
         broken = self.lever_program(lib, failed=['three::c'])
         self.assertEqual(self.lever(library, broken, alone)[1][2], f'{self.LEVER} --lib -- --exact three::c')
