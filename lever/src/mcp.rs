@@ -281,12 +281,6 @@ pub(crate) fn reaches_past_the_child(tool: &str) -> bool {
     THREAD_ACTIONS.contains(&tool) || matches!(tool, TOOL_UPDATE_PROJECT | TOOL_RUN_PROJECT_SCRIPT | TOOL_MAKE_PROJECT)
 }
 
-pub(crate) fn work_approval_title(threads: usize) -> String {
-    match threads {
-        1 => "Give this work to another thread?".into(),
-        _ => format!("Give this work to {threads} threads?"),
-    }
-}
 pub(crate) const LAUNCH_APPROVAL_TITLE: &str = "Start an independent thread?";
 pub(crate) const COPY_APPROVAL_TITLE: &str = "Prepare a separate project copy?";
 
@@ -471,7 +465,7 @@ pub(crate) fn is_history_or_task_tool(title: &str) -> bool {
             | STOP_APPROVAL_TITLE
             | UPDATE_PROJECT_TITLE
             | RUN_PROJECT_SCRIPT_TITLE
-    ) || (1..=crowbar_protocol::lever::MAX_ACTIVE_REVIEWS).any(|threads| title == work_approval_title(threads))
+    ) || crowbar_protocol::lever::gives_work(title)
     {
         return true;
     }
@@ -2124,7 +2118,7 @@ mod tests {
     #[test]
     fn a_card_that_gives_work_keeps_its_brief_out_of_what_other_threads_read() {
         for threads in 1..=crowbar_protocol::lever::MAX_ACTIVE_REVIEWS {
-            let title = work_approval_title(threads);
+            let title = crowbar_protocol::lever::give_work_title(threads);
             assert_eq!(
                 crate::thread_read::history_detail(&title, Some("The brief")),
                 None,

@@ -241,6 +241,24 @@ pub enum DelegateOutcome {
 pub const MAX_ACTIVE_REVIEWS: usize = 3;
 pub const MAX_REVIEW_PURPOSE_CHARS: usize = 96;
 
+const GIVE_WORK: &str = "Give this work to another thread?";
+
+/// The title of the card that asks the person before work goes to this many
+/// threads.
+pub fn give_work_title(threads: usize) -> String {
+    if threads == 1 {
+        GIVE_WORK.into()
+    } else {
+        format!("Give this work to {threads} threads?")
+    }
+}
+
+/// Whether a card with this title asks the person before work goes to other
+/// threads.
+pub fn gives_work(title: &str) -> bool {
+    title == GIVE_WORK || (2..=MAX_ACTIVE_REVIEWS).any(|threads| title == give_work_title(threads))
+}
+
 /// One independently selected delegate and the brief sent to its session.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -608,6 +626,10 @@ pub enum ClientRequest {
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// The thread will start in a copy of the project that does not exist
+        /// yet. `cwd` is then the folder the copy comes from.
+        #[serde(default, skip_serializing_if = "is_false")]
+        in_copy: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_instance: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

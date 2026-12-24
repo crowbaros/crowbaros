@@ -148,7 +148,7 @@ impl Service {
             .iter()
             .filter(|member| matches!(member, Proposed::Start { .. }))
             .count();
-        let title = crate::mcp::work_approval_title(starting);
+        let title = crowbar_protocol::lever::give_work_title(starting);
         let (detail, replaces) = match replaced {
             Some(choice) => (
                 format!(

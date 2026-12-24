@@ -35,6 +35,11 @@ pub fn mode_name(id: &str, modes: &[ModeInfo]) -> String {
         .to_string()
 }
 
+/// A mode's display name with every limit it has.
+pub fn full_mode_name(id: &str) -> String {
+    super::AccessMode::parse(id).map_or_else(|| mode_name(id, &[]), super::AccessMode::display_name)
+}
+
 /// Whether Lever knows what a mode allows.
 pub fn is_known_mode(id: &str) -> bool {
     canonical_mode_name(id).is_some() || super::AccessMode::parse(id).is_some()

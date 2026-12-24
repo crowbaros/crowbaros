@@ -16,6 +16,7 @@ pub(in crate::service) struct TargetsQuery<'a> {
     pub(in crate::service) list: TargetList,
     pub(in crate::service) thread: Option<&'a str>,
     pub(in crate::service) cwd: Option<&'a str>,
+    pub(in crate::service) in_copy: bool,
     pub(in crate::service) parent_instance: Option<&'a str>,
     pub(in crate::service) parent_mode: Option<&'a str>,
     pub(in crate::service) instance: Option<&'a str>,
@@ -80,6 +81,7 @@ impl Service {
                 list: query.list,
                 caller,
                 thread: query.thread.map(str::to_owned),
+                in_copy: query.in_copy,
                 parent_instance: query.parent_instance.map(str::to_owned),
                 parent_mode: query.parent_mode.map(str::to_owned),
                 instance: query.instance.map(str::to_owned),
@@ -219,11 +221,14 @@ impl Service {
             cwd: Some(cwd),
             folders,
         };
-        let (giving, parent_mode) =
+        let (mut giving, parent_mode) =
             match self.target_giver(query.thread, parent, query.parent_instance, query.parent_mode) {
                 Ok(giver) => giver,
                 Err(outcome) => return outcome,
             };
+        if let Some(giving) = giving.as_mut().filter(|_| query.thread.is_none()) {
+            giving.in_copy |= query.in_copy;
+        }
         let instances = match self.instances_for_query(query.instance) {
             Ok(instances) => instances,
             Err(outcome) => return outcome,

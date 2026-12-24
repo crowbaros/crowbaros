@@ -347,6 +347,7 @@ pub(in super::super) enum ProjectCheck {
         list: TargetList,
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
+        in_copy: bool,
         parent_instance: Option<String>,
         parent_mode: Option<String>,
         instance: Option<String>,

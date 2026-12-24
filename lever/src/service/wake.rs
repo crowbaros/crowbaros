@@ -384,6 +384,7 @@ impl Service {
                 ProjectCheck::Targets {
                     list,
                     thread,
+                    in_copy,
                     parent_instance,
                     parent_mode,
                     instance,
@@ -397,6 +398,7 @@ impl Service {
                                 list,
                                 thread: thread.as_deref(),
                                 cwd: Some(&cwd),
+                                in_copy,
                                 parent_instance: parent_instance.as_deref(),
                                 parent_mode: parent_mode.as_deref(),
                                 instance: instance.as_deref(),
