@@ -331,6 +331,44 @@ fn a_folder_names_a_thread_that_works_around_it_but_not_one_that_works_at_home()
 }
 
 #[test]
+fn a_folder_names_a_thread_whose_work_outlives_its_turn_until_that_ends() {
+    fn command(thread: &str, state: &str) -> HarnessEvent {
+        HarnessEvent::Act {
+            thread_id: thread.to_owned(),
+            harness_call_id: "check".into(),
+            is_new: state == "working",
+            kind: Some("command".into()),
+            title: Some("cargo fmt".into()),
+            state: Some(state.into()),
+            detail: None,
+        }
+    }
+    type Work = fn(&str, &str) -> HarnessEvent;
+    let kinds: [(Work, &[&str]); 2] = [(command, &["working", "background"]), (task_helper, &["working"])];
+    for (work, states) in kinds {
+        let mut desk = Desk::new();
+        let folder = desk.folder("Book");
+        let project = desk.open(&folder);
+        let writer = desk.work_in(&folder, "Format it all", "full-access");
+        let mut events: Vec<_> = states.iter().map(|state| work(&writer, state)).collect();
+        events.push(HarnessEvent::FilesEdited {
+            thread_id: writer.clone(),
+            paths: vec!["text".into()],
+        });
+        desk.harness.push_events(events);
+        desk.svc.on_harness_readable(&mut desk.log);
+        finish_turn(&mut desk.svc, &desk.harness, &mut desk.log, &writer, 1);
+        assert_eq!(
+            desk.visit(&project)["writers"],
+            json!([{"thread":writer,"title":"Format it all","files":["text"],"count":1}])
+        );
+        desk.harness.push_event(work(&writer, "done"));
+        desk.svc.on_harness_readable(&mut desk.log);
+        assert!(desk.visit(&project).get("writers").is_none());
+    }
+}
+
+#[test]
 fn a_folder_names_the_threads_that_can_change_it_and_the_files_lever_knows_of() {
     let mut desk = Desk::new();
     let folder = desk.folder("Book");

@@ -210,29 +210,45 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn threads_at_work(&self) -> Result<Vec<ThreadAtWork>, String> {
-        self.writers("w.state='working' ORDER BY w.id", [])?
-            .into_iter()
-            .map(|writer| {
-                let mut files = self.edits_beside(&writer, &writer)?;
+    /// Threads with work under way, in the order that work began, and the files
+    /// it has changed or was given to change.
+    pub(crate) fn at_work(&self, threads: &BTreeSet<&String>) -> Result<Vec<ThreadAtWork>, String> {
+        let mut found = Vec::new();
+        for thread in threads {
+            let writers = self.writers(
+                "w.thread_id=?1 AND (w.state='working'
+                    OR EXISTS (SELECT 1 FROM subagents s WHERE s.thread_id=w.thread_id
+                        AND s.turn_number=w.turn_number AND s.state='working')
+                    OR EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=w.thread_id
+                        AND a.turn_number=w.turn_number AND a.state='background'))
+                 ORDER BY w.id",
+                [thread],
+            )?;
+            let mut files = BTreeSet::new();
+            for writer in &writers {
+                files.extend(self.edits_beside(writer, writer)?);
                 files.extend(writer.expected.iter().cloned());
-                self.conn
-                    .query_row(
-                        "SELECT title,cwd,coalesce(mode,'') FROM threads WHERE id=?1",
-                        [&writer.thread],
-                        |row| {
-                            Ok(ThreadAtWork {
-                                title: row.get(0)?,
-                                cwd: row.get(1)?,
-                                mode: row.get(2)?,
-                                thread: writer.thread.clone(),
-                                files,
-                            })
-                        },
-                    )
-                    .map_err(failed)
-            })
-            .collect()
+            }
+            let row = self
+                .conn
+                .query_row(
+                    "SELECT title,cwd,coalesce(mode,'') FROM threads WHERE id=?1",
+                    [thread],
+                    |row| {
+                        Ok(ThreadAtWork {
+                            title: row.get(0)?,
+                            cwd: row.get(1)?,
+                            mode: row.get(2)?,
+                            thread: (*thread).clone(),
+                            files,
+                        })
+                    },
+                )
+                .map_err(failed)?;
+            found.push((writers.first().map(|writer| writer.id), row));
+        }
+        found.sort_by_key(|(began, _)| *began);
+        Ok(found.into_iter().map(|(_, thread)| thread).collect())
     }
 
     /// What is known of the files a child changed, named from its folder.

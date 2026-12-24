@@ -341,7 +341,7 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn threads_writing(&self) -> Result<Vec<crate::project::ThreadAtWork>, String> {
         let mut writing = Vec::new();
-        for thread in self.store.threads_at_work()? {
+        for thread in self.store.at_work(&self.turns.threads_at_work().collect())? {
             if super::Service::mode_writes(&thread.mode) && self.read_only_thread(&thread.thread)?.is_none() {
                 writing.push(thread);
             }
