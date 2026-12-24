@@ -92,6 +92,8 @@ first row. Times are from the start of the command.
 | Two follow-ups after 5 seconds | Read together at 5.1 to 6.0 seconds, in order, each once |
 | Follow-up, then Stop | The turn and the command ended. The action kept its output and says that it was stopped |
 | Follow-up, then Stop or Stop all once the Agent had answered | The turn had ended at 8 to 9 seconds and the thread still worked. The command ended within 2 seconds of the Stop and no turn followed. The next message began turn 2 |
+| Delete, a changed setting and the next message while the command ran on | Delete was refused as `working`. Turn 2 was answered at 9 seconds in the same process, and the command still ran |
+| A message that changed the mode, then Stop at once | The new turn and the command ended within 2 seconds. The command's action kept its output. Delete then went ahead |
 | Follow-up while a permission request waits in Ask first | The request stayed. After it was allowed at 6 seconds, the message was read at 10 |
 
 ## The answer that was only a thought
