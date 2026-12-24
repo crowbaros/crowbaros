@@ -1309,6 +1309,7 @@ impl AgentSurface {
                     .flex()
                     .flex_wrap()
                     .gap_x(px(8.))
+                    .debug_selector(|| "task-beside-title".into())
                     .text_color(rgb(p.muted))
                     .when_some(access, |rest, access| {
                         let (glyph, words, selector) = if edits {
@@ -1317,13 +1318,13 @@ impl AgentSurface {
                             ("eye", "Read only", "task-read-only")
                         };
                         rest.when(activity != Activity::Waiting, |rest| rest.min_w(px(11.)))
+                            .child(div().flex_none().h_full().mr(px(-8.)))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("task-access:{}", task.id)))
                                     .debug_selector(|| selector.into())
                                     .flex_none()
                                     .h_full()
-                                    .mr(px(-4.))
                                     .flex()
                                     .items_center()
                                     .child(icon(glyph, p.muted, 11.))
@@ -1332,6 +1333,7 @@ impl AgentSurface {
                             .child(
                                 div()
                                     .flex_none()
+                                    .ml(px(-4.))
                                     .whitespace_nowrap()
                                     .text_size(p.interface.px(style::META))
                                     .child(words),

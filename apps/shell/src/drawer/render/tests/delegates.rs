@@ -88,6 +88,32 @@ fn every_row_shows_whether_its_thread_can_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_mark_for_the_access_shows_whole_or_not_at_all(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    let mut task = task("working");
+    task["purpose"] = json!("Add a restart test");
+    let (mut whole, mut hidden) = (0, 0);
+    for waiting in [false, true] {
+        task["waiting"] = json!(waiting);
+        drawer.hear(&parent(&[task.clone()]));
+        for width in (320..720).step_by(3) {
+            drawer.win.simulate_resize(size(px(width as f32), px(720.)));
+            drawer.win.run_until_parked();
+            let mark = drawer.win.debug_bounds("task-can-edit").unwrap();
+            let room = drawer.win.debug_bounds("task-beside-title").unwrap();
+            if mark.top() >= room.bottom() {
+                hidden += 1;
+                assert!(waiting, "{width}: {mark:?} below {room:?}");
+            } else {
+                whole += 1;
+                assert!(mark.right() <= room.right(), "{width}: {mark:?} in {room:?}");
+            }
+        }
+    }
+    assert!(whole > (320..720).step_by(3).len() && hidden > 0, "{whole} {hidden}");
+}
+
+#[gpui::test]
 fn files_a_finished_task_changed_show_when_lever_learns_of_them(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     let changed = "Changed worker/store.rs and 1 other file.";

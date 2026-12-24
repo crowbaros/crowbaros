@@ -1449,7 +1449,8 @@ exercise the choices and verify which prompts reach the harness.
   purpose or **Task 2** when it has none, optional **Waiting for you** badge, **Can edit** or
   **Read only**, live activity or settled excerpt,
   optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
-  In a narrow drawer the access shows as its icon alone. The row’s spoken name
+  In a narrow drawer the access shows as its icon alone, and beside **Waiting for
+  you** it can give way entirely. The row’s spoken name
   gives it in a sentence, such as **Has its parent’s access: Ask first.**
   A failure, interruption or refusal can add a reason and next step
   within the same keyboard target. So can the files that changed while a
