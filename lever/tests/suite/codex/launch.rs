@@ -627,7 +627,8 @@ fn destinations_require_a_unique_current_registered_folder_and_explicit_supporte
         json!({"project":null}),
         json!({"project":"Book"}),
         json!({"plain_talk":false}),
-        json!({"cwd":book,"project":id}),
+        json!({"cwd":book,"project":second}),
+        json!({"cwd":unregistered,"project":id}),
         json!({"plain_talk":true,"cwd":book}),
         json!({"project":id,"plain_talk":true}),
         json!({"cwd":unregistered}),
@@ -867,7 +868,7 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
     assert_eq!(refused["code"], "invalid-mode", "{refused}");
     let refused = call(
         &mut peer,
-        json!({"op":"send","project":project,"cwd":book,"text":"Check access"}),
+        json!({"op":"send","project":project,"cwd":book,"workspace":{"type":"root"},"text":"Check access"}),
     );
     assert_eq!(refused["code"], "invalid-mode", "{refused}");
     let chosen = call(

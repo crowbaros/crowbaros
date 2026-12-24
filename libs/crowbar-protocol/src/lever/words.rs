@@ -431,3 +431,7 @@ impl TaskState {
         matches!(self, Self::Starting | Self::Working)
     }
 }
+
+pub(super) fn on_one_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
+}

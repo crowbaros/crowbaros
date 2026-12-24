@@ -95,6 +95,12 @@ pub(crate) enum LaunchOutcome {
     Unconfirmed,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SendWorkspace {
+    pub(crate) folder: String,
+    pub(crate) workspace: crowbar_protocol::lever::LaunchWorkspace,
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,7 +123,15 @@ pub(crate) enum AgentEvent {
         copies: Vec<crowbar_protocol::lever::ProjectCopyStatus>,
         before: Option<String>,
     },
-    ProjectCopy(Box<crowbar_protocol::lever::ProjectCopy>),
+    CopyFinished {
+        key: String,
+        made: Result<Box<crowbar_protocol::lever::ProjectCopy>, String>,
+    },
+    WorkFolder {
+        request: crowbar_protocol::lever::CheckWorkFolder,
+        found: Result<Box<crowbar_protocol::lever::WorkFolder>, String>,
+    },
+    FilesEdited,
     PromptSuggestion {
         thread: String,
         turn: u64,
@@ -541,6 +555,8 @@ pub(crate) enum AgentCommand {
     Launch(Box<crowbar_protocol::lever::LaunchThread>),
     ProjectCopies(crowbar_protocol::lever::ProjectCopies),
     CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy),
+    CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy),
+    CheckWorkFolder(crowbar_protocol::lever::CheckWorkFolder),
     ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy),
     RecoverTasks(crowbar_protocol::lever::RecoverTasks),
     Promote {
@@ -684,6 +700,7 @@ pub(crate) enum AgentCommand {
         draft_key: Option<String>,
         request: Option<String>,
         project: Option<Box<ProjectSummary>>,
+        workspace: Option<Box<SendWorkspace>>,
         thread: Option<String>,
         instance: Option<String>,
         text: String,

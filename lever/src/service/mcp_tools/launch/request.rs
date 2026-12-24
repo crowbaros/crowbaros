@@ -3,20 +3,18 @@ use crate::project::{ProjectError, expand_tilde_candidate};
 use crate::service::requests::can_record_scope;
 use crate::service::titles::MAX_TITLE_CHARS;
 use crate::service::wire::initial_title;
+pub(super) use crate::service::workspace::label;
+use crate::service::workspace::project_refusal;
 use crowbar_protocol::lever::{
     CopyExclusion, CreateProjectCopy, LaunchWorkspace, ProjectCopy, ProjectStart, ThreadLaunch, ThreadState,
     thread_link,
 };
 use std::path::Path;
 
-pub(super) fn label(text: &str) -> bool {
-    !text.trim().is_empty() && !text.contains(crate::mcp::unsafe_launch_character) && can_record_scope(text)
-}
-
 pub(super) fn validate(args: &LaunchThread) -> Result<(), RequestOutcome> {
-    if usize::from(args.project.is_some()) + usize::from(args.cwd.is_some()) + usize::from(args.plain_talk) != 1 {
+    if args.plain_talk == (args.project.is_some() || args.cwd.is_some()) {
         return Err(invalid(
-            "Choose exactly one destination. Give a project, a registered cwd or plain_talk set to true.",
+            "Choose one destination. Give a project, one of its registered folders as cwd or plain_talk set to true.",
         ));
     }
     if args.create_folder {
@@ -69,10 +67,7 @@ pub(super) fn validate(args: &LaunchThread) -> Result<(), RequestOutcome> {
 }
 
 pub(super) fn project_error(error: ProjectError) -> RequestOutcome {
-    match error {
-        ProjectError::Storage(_) => storage(),
-        _ => super::error_outcome(error.code(), error.message()),
-    }
+    project_refusal(&error)
 }
 
 pub(super) fn detail_text(detail: String) -> Result<String, RequestOutcome> {

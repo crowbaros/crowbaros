@@ -3,7 +3,7 @@ mod drafts;
 mod navigation;
 mod notes;
 
-pub(crate) use drafts::{DraftArchive, RecheckDraft, Submission};
+pub(crate) use drafts::{DraftArchive, DraftPlace, DraftWorkspace, RecheckDraft, Submission};
 pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 pub(crate) use notes::NoteAction;
@@ -30,6 +30,7 @@ pub(super) struct DiscardedDraft {
     pub(super) images: Vec<StagedImage>,
     pub(super) documents: Vec<StagedDocument>,
     pub(super) delegate: Option<crowbar_protocol::lever::TurnDelegate>,
+    pub(super) workspace: Option<DraftWorkspace>,
 }
 
 /// Active clipboard Share mode shown in the composer for the current thread (or new thread).
@@ -180,10 +181,16 @@ pub(crate) enum ReviewTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FolderAction {
     Show,
+    ShowFork,
     More,
-    Create,
+    Branches,
+    Root(String),
+    Folder,
+    Create(crowbar_protocol::lever::CopyStart),
     Choose(String),
-    Original,
+    Cancel,
+    Retry,
+    Check,
     Close,
 }
 
@@ -231,7 +238,7 @@ pub(crate) enum ThreadAction {
         thread: String,
         point: crowbar_protocol::lever::ForkPoint,
     },
-    ForkFolder(FolderAction),
+    WorkFolder(FolderAction),
     OpenOrigin {
         thread: String,
         point: crowbar_protocol::lever::ForkPoint,
@@ -1079,6 +1086,7 @@ pub(crate) enum FocusTarget {
     ProjectRemote,
     ProjectParent,
     ProjectFolder,
+    Branches,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

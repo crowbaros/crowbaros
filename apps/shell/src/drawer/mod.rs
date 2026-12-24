@@ -596,6 +596,26 @@ impl AgentSurface {
         }
     }
 
+    fn follow_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_folder_input.work_place_focused = self.work_place_focus().contains_focused(window, cx);
+        self.project_row
+            .restore_focus
+            .get_or_insert_with(|| cx.on_focus_lost(window, Self::restore_lost_focus));
+    }
+
+    fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = &self.model.read(cx).agent;
+        if matches!(agent.project().panel, agent::controller::ProjectPanel::Run(_)) {
+            self.focus_composer(window, cx);
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        } else if self.project_folder_input.work_place_focused {
+            let rest = agent.resting_focus();
+            cx.defer_in(window, move |this, w, cx| {
+                this.apply_view_effect(ViewEffect::Focus(rest), Some(w), cx);
+            });
+        }
+    }
+
     fn ends_windows_too_soon(&self, action: &ThreadAction, cx: &App) -> bool {
         matches!(action, ThreadAction::AnswerClosing { thread, revision, end: true }
         if self.closing_notice_shown().is_none_or(|notice| {
@@ -1570,6 +1590,14 @@ impl AgentSurface {
             .update(cx, |input, cx| input.set_text(remote, cx));
     }
 
+    fn more_branches(&self) -> &FocusHandle {
+        &self.project_folder_input.branches
+    }
+
+    fn work_place_focus(&self) -> &FocusHandle {
+        &self.project_folder_input.work_place
+    }
+
     fn project_review_scroll(&self) -> &ScrollHandle {
         &self.project_folder_input.review_scroll
     }
@@ -1695,6 +1723,7 @@ impl AgentSurface {
                         FocusTarget::ProjectParent => {
                             window.focus(&self.project_folder_input.parent.focus_handle(cx), cx);
                         }
+                        FocusTarget::Branches => window.focus(&self.project_folder_input.branches, cx),
                         // Only focus project_name_input where a new folder is named; earlier steps focus the popup search.
                         FocusTarget::ProjectName
                             if matches!(self.project_step, ProjectStep::Name | ProjectStep::Clone) =>
@@ -1790,6 +1819,12 @@ impl AgentSurface {
         } else {
             action
         };
+        if matches!(
+            action,
+            ThreadAction::WorkFolder(agent::controller::FolderAction::Show | agent::controller::FolderAction::ShowFork)
+        ) {
+            self.project_folder_input.review_scroll.set_offset(Point::default());
+        }
         if matches!(action, ThreadAction::BrowseProjectDir(_)) {
             self.project_row.reset();
             self.project_search.update(cx, |input, cx| input.set_text("", cx));

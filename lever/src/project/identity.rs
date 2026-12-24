@@ -45,7 +45,7 @@ fn digest<'a>(folders: &'a [Folder], identity: impl Fn(usize, &'a Folder) -> Cow
     hash.finalize().into()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct FolderFingerprint {
     current: [u8; 32],
     earlier: [u8; 32],

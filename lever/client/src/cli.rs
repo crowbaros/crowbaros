@@ -1,7 +1,7 @@
 use crate::commands::{AddHarnessArgs, Assignment, GenerateImageArgs, SetHarnessArgs};
 use crowbar_protocol::lever::{
-    HarnessKind, LaunchThread, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, RecoveryAction,
-    ReviewRequest, Switches,
+    CheckWorkFolder, CopyStart, HarnessKind, LaunchCopy, LaunchThread, LaunchWorkspace, MAX_ASSIGNMENT_BYTES,
+    MAX_CONDITION_BYTES, NewThreadStart, RecoveryAction, ReviewRequest, Switches,
 };
 use std::collections::BTreeMap;
 
@@ -18,7 +18,13 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                      [--source S|--no-source] [TEXT]
        crowbar-agent notes PROJECT forget NOTE --expect REV
                                               keep, correct or forget a note
-       crowbar-agent launch PROJECT|--no-project [--harness ID] [--model M]
+       crowbar-agent copies PROJECT [--folder DIR]
+                                              show who works in a project's folder, what a copy
+                                              can start from and the copies there are
+       crowbar-agent launch PROJECT|--no-project [--folder DIR]
+                     [--copy current|last-commit|remote-default|branch=NAME|commit=SHA|none]
+                     [--exclude PATH]... [--branch NAME] [--use-copy ID]
+                     [--harness ID] [--model M]
                      [--effort E] [--switch NAME=on|off]... [--mode MODE]
                      [--title TITLE] [--key KEY] [MESSAGE]
                                               start independent work by name or ID and print its link
@@ -182,6 +188,7 @@ pub(crate) enum Command {
     Projects,
     Notes(crate::notes::NoteCommand),
     Launch(LaunchThread),
+    Copies(CheckWorkFolder),
     Lifecycle {
         op: String,
         thread: String,
@@ -465,14 +472,77 @@ fn parse_switch(value: Option<&String>) -> Result<(String, bool), String> {
         .ok_or_else(|| "--switch needs NAME=on or NAME=off, as `crowbar-agent switches` shows them".to_string())
 }
 
+#[derive(Default)]
+struct PlaceOptions {
+    copy: Option<String>,
+    exclude: Vec<String>,
+    branch: Option<String>,
+    existing: Option<String>,
+}
+
+fn copy_start(text: &str) -> Result<CopyStart, String> {
+    match (text, text.split_once('=')) {
+        ("current", _) => Ok(CopyStart::Current),
+        ("last-commit", _) => Ok(CopyStart::Revision("HEAD".into())),
+        ("remote-default", _) => Ok(CopyStart::RemoteDefault),
+        (_, Some(("branch", name))) if !name.is_empty() => Ok(CopyStart::Branch(name.into())),
+        (_, Some(("commit", id))) if !id.is_empty() => Ok(CopyStart::Revision(id.into())),
+        _ => Err(
+            "--copy takes current, last-commit, remote-default, branch=NAME, commit=SHA, or none for the project's folder"
+                .into(),
+        ),
+    }
+}
+
+impl PlaceOptions {
+    fn workspace(self) -> Result<Option<LaunchWorkspace>, String> {
+        let copy_options = !self.exclude.is_empty() || self.branch.is_some();
+        match (self.existing, self.copy.as_deref()) {
+            (Some(_), Some(_)) => Err("Use --copy for a new copy or --use-copy for one that is there.".into()),
+            (Some(_), None) if copy_options => Err("--use-copy already names the folder and its files.".into()),
+            (Some(id), None) => Ok(Some(LaunchWorkspace::ExistingCopy {
+                id: Some(id),
+                path: None,
+            })),
+            (None, Some(start)) if start != "none" => Ok(Some(LaunchWorkspace::Copy(Box::new(LaunchCopy {
+                start: Some(copy_start(start)?),
+                branch: self.branch,
+                exclude: self.exclude,
+                ..Default::default()
+            })))),
+            (None, _) if copy_options => Err("--exclude and --branch go with --copy.".into()),
+            (None, None) => Ok(None),
+            (None, Some(_)) => Ok(Some(LaunchWorkspace::Root { folder: None })),
+        }
+    }
+}
+
+fn parse_copies(args: &[String]) -> Result<Command, String> {
+    let named = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
+    let (project, folder) = match args {
+        [project] => (project, None),
+        [project, flag, folder] if flag == "--folder" && named(folder) => (project, Some(folder.clone())),
+        _ => return Err("Use copies PROJECT [--folder DIR].".into()),
+    };
+    if !named(project) {
+        return Err("Use copies PROJECT [--folder DIR].".into());
+    }
+    Ok(Command::Copies(CheckWorkFolder {
+        project: project.clone(),
+        folder,
+        request_id: None,
+    }))
+}
+
 fn parse_launch(args: &[String]) -> Result<Command, String> {
-    let usage = "Use launch PROJECT|--no-project [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
+    let usage = "Use launch PROJECT|--no-project [--folder DIR] [--copy FROM] [--exclude PATH]... [--branch NAME] [--use-copy ID] [--harness ID] [--model M] [--effort E] [--switch NAME=on|off]... [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
     let Some((destination, mut rest)) = args.split_first() else {
         return Err(usage.into());
     };
     let valid = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
     let mut switches = Switches::new();
     let mut launch = LaunchThread::default();
+    let mut place = PlaceOptions::default();
     match destination.as_str() {
         "--no-project" => launch.plain_talk = true,
         name if valid(name) => launch.project = Some(name.to_owned()),
@@ -490,7 +560,16 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
             rest = tail;
             continue;
         }
+        if flag == "--exclude" && valid(value) {
+            place.exclude.push(value.clone());
+            rest = tail;
+            continue;
+        }
         let choice = match flag.as_str() {
+            "--folder" => &mut launch.cwd,
+            "--copy" => &mut place.copy,
+            "--branch" => &mut place.branch,
+            "--use-copy" => &mut place.existing,
             "--harness" => &mut launch.instance,
             "--model" => &mut launch.model,
             "--effort" => &mut launch.effort,
@@ -506,6 +585,13 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
         rest = tail;
     }
     launch.switches = Some(switches);
+    launch.workspace = place.workspace()?;
+    if launch.cwd.is_some() && matches!(launch.workspace, Some(LaunchWorkspace::ExistingCopy { .. })) {
+        return Err("--use-copy already names the folder and its files.".into());
+    }
+    if launch.plain_talk && (launch.workspace.is_some() || launch.cwd.is_some()) {
+        return Err("Choose a project to pick a folder or a copy.".into());
+    }
     launch.message = match rest {
         [] => None,
         [message] if !message.starts_with('-') && !message.trim().is_empty() => Some(message.clone()),
@@ -773,6 +859,9 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             return crate::notes::parse(&args[1..])
                 .map(Command::Notes)
                 .ok_or_else(|| crate::notes::USAGE.into());
+        }
+        if first == "copies" {
+            return parse_copies(&args[1..]);
         }
         if first == "launch" {
             return parse_launch(&args[1..]);
@@ -1396,10 +1485,96 @@ mod tests {
         for option in ["--project", "--path", "--resume", "--delegate", "--no-project"] {
             assert!(read(&["launch", "Book", option, "other"]).is_err());
         }
+        for option in [["--copy", "current"], ["--folder", "/work"]] {
+            assert!(read(&["launch", "--no-project", option[0], option[1]]).is_err());
+        }
         assert!(read(&["launch"]).is_err());
         assert!(read(&["launch", " ", "message"]).is_err());
         assert!(read(&["launch", "Book", "--key", &"é".repeat(65)]).is_err());
         assert!(read(&["projects", "message"]).is_err());
+    }
+
+    #[test]
+    fn launch_reads_one_place_to_work_and_refuses_choices_that_contradict() {
+        let place = |options: &[&str]| {
+            let line: Vec<_> = ["launch", "Book"].iter().chain(options).copied().collect();
+            read(&line).map(|command| match command {
+                Command::Launch(request) => (
+                    request.cwd,
+                    request
+                        .workspace
+                        .map(|workspace| serde_json::to_string(&workspace).unwrap()),
+                ),
+                other => panic!("{other:?}"),
+            })
+        };
+        assert_eq!(place(&[]), Ok((None, None)));
+        let folder = Some("/work/art".to_owned());
+        assert_eq!(place(&["--folder", "/work/art"]), Ok((folder.clone(), None)));
+        assert_eq!(
+            place(&["--folder", "/work/art", "--copy", "none"]),
+            Ok((folder.clone(), Some(r#"{"type":"root"}"#.into())))
+        );
+        assert_eq!(
+            place(&["--copy", "current", "--folder", "/work/art"]),
+            Ok((folder, Some(r#"{"type":"copy","start":"current"}"#.into())))
+        );
+        for (options, wire) in [
+            (&["--copy", "none"][..], r#"{"type":"root"}"#),
+            (&["--copy", "current"], r#"{"type":"copy","start":"current"}"#),
+            (
+                &["--copy", "remote-default"],
+                r#"{"type":"copy","start":"remote-default"}"#,
+            ),
+            (
+                &["--copy", "last-commit"],
+                r#"{"type":"copy","start":{"revision":"HEAD"}}"#,
+            ),
+            (
+                &["--copy", "commit=abc"],
+                r#"{"type":"copy","start":{"revision":"abc"}}"#,
+            ),
+            (
+                &[
+                    "--copy",
+                    "branch=edition",
+                    "--exclude",
+                    "a",
+                    "--exclude",
+                    "b",
+                    "--branch",
+                    "proof",
+                ],
+                r#"{"type":"copy","start":{"branch":"edition"},"branch":"proof","exclude":["a","b"]}"#,
+            ),
+            (&["--use-copy", "c-one"], r#"{"type":"existing_copy","id":"c-one"}"#),
+        ] {
+            assert_eq!(place(options), Ok((None, Some(wire.into()))), "{options:?}");
+        }
+        for options in [
+            &["--copy", "branch="][..],
+            &["--copy", "main"],
+            &["--copy", "current", "--use-copy", "c-one"],
+            &["--copy", "none", "--exclude", "notes"],
+            &["--exclude", "notes"],
+            &["--branch", "proof"],
+            &["--use-copy", "c-one", "--exclude", "notes"],
+            &["--use-copy", "c-one", "--folder", "/work"],
+            &["--folder", "/one", "--folder", "/two"],
+        ] {
+            assert!(place(options).is_err(), "{options:?}");
+        }
+        assert_eq!(
+            read(&["copies", "Book", "--folder", "/work/art"]),
+            Ok(Command::Copies(CheckWorkFolder {
+                project: "Book".into(),
+                folder: Some("/work/art".into()),
+                request_id: None,
+            }))
+        );
+        for line in [&["copies"][..], &["copies", "--folder"], &["copies", "Book", "extra"]] {
+            assert!(read(line).is_err());
+        }
     }
 
     #[test]

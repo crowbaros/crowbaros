@@ -152,6 +152,7 @@ fn build_send_request(
         retry: None,
         text: message.to_string(),
         cwd: if thread.is_none() { cwd } else { None },
+        workspace: None,
         instance: selection.instance.map(str::to_string),
         mode: selection.mode.map(str::to_string),
         model: selection.model.map(str::to_string),
@@ -461,6 +462,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::ThreadChanges { .. }
         | Event::ProjectScript(_)
         | Event::NotesChanged { .. }
+        | Event::FilesEdited { .. }
         | Event::Threads { .. }
         | Event::Models(_)
         | Event::FreeModels { .. }
@@ -1833,6 +1835,7 @@ mod tests {
                 retry: None,
                 text: "continue".into(),
                 cwd: None,
+                workspace: None,
                 instance: Some("claude-code".into()),
                 mode: None,
                 model: Some("sonnet".into()),
@@ -1869,6 +1872,7 @@ mod tests {
                 retry: None,
                 text: "start".into(),
                 cwd: Some("/tmp/work".into()),
+                workspace: None,
                 instance: Some("opencode".into()),
                 mode: Some("plan".into()),
                 model: Some("openai/gpt-5".into()),
@@ -1947,6 +1951,7 @@ mod tests {
                 retry: None,
                 text: "continue here".into(),
                 cwd: None,
+                workspace: None,
                 instance: Some("claude-code".into()),
                 mode: None,
                 model: Some("sonnet".into()),
@@ -2048,6 +2053,7 @@ mod tests {
                 retry: None,
                 text: "check diff".into(),
                 cwd: None,
+                workspace: None,
                 instance: None,
                 mode: None,
                 model: None,

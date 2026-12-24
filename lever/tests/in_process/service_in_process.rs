@@ -8,6 +8,7 @@ mod closing_windows;
 mod composer_delegate;
 mod copies;
 mod drafts;
+mod first_folder;
 mod forks;
 mod history;
 mod idle_windows;

@@ -322,12 +322,15 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
     let Some(args) = parse_launch(input) else {
         return invalid.into();
     };
-    let destination = match (&args.project, &args.cwd, args.plain_talk) {
-        (Some(name), None, false) => format!("Project    {name}"),
-        (None, Some(cwd), false) => format!("Folder    {cwd}"),
-        (None, None, true) => "No project    Home folder".into(),
-        _ => return invalid.into(),
-    };
+    let mut lines = vec!["Request an independent thread".to_string()];
+    lines.extend(args.project.as_ref().map(|name| format!("Project    {name}")));
+    lines.extend(args.cwd.as_ref().map(|cwd| format!("Folder    {cwd}")));
+    if args.plain_talk == (lines.len() > 1) {
+        return invalid.into();
+    }
+    if args.plain_talk {
+        lines.push("No project    Home folder".into());
+    }
     if args.create_folder
         || args.switches.is_some()
         || args.plain_talk
@@ -338,7 +341,6 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
     {
         return invalid.into();
     }
-    let mut lines = vec!["Request an independent thread".to_string(), destination];
     match args.workspace {
         Some(LaunchWorkspace::Copy(options)) => {
             let Ok(start) = crate::project::copies::launch_start(&options) else {
@@ -360,7 +362,10 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
             (Some(value), None) | (None, Some(value)) => lines.push(format!("Existing copy    {value}")),
             _ => return invalid.into(),
         },
-        Some(LaunchWorkspace::Root {}) => lines.push("Workspace    Project folder".into()),
+        Some(LaunchWorkspace::Root { folder }) => {
+            let folder = folder.as_deref().unwrap_or("Project folder");
+            lines.push(format!("Workspace    {folder}"));
+        }
         None => {}
     }
     for (label, value) in [
@@ -398,7 +403,7 @@ pub(crate) fn launch_tool_definition() -> Value {
     let choice = json!({"type":"string","minLength":1});
     let workspace = json!({
         "type":"object","additionalProperties":false,"required":["type"],
-        "description":"Use root for the project folder. copy prepares current work, including edits. Saved setup runs before the first turn only with the person's trust for these commands and this copy. A failure keeps the copy. For a clean Git start choose start, base_ref (HEAD, full local SHA-1 or local branch) or start_from_origin (last fetched default). branch names the new branch. For existing_copy give only the managed copy id or exact working path in this project.",
+        "description":"Omit it for the project's saved choice. Use root only to work in the project folder itself. copy prepares current work, including edits. Saved setup runs before the first turn only with the person's trust for these commands and this copy. A failure keeps the copy. For a clean Git start choose start, base_ref (HEAD, full local SHA-1 or local branch) or start_from_origin (last fetched default). branch names the new branch. For existing_copy give only the managed copy id or exact working path in this project.",
         "properties":{
             "type":{"type":"string","enum":["root","copy","existing_copy"]},
             "folder":{"type":"string","description":"Registered source folder if project names a project with several folders."},
@@ -417,7 +422,7 @@ pub(crate) fn launch_tool_definition() -> Value {
     });
     json!({
         "name": TOOL_LAUNCH_THREAD,
-        "description": "Start an independent thread. Choose this project by ID or unique name, cwd for a registered folder, or plain_talk for No project at home. It starts fresh with destination preferences and Lever Settings. Give exact instance and Model IDs to carry a Model. Omit message to start idle. Reuse a request ID only for an identical retry. For No project, working confirms acceptance only. Give the person the link. No history, shares, allowances, assignment or automatic return.",
+        "description": "Start an independent thread. Choose this project by ID or unique name, cwd for a registered folder or both, or plain_talk for No project at home. A folder alone keeps the project's saved workspace choice. It starts fresh with destination preferences and Lever Settings. Give exact instance and Model IDs to carry a Model. Omit message to start idle. Reuse a request ID only for an identical retry. For No project, working confirms acceptance only. Give the person the link. No history, shares, allowances, assignment or automatic return.",
         "inputSchema": {
             "type":"object", "additionalProperties":false,
             "properties": {
@@ -1900,6 +1905,7 @@ mod tests {
             json!({"plain_talk":true,"message":"Check\u{1b}[2J"}),
             json!({"plain_talk":true,"message":"Check\u{2066}"}),
             json!({"plain_talk":true,"mode":null}),
+            json!({"plain_talk":true,"cwd":"/work/Book"}),
             json!({"project":"Book","workspace":{"type":"copy","start":null}}),
             json!({"project":"Book","workspace":{"type":"copy","base_ref":"HEAD","start_from_origin":true}}),
             json!({"project":"Book","workspace":{"type":"copy","folder":"/work/Book\nMode    Fake"}}),
@@ -1930,6 +1936,11 @@ mod tests {
         let detail =
             launch_request_detail(&json!({"project":"Book","workspace":{"type":"existing_copy","id":"c-proof"}}));
         assert!(detail.contains("Existing copy    c-proof"), "{detail}");
+        let detail = launch_request_detail(&json!({"project":"Book","cwd":"/work/Art"}));
+        assert!(
+            detail.contains("Project    Book\nFolder    /work/Art\n") && !detail.contains("Workspace"),
+            "{detail}"
+        );
     }
 
     #[test]

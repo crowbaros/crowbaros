@@ -2,7 +2,7 @@ use super::{CopyLaunch, LaunchRecord, NewThread, Store, ThreadProject, ThreadSta
 use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint, ProjectError, SavedFolder};
 use crowbar_protocol::lever::{
-    CreateProjectCopy, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch, same_folder,
+    CreateProjectCopy, EarlierLaunch, LaunchThread, LaunchWorkspace, ProjectCopy, ThreadCopy, ThreadLaunch, same_folder,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -154,12 +154,26 @@ impl Store {
                 path: None,
             }))
         } else if thread.is_some() {
-            Ok(Some(LaunchWorkspace::Root {}))
+            Ok(Some(LaunchWorkspace::Root { folder: None }))
         } else {
             Err(ProjectError::Invalid(
                 "That launch is no longer available here. No new thread was started.".into(),
             ))
         }
+    }
+
+    pub(crate) fn earlier_launch(&self, project: &str, id: &str) -> Result<Option<EarlierLaunch>, ProjectError> {
+        let (copied, sent) = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_copies WHERE project=?1 AND request_key=?2),
+                    EXISTS(SELECT 1 FROM launch_requests WHERE caller='' AND request_id=?2)",
+            params![project, id],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+        )?;
+        Ok(if copied {
+            Some(EarlierLaunch::Copy)
+        } else {
+            sent.then_some(EarlierLaunch::Sent)
+        })
     }
 
     pub(crate) fn pending_launch_folder(
@@ -178,7 +192,8 @@ impl Store {
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
                         AND f.path=t.cwd AND same_folder(f.identity,l.folder_identity))),
                     t.copy_id, l.thread IS NOT NULL AND NOT EXISTS (
-                        SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness'),
+                        SELECT 1 FROM turns WHERE thread_id=l.thread AND state='done' AND origin IS NOT 'harness')
+                        AND NOT EXISTS (SELECT 1 FROM draft_sends WHERE thread_id=l.thread),
                     coalesce(l.folder_identity,f.folder_identity)
              FROM threads t LEFT JOIN thread_launches l ON l.thread=t.id LEFT JOIN thread_forks f ON f.thread_id=t.id
              WHERE t.id=?1 AND (l.thread IS NOT NULL OR t.copy_id IS NOT NULL)",

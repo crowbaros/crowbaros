@@ -6005,9 +6005,13 @@ Use `exclude` for up to 32 additional relative paths totaling
 
 List up to 16 copies, newest first. Each entry has `copy`,
 `source_available` and `working_available`. The two checks verify the
-folder identities on disk. Keep unavailable copies visible. Send the
+folder identities on disk. `used_by` has the `thread` and `title` of the
+thread that works in the copy, archived threads included. `held` is `true`
+while a launch by another caller, or setup, has not finished there. A copy
+that your own refused launch left is free. A thread can start only in a copy
+with neither. Keep unavailable copies visible. Send the
 returned `before` value to get the next page, or supply `id` alone with
-`project` to inspect one copy. A project with no copies returns an
+`project` to inspect one copy. `project` takes an ID or a unique name. A project with no copies returns an
 empty list.
 
 ```json
@@ -6053,8 +6057,63 @@ still returns its saved copy. The worker checks a two-minute
 deadline, 150,000 entry visits across the tree, index and files, 64
 directory levels, 1 GiB per file and 4 GiB across working files and Git
 blobs. Each Git blob must fit in 64 MiB. If preparation fails, reduce
-the scope or choose another starting point. No operation falls back to
-working in the original.
+the scope or choose another starting point. A disk without room for the
+copy says so and Lever removes what it had copied. No operation falls back to
+working in the original. A copy can't start from an earlier
+[recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
+yet, since Lever keeps none.
+
+#### `check-work-folder`
+
+Ask what a new thread finds in a project's folder before it starts there.
+The person and surface sockets take it. It starts no harness and changes
+nothing.
+
+```json
+{"op":"check-work-folder","project":"p-book"}
+```
+
+```json
+{
+  "reply":"work-folder","project":"p-book","folder":"/work/Book",
+  "writers":[{"thread":"t-01a2b3c4d5e6","title":"Fix the ending","files":["chapters/two.md"],"count":1}]
+}
+```
+
+`project` takes an ID or a unique name. Set `folder` to look at another of
+its folders. A folder that is missing or was replaced gives `project-error`.
+
+- `git` is there only for the root of a Git repository, as in
+  `"git":{"branch":"main","committed":true,"branches":["edition","main"],"remote_default":"origin/main"}`.
+  It lists what a
+  [copy](#create-project-copy-project-copies-cancel-project-copy) can start
+  from, with up to 256 local branches. Lever doesn't fetch.
+- `writers` lists the threads at work now that can change files here. They
+  work in the folder, in a subfolder or in a folder that contains it, which
+  sets `around` to `true`. Threads in Plan or read-only access are left out.
+  A thread at home or elsewhere is listed once it changed a file here, also
+  through a link to the folder or the file. `files` names up
+  to eight of `count` files that its harness
+  [said it changed](#overlapping-edits) in this turn or that it was given.
+  No harness reports what a command changes, so Lever can't tell whether the
+  new work will meet the old. The list warns and stops nothing.
+- `copy_by_default` is `true` when the project starts work in copies.
+- `earlier` is there when you gave the `request_id` of a person's
+  [launch](#launch-thread) and it isn't new. `copy` means that a copy was
+  made with that ID as its `key`: launch there. `sent` means that Lever has
+  the launch: send the same one again. Either holds even if the project has
+  since changed where it starts work.
+- `setup` names the project's actions that a [launch](#setup-during-launch)
+  runs in a new copy.
+
+The answer ages while threads work. When a harness says that a turn changed
+a file for the first time, connections that sent `projects` with `watch` get:
+
+```json
+{"event":"files-edited","thread":"t-01a2b3c4d5e6"}
+```
+
+Ask again if the answer is still on screen.
 
 #### `launch-thread`
 
@@ -6073,20 +6132,23 @@ folders with `crowbar-agent projects` when names coincide. The Agent
 can [look up its project](#list-projects-and-update-project) with
 `list_projects` before calling `launch_thread`.
 
-Choose exactly one destination.
+Choose one destination.
 
 - `project` accepts a project ID or unique name and uses its primary folder.
 - `cwd` accepts a registered project folder's absolute path or its path
-  from `~/`. Shared folders need an unambiguous project choice even if
+  from `~/`. Give it with `project` for another of that project's folders.
+  Shared folders need an unambiguous project choice even if
   only one owner is visible. Specify that project's ID to launch there.
 - `"plain_talk":true` starts without a project in the person's home.
 
 Choose where the thread works with `workspace`. Omit it for the project's
-saved choice, initially the project folder. **No project** has no copies.
+saved choice, initially the project folder. Naming a folder in `cwd` is not
+that choice: a project that starts work in copies copies the folder you named.
+**No project** has no copies.
 
 | `workspace` | Working folder |
 | --- | --- |
-| `{"type":"root"}` | Work directly in the selected project folder. |
+| `{"type":"root"}` | Work directly in the selected project folder. Set `folder` to another folder of the project when `cwd` names none. |
 | `{"type":"copy"}` | Prepare a separate copy of current work, including local edits. |
 | `{"type":"existing_copy","id":"c-ending"}` | Continue in an available managed copy of this project. Its exact absolute working `path` can replace `id`. |
 
@@ -6384,12 +6446,24 @@ Request:
   Include its absolute primary path in `cwd`. Lever checks the folder's
   identity and saves the project, working directory and first turn
   together. An unknown ID, mismatched path or missing or replaced folder
-  gives `project-error` before a thread starts. Omit both fields for an
+  gives `project-error` before a thread starts. With `workspace`, `cwd` can
+  be any of the project's folders. Omit both fields for an
   ordinary start at home outside projects. Resuming a thread keeps its
   destination. When a harness reads Models by folder, Lever checks the
   idle thread's recorded working folder before using saved project offers.
   If the folder changed while the session was open, Lever returns
   `project-error`. Restore the folder or start a new thread there.
+- `workspace` says where a first message in a `project` works, in the
+  [same form as a launch](#launch-thread). `{"type":"root"}` is the folder in
+  `cwd`. `{"type":"existing_copy","id":"c-ending"}` is a copy of that folder.
+  It needs a `draft_key`. Lever checks the copy, its original folder, its Git
+  branch, the limits on both folders and that nothing else uses the copy. It
+  gives the copy to the thread together with the first turn. A refusal starts
+  nothing, in the copy or in the original. To make a new copy, use
+  [`create-project-copy`](#create-project-copy-project-copies-cancel-project-copy)
+  first, so its exclusions are known before the message goes. A project that
+  starts work in copies refuses a first message without `workspace`. As with a
+  [fork's copy](#fork-thread-and-choose-fork-copy), no setup runs.
 - `expected_start` on a first message with `cwd` holds the project
   preferences the client saw, including `{}` when it saw none. Lever
   compares them again before accepting the turn. For a project with
