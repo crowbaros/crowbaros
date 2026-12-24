@@ -73,13 +73,27 @@ the bridge, run
 CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored real_codex
 ```
 
-The [switches of the real Claude Code CLI](tests/suite/switches/real_client.rs)
-have a check of the same kind, with a scripted Model and no account. CI has
-no Claude Code, so run it by hand when you change how Lever sets them:
+The real Claude Code has checks of the same kind for its
+[delegates](tests/suite/codex/real_claude.rs) and its
+[switches](tests/suite/switches/real_client.rs), and the real OpenCode for its
+[delegates](tests/suite/codex/real_opencode.rs). Pull requests do not run
+them, so run them by hand when you change how Lever starts, checks or sets
+either harness:
 
 ```sh
 CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored real_claude
+CROWBAR_OPENCODE=/usr/local/bin/opencode cargo test --locked --test suite -- --ignored real_opencode
 ```
+
+The first command also checks that a read-only delegate can run
+[long commands and reads](tests/suite/claude_code/long_commands.rs) and leaves
+none running. That test also needs Bubblewrap, socat and ripgrep. Run it when you
+change what ends a read-only Claude Code session.
+
+A workflow runs all of these every day on the latest release of each harness
+and keeps an issue about what fails.
+[Testing new harness releases](../docs/development/lever-harness-releases.md)
+says how to accept a release and what still needs a signed-in account.
 
 The [review return checks](tests/in_process/service_in_process/review_returns/README.md)
 show how queued messages, Stop, independent children and restarts affect
@@ -362,7 +376,8 @@ Harness instances are never passed on Lever's command line.
   offering something Lever uses, such as planning, Fast, compaction or native
   forks, only that turns off, and the thread says so. A read-only session has
   to confirm that every feature Lever does not know is off before it gets
-  a brief. See the [version checks](../docs/development/lever-codex-versions-2026-12-23.md).
+  a brief. See the [version checks](../docs/development/lever-codex-versions-2026-12-23.md)
+  and how [new releases are tested](../docs/development/lever-harness-releases.md).
   OpenCode remains the only harness installed with Base.
   Pick a separate config folder for each account. Lever uses that home for
   login, readiness checks, history, skills and turns. Codex owns credentials.
@@ -3934,6 +3949,13 @@ private temporary storage. Use `$TMPDIR` for builds and tests that write
 files. Keep the result in the answer. Temporary files disappear with the
 process. Git metadata outside the folder, including a linked worktree’s
 external Git directory, personal tools and home caches may be unavailable.
+A command can run for as long as Claude Code’s own time limit allows. Past it,
+Claude Code stops the command, tells the reviewer and the review goes on.
+Lever turns off background commands in these sessions, so none outlives the
+answer. It ends the session if Claude Code reports work other than a tool call
+the reviewer is waiting for, or a change of settings, tools, tool servers or
+mode. The failure says what changed, and Lever’s log names the message. See the
+[long command checks](../docs/development/lever-claude-long-commands-2026-12-24.md).
 Network installs and tests that write into the original will fail.
 The CLI can still save its session in its account. A file-only review of a
 folder that contains the account, such as the home folder, can therefore

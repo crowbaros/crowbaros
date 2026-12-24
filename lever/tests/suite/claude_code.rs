@@ -2,6 +2,7 @@
 //! (`crowbar-lever` driving `crowbar-stub-claude`).
 
 mod discovery;
+mod long_commands;
 mod own_turns;
 pub(crate) mod project_actions;
 mod unanswered;
@@ -2408,13 +2409,27 @@ fn review_pid(log: &Path) -> u32 {
 }
 
 #[test]
-fn claude_review_ends_the_process_if_access_widens_or_a_helper_starts() {
-    for step in [
-        json!({"step":"permission_mode","mode":"bypassPermissions"}),
-        json!({"step":"subagent","task_id":"helper","tool_use_id":"call","description":"helper","prompt":"read","steps":[]}),
+fn claude_review_ends_the_process_if_access_widens_or_other_work_starts() {
+    for (step, reason, message) in [
+        (
+            json!({"step":"permission_mode","mode":"bypassPermissions"}),
+            "left its read-only mode",
+            "system status",
+        ),
+        (
+            json!({"step":"subagent","task_id":"helper","tool_use_id":"call","description":"helper","prompt":"read","steps":[]}),
+            "started a helper",
+            "system task_started",
+        ),
+        (
+            json!({"step":"emit","message":{"type":"system","subtype":"background_tasks_changed","tasks":[
+                {"task_id":"command","task_type":"local_bash","description":"probe"}]}}),
+            "moved a command to the background",
+            "system background_tasks_changed",
+        ),
     ] {
         let dir = TempDir::new();
-        let (_lever, mut peer, parent) = review_parent(&dir.0);
+        let (lever, mut peer, parent) = review_parent(&dir.0);
         common::write_script(
             &dir.0,
             &json!({"version":"2.1.345","rules":[{"contains":"Review fixture","steps":[step,{"step":"sleep_ms","ms":30000}]}]}),
@@ -2422,6 +2437,9 @@ fn claude_review_ends_the_process_if_access_widens_or_a_helper_starts() {
         review(&mut peer, &parent, "changed");
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{step} {task}");
+        assert!(task["task"]["error"].as_str().unwrap().contains(reason), "{task}");
+        let logged = format!("was stopped: it did not keep to its read-only session: {message}");
+        common::wait_until("the log to name the message", || lever.log_text().contains(&logged));
         let pid = review_pid(&dir.0.join("log"));
         common::wait_until("failed review process to exit", || !common::alive(pid));
     }

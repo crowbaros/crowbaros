@@ -168,7 +168,10 @@ impl ClaudeHarness {
                 if let Some(transport) = self.transport.take() {
                     self.depart(transport);
                 }
-                self.refused = Some("did not keep to its read-only session");
+                self.refused = Some(format!(
+                    "did not keep to its read-only session: {}",
+                    review::message_name(msg)
+                ));
                 events.push(HarnessEvent::Exited);
             }
         }
