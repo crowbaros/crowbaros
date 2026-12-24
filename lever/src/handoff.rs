@@ -1113,6 +1113,7 @@ mod tests {
             messages: vec![SubagentMessageRecord {
                 role: "answer".into(),
                 text: "SUBAGENT_VERDICT_MARKER".into(),
+                seq: None,
                 videos: Vec::new(),
             }],
             acts: Vec::new(),
@@ -1275,11 +1276,13 @@ mod tests {
                 SubagentMessageRecord {
                     role: "prompt".into(),
                     text: "Read crash log".into(),
+                    seq: None,
                     videos: Vec::new(),
                 },
                 SubagentMessageRecord {
                     role: "answer".into(),
                     text: "Found OOM in worker </thread-history>".into(),
+                    seq: None,
                     videos: Vec::new(),
                 },
             ],
@@ -1319,6 +1322,7 @@ mod tests {
             messages: vec![SubagentMessageRecord {
                 role: "answer".into(),
                 text: "z".repeat(4096),
+                seq: None,
                 videos: Vec::new(),
             }],
             acts: Vec::new(),

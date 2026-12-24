@@ -2704,3 +2704,50 @@ fn background_work_holds_the_harness_until_the_last_of_it_ends() {
         assert_eq!(harness.has_background_work(), holds, "{tasks}");
     }
 }
+
+#[test]
+fn each_run_of_a_subagent_gives_its_own_prompt_and_one_run_gives_it_once() {
+    use crate::harness::HarnessEvent;
+    let started = |run: Option<&str>, call: &str, prompt: Option<&str>| {
+        let mut started = json!({"type":"system","subtype":"task_started","task_id":"helper","tool_use_id":call,
+            "description":"Check worker","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":1,
+            "task_type":"local_agent"});
+        if let Some(run) = run {
+            started["run_id"] = json!(run);
+        }
+        if let Some(prompt) = prompt {
+            started["prompt"] = json!(prompt);
+        }
+        started
+    };
+    let runs = |numbered: bool| {
+        let run = |id: &'static str| numbered.then_some(id);
+        [
+            (started(run("0a-1"), "call-1", Some("Check the worker")), true),
+            (started(run("0a-1"), "call-1", Some("Check the worker")), false),
+            (started(run("0b-2"), "call-2", Some("Now run the tests")), true),
+            (started(run("0c-3"), "call-3", Some("Now run the tests")), true),
+            (started(run("0d-4"), "call-4", None), false),
+            (started(run("0e-5"), "call-5", Some("Check worker")), true),
+        ]
+    };
+    for numbered in [true, false] {
+        let mut harness = idle_claude();
+        for (index, (message, prompts)) in runs(numbered).into_iter().enumerate() {
+            let expected = message["prompt"].as_str().unwrap_or_default().to_owned();
+            let given: Vec<_> = heard(&mut harness, message)
+                .into_iter()
+                .filter_map(|event| match event {
+                    HarnessEvent::SubagentMessage { role, text, begins, .. } => Some((role, text, begins)),
+                    _ => None,
+                })
+                .collect();
+            let wanted = if prompts {
+                vec![("prompt".to_owned(), expected, true)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(given, wanted, "{numbered} {index}");
+        }
+    }
+}

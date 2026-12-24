@@ -314,15 +314,15 @@ fn only_the_timer_shows_a_row_however_late_it_comes() {
     let start = std::time::Instant::now();
     let mut rows = LiveRows::default();
     let idle = turn("done");
-    assert!(!rows.follow(std::slice::from_ref(&idle), start));
+    assert!(!rows.follow(std::slice::from_ref(&idle), None, start));
     let busy = turn("working");
-    assert!(rows.follow(std::slice::from_ref(&busy), start));
-    assert!(!rows.follow(std::slice::from_ref(&busy), start + NAME_AFTER * 9));
-    assert!(rows.holds(&busy, &busy.acts[0]));
+    assert!(rows.follow(std::slice::from_ref(&busy), None, start));
+    assert!(!rows.follow(std::slice::from_ref(&busy), None, start + NAME_AFTER * 9));
+    assert!(rows.holds(&busy, None, &busy.acts[0]));
     assert!(!rows.reveal(start + NAME_AFTER / 2));
-    assert!(rows.holds(&busy, &busy.acts[0]));
+    assert!(rows.holds(&busy, None, &busy.acts[0]));
     assert!(rows.reveal(start + NAME_AFTER));
-    assert!(!rows.holds(&busy, &busy.acts[0]));
+    assert!(!rows.holds(&busy, None, &busy.acts[0]));
     assert!(!rows.reveal(start + NAME_AFTER));
 }
 
@@ -334,10 +334,10 @@ fn a_timer_left_from_another_thread_has_nothing_to_show() {
     let act = |id: &str| json!([{"act":id,"kind":"command","title":"make all","state":"working"}]);
     let start = std::time::Instant::now();
     let mut rows = LiveRows::default();
-    rows.follow(&[turn(json!([]))], start);
-    assert!(rows.follow(&[turn(act("left"))], start));
+    rows.follow(&[turn(json!([]))], None, start);
+    assert!(rows.follow(&[turn(act("left"))], None, start));
     rows.clear();
-    assert!(!rows.follow(&[turn(act("opened"))], start));
+    assert!(!rows.follow(&[turn(act("opened"))], None, start));
     assert!(!rows.reveal(start + NAME_AFTER));
 }
 

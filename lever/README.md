@@ -73,18 +73,27 @@ the bridge, run
 CROWBAR_CODEX=~/.local/bin/codex cargo test --locked --test suite -- --ignored real_codex
 ```
 
-The [switches of the real Claude Code CLI](tests/suite/switches/real_client.rs)
-have a check of the same kind, with a scripted Model and no account. CI has
-no Claude Code, so run it by hand when you change how Lever sets them:
+The real Claude Code has checks of the same kind for its
+[delegates](tests/suite/codex/real_claude.rs) and its
+[switches](tests/suite/switches/real_client.rs), and the real OpenCode for its
+[delegates](tests/suite/codex/real_opencode.rs). Pull requests do not run
+them, so run them by hand when you change how Lever starts, checks or sets
+either harness:
 
 ```sh
 CROWBAR_CLAUDE=~/.local/bin/claude cargo test --locked --test suite -- --ignored real_claude
+CROWBAR_OPENCODE=/usr/local/bin/opencode cargo test --locked --test suite -- --ignored real_opencode
 ```
 
-The same command checks that a read-only delegate can run
+The first command also checks that a read-only delegate can run
 [long commands and reads](tests/suite/claude_code/long_commands.rs) and leaves
 none running. That test also needs Bubblewrap, socat and ripgrep. Run it when you
 change what ends a read-only Claude Code session.
+
+A workflow runs all of these every day on the latest release of each harness
+and keeps an issue about what fails.
+[Testing new harness releases](../docs/development/lever-harness-releases.md)
+says how to accept a release and what still needs a signed-in account.
 
 The [review return checks](tests/in_process/service_in_process/review_returns/README.md)
 show how queued messages, Stop, independent children and restarts affect
@@ -367,7 +376,8 @@ Harness instances are never passed on Lever's command line.
   offering something Lever uses, such as planning, Fast, compaction or native
   forks, only that turns off, and the thread says so. A read-only session has
   to confirm that every feature Lever does not know is off before it gets
-  a brief. See the [version checks](../docs/development/lever-codex-versions-2026-12-23.md).
+  a brief. See the [version checks](../docs/development/lever-codex-versions-2026-12-23.md)
+  and how [new releases are tested](../docs/development/lever-harness-releases.md).
   OpenCode remains the only harness installed with Base.
   Pick a separate config folder for each account. Lever uses that home for
   login, readiness checks, history, skills and turns. Codex owns credentials.
@@ -1031,7 +1041,18 @@ ACP today:
   `session/update` and OpenCode's `opencode/session/child_update` stream, enabled
   through client capabilities) become Lever `subagent`, `subagent-text`, and
   `subagent-act` events kept with the thread in SQLite, with Lever's own `sub-...`
-  IDs and never listed as separate threads. The main session's `usage_update`
+  IDs and never listed as separate threads. A subagent can be given several
+  prompts, and each is a message of its own. A prompt is new when Claude Code
+  starts another run of the subagent (`run_id`, or `tool_use_id` from a
+  version that sends none), with each OpenCode call that launches or resumes
+  it, and when the ACP `messageId` changes. A prompt that resumes an OpenCode
+  subagent is shown once its call completes, which is right after OpenCode
+  gives it to the subagent. So one that OpenCode refuses is never shown, and
+  several open at once show in the order the subagent gets them, not the order
+  of their calls. Pieces with one `messageId`, or none, join until the subagent
+  acts or answers. A message sent to a Claude Code subagent that is still
+  working is not shown: Claude Code sends no `task_started` for it and no
+  other event of the subagent's with its text. The main session's `usage_update`
   refreshes its context counts. A completed `compaction_update` clears those
   counts and the capture baselines. `agent_thought_chunk` becomes a `thought`
   event stored on the turn (and omitted from transcripts and handoff prompts).
@@ -6651,7 +6672,7 @@ Request:
 Reply:
 
 ```json
-{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":0}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done","at":0}]}]}],"seq":41}
+{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":0}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout","order":0},{"role":"answer","text":"Found Cargo.toml","order":2}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done","at":0,"order":1}]}]}],"seq":41}
 ```
 
 When a turn ended with `"state":"failed"`, the turn object also carries
@@ -7303,17 +7324,25 @@ which the examples below leave out:
 
 - **`subagent-text`** — a piece of a subagent's `prompt` or `answer`. The
   first piece of an `answer` that follows an act of the subagent's begins
-  with a blank line, as the first after an act does in a turn's `text`:
+  with a blank line, as the first after an act does in a turn's `text`.
+  `order` says where the message it belongs to begins, and a piece with
+  another `order` than the one before begins a new message. A subagent's
+  messages and acts share one sequence, so each prompt stands after the acts
+  with a lower `order`. The prompt that starts a subagent has `0`, even when
+  its first acts came sooner. The messages of a resumed turn carry the same
+  `order`. A message Lever recorded before it kept the order has none, and
+  neither do those it reads from a harness's own history:
 
   ```json
-  {"event":"subagent-text","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","role":"answer","text":"Found two files."}
+  {"event":"subagent-text","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","role":"answer","text":"Found two files.","order":2}
   ```
 
 - **`subagent-act`** — an act carried out by a subagent (same fields as `act`,
   with `subagent`). Its `at` counts the bytes the subagent had answered when
   the act began, over all its messages that are no `prompt`, and its `order`
-  counts acts within that subagent only (do not compare it against the
-  thread-wide `order` values on top-level turn items):
+  counts within that subagent only, in the sequence its messages share (do
+  not compare it against the thread-wide `order` values on top-level turn
+  items):
 
   ```json
   {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0,"order":1}

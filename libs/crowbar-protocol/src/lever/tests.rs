@@ -2628,9 +2628,21 @@ fn videos_belong_to_the_text_that_embeds_them_and_open_by_id_only() {
     let message = json!({"role":"answer", "text":"Here it is.\n\n![Demo](/a/demo.webm)", "videos":[with_still, bare]});
     let typed: SubagentMessage = serde_json::from_value(message.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), message);
-    let plain = json!({"role":"answer", "text":"Nothing to show."});
-    let typed: SubagentMessage = serde_json::from_value(plain.clone()).unwrap();
-    assert_eq!(serde_json::to_value(typed).unwrap(), plain);
+    for plain in [
+        json!({"role":"answer", "text":"Nothing to show."}),
+        json!({"role":"prompt", "text":"Look again.", "order":4}),
+    ] {
+        let typed: SubagentMessage = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(serde_json::to_value(typed).unwrap(), plain);
+        let mut event = plain;
+        event["event"] = json!("subagent-text");
+        event["thread"] = json!("t-1");
+        event["turn"] = json!(1);
+        event["subagent"] = json!("sub-1");
+        let typed: Event = serde_json::from_value(event.clone()).unwrap();
+        assert!(matches!(&typed, Event::SubagentText { seq, .. } if *seq == event["order"].as_u64()));
+        assert_eq!(serde_json::to_value(typed).unwrap(), event);
+    }
 
     let turn: TurnWire =
         serde_json::from_value(json!({"turn":1, "message":"Record it", "answer":"Done.", "videos":[with_still]}))

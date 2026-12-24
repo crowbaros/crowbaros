@@ -1019,21 +1019,21 @@ impl AgentState {
                 subagent,
                 role,
                 text,
+                seq,
             } => {
                 let Some(existing_sub) = self.subagent_mut(&thread, turn, &subagent) else {
                     return false;
                 };
                 if let Some(last) = existing_sub.messages.last_mut()
                     && last.role == role
+                    && last.seq == seq
                 {
-                    if role == "prompt" && last.text.trim() == text.trim() {
-                        return false;
-                    }
                     last.text.push_str(&text);
                 } else {
                     existing_sub.messages.push(SubagentMessage {
                         role,
                         text,
+                        seq,
                         videos: Vec::new(),
                     });
                 }

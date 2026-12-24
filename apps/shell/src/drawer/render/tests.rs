@@ -13,6 +13,7 @@ use crowbar_actions::time_format::TimeFormat;
 
 mod asks;
 mod attachments;
+mod briefs;
 mod changes;
 mod closing;
 mod discussion;
@@ -8016,30 +8017,6 @@ fn the_review_footer_has_no_newest_overlay_on_the_frame_that_returns_to_the_end(
 }
 
 #[gpui::test]
-fn a_review_brief_keeps_the_send_warning_without_a_saved_observation(cx: &mut gpui::TestAppContext) {
-    let model = review_with_answer(cx, "Check the limits.");
-    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
-    win.run_until_parked();
-    let tree = win.activate_a11y().unwrap();
-    let position = |role, label| {
-        tree.nodes
-            .iter()
-            .find(|(_, n)| n.role() == role && n.label() == Some(label))
-            .and_then(|(_, n)| n.bounds())
-            .unwrap_or_else(|| panic!("Missing {label}"))
-    };
-    let title = position(gpui::Role::Heading, "Review brief");
-    let warning = position(
-        gpui::Role::Label,
-        "You can’t recall the brief or files sent to a Model.",
-    );
-    assert!(
-        warning.y0 > title.y1 + title.height() && warning.x0 < title.x0,
-        "{title:?} {warning:?}"
-    );
-}
-
-#[gpui::test]
 fn the_review_confirmation_and_its_history_explain_what_cannot_be_recalled(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
@@ -8467,7 +8444,7 @@ fn clicking_a_native_subagent_opens_the_right_side_pane_on_wide_and_narrow_viewp
             sub_area.left() >= thread_area.right() - px(2.),
             "subagent pane ({sub_area:?}) should sit right of parent ({thread_area:?})"
         );
-        assert!(frame.controls.iter().any(|(id, _, _)| id == "act:sa-1"));
+        assert!(frame.controls.iter().any(|(id, _, _)| id == "burst:sa-1"));
         assert!(frame.controls.iter().any(|(id, _, _)| id == "subagent-close"));
     });
 
@@ -8549,6 +8526,7 @@ fn beside_parent_renders_background_compaction_without_user_bubble(cx: &mut gpui
     win.simulate_resize(size(px(1000.), px(800.)));
     win.run_until_parked();
 
+    click_drawer_control(&view, win, "brief:1");
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     let texts: Vec<&str> = tree
         .nodes
@@ -8561,9 +8539,8 @@ fn beside_parent_renders_background_compaction_without_user_bubble(cx: &mut gpui
     );
     assert!(
         texts.iter().any(|t| t.contains("You can’t recall the brief")),
-        "assignment brief warning must remain visible when acts exist: {texts:?}"
+        "an open brief has its warning when acts exist: {texts:?}"
     );
-    let _ = view;
 }
 
 #[gpui::test]
@@ -9314,6 +9291,7 @@ fn narrow_subagent_show_all_toggle_keeps_escape_working_and_blocks_hidden_enter(
     win.run_until_parked();
 
     click_drawer_control(&view, win, "subagent:sub-long");
+    click_drawer_control(&view, win, "burst:sa-long");
     click_drawer_control(&view, win, "act:sa-long");
     click_drawer_control(&view, win, "act-whole:sa-long");
 
@@ -9493,10 +9471,10 @@ fn wide_subagent_pane_scrolls_by_keyboard_and_escape_from_child_preserves_readin
     win.run_until_parked();
 
     click_drawer_control(&view, win, "subagent:sub-wide");
-    let before = view.read_with(win, |v, _| v.scroll.subagent.offset().y);
+    let before = view.read_with(win, |v, _| v.scroll.subagent.handle.offset().y);
     win.simulate_keystrokes("pagedown");
     win.run_until_parked();
-    let after = view.read_with(win, |v, _| v.scroll.subagent.offset().y);
+    let after = view.read_with(win, |v, _| v.scroll.subagent.handle.offset().y);
     assert!(
         after < before,
         "PageDown in wide native subagent pane must scroll the pane (before={before:?}, after={after:?})"

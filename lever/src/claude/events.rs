@@ -899,6 +899,7 @@ impl ClaudeHarness {
                                         title,
                                         role: "answer".to_string(),
                                         text: text.to_string(),
+                                        begins: false,
                                     });
                                 }
                             } else {
@@ -1016,6 +1017,7 @@ impl ClaudeHarness {
                             title: child_title.clone(),
                             role: "answer".to_string(),
                             text: text.to_string(),
+                            begins: false,
                         });
                     } else {
                         events.push(HarnessEvent::TextChunk {
@@ -1141,6 +1143,13 @@ impl ClaudeHarness {
                 _ => {}
             }
         }
+    }
+
+    fn new_subagent_prompt(&mut self, started: &Value, tool_use_id: &str, task_id: &str) -> bool {
+        let run = started["run_id"].as_str().unwrap_or(tool_use_id);
+        self.prompted_subagents
+            .insert(task_id.to_string(), run.to_string())
+            .is_none_or(|earlier| earlier != run)
     }
 
     fn handle_user_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
@@ -1391,7 +1400,7 @@ impl ClaudeHarness {
                 });
 
                 if let Some(prompt_text) = prompt
-                    && self.prompted_subagents.insert(task_id.clone())
+                    && self.new_subagent_prompt(value, tool_use_id, &task_id)
                 {
                     events.push(HarnessEvent::SubagentMessage {
                         thread_id,
@@ -1399,6 +1408,7 @@ impl ClaudeHarness {
                         title: Some(title),
                         role: "prompt".to_string(),
                         text: prompt_text,
+                        begins: true,
                     });
                 }
 

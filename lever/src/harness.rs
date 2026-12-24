@@ -872,6 +872,9 @@ pub enum HarnessEvent {
         /// `"prompt"` or `"answer"`.
         role: String,
         text: String,
+        /// The harness gives this as a new prompt, not as more of the one
+        /// before it.
+        begins: bool,
     },
     /// An act carried out by a subagent.
     SubagentAct {

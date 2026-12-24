@@ -192,6 +192,7 @@ impl Showing {
             title: None,
             role: role.into(),
             text: text.into(),
+            begins: role == "prompt",
         }
     }
 

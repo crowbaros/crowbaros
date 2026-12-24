@@ -10,6 +10,7 @@ use crate::sys;
 use agent_client_protocol_schema::v1::{SessionConfigOption, ToolKind};
 use crowbar_fs::dir_watcher::Target;
 use crowbar_protocol::lever::{FailureCause, HarnessKind};
+use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -3262,4 +3263,147 @@ fn pictures_opencode_returns_reach_the_act_that_asked_for_them() {
         }
     }
     Box::new(harness).kill_tree(&[]);
+}
+
+struct Launches {
+    harness: AcpHarness,
+}
+
+impl Launches {
+    fn new() -> Self {
+        let cfg = HarnessConfig {
+            program: "/bin/cat".into(),
+            args: Vec::new(),
+            ..opencode_config_with_env(Vec::new())
+        };
+        let dialect = Box::new(OpenCodeAcpDialect::default());
+        let mut harness = AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), dialect).unwrap();
+        assert!(harness.bind_session("t1", "root"));
+        Self { harness }
+    }
+
+    fn told(&mut self, updates: impl IntoIterator<Item = Value>) -> Vec<(String, bool)> {
+        let mut events = Vec::new();
+        for update in updates {
+            let params = json!({"sessionId":"root","update":update});
+            let update = json!({"jsonrpc":"2.0","method":"session/update","params":params});
+            handle_message(&mut self.harness, update, &mut events);
+        }
+        let given = |event| match event {
+            HarnessEvent::SubagentMessage { role, text, begins, .. } if role == "prompt" => Some((text, begins)),
+            _ => None,
+        };
+        events.into_iter().filter_map(given).collect()
+    }
+
+    fn end(self) {
+        Box::new(self.harness).kill_tree(&[]);
+    }
+}
+
+fn launch(call: &str, prompt: &str, child: Option<&str>, end: &str) -> Vec<Value> {
+    let mut input = json!({"description":"Check worker","agent":"general","prompt":prompt});
+    if let Some(child) = child {
+        input["sessionID"] = json!(child);
+    }
+    let started = json!({"sessionUpdate":"tool_call_update","toolCallId":call,"status":"in_progress","rawInput":input});
+    let mut ended = json!({"sessionUpdate":"tool_call_update","toolCallId":call,"status":end,
+        "rawOutput":{"metadata":{"sessionID":"kid","status":"running"}}});
+    if end == "failed" {
+        ended["rawInput"] = input;
+        ended["rawOutput"]["error"] = json!("Subagent denied: general");
+    }
+    vec![
+        json!({"sessionUpdate":"tool_call","toolCallId":call,"title":"subagent","kind":"think","status":"pending",
+            "rawInput":{}}),
+        started.clone(),
+        started,
+        ended,
+    ]
+}
+
+#[test]
+fn opencode_gives_a_prompt_with_each_launch_of_a_child_and_none_twice() {
+    let mut launches = Launches::new();
+    for (call, prompt, child) in [
+        ("call-1", "Check the worker", None),
+        ("call-2", "Now run the tests", Some("kid")),
+        ("call-3", "Now run the tests", Some("kid")),
+    ] {
+        let given = launches.told(launch(call, prompt, child, "completed"));
+        assert_eq!(given, [(prompt.to_owned(), true)]);
+    }
+    launches.end();
+}
+
+#[test]
+fn two_follow_ups_open_at_once_are_two_prompts_in_the_order_the_child_gets_them() {
+    for later_one_first in [false, true] {
+        let mut launches = Launches::new();
+        launches.told(launch("call-1", "One", None, "completed"));
+        let mut two = launch("call-2", "Two", Some("kid"), "completed");
+        let mut three = launch("call-3", "Three", Some("kid"), "completed");
+        let mut ends = [two.pop().unwrap(), three.pop().unwrap()];
+        let mut expected = [("Two".to_owned(), true), ("Three".to_owned(), true)];
+        if later_one_first {
+            ends.reverse();
+            expected.reverse();
+        }
+        let open = two.into_iter().zip(three).flat_map(|(two, three)| [two, three]);
+        assert_eq!(launches.told(open), []);
+        assert_eq!(launches.told(ends), expected);
+        launches.end();
+    }
+}
+
+#[test]
+fn a_follow_up_opencode_refuses_is_no_prompt_and_the_next_one_is() {
+    let mut launches = Launches::new();
+    launches.told(launch("call-1", "One", None, "completed"));
+    assert_eq!(launches.told(launch("call-2", "Two", Some("kid"), "failed")), []);
+    let given = launches.told(launch("call-3", "Three", Some("kid"), "completed"));
+    assert_eq!(given, [("Three".to_owned(), true)]);
+    launches.end();
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn follow_ups_open_at_once_each_give_their_prompt_once_when_opencode_takes_them(
+        taken in proptest::collection::vec(any::<bool>(), 1..5),
+        turns in proptest::collection::vec(any::<prop::sample::Index>(), 16),
+    ) {
+        let mut launches = Launches::new();
+        launches.told(launch("call-first", "First", None, "completed"));
+        let mut open: Vec<_> = taken
+            .iter()
+            .enumerate()
+            .map(|(n, taken)| {
+                let end = if *taken { "completed" } else { "failed" };
+                let updates = launch(&format!("call-{n}"), &format!("Prompt {n}"), Some("kid"), end);
+                (n, *taken, updates.into_iter())
+            })
+            .collect();
+        let mut updates = Vec::new();
+        let mut expected = Vec::new();
+        for turn in turns {
+            if open.is_empty() {
+                break;
+            }
+            let at = turn.index(open.len());
+            let (n, taken, left) = &mut open[at];
+            updates.extend(left.next());
+            if left.len() == 0 {
+                if *taken {
+                    expected.push((format!("Prompt {n}"), true));
+                }
+                open.remove(at);
+            }
+        }
+        prop_assert!(open.is_empty());
+        let given = launches.told(updates);
+        launches.end();
+        prop_assert_eq!(given, expected);
+    }
 }

@@ -1385,7 +1385,7 @@ mod tests {
             )
             .unwrap();
         ts.store
-            .append_subagent_message("t-1", &sub.id, "answer", "Found root cause", 102)
+            .append_subagent_message("t-1", &sub.id, "answer", "Found root cause", false, 102)
             .unwrap();
         ts.store
             .insert_note("t-1", t1, r#"{"kind":"info"}"#, "A note", false, 102)
