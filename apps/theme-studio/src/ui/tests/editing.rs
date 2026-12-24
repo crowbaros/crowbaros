@@ -527,3 +527,54 @@ fn the_arrows_walk_the_colors_and_a_terminal_color_shows_the_terminal(cx: &mut T
         assert_eq!(s.picker.open, Some(Some(Ink::Ansi12)));
     });
 }
+
+#[gpui::test]
+async fn the_desktop_follows_each_edit_and_is_released_when_the_switch_goes_off(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::preview_fixture;
+    cx.executor().allow_parking();
+    let mut desk = Desk::new();
+    let socket = desk.dir.path().join("launcher");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    desk.paths = desk.paths.clone().with_launcher_socket(socket);
+    let (studio, cx) = desk.open(cx);
+    click(cx, Role::Button, "Accent");
+    let first = preview_fixture::receive(&listener);
+    click(cx, Role::Switch, "Preview on desktop");
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    let shown = first.join().unwrap();
+    assert_eq!(shown.edit.active.colors.accent, builtin::nullkeel_dark().colors.accent);
+    let second = preview_fixture::receive(&listener);
+    cx.update(|w, cx| studio.update(cx, |s, cx| s.execute(Action::Color(Some(Ink::Canvas)), w, cx)));
+    keys(cx, "ctrl-a");
+    cx.simulate_input("101820");
+    cx.run_until_parked();
+    let edited = second.join().unwrap();
+    assert_eq!(edited.edit.active.theme_id, "theme-preview");
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    click(cx, Role::Switch, "Preview on desktop");
+    read(&studio, cx, |s| assert!(!s.desktop.showing()));
+    edited.assert_released();
+    desk.untouched();
+}
+
+#[gpui::test]
+async fn a_preview_the_desktop_ends_turns_the_switch_off_and_says_so(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::preview_fixture;
+    cx.executor().allow_parking();
+    let mut desk = Desk::new();
+    let socket = desk.dir.path().join("launcher");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    desk.paths = desk.paths.clone().with_launcher_socket(socket);
+    let (studio, cx) = desk.open(cx);
+    let first = preview_fixture::receive(&listener);
+    click(cx, Role::Switch, "Preview on desktop");
+    cx.condition(&studio, |s, _| s.desktop.showing()).await;
+    drop(first.join().unwrap());
+    cx.condition(&studio, |s, _| !s.preview.on_desktop).await;
+    says(cx, "The desktop preview ended.");
+    drop(listener);
+    click(cx, Role::Switch, "Preview on desktop");
+    cx.condition(&studio, |s, _| !s.preview.on_desktop).await;
+    says(cx, "The desktop cannot show a preview now.");
+    desk.untouched();
+}

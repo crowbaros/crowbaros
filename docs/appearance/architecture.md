@@ -413,9 +413,10 @@ share these operations in [`appearance::library`](../../libs/crowbar-actions/src
 
 | Operation | Result |
 | --- | --- |
-| Open | A working copy in memory with its colors, pictures and version. Nothing is written |
+| Open | A working copy in memory with its colors, pictures and version. Nothing is written. Its pictures come from the [thumbnail cache](../../libs/crowbar-actions/README.md#small-pictures) |
 | Save | A new theme under a free ID, or the edit of an opened one at the version that was read |
 | Save and apply | The same save, then one desktop revision. If the desktop refuses, the theme stays saved |
+| Go back | An earlier state of the open copy over the version saved last, so Undo reaches past a save |
 | Duplicate, counterpart | An unsaved copy, or the same hues in the opposite tone |
 | Reset | Removes the edit of a shipped or installed theme and uncovers the original |
 | Delete | Removes a personal theme. Hides a shipped or installed one and removes its edit |
@@ -426,9 +427,11 @@ same tone in one revision. Undo brings back the look and not the theme.
 
 [Color studies](../../libs/crowbar-theme/src/extract.rs) use up to eight
 deterministic samples. The study, tone and chosen accent generate the
-palette locally. A copy starts from its source's own colors. A picture
-chosen for its colors replaces that starting point. Adding a wallpaper
-leaves the colors alone.
+palette locally. An opened theme and a copy start from their own colors and
+no study. Choosing a study, Natural included, or a picture's colors replaces
+that starting point, in Theme Studio and with `--study` alike. A new accent
+in Theme Studio leaves the rest of a finished palette alone. Adding a
+wallpaper leaves the colors alone.
 
 The [color plan](../../libs/crowbar-theme/src/editing/plan.rs) holds the
 colors chosen by hand over that palette. The rest follow their source, such
@@ -450,7 +453,12 @@ wherever it comes from. It checks identity, size and format, decodes with
 the desktop wallpaper limits and records a SHA-256 digest. The working copy
 keeps an open handle, a thumbnail and the digest. Saving checks the bytes
 against that digest, so a file replaced at the same path cannot change what
-the person saw.
+the person saw. After a save the handle is the library's copy.
+
+A picture gets a filename that the theme has not used while it was open and
+that the desktop, the desktop before it and the last background chosen for
+this theme do not name either. A theme is compared with the desktop by its
+colors and that filename, so a new picture always shows as a change.
 
 A [wallpaper recipe](theme-spec.md#wallpaper-recipes) captures six colors
 of the theme and stands in for a picture. Later palette edits leave the
@@ -487,7 +495,7 @@ configuration, caps the response body and checks for cancellation while
 waiting. Each request has 30 seconds and the import has two minutes.
 Fetched pictures use temporary file handles with no public path.
 Closing the import cancels the worker and discards any late result.
-The editor waits for a visual edit before starting desktop preview.
+The desktop shows it only when the person turns on **Preview on desktop**.
 
 All readers share file limits, public label and RGB validation and
 tone inference. Only the GitHub reader starts a process or uses the
@@ -520,8 +528,8 @@ For the person, the [artwork action](../../libs/crowbar-actions/src/appearance/l
 asks Lever for `capability-status` on the person's socket. It checks
 the peer UID and gives the handshake and check two seconds in total.
 Lever resolves the image generation capability. If it is off, unavailable
-or ambiguous, Theme Studio points to Lever Settings and offers the local
-procedural generator. Checking sends no thread history, prompt or image.
+or ambiguous, Theme Studio says what to change in Lever Settings. Checking
+sends no thread history, prompt or image.
 
 A ready response names the Model and either the Provider and its
 endpoint or the Harness instance. For a personal request, the action

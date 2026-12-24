@@ -36,7 +36,8 @@ and the High Contrast pair.
 On a new account, choose **Ember** for its dark palette and Open Vein.
 Every theme is dark or light, and all of them sit in one library. In
 [Theme Studio](../../apps/theme-studio/README.md) a person opens any of them,
-or starts from a blank theme or a picture. Edits to a shipped theme are kept
+or starts from a picture, an import or a blank palette, and sees each change
+in a live preview of the desktop, code and controls. Edits to a shipped theme are kept
 apart from the [original](../../GLOSSARY.md#appearance), so a reset brings it
 back. Saving changes the library. Only applying a theme changes the desktop.
 The Agent has the same [theme actions](../../libs/crowbar-actions/README.md#make-and-edit-themes).

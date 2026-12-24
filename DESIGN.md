@@ -456,6 +456,16 @@ Show artwork behind the sample windows and five palette dots. Keep the name belo
 
 Tab stops once in each group. The arrow keys, Home, End, Page Up and Page Down move the focus without changing the choice, and Enter or Space makes it. A choice in Settings applies at once: mark the tile before the write returns, and if it is refused go back and say why. Paging, scrolling and filtering leave the selection alone.
 
+### Theme Studio
+
+Put the library, the editor and the live preview side by side from about 880px. Below that fold the library behind its button, and below about 620px put the preview behind a tab. Give the editor 340 to 760px and the preview the rest. From 640px of editor width, let the colors stand in two columns. Keep one toolbar with the theme's name in it and no bottom bar. **Apply** is the only filled button. Show **Save** and **Revert** only when there is something to save, and turn **Apply** into a quiet **Applied** with a check while the desktop shows this theme.
+
+Show a theme in the library as one line: a strip of its canvas, elevated surface, text and accent, its name, and at most a dot for unsaved work, a pencil for an edited original and a check for the desktop. Keep the words for these in the tooltip and the accessible value.
+
+Open a color's picker below its row and keep the row and the preview in view. Keep the space under the preview for a contrast notice while a picker is open, so that the preview holds still during a drag. Say nothing about contrast while every pair passes. Draw the preview with the shared buttons, switches and icons, the person's fonts and style and the colors the desktop would show, and let each scene fill the space it has.
+
+Never ask when a person opens another theme. Keep the unsaved work and mark its row. Prefer a step that Undo takes back to a question. Ask only before work is gone for good, in a card over the dimmed window with the safe choice in focus.
+
 ### Setting rows and switches
 
 A switch row pairs its semibold name and explanation with On/Off text and a switch. Group each Appearance switch with its label on a quiet surface with 8px vertical and 12px horizontal padding. Off uses line/text for the track and thumb. On uses accent/on-accent and moves the thumb to the end.

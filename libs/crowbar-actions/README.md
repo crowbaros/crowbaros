@@ -2707,8 +2707,11 @@ returns it as saved, and `save_and_apply` also puts it on the desktop in
 one step for the person. If the theme was saved elsewhere since it was
 opened, saving is a conflict and the open copy keeps the edits. If saving
 succeeds and the desktop refuses, the theme stays saved and the error says
-why. [The store](../crowbar-theme/README.md#the-theme-library) describes
-the files.
+why. `returned_to` goes back to an earlier copy and keeps the version saved
+last, so an editor can undo past a save. `restudy`, `choose_accent` and
+`use_picture_colors` change the palette as `--study`, a role color and
+`--image` do. [The store](../crowbar-theme/README.md#the-theme-library)
+describes the files.
 
 A save stages and verifies any new pixels and the complete record before
 one rename publishes it. An error before that leaves the previous desktop

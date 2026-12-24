@@ -135,10 +135,6 @@ impl Menu {
             .bg(rgb(p.surface_elevated))
             .border_1()
             .border_color(rgb(p.line))
-            .when(
-                p.contrast != crowbar_theme::accessibility::ContrastMode::High,
-                Styled::shadow_lg,
-            )
             .flex()
             .flex_col();
         for (index, item) in self.items.iter().enumerate() {
