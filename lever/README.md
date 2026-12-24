@@ -3981,17 +3981,16 @@ about the group. That can be in the turn already running.
 
 A notice, a task message or a handoff alone doesn't end it, because the parent
 can learn that work ended in more ways than Lever could list. The choice also
-stands while its group has something to report, and in any later turn in
-which Lever tells the parent about the group again or the parent reads again
-what became of that work. Reading another result of the group doesn't bring it
-back. All of this holds too if Lever has no record of who chose. If Lever
-can't check, it asks.
+stands while its group has something to report and in the turn that brings the
+report. Once it has ended, reading a result again doesn't bring it back. All
+of this holds too if Lever has no record of who chose. If Lever can't check, it
+asks.
 
 The person can approve another target on a card that names the one they chose.
 Once Lever has recorded the approved work, the choice no longer stands in the
-turns after that, unless its group still has something to report. Reading the
-old result again doesn't bring it back. If that work is refused or can't be
-saved, the choice stands as before. Approving any other card doesn't end it.
+turns after that, unless its group still has something to report. If that work
+is refused or can't be saved, the choice stands as before. Approving any other
+card doesn't end it.
 
 A message that names its own [delegation target](#send) decides for its turn,
 and an approval in that turn settles no earlier choice.

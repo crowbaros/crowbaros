@@ -195,7 +195,7 @@ fn a_target_the_person_chose_stands_until_the_parent_was_told_and_the_person_wro
             ("handoff", never, never),
             ("its turn failed and the task has yet to end", never, never),
             ("read", told, never),
-            ("read again later", never, never),
+            ("read again later", told, never),
             ("read, another result again later", told, told),
             ("report", told, never),
             ("own task stop under way", never, never),
@@ -367,6 +367,33 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
         _ => {}
     }
     turn
+}
+
+#[test]
+fn a_choice_that_ended_stays_ended_whichever_result_the_parent_reads_again() {
+    for replaced in [false, true] {
+        in_parent("choice-ended", |store| {
+            let both = give_both(store, &TaskReport::Each);
+            let first = report(store, &end(store, "chosen", &TurnState::Failed).unwrap());
+            if replaced {
+                store
+                    .conn
+                    .execute(
+                        "UPDATE tasks SET replaced_turn=?1 WHERE id=?2",
+                        params![first as i64, both[0]],
+                    )
+                    .unwrap();
+            }
+            let last = report(store, &end(store, "other", &TurnState::Failed).unwrap());
+            assert!(stands(store, last));
+            for task in &both {
+                let turn = begins(store, None);
+                assert!(!stands(store, turn), "replaced: {replaced}");
+                store.result_read("parent", task, turn, true).unwrap();
+                assert!(!stands(store, turn), "replaced: {replaced}");
+            }
+        });
+    }
 }
 
 #[test]

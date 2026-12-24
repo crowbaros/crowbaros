@@ -44,7 +44,7 @@ fn standing_choices_of(columns: &str) -> String {
         "SELECT {columns} FROM task_groups g JOIN tasks t ON t.group_id=g.id
          WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND {CHOICE_CAN_STAND}
            AND ({STILL_REPORTS} OR (t.replaced_turn IS NULL OR t.replaced_turn>=?2)
-             AND (g.heard_turn IS ?2 OR NOT EXISTS (
+             AND (EXISTS (SELECT 1 FROM tasks r WHERE r.group_id=g.id AND r.return_turn=?2) OR NOT EXISTS (
                SELECT 1 FROM turns p WHERE p.thread_id=g.parent_thread AND p.turn_number<=?2
                  AND p.turn_number>{TOLD_TURN} AND p.from_person)))"
     )
