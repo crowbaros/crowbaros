@@ -369,6 +369,15 @@ impl HarnessSlots {
             .is_some_and(|h| h.capabilities().ends_its_own_turns)
     }
 
+    /// How long each harness still has to end a turn of its own that Lever
+    /// abandoned.
+    pub(super) fn abandoned_turn_waits(&self, stop_timeout: Duration) -> impl Iterator<Item = (&HarnessKey, Duration)> {
+        self.slots.iter().filter_map(move |(key, slot)| {
+            let since = slot.harness.own_turn_abandoned()?;
+            Some((key, stop_timeout.saturating_sub(since.elapsed())))
+        })
+    }
+
     /// Starts the idle clock of a harness nothing needs, where it does not
     /// run yet, and stops it for one something does.
     pub(super) fn note_active(&mut self, key: &HarnessKey, active: bool) {

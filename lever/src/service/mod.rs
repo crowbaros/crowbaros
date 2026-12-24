@@ -1990,6 +1990,16 @@ impl Service {
         quiet
     }
 
+    /// The harnesses that have not ended a turn of their own that Lever
+    /// abandoned, within the time a harness has to stop.
+    fn harnesses_overdue_to_stop_their_own_turn(&self) -> Vec<HarnessKey> {
+        self.harnesses
+            .abandoned_turn_waits(self.stop_timeout)
+            .filter(|(_, left)| left.is_zero())
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     /// The threads with a subagent that was asked to stop and has not within
     /// the time a harness has to.
     fn threads_overdue_to_stop_a_subagent(&self) -> Vec<String> {
@@ -2024,6 +2034,11 @@ impl Service {
             .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
             .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
             .chain(self.catalog.min_mode_wait(self.stop_timeout))
+            .chain(
+                self.harnesses
+                    .abandoned_turn_waits(self.stop_timeout)
+                    .map(|(_, left)| left),
+            )
             .min();
         let quiet = self
             .turns

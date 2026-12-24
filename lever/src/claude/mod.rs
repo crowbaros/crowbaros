@@ -323,9 +323,11 @@ enum PendingPermission {
 enum OwnTurn {
     #[default]
     None,
-    /// It started a run and has said nothing yet.
+    /// Its run has no turn yet, because a message's turn has still to end.
     Starting,
     Working,
+    /// Lever told it to stop then and shows nothing more of it.
+    Abandoned(std::time::Instant),
 }
 
 struct PendingSteer {
@@ -773,6 +775,18 @@ impl Harness for ClaudeHarness {
 
     fn runs_own_turn(&self) -> bool {
         self.active_turn.is_none() && self.own_turn == OwnTurn::Working
+    }
+
+    fn abandon_own_turn(&mut self, session_id: &str) {
+        self.cancel_session(session_id);
+        self.drop_own_turn();
+    }
+
+    fn own_turn_abandoned(&self) -> Option<std::time::Instant> {
+        match self.own_turn {
+            OwnTurn::Abandoned(since) => Some(since),
+            _ => None,
+        }
     }
 
     fn has_background_work(&self) -> bool {

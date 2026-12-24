@@ -680,10 +680,6 @@ impl ClaudeHarness {
             .as_deref()
             .and_then(|sid| self.task_titles.get(sid).cloned());
 
-        if harness_subagent_id.is_none() && req.agent_id.is_none() {
-            self.main_session_speaks(&thread_id, events);
-        }
-
         let handle = self.next_permission;
         self.next_permission += 1;
 
@@ -823,7 +819,7 @@ impl ClaudeHarness {
             return;
         };
         let parent_id = value.get("parent_tool_use_id").and_then(Value::as_str);
-        if parent_id.is_none() && !self.main_session_speaks(&thread_id, events) {
+        if parent_id.is_none() && !self.main_session_heard() {
             return;
         }
         if let Some(pid) = parent_id
@@ -932,7 +928,7 @@ impl ClaudeHarness {
             return;
         };
         let parent_id = value.get("parent_tool_use_id").and_then(Value::as_str);
-        if parent_id.is_none() && !self.main_session_speaks(&thread_id, events) {
+        if parent_id.is_none() && !self.main_session_heard() {
             return;
         }
         if parent_id.is_none() {
@@ -1260,12 +1256,6 @@ impl ClaudeHarness {
             return;
         };
 
-        let retries = subtype == "api_retry";
-        let compacts = subtype == "status" && value["status"] == "compacting";
-        if value["parent_tool_use_id"].is_null() && (retries || compacts) {
-            self.main_session_speaks(&thread_id, events);
-        }
-
         match subtype {
             "api_retry"
                 if value["parent_tool_use_id"].is_null()
@@ -1276,12 +1266,14 @@ impl ClaudeHarness {
                 self.interrupt();
             }
             "init" => {
-                if self.active_turn.is_none()
-                    && self.own_turn == OwnTurn::None
+                let prompted = self.active_turn.is_some() && self.prompt_taken;
+                if !prompted
+                    && self.own_turn != OwnTurn::Working
                     && self.options.review.is_none()
                     && !self.is_probe_slot
                 {
                     self.own_turn = OwnTurn::Starting;
+                    self.begin_own_turn(events);
                 }
                 self.read_fast_state(&thread_id, value, events);
             }
@@ -1498,6 +1490,7 @@ impl ClaudeHarness {
             "started" => {
                 if self.prompt_uuid.as_deref() == Some(cmd_uuid) {
                     self.prompt_taken = true;
+                    self.own_turn = OwnTurn::None;
                 }
                 let pending = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid);
                 self.caller
@@ -1545,6 +1538,7 @@ impl ClaudeHarness {
                 turn,
                 outcome,
             });
+            self.begin_own_turn(events);
         }
     }
 
@@ -1676,15 +1670,17 @@ impl ClaudeHarness {
             return;
         };
         self.caller.end();
+        if self.stop_requested || self.api_failure.gave_up() {
+            self.drop_own_turn();
+        } else if self.own_turn == OwnTurn::Working {
+            self.own_turn = OwnTurn::Starting;
+        }
         let outcome = if self.stop_requested {
-            self.own_turn = OwnTurn::None;
             TurnOutcome::Stopped
         } else {
-            if self.own_turn == OwnTurn::Working {
-                self.own_turn = OwnTurn::Starting;
-            }
             let reason = reason.unwrap_or("Claude Code did not take the message.");
-            TurnOutcome::Failed(self.redact_for_thread(Some(&thread_id), reason).into())
+            let message = self.redact_for_thread(Some(&thread_id), reason);
+            TurnOutcome::Failed(self.api_failure.end(&Value::Null, message))
         };
         self.finish_prompt(turn, thread_id, outcome, events);
     }
@@ -1693,24 +1689,32 @@ impl ClaudeHarness {
         self.active_turn.is_some() || self.own_turn == OwnTurn::Working
     }
 
-    fn main_session_speaks(&mut self, thread_id: &str, events: &mut Vec<HarnessEvent>) -> bool {
-        if self.active_turn.is_none() && self.own_turn == OwnTurn::Starting {
-            if self.deferred_turn_finish.is_some() {
-                return true;
-            }
-            self.own_turn = OwnTurn::Working;
-            self.stop_requested = false;
-            self.suggestion_source = None;
-            self.forget_context_request();
-            self.api_failure = super::failure::ApiFailure::default();
-            self.main_stream_saw_text = false;
-            self.main_stream_saw_thinking = false;
-            self.main_active_thought_id = None;
-            events.push(HarnessEvent::OwnTurnBegan {
-                thread_id: thread_id.to_string(),
-            });
+    fn main_session_heard(&self) -> bool {
+        self.main_session_works() || (self.own_turn == OwnTurn::Starting && self.deferred_turn_finish.is_some())
+    }
+
+    fn begin_own_turn(&mut self, events: &mut Vec<HarnessEvent>) {
+        if self.own_turn != OwnTurn::Starting || self.active_turn.is_some() || self.deferred_turn_finish.is_some() {
+            return;
         }
-        self.main_session_works()
+        let Some(thread_id) = self.active_thread_id().map(str::to_string) else {
+            return;
+        };
+        self.own_turn = OwnTurn::Working;
+        self.stop_requested = false;
+        self.suggestion_source = None;
+        self.forget_context_request();
+        self.api_failure = super::failure::ApiFailure::default();
+        self.main_stream_saw_text = false;
+        self.main_stream_saw_thinking = false;
+        self.main_active_thought_id = None;
+        events.push(HarnessEvent::OwnTurnBegan { thread_id });
+    }
+
+    pub(super) fn drop_own_turn(&mut self) {
+        if matches!(self.own_turn, OwnTurn::Starting | OwnTurn::Working) {
+            self.own_turn = OwnTurn::Abandoned(std::time::Instant::now());
+        }
     }
 
     pub(super) fn active_thread_id(&self) -> Option<&str> {

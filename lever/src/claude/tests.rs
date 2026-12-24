@@ -2411,42 +2411,58 @@ fn heard(harness: &mut super::ClaudeHarness, message: serde_json::Value) -> Vec<
     events
 }
 
+fn init() -> serde_json::Value {
+    json!({"type":"system","subtype":"init","session_id":"s"})
+}
+
+fn spoken() -> serde_json::Value {
+    json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Back."}]}})
+}
+
+fn reported(result: &str) -> serde_json::Value {
+    json!({"type":"result","subtype":result,"is_error":result != "success","origin":{"kind":"task-notification"}})
+}
+
+fn retry(attempt: u64) -> serde_json::Value {
+    json!({"type":"system","subtype":"api_retry","attempt":attempt,"error_status":null})
+}
+
+fn send(harness: &mut super::ClaudeHarness, turn: u64) -> String {
+    use crate::harness::Harness;
+    harness.send_prompt("t", turn, "s", None, crate::harness::PromptAttachments::default(), "Hi");
+    harness.prompt_uuid.clone().unwrap()
+}
+
+fn lifecycle(uuid: &str, state: &str) -> serde_json::Value {
+    json!({"type":"command_lifecycle","session_id":"s","command_uuid":uuid,"state":state,"reason":"Full."})
+}
+
 #[test]
-fn a_run_opens_one_turn_whatever_it_does_first_and_a_second_init_does_not_lose_its_end() {
+fn a_run_is_one_turn_from_its_init_to_its_result() {
     use crate::harness::{Harness, HarnessEvent, TurnOutcome};
-    let init = json!({"type":"system","subtype":"init","session_id":"s"});
-    let said = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Back."}]}});
-    for first in [
-        said,
-        json!({"type":"stream_event","event":{"type":"message_start"}}),
-        json!({"type":"system","subtype":"api_retry","attempt":1,"error_status":null}),
-        json!({"type":"system","subtype":"status","status":"compacting"}),
-        json!({"type":"control_request","request_id":"r","request":{
-            "subtype":"can_use_tool","tool_name":"Bash","input":{},"tool_use_id":"b"}}),
-    ] {
-        let mut harness = idle_claude();
-        harness.stop_requested = true;
-        heard(&mut harness, init.clone());
-        assert!(harness.has_background_work());
-        let events = heard(&mut harness, first.clone());
-        assert!(
-            matches!(events.first(), Some(HarnessEvent::OwnTurnBegan { .. })),
-            "{first}"
-        );
-        heard(&mut harness, init.clone());
-        let events = heard(&mut harness, json!({"type":"result","subtype":"success"}));
-        assert!(
-            matches!(
-                events.as_slice(),
-                [HarnessEvent::OwnTurnFinished {
-                    outcome: TurnOutcome::Done,
-                    ..
-                }]
-            ),
-            "{first}"
-        );
-        assert!(!harness.has_background_work());
-    }
+    let mut harness = idle_claude();
+    assert!(heard(&mut harness, spoken()).is_empty());
+    assert!(heard(&mut harness, reported("success")).is_empty());
+    harness.stop_requested = true;
+    assert!(matches!(
+        heard(&mut harness, init()).as_slice(),
+        [HarnessEvent::OwnTurnBegan { .. }]
+    ));
+    assert!(harness.runs_own_turn() && harness.has_background_work());
+    assert!(heard(&mut harness, init()).is_empty());
+    assert!(matches!(
+        heard(&mut harness, spoken()).as_slice(),
+        [HarnessEvent::TextChunk { .. }]
+    ));
+    assert!(matches!(
+        heard(&mut harness, reported("success")).as_slice(),
+        [HarnessEvent::OwnTurnFinished {
+            outcome: TurnOutcome::Done,
+            ..
+        }]
+    ));
+    assert!(!harness.has_background_work());
+    assert!(heard(&mut harness, spoken()).is_empty());
 }
 
 #[test]
@@ -2454,17 +2470,11 @@ fn a_run_that_cannot_reach_its_model_ends_with_the_reason() {
     use crate::harness::{HarnessEvent, TurnOutcome};
     use crowbar_protocol::lever::FailureCause;
     let mut harness = idle_claude();
-    heard(&mut harness, json!({"type":"system","subtype":"init","session_id":"s"}));
+    heard(&mut harness, init());
     for attempt in 1..=5 {
-        heard(
-            &mut harness,
-            json!({"type":"system","subtype":"api_retry","attempt":attempt,"error_status":null}),
-        );
+        heard(&mut harness, retry(attempt));
     }
-    let events = heard(
-        &mut harness,
-        json!({"type":"result","subtype":"error_during_execution","is_error":true}),
-    );
+    let events = heard(&mut harness, reported("error_during_execution"));
     assert!(
         matches!(events.as_slice(), [HarnessEvent::OwnTurnFinished { outcome: TurnOutcome::Failed(failure), .. }]
             if failure.cause == Some(FailureCause::Unreachable)),
@@ -2473,88 +2483,130 @@ fn a_run_that_cannot_reach_its_model_ends_with_the_reason() {
 }
 
 #[test]
+fn a_message_waiting_on_a_run_that_cannot_reach_its_model_ends_with_the_reason() {
+    use crate::harness::{HarnessEvent, TurnOutcome};
+    use crowbar_protocol::lever::FailureCause;
+    let mut harness = idle_claude();
+    heard(&mut harness, init());
+    let uuid = send(&mut harness, 2);
+    for attempt in 1..=5 {
+        heard(&mut harness, retry(attempt));
+    }
+    let events = heard(&mut harness, lifecycle(&uuid, "cancelled"));
+    assert!(
+        matches!(events.as_slice(), [HarnessEvent::PromptFinished { turn: 2, outcome: TurnOutcome::Failed(failure), .. }]
+            if failure.cause == Some(FailureCause::Unreachable)),
+        "{events:?}"
+    );
+    assert!(heard(&mut harness, reported("error_during_execution")).is_empty());
+}
+
+#[test]
 fn a_message_claude_code_lets_go_ends_its_turn_once_and_the_run_goes_on_in_its_own() {
-    use crate::harness::{Harness, HarnessEvent, TurnOutcome};
-    let said = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Back."}]}});
-    let result = json!({"type":"result","subtype":"success","origin":{"kind":"task-notification"}});
-    for state in ["cancelled", "discarded", "refused"] {
+    use crate::harness::{HarnessEvent, TurnOutcome};
+    for (state, run_first) in [
+        ("cancelled", true),
+        ("discarded", true),
+        ("refused", true),
+        ("refused", false),
+    ] {
         let mut harness = idle_claude();
-        heard(&mut harness, json!({"type":"system","subtype":"init","session_id":"s"}));
-        heard(&mut harness, said.clone());
-        harness.send_prompt("t", 2, "s", None, crate::harness::PromptAttachments::default(), "Hi");
-        let uuid = harness.prompt_uuid.clone().unwrap();
-        let lost = json!({"type":"command_lifecycle","command_uuid":uuid,"state":state,"reason":"Full."});
-        let events = heard(&mut harness, lost.clone());
+        let uuid = if run_first {
+            heard(&mut harness, init());
+            send(&mut harness, 2)
+        } else {
+            let uuid = send(&mut harness, 2);
+            heard(&mut harness, init());
+            uuid
+        };
+        let events = heard(&mut harness, lifecycle(&uuid, state));
         assert!(
-            matches!(events.as_slice(), [HarnessEvent::PromptFinished { turn: 2, outcome: TurnOutcome::Failed(failure), .. }]
-                if failure.message == "Full."),
+            matches!(events.as_slice(), [
+                HarnessEvent::PromptFinished { turn: 2, outcome: TurnOutcome::Failed(failure), .. },
+                HarnessEvent::OwnTurnBegan { .. },
+            ] if failure.message == "Full."),
             "{events:?}"
         );
-        assert!(heard(&mut harness, lost).is_empty());
-        let events = heard(&mut harness, said.clone());
-        assert!(matches!(events.first(), Some(HarnessEvent::OwnTurnBegan { .. })));
-        let events = heard(&mut harness, result.clone());
-        assert!(matches!(events.as_slice(), [HarnessEvent::OwnTurnFinished { .. }]));
+        assert!(heard(&mut harness, lifecycle(&uuid, state)).is_empty());
+        assert!(matches!(
+            heard(&mut harness, reported("success")).as_slice(),
+            [HarnessEvent::OwnTurnFinished { .. }]
+        ));
     }
 }
 
 #[test]
-fn a_stop_before_a_message_is_taken_leaves_nothing_of_the_run_to_wait_for() {
+fn a_stop_before_a_message_is_taken_drops_the_run_until_its_result() {
     use crate::harness::{Harness, HarnessEvent, TurnOutcome};
-    let said = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Back."}]}});
     let mut harness = idle_claude();
-    heard(&mut harness, json!({"type":"system","subtype":"init","session_id":"s"}));
-    heard(&mut harness, said.clone());
-    harness.send_prompt("t", 2, "s", None, crate::harness::PromptAttachments::default(), "Hi");
+    heard(&mut harness, init());
+    let uuid = send(&mut harness, 2);
     harness.cancel_session("s");
-    let uuid = harness.prompt_uuid.clone().unwrap();
-    let events = heard(
-        &mut harness,
-        json!({"type":"command_lifecycle","command_uuid":uuid,"state":"cancelled"}),
-    );
     assert!(matches!(
-        events.as_slice(),
+        heard(&mut harness, lifecycle(&uuid, "cancelled")).as_slice(),
         [HarnessEvent::PromptFinished {
             turn: 2,
             outcome: TurnOutcome::Stopped,
             ..
         }]
     ));
-    assert!(heard(&mut harness, said).is_empty());
-    assert!(!harness.has_background_work());
+    assert!(harness.own_turn_abandoned().is_some());
+    assert!(heard(&mut harness, spoken()).is_empty());
+    let uuid = send(&mut harness, 3);
+    assert!(heard(&mut harness, reported("error_during_execution")).is_empty());
+    assert!(harness.own_turn_abandoned().is_none() && !harness.has_background_work());
+    heard(&mut harness, lifecycle(&uuid, "started"));
+    assert!(matches!(
+        heard(&mut harness, json!({"type":"result","subtype":"success"})).as_slice(),
+        [HarnessEvent::PromptFinished {
+            turn: 3,
+            outcome: TurnOutcome::Done,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn an_abandoned_run_says_nothing_more_and_the_next_one_is_a_turn() {
+    use crate::harness::{Harness, HarnessEvent};
+    let mut harness = idle_claude();
+    heard(&mut harness, init());
+    Harness::abandon_own_turn(&mut harness, "s");
+    assert!(heard(&mut harness, spoken()).is_empty());
+    assert!(!harness.runs_own_turn() && harness.own_turn_abandoned().is_some());
+    assert!(heard(&mut harness, reported("error_during_execution")).is_empty());
+    assert!(harness.own_turn_abandoned().is_none());
+    assert!(matches!(
+        heard(&mut harness, init()).as_slice(),
+        [HarnessEvent::OwnTurnBegan { .. }]
+    ));
 }
 
 #[test]
 fn a_run_begins_its_own_turn_only_after_the_turn_of_a_message_let_go_has_ended() {
-    use crate::harness::{Harness, HarnessEvent};
-    let said = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Back."}]}});
+    use crate::harness::HarnessEvent;
     let mut harness = idle_claude();
-    heard(&mut harness, json!({"type":"system","subtype":"init","session_id":"s"}));
-    heard(&mut harness, said.clone());
-    harness.send_prompt("t", 2, "s", None, crate::harness::PromptAttachments::default(), "Hi");
+    heard(&mut harness, init());
+    let uuid = send(&mut harness, 2);
     harness.pending_steers.push(super::PendingSteer {
         steer_id: 9,
         uuid: "steer".into(),
         cancel_sent: false,
     });
-    let uuid = harness.prompt_uuid.clone().unwrap();
-    let lost = json!({"type":"command_lifecycle","command_uuid":uuid,"state":"refused"});
-    assert!(heard(&mut harness, lost).is_empty());
-    let events = heard(&mut harness, said.clone());
+    assert!(heard(&mut harness, lifecycle(&uuid, "refused")).is_empty());
+    let events = heard(&mut harness, spoken());
     assert!(
         matches!(events.as_slice(), [HarnessEvent::TextChunk { .. }]),
         "{events:?}"
     );
-    let events = heard(
-        &mut harness,
-        json!({"type":"command_lifecycle","command_uuid":"steer","state":"cancelled"}),
-    );
     assert!(matches!(
-        events.last(),
-        Some(HarnessEvent::PromptFinished { turn: 2, .. })
+        heard(&mut harness, lifecycle("steer", "cancelled")).as_slice(),
+        [
+            HarnessEvent::SteerAnswered { .. },
+            HarnessEvent::PromptFinished { turn: 2, .. },
+            HarnessEvent::OwnTurnBegan { .. }
+        ]
     ));
-    let events = heard(&mut harness, said);
-    assert!(matches!(events.first(), Some(HarnessEvent::OwnTurnBegan { .. })));
 }
 
 #[test]
@@ -2577,49 +2629,6 @@ fn a_refused_tool_in_a_turn_claude_code_began_leaves_the_evidence_of_another_cal
     assert_eq!(harness.request_call_session("t", Some("secret"), &input), Some("s"));
     heard(&mut harness, json!({"type":"result","subtype":"success"}));
     assert_eq!(harness.request_call_session("t", Some("secret"), &input), None);
-}
-
-#[test]
-fn only_a_run_claude_code_starts_itself_opens_a_turn_and_its_result_ends_it() {
-    use super::ClaudeHarness;
-    use crate::harness::{HarnessEvent, HarnessLaunchOptions, TurnOutcome};
-    let options = HarnessLaunchOptions {
-        thread_id: Some("t".into()),
-        ..Default::default()
-    };
-    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
-    harness.thread_to_session.insert("t".into(), "s".into());
-    let said = json!({"type":"assistant","session_id":"s","message":{"role":"assistant","content":[
-        {"type":"text","text":"Back."}
-    ]}});
-    let init = json!({"type":"system","subtype":"init","session_id":"s"});
-    let result = json!({"type":"result","subtype":"success","origin":{"kind":"task-notification"}});
-    let mut events = Vec::new();
-
-    harness.handle_message(said.clone(), &mut events);
-    harness.handle_message(result.clone(), &mut events);
-    assert!(events.is_empty(), "{events:?}");
-
-    harness.handle_message(init, &mut events);
-    assert!(events.iter().all(|e| !matches!(e, HarnessEvent::OwnTurnBegan { .. })));
-    events.clear();
-    harness.handle_message(said.clone(), &mut events);
-    assert!(matches!(
-        events.as_slice(),
-        [HarnessEvent::OwnTurnBegan { .. }, HarnessEvent::TextChunk { .. }]
-    ));
-    events.clear();
-    harness.handle_message(result, &mut events);
-    assert!(matches!(
-        events.as_slice(),
-        [HarnessEvent::OwnTurnFinished {
-            outcome: TurnOutcome::Done,
-            ..
-        }]
-    ));
-    events.clear();
-    harness.handle_message(said, &mut events);
-    assert!(events.is_empty(), "{events:?}");
 }
 
 #[test]

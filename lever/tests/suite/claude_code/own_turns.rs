@@ -306,26 +306,28 @@ fn send_in_mode(person: &mut UnixStream, thread: &str, mode: &str) -> u64 {
 }
 
 #[test]
-fn claude_stop_while_a_message_waits_on_a_mode_reaches_the_turn_it_began_itself() {
-    let dir = TempDir::new();
-    let steps = background(
-        50,
-        &json!([{"step":"text","text":"Working."},{"step":"sleep_ms","ms":30000}]),
-    );
-    let script = json!({"unanswered_mode":"acceptEdits","rules":[{"contains":"start","steps":steps}]});
-    let (_lever, mut person, thread, first) = configured(&dir.0, &script, &["--stop-timeout-ms", "60000"]);
-    turn_events(&mut person, &thread, first);
-    let own = own_turn(&mut person);
-    read_until(&mut person, |f| f["event"] == "text" && f["turn"] == own);
-    let mine = send_in_mode(&mut person, &thread, "accept-edits");
-    stop(&mut person, &thread);
-    let events = turn_events(&mut person, &thread, mine);
-    assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
-    common::wait_until("Claude Code to be told to stop", || {
-        live_log_entries(&dir.0.join("log"))
-            .iter()
-            .any(|entry| entry["event"] == "interrupt")
-    });
+fn claude_stop_while_a_message_waits_on_a_mode_ends_the_turn_it_began_itself() {
+    for ignores in [false, true] {
+        let dir = TempDir::new();
+        let steps = background(
+            50,
+            &json!([{"step":"text","text":"Working."},{"step":"sleep_ms","ms":30000}]),
+        );
+        let script = json!({"slow_mode":"acceptEdits","ignore_interrupt":ignores,
+            "rules":[{"contains":"start","steps":steps}]});
+        let (_lever, mut person, thread, first) = configured(&dir.0, &script, &["--stop-timeout-ms", "900"]);
+        turn_events(&mut person, &thread, first);
+        let own = own_turn(&mut person);
+        read_until(&mut person, |f| f["event"] == "text" && f["turn"] == own);
+        let mine = send_in_mode(&mut person, &thread, "accept-edits");
+        stop(&mut person, &thread);
+        let events = turn_events(&mut person, &thread, mine);
+        assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(harness_runs(&mut person), !ignores);
+        let record = resume(&mut person, &thread);
+        assert_eq!(record["turns"].as_array().unwrap().len(), 3, "{record}");
+    }
 }
 
 #[test]

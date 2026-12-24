@@ -1268,6 +1268,15 @@ pub trait Harness {
         false
     }
 
+    /// Tells the harness to stop a turn it began itself that Lever no longer
+    /// shows. Nothing more of that turn is reported.
+    fn abandon_own_turn(&mut self, _session_id: &str) {}
+
+    /// When such a turn was told to stop, until the harness ends it.
+    fn own_turn_abandoned(&self) -> Option<std::time::Instant> {
+        None
+    }
+
     /// Whether work the harness left running between turns still runs in its
     /// process, such as a background command.
     fn has_background_work(&self) -> bool {

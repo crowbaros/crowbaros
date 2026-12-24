@@ -197,9 +197,9 @@ struct Script {
     version: Option<String>,
     #[serde(default)]
     ignore_interrupt: bool,
-    /// A permission mode whose change is never answered.
+    /// A permission mode whose change is answered after a while.
     #[serde(default)]
-    unanswered_mode: Option<String>,
+    slow_mode: Option<String>,
     /// A permission mode whose change is refused.
     #[serde(default)]
     refused_mode: Option<String>,
@@ -1640,7 +1640,14 @@ fn main() -> ExitCode {
                     }
                     "set_permission_mode" => {
                         let mode = req.get("mode").and_then(Value::as_str).unwrap_or("default");
-                        if guard.script.unanswered_mode.as_deref() == Some(mode) {
+                        if guard.script.slow_mode.as_deref() == Some(mode) {
+                            let reply = json!({"type":"control_response","response":{"subtype":"success",
+                                "request_id":req_id,"response":{"mode":mode}}});
+                            let out = Arc::clone(&out);
+                            thread::spawn(move || {
+                                thread::sleep(Duration::from_millis(400));
+                                emit(&out, &reply);
+                            });
                             continue;
                         }
                         if guard.script.refused_mode.as_deref() == Some(mode) {

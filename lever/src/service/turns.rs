@@ -2097,7 +2097,7 @@ impl Service {
             && harness.runs_own_turn()
             && let Some(session) = harness.session_for_thread(thread_id).map(str::to_string)
         {
-            harness.cancel_session(&session);
+            harness.abandon_own_turn(&session);
         }
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
             return Vec::new();
