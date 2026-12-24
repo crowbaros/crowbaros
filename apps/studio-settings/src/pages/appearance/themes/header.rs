@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     layout::{self, Layout},
-    pages::appearance::{WallpaperSection, tools::content_width},
+    pages::appearance::{WallpaperSection, open_wallpapers, tools::content_width},
 };
 use crowbar_actions::appearance::thumbnails::ThumbnailSize;
 use crowbar_theme::typography::TextSize;
@@ -136,11 +136,7 @@ impl AppearancePage {
             .theme()
             .map_or_else(|| state.saved().appearance(), |theme| theme.appearance);
         let picture = picture_name(state);
-        let detail = if state.pinned() {
-            format!("{} · {picture}, kept across themes", tone.label())
-        } else {
-            format!("{} · {picture}", tone.label())
-        };
+        let detail = format!("{} · {picture}", tone.label());
         let favorite = state.theme().is_some_and(|theme| state.favorite(theme));
         div()
             .min_w_0()
@@ -208,14 +204,14 @@ impl AppearancePage {
                     generate,
                     "Generate wallpaper",
                     true,
-                    |this, window, cx| this.open_wallpapers(WallpaperSection::Generate, window, cx),
+                    |this, window, cx| open_wallpapers(this, WallpaperSection::Generate, window, cx),
                 )))
                 .child(quiet(tools.link(
                     "all-wallpapers",
                     all,
                     "All wallpapers",
                     true,
-                    |this, window, cx| this.open_wallpapers(WallpaperSection::All, window, cx),
+                    |this, window, cx| open_wallpapers(this, WallpaperSection::All, window, cx),
                 )))
             })
     }

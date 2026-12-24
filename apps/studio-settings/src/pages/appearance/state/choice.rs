@@ -4,6 +4,7 @@ use super::{AppearanceState, Entry, PictureFile};
 use crowbar_actions::appearance::{PersonalPicture, WallpaperChange, WallpaperOrigin};
 use crowbar_theme::{
     Theme,
+    accessibility::{DisplayColors, display_colors},
     store::{LibraryTheme, ThemeOrigin},
 };
 
@@ -45,6 +46,13 @@ impl AppearanceState {
 
     pub(super) fn wanted_look(&self) -> Option<&Theme> {
         self.theme().filter(|_| self.wanted_theme().is_some())
+    }
+
+    pub(in super::super) fn colors(&self) -> DisplayColors {
+        self.wanted_look().map_or_else(
+            || self.saved().display_colors(),
+            |theme| display_colors(theme.appearance, &theme.colors),
+        )
     }
 
     pub(in super::super) fn edited_since_applied(&self) -> bool {

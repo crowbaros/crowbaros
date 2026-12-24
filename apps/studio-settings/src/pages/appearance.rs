@@ -30,13 +30,13 @@ use tools::Tools;
 const STYLE_WIDTH: f32 = 1056.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WallpaperSection {
+enum WallpaperSection {
     All,
     Generate,
 }
 
 impl WallpaperSection {
-    pub(crate) fn page() -> Option<PageId> {
+    fn page() -> Option<PageId> {
         PageId::from_arg("wallpapers")
     }
 
@@ -48,12 +48,10 @@ impl WallpaperSection {
     }
 }
 
-impl Settings {
-    pub(crate) fn open_wallpapers(&mut self, section: WallpaperSection, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = WallpaperSection::page() {
-            log::info!("STUDIO event=open-wallpapers section={}", section.slug());
-            self.select_page(page, window, cx);
-        }
+fn open_wallpapers(this: &mut Settings, section: WallpaperSection, window: &mut Window, cx: &mut Context<Settings>) {
+    if let Some(page) = WallpaperSection::page() {
+        log::info!("STUDIO event=open-wallpapers section={}", section.slug());
+        this.select_page(page, window, cx);
     }
 }
 
@@ -210,6 +208,13 @@ impl AppearancePage {
         .detach();
     }
 
+    fn reset(&mut self, cx: &mut Context<Settings>) {
+        if let Some(step) = self.state.reset() {
+            self.write(step, cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn close_after_saving(&mut self) -> bool {
         self.closing = self.state.sending();
         self.closing
@@ -238,7 +243,11 @@ impl AppearancePage {
     }
 
     pub(crate) fn palette(&self, book: &crowbar_ui::FontBook) -> Palette {
-        state::palette(&self.state.colors(), &self.state.preferences(), book)
+        let preferences = self.state.preferences();
+        Palette::from_display(&self.state.colors())
+            .with_fonts(book.shown(preferences.typography))
+            .with_text_size(preferences.text_size)
+            .with_icons(preferences.icons)
     }
 
     fn style_and_text(&self, tools: &Tools<'_, '_>) -> Div {

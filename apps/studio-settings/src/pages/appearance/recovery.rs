@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearancePage, AppearanceState, state::Unreadable, tools::Tools};
+use super::{AppearanceState, state::Unreadable, tools::Tools};
 use crate::{
     Settings,
     pages::common::{PageAction, page_action_button, tab_focus},
@@ -93,14 +93,5 @@ impl Controls {
                         |this, window, cx| this.reload(&crate::Reload, window, cx),
                     )),
             )
-    }
-}
-
-impl AppearancePage {
-    fn reset(&mut self, cx: &mut Context<Settings>) {
-        if let Some(step) = self.state.reset() {
-            self.write(step, cx);
-            cx.notify();
-        }
     }
 }

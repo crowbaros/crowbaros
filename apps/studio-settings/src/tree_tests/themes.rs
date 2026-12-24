@@ -497,6 +497,26 @@ fn a_picture_of_ones_own_is_applied_kept_across_themes_and_released(cx: &mut Tes
     keypress(cx, "ctrl-z");
     assert!(store.display_appearance().unwrap().wallpaper_pinned());
 
+    image::RgbaImage::from_pixel(3, 2, image::Rgba(pixels))
+        .save(&picture)
+        .unwrap();
+    keypress(cx, "ctrl-shift-w");
+    apply_theme(&paths, "nord", None);
+    let elsewhere = store.display_appearance().unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+    cx.run_until_parked();
+    assert_eq!(store.display_appearance().unwrap(), elsewhere);
+    visible(
+        cx,
+        Role::Status,
+        "The desktop changed. Review the wallpaper and try again.",
+    );
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Active theme: Nord")
+            .is_some()
+    );
+
     fs::write(&picture, b"not a picture").unwrap();
     keypress(cx, "ctrl-shift-w");
     cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));

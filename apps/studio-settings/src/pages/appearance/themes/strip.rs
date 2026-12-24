@@ -187,7 +187,10 @@ impl AppearancePage {
             (_, Some(file)) => self.themes.pictures.missing(file, size),
             _ => false,
         };
-        let hint = name.clone();
+        let hint = match tile {
+            Tile::Own => format!("{name}, kept across themes"),
+            Tile::Background(_) | Tile::Builtin => name.clone(),
+        };
         let picture = div()
             .relative()
             .w(px(width))

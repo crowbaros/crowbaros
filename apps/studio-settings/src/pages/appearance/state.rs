@@ -2,18 +2,16 @@
 //! The saved desktop, the choices on their way to it, and what the page shows of both.
 
 mod choice;
-mod desktop;
+mod queue;
 #[cfg(test)]
 mod tests;
 
 pub(super) use choice::{Picture, origin};
-pub(super) use desktop::palette;
 
 use crowbar_actions::{
-    ActionError,
+    ActionError, ErrorKind,
     appearance::{
         AppearanceChange, AppearancePaths, AppearancePreferences, AppearanceRevision, PreferenceEdits, SaveResult,
-        WallpaperChange,
     },
 };
 use crowbar_theme::{
@@ -237,121 +235,6 @@ impl AppearanceState {
         self.error = None;
     }
 
-    pub(super) fn undo(&mut self) -> bool {
-        if !self.offers_undo() {
-            return false;
-        }
-        self.error = None;
-        if self.waiting.change.is_empty() {
-            self.waiting.undo ^= true;
-        } else {
-            self.waiting.change = AppearanceChange::default();
-        }
-        true
-    }
-
-    fn written(&self) -> Option<&Desktop> {
-        self.passing.as_ref().or(self.latest.as_ref())
-    }
-
-    fn show_written(&mut self) {
-        if let Some(desktop) = self.passing.take() {
-            self.latest = Some(desktop);
-        }
-    }
-
-    pub(super) fn revision(&self) -> u64 {
-        self.written().map_or(0, |desktop| desktop.revision.choice().revision())
-    }
-
-    pub(super) fn next(&mut self) -> Option<Step> {
-        if self.sending() || !self.editable() {
-            return None;
-        }
-        let undoable = self
-            .written()
-            .is_some_and(|desktop| desktop.revision.choice().can_undo());
-        let step = if std::mem::take(&mut self.waiting.undo) && undoable {
-            Step::Undo
-        } else {
-            self.show_written();
-            let change = std::mem::take(&mut self.waiting.change);
-            if change.is_empty() {
-                return None;
-            }
-            Step::Apply(change)
-        };
-        self.sending = Some(step.clone());
-        Some(step)
-    }
-
-    pub(super) fn reset(&mut self) -> Option<Step> {
-        if self.sending() || !self.unreadable.as_ref().is_some_and(|problem| problem.resets) {
-            return None;
-        }
-        self.sending = Some(Step::Reset);
-        self.sending.clone()
-    }
-
-    fn refusal(&self, step: &Step, error: &ActionError) -> String {
-        let named = |id: &String| self.entry(id).map(|entry| self.name_of(entry.theme()));
-        let what = match step {
-            Step::Undo if error.kind == crowbar_actions::ErrorKind::Conflict => {
-                return "The desktop changed a moment ago, so nothing was undone.".into();
-            }
-            Step::Undo => return format!("Nothing was undone. {}", error.message),
-            Step::Reset => return format!("The appearance was not reset. {}", error.message),
-            Step::Apply(change) => match (change.theme.as_ref().and_then(named), &change.wallpaper) {
-                (Some(name), _) => name,
-                (None, Some(_)) => "The wallpaper".into(),
-                (None, None) => "Your change".into(),
-            },
-        };
-        format!("{what} was not applied. {}", error.message)
-    }
-
-    pub(super) fn finish(&mut self, result: Result<Written, ActionError>) {
-        let Some(step) = self.sending.take() else { return };
-        match result {
-            Ok(Written { saved, picture }) => {
-                self.waiting.undo &= saved.changed;
-                self.reopen_apps |= saved.applications.restart_notice().is_some();
-                self.error = saved.theme_sync_warning;
-                self.unreadable = None;
-                let desktop = Desktop {
-                    revision: saved.revision,
-                    picture,
-                };
-                if self.waiting.undo {
-                    self.passing = Some(desktop);
-                } else {
-                    self.passing = None;
-                    self.latest = Some(desktop);
-                }
-            }
-            Err(error) => {
-                self.error = Some(self.refusal(&step, &error));
-                self.show_written();
-                let refused = match step {
-                    Step::Apply(change) => {
-                        self.waiting.undo = false;
-                        change
-                    }
-                    Step::Undo | Step::Reset => return,
-                };
-                let next = &mut self.waiting.change;
-                let depends = match &next.wallpaper {
-                    Some(WallpaperChange::Background(_)) => next.theme.is_none() && refused.theme.is_some(),
-                    Some(WallpaperChange::Follow) => matches!(refused.wallpaper, Some(WallpaperChange::Personal(_))),
-                    _ => false,
-                };
-                if depends {
-                    next.wallpaper = None;
-                }
-            }
-        }
-    }
-
     pub(super) fn reload(&mut self) -> bool {
         !self.loading && !self.sending() && {
             self.loading = true;
@@ -361,5 +244,34 @@ impl AppearanceState {
 
     pub(super) fn reopen_apps(&self) -> bool {
         self.reopen_apps
+    }
+
+    pub(super) fn observe(&mut self, read: Loaded) {
+        self.loading = false;
+        self.library = read.library;
+        self.favorites = read.favorites;
+        match read.latest {
+            Ok(latest) => {
+                self.latest = Some(latest);
+                self.unreadable = None;
+            }
+            Err(error) => {
+                self.unreadable = Some(Unreadable {
+                    resets: error.kind == ErrorKind::CorruptState,
+                    message: error.message,
+                });
+            }
+        }
+    }
+
+    pub(super) fn log(&self, event: &str) {
+        log::info!(
+            "STUDIO event={event} theme={} reduced_motion={} wallpaper={}",
+            self.saved().theme_id(),
+            self.saved().preferences().reduced_motion,
+            self.latest()
+                .and_then(AppearanceRevision::selected_background)
+                .unwrap_or("none"),
+        );
     }
 }
