@@ -18,9 +18,8 @@ impl RecoverTasks {
                 || task.recovery.is_none_or(|r| {
                     r.revision > self.revision
                         || r.revision == self.revision
-                            && (!r.state.held()
-                                || task.return_pending
-                                || self.action.task() == Some(&task.id) && !self.action.selects(task))
+                            && self.action.task() == Some(&task.id)
+                            && !self.action.selects(task)
                 }))
     }
 }
@@ -55,15 +54,15 @@ impl RecoveryAction {
         let first = tasks.first()?;
         let revision = first.recovery?.revision;
         if revision == 0
+            || !tasks.iter().any(|t| t.recovery.is_some_and(|r| r.state.held()))
             || tasks.iter().any(|t| {
                 t.group_stopped
-                    || t.return_pending
                     || t.group != first.group
                     || t.turn != first.turn
                     || t.kind != first.kind
                     || matches!(t.kind, TaskKind::Other(_))
                     || matches!(t.state, TaskState::Other(_))
-                    || !t.recovery.is_some_and(|r| r.revision == revision && r.state.held())
+                    || t.recovery.is_none_or(|r| r.revision != revision)
             })
         {
             return None;
@@ -132,6 +131,7 @@ mod proofs {
             5 => Some(RecoveryState::Claimed { turn: 3 }),
             6 => Some(RecoveryState::ReturnInterrupted { turn: 3 }),
             7 => Some(RecoveryState::Suppressed),
+            8 => Some(RecoveryState::Read { turn: 3 }),
             _ => None,
         };
         let attached: bool = kani::any();

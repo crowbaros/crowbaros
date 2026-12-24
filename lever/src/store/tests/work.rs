@@ -114,7 +114,7 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         assert_eq!(standing(2), [target("two")], "it has yet to be reported");
         store
             .conn
-            .execute("UPDATE task_groups SET delivery='held'", [])
+            .execute("UPDATE task_groups SET delivery='held',on_hold=1", [])
             .unwrap();
         assert_eq!((standing(1).len(), standing(2).len()), (1, 0));
         assert_eq!(give("again", "two", false), Some(true));

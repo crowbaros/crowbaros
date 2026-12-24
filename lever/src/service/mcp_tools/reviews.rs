@@ -382,13 +382,18 @@ impl Service {
                 ));
             }
         }
-        if result.task.ended.is_some()
-            && let Err(err) = self.record().result_read(thread, &page.task, turn)
-        {
-            crate::service::wire::store_failed(log, &err);
-            return review_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
+        let comparing = result
+            .task
+            .child
+            .as_ref()
+            .is_some_and(|child| self.recorded().comparing_turn(&child.thread, child.turn));
+        if result.task.ended.is_some() && !comparing {
+            if let Err(err) = self.record().result_read(thread, &page.task, turn) {
+                crate::service::wire::store_failed(log, &err);
+                return review_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
+            }
+            result.task.return_pending = false;
         }
-        result.task.return_pending = false;
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,

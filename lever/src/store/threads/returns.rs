@@ -6,27 +6,21 @@ use rusqlite::{OptionalExtension, params};
 pub(super) const TO_REPORT: &str = "t.ended_at IS NOT NULL AND t.return_turn IS NULL AND t.read_turn IS NULL
     AND NOT g.stopped AND CASE g.report
         WHEN 'each' THEN t.state<>'refused' AND (g.delivery='ready'
-            OR g.delivery IN ('collecting','held') AND t.state<>'interrupted')
+            OR g.delivery IN ('collecting','held') AND NOT g.on_hold AND t.state<>'interrupted')
         ELSE g.delivery='ready' END";
+
+pub(super) const STILL_REPORTS: &str = "(g.delivery IN ('collecting','ready') OR g.delivery='held' AND g.report='each'
+    AND EXISTS (SELECT 1 FROM tasks r WHERE r.group_id=g.id AND r.state NOT IN ('interrupted','refused')
+        AND r.return_turn IS NULL AND r.read_turn IS NULL AND (r.ended_at IS NULL OR NOT g.on_hold)))";
+
+pub(super) const HOLD_RETURNS: &str = "on_hold=1,delivery=CASE delivery WHEN 'ready' THEN 'held' ELSE delivery END
+    WHERE delivery IN ('collecting','ready','held')";
 
 const TO_TELL: &str = "t.ended_at IS NOT NULL AND t.return_turn IS NULL AND t.read_turn IS NULL
     AND t.notice_turn IS NULL AND t.state<>'refused' AND NOT g.stopped
     AND g.delivery IN ('collecting','ready','held')";
 
 impl Store {
-    pub(crate) fn parents_to_tell(&self) -> Result<Vec<String>, String> {
-        let failed = |e| format!("could not find results to announce: {e}");
-        self.conn
-            .prepare(&format!(
-                "SELECT DISTINCT g.parent_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id WHERE {TO_TELL}"
-            ))
-            .map_err(failed)?
-            .query_map([], |row| row.get(0))
-            .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
-    }
-
     pub(crate) fn untold_tasks(&self, parent: &str) -> Result<Vec<UntoldTask>, String> {
         let failed = |e| format!("could not read results to announce: {e}");
         self.conn
@@ -136,9 +130,10 @@ impl Store {
     pub(crate) fn close_heard_group(&self, group: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE task_groups SET delivery='manual' WHERE id=?1 AND delivery='ready'
-                   AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=?1 AND state<>'refused'
-                       AND return_turn IS NULL AND read_turn IS NULL)",
+                "UPDATE task_groups AS g SET delivery='manual' WHERE id=?1 AND delivery IN ('ready','held')
+                   AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.state<>'refused'
+                       AND (t.return_turn IS NULL AND t.read_turn IS NULL
+                         OR g.delivery='held' AND t.state='interrupted'))",
                 [group],
             )
             .map(drop)

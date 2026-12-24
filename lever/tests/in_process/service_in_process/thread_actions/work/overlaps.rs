@@ -124,6 +124,45 @@ fn separate_edits_are_quiet_and_a_shared_file_names_both_children_and_keeps_the_
 }
 
 #[test]
+fn a_result_read_while_lever_still_compares_the_folder_comes_back_with_the_whole_comparison() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    std::fs::write(working.pair.project.join("by-command.md"), "one\n").unwrap();
+    working.pair.service.hold_comparisons_for_test(true);
+    working.end(&child, 1);
+    let early = working.result();
+    assert_eq!(early["files"]["comparison"], "unavailable", "{early}");
+    assert_eq!(early["return_pending"], true, "{early}");
+    working.pair.service.hold_comparisons_for_test(false);
+    working.end(&parent, 1);
+    let report = working.prompt_in(&parent, 2).unwrap();
+    assert!(report.contains("\"comparison\":\"complete\""), "{report}");
+    assert!(report.contains("by-command.md"), "{report}");
+}
+
+#[test]
+fn a_result_read_after_the_comparison_is_not_reported_again() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    working.end(&child, 1);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let result = working.result();
+        if result["files"]["comparison"] == "complete" {
+            assert!(result.get("return_pending").is_none(), "{result}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{result}");
+    }
+    working.end(&parent, 1);
+    working.pair.service.on_wake(&mut working.pair.log);
+    let delivery = "SELECT delivery FROM task_groups WHERE parent_thread=?1";
+    assert_eq!(working.text(delivery, &parent), "manual");
+    let turns = "SELECT count(*)||'' FROM turns WHERE thread_id=?1";
+    assert_eq!(working.text(turns, &parent), "1");
+}
+
+#[test]
 fn expected_files_warn_at_the_start_and_stop_still_ends_the_work() {
     let (mut two, _) = Two::new(&json!(["drafts"]));
     let first = two.working.child.clone();

@@ -897,9 +897,6 @@ impl Service {
             let assignment = service.store.task_for_child(&child).ok().flatten();
             service.turns.remember_parent(&child, assignment.as_ref());
         }
-        for parent in service.store.parents_to_tell().unwrap_or_default() {
-            service.journal.tell_parent(&parent);
-        }
         service
     }
 

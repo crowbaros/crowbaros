@@ -1000,10 +1000,6 @@ impl<'a> Recorded<'a> {
         self.store.review_results(target)
     }
 
-    pub(super) fn parents_to_tell(&self) -> Vec<String> {
-        self.journal.parents_to_tell()
-    }
-
     pub(super) fn untold_tasks(&self, parent: &str) -> Result<Vec<UntoldTask>, String> {
         self.store.untold_tasks(parent)
     }
@@ -2105,10 +2101,6 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
 
-    pub(super) fn parent_told(&mut self, parent: &str) {
-        self.journal.parent_told(parent);
-    }
-
     pub(super) fn notice_taken(&mut self, notice: &NewNotice<'_>, log: &mut Log) -> Vec<Broadcast> {
         match self.store.record_notice(notice, unix_now()) {
             Ok(note) => vec![Broadcast {
@@ -2140,7 +2132,7 @@ impl<'a> Recorder<'a> {
             match self.store.finish_task(&thread, turn, unix_now()) {
                 Ok(Some(finished)) => {
                     let mut assignment = finished.assignment;
-                    self.journal.tell_parent(&assignment.0);
+                    self.turns.look_for_notices(&assignment.0);
                     if let Some(ready) = finished.ready {
                         self.journal.keep_return(ready, false);
                     }

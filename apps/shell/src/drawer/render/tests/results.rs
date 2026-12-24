@@ -45,6 +45,34 @@ fn a_notice_shows_as_levers_beside_the_group_that_says_how_it_reports(cx: &mut T
 }
 
 #[gpui::test]
+fn an_interrupted_task_says_that_the_other_results_still_return(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    let mut tasks = [
+        task("ending", 0, "done", "each"),
+        task("names", 1, "interrupted", "each"),
+    ];
+    tasks[0]["return_pending"] = json!(true);
+    tasks[0]["recovery"] = json!({"state":"returning","revision":2});
+    tasks[1]["ended"] = json!(2);
+    tasks[1]["child"] = json!({"thread":"child","turn":1});
+    tasks[1]["recovery"] = json!({"state":"unsent","revision":2});
+    drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[{
+        "turn":1,"message":"Run the council","state":"done","answer":"I gave it to two reviewers.","tasks":tasks}]}));
+    let comes = "The other results still return to the parent.";
+    assert!(drawer.shows(comes), "{:?}", drawer.labels());
+    assert!(drawer.shows("Resume · Check the names"), "{:?}", drawer.labels());
+    assert!(drawer.win.debug_bounds("task-group-status").is_some());
+    let mut told = tasks[0].clone();
+    told["return_pending"] = json!(false);
+    told["recovery"] = json!({"state":"claimed","turn":2,"revision":2});
+    drawer.hear(&json!({"event":"task","thread":"parent","task":told}));
+    assert!(!drawer.shows(comes));
+    assert!(drawer.shows("You can return progress to the parent without repeating any work."));
+    assert!(drawer.shows("Resume · Check the names"));
+    assert!(drawer.win.debug_bounds("task-group-status").is_none());
+}
+
+#[gpui::test]
 fn a_group_that_waits_for_all_of_its_work_says_so(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     drawer.hear(&working("group"));

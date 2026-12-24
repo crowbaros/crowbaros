@@ -4567,7 +4567,7 @@ impl Service {
                 stop_asked: None,
                 heard_before_prompt: false,
                 reads: Vec::new(),
-                declined_notice: false,
+                notices: Default::default(),
             },
         );
 

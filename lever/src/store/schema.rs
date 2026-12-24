@@ -631,6 +631,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
             .map_err(|e| format!("could not upgrade the assigned turns: {e}"))?;
     }
     ensure_column(&migration, "task_groups", "report", "TEXT NOT NULL DEFAULT 'group'")?;
+    ensure_column(&migration, "task_groups", "on_hold", "INTEGER NOT NULL DEFAULT 0")?;
     if !table_has_column(&migration, "tasks", "return_turn")? {
         for column in ["return_turn", "read_turn", "notice_turn"] {
             ensure_column(&migration, "tasks", column, "INTEGER")?;
@@ -1228,7 +1229,7 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE task_groups SET delivery='held', recovery_version=recovery_version+1
+        "UPDATE task_groups SET delivery='held', on_hold=1, recovery_version=recovery_version+1
          WHERE delivery IN ('collecting','ready','held')",
         [],
     )

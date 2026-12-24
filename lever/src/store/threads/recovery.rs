@@ -5,8 +5,21 @@ use crowbar_protocol::lever::{
 };
 use rusqlite::{OptionalExtension, params};
 
-pub(super) fn summary(row: &rusqlite::Row<'_>, independent: bool) -> rusqlite::Result<Option<TaskRecovery>> {
+pub(super) fn summary(
+    row: &rusqlite::Row<'_>,
+    independent: bool,
+    still_returns: bool,
+    heard: bool,
+) -> rusqlite::Result<Option<TaskRecovery>> {
     let revision = row.get::<_, i64>("recovery_version")? as u64;
+    let arrived = |turn: u64| -> rusqlite::Result<RecoveryState> {
+        Ok(if row.get("only_read")? {
+            RecoveryState::Read { turn }
+        } else {
+            RecoveryState::Claimed { turn }
+        })
+    };
+    let turn = row.get::<_, Option<i64>>("return_turn")?.map(|turn| turn as u64);
     let state = match row.get::<_, String>("delivery")?.as_str() {
         "held" if !independent && row.get::<_, bool>("eligible_for_recovery")? => {
             if row.get::<_, Option<bool>>("prompt_may_have_been_sent")? == Some(false) {
@@ -15,16 +28,20 @@ pub(super) fn summary(row: &rusqlite::Row<'_>, independent: bool) -> rusqlite::R
                 RecoveryState::Uncertain
             }
         }
-        "held" => RecoveryState::Held,
+        "held" if still_returns => RecoveryState::Returning,
+        "held" => match turn.filter(|_| heard) {
+            Some(turn) => arrived(turn)?,
+            None => RecoveryState::Held,
+        },
         "suppressed" if revision > 0 => RecoveryState::Suppressed,
         "collecting" if revision > 0 => RecoveryState::Resumed,
         "ready" if revision > 0 => RecoveryState::Returning,
-        "delivered" => {
-            let turn = row.get::<_, i64>("return_turn")? as u64;
+        "delivered" | "manual" => {
+            let Some(turn) = turn else { return Ok(None) };
             if row.get::<_, Option<String>>("return_state")?.as_deref() == Some("interrupted") {
                 RecoveryState::ReturnInterrupted { turn }
             } else if revision > 0 {
-                RecoveryState::Claimed { turn }
+                arrived(turn)?
             } else {
                 return Ok(None);
             }
@@ -194,7 +211,7 @@ impl Store {
             let updated = self
                 .conn
                 .execute(
-                    "UPDATE task_groups SET delivery=CASE
+                    "UPDATE task_groups SET on_hold=CASE WHEN ?3=0 THEN 0 ELSE on_hold END,delivery=CASE
                         WHEN ?3=0 THEN 'ready'
                         WHEN ?3<(SELECT count(*) FROM tasks WHERE group_id=?1 AND state='interrupted') THEN 'held'
                         ELSE 'collecting' END

@@ -1,4 +1,4 @@
-use super::returns::TO_REPORT;
+use super::returns::{HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
     GroupStop, NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store,
     TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, first_line_preview,
@@ -36,10 +36,14 @@ const PARTIAL_ANSWER: &str = "COALESCE(
     (SELECT p.answer FROM interrupted_progress p WHERE p.task=t.id),
     CASE WHEN t.state='failed' AND c.state='failed' THEN c.answer END)";
 
-const STANDING_CHOICES: &str = "FROM task_groups g JOIN tasks t ON t.group_id=g.id
-    WHERE g.parent_thread=?1 AND (?2 IN (g.parent_turn,t.return_turn,t.read_turn) OR g.parent_turn<?2
-      AND g.delivery IN ('collecting','ready') AND t.return_turn IS NULL AND t.read_turn IS NULL)
-      AND t.ended_at IS NOT NULL AND t.state<>'done' AND t.person_chose IS NOT 0";
+fn standing_choices_of(columns: &str) -> String {
+    format!(
+        "SELECT {columns} FROM task_groups g JOIN tasks t ON t.group_id=g.id
+         WHERE g.parent_thread=?1 AND (g.parent_turn=?2 OR g.parent_turn<?2 AND {STILL_REPORTS}
+             OR EXISTS (SELECT 1 FROM tasks h WHERE h.group_id=g.id AND ?2 IN (h.return_turn,h.read_turn)))
+           AND t.ended_at IS NOT NULL AND t.state<>'done' AND t.person_chose IS NOT 0"
+    )
+}
 
 fn request_hash(request: &ReviewGroup) -> String {
     let mut hash = Sha256::new();
@@ -297,12 +301,13 @@ impl Store {
     }
 
     /// The targets that the person chose, or may have chosen, for tasks which
-    /// this turn gave or reports and which ended without being done.
+    /// ended without being done, in a group that this turn gave, heard from or
+    /// may still hear from.
     pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(TurnDelegate, TaskKind)>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
         self.conn
-            .prepare(&format!(
-                "SELECT DISTINCT t.instance,t.model,COALESCE(t.effort,''),g.kind {STANDING_CHOICES}"
+            .prepare(&standing_choices_of(
+                "DISTINCT t.instance,t.model,COALESCE(t.effort,''),g.kind",
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
@@ -330,8 +335,10 @@ impl Store {
                     "SELECT CASE
                        WHEN EXISTS (SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND delegate IS NOT NULL)
                          THEN 1
-                       WHEN EXISTS (SELECT 1 {STANDING_CHOICES}) THEN (SELECT max(t.person_chose) {STANDING_CHOICES})
-                       ELSE 0 END"
+                       WHEN EXISTS ({}) THEN ({})
+                       ELSE 0 END",
+                    standing_choices_of("1"),
+                    standing_choices_of("max(t.person_chose)")
                 ),
                 params![thread, turn as i64],
                 |row| row.get(0),
@@ -928,6 +935,12 @@ impl Store {
             )
             .map_err(|e| format!("could not mark the review ready: {e}"))?;
         self.conn
+            .execute(
+                "UPDATE task_groups SET on_hold=0 WHERE id=?1 AND report='each' AND delivery IN ('collecting','held')",
+                [&task.group],
+            )
+            .map_err(|e| format!("could not queue the result: {e}"))?;
+        self.conn
             .query_row(
                 "SELECT COALESCE(p.session_instance,p.harness_instance),(SELECT cwd FROM tasks WHERE id=?3),g.recovery_version>0
                  FROM task_groups g JOIN threads p ON p.id=?2
@@ -995,7 +1008,9 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,g.delivery IN ('suppressed','held') AS report_suppressed,
+                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,
+                g.delivery='suppressed' OR g.delivery='held' AND (g.report<>'each' OR t.state='interrupted')
+                    AS report_suppressed,
                 CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
@@ -1048,7 +1063,7 @@ impl Store {
     pub(crate) fn hold_review(&self, target: &ReviewReturn) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE task_groups SET delivery='held' WHERE id=?1 AND parent_thread=?2 AND delivery='ready'",
+                &format!("UPDATE task_groups SET {HOLD_RETURNS} AND id=?1 AND parent_thread=?2"),
                 params![target.group, target.parent],
             )
             .map(|_| ())

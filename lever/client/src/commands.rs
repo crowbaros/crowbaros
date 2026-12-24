@@ -941,6 +941,15 @@ pub(crate) fn recover(
     }
 }
 
+fn group_recovery(tasks: &[TaskSummary]) -> Option<RecoveryState> {
+    let mut states = tasks.iter().map(|task| {
+        task.recovery
+            .map(|r| if r.state.held() { RecoveryState::Held } else { r.state })
+    });
+    let first = states.next()??;
+    states.all(|state| state == Some(first)).then_some(first)
+}
+
 pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
     let mut before = None;
     loop {
@@ -963,9 +972,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             if let Some(purpose) = &first.group_purpose {
                 print!("{} · ", plain(purpose));
             }
-            let status = first
-                .recovery
-                .map(|r| if r.state.held() { RecoveryState::Held } else { r.state });
+            let status = group_recovery(tasks);
             print!("{group} · turn {}", first.turn);
             if let Some(label) = TaskSummary::group_status(tasks) {
                 print!(" · {label}");
@@ -1909,6 +1916,24 @@ mod tests {
         assert_eq!(ago(7199), "1 hour ago");
         assert_eq!(ago(7200), "2 hours ago");
         assert_eq!(ago(3 * 86400 + 5), "3 days ago");
+    }
+
+    #[test]
+    fn a_group_has_one_status_only_when_its_tasks_agree() {
+        let group = |states: [&str; 2]| -> Option<RecoveryState> {
+            let tasks = states.map(|state| -> TaskSummary {
+                serde_json::from_value(serde_json::json!({
+                    "id":"check","group":"group","turn":1,"position":0,"state":"done","instance":"work",
+                    "model":"example","started":1,"recovery":{"state":state,"revision":2,"turn":3}
+                }))
+                .unwrap()
+            });
+            group_recovery(&tasks)
+        };
+        assert_eq!(group(["held", "unsent"]), Some(RecoveryState::Held));
+        assert_eq!(group(["read", "read"]), Some(RecoveryState::Read { turn: 3 }));
+        assert_eq!(group(["held", "returning"]), None);
+        assert_eq!(group(["claimed", "uncertain"]), None);
     }
 
     #[test]

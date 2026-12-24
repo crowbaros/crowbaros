@@ -213,8 +213,16 @@ pub enum RecoveryState {
     Held,
     Resumed,
     Returning,
-    Claimed { turn: u64 },
-    ReturnInterrupted { turn: u64 },
+    Claimed {
+        turn: u64,
+    },
+    ReturnInterrupted {
+        turn: u64,
+    },
+    /// The parent read the result itself, so no report repeats it.
+    Read {
+        turn: u64,
+    },
     Suppressed,
 }
 
@@ -234,6 +242,7 @@ impl RecoveryState {
             Self::ReturnInterrupted { turn } => {
                 format!("Parent turn {turn} was interrupted. Check that turn. The report won’t be sent again.")
             }
+            Self::Read { turn } => format!("Read in parent turn {turn}"),
             Self::Suppressed => "Stopped. No report will be sent.".into(),
         }
     }
@@ -516,6 +525,8 @@ impl TaskSummary {
                             || messages > prior_messages
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
+                            || previous.recovery.is_some_and(|r| r.state.held())
+                                && !self.recovery.is_some_and(|r| r.state.held())
                             || previous.child.is_some()
                                 && (self.child.is_none() || (self.independent && !previous.independent)))
             }

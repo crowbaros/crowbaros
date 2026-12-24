@@ -129,7 +129,7 @@ fn task_result_reads_only_the_assigned_answer_without_starting_or_resuming_work(
     assert_eq!(assembled, answer);
     assert_eq!(handle.spawns(), 1);
     assert!(handle.take_calls().is_empty());
-    assert_eq!(task_delivery(&db), "held");
+    assert_eq!(task_delivery(&db), "manual");
     let stopped = |thread: &str| {
         db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [thread], |row| {
             row.get::<_, bool>(0)

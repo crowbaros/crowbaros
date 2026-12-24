@@ -1,5 +1,6 @@
 use super::{Folder, Membership, ProjectError, Store, candidates};
 use crate::project::{CheckedMove, CopyReturn, FolderFingerprint, RecoveredFolder, SavedFingerprint, SavedFolder};
+use crate::store::threads::returns::HOLD_RETURNS;
 use crate::store::{RecoveredThread, WaitRecord};
 use crowbar_protocol::lever::{FolderRecovery, MoveToProject, ProjectSummary, RecoverProjectFolder, ThreadLocation};
 use rusqlite::{OptionalExtension, params};
@@ -332,7 +333,7 @@ impl Store {
                 )?);
                 tx.execute("UPDATE threads SET project_state='chosen' WHERE id=?1", [&thread.id])?;
                 tx.execute(
-                    "UPDATE task_groups SET delivery='held' WHERE parent_thread=?1 AND delivery='ready'",
+                    &format!("UPDATE task_groups SET {HOLD_RETURNS} AND parent_thread=?1"),
                     [&thread.id],
                 )?;
                 tx.execute(

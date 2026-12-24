@@ -1393,11 +1393,12 @@ exercise the choices and verify which prompts reach the harness.
   group's automatic return. While a group of several works, its heading
   says **Reports each result** or **Reports when all finish**. **Return
   pending** appears when a result waits for the parent, or the report waits
-  for independent threads to finish. When Lever tells a working Agent that a
-  task ended, a quiet line at that place in the turn says so, beginning
-  `Lever told the Agent`. It is not one of your messages, so it has no bubble
-  and nothing to branch from.
-  In either case **Stop group** cancels just the report.
+  for independent threads to finish. With no attached work left to stop,
+  **Stop group** then cancels just the report. If a task was interrupted,
+  the line below the group says when the other results still return. When
+  Lever tells a working Agent that a task ended, a quiet line at that place
+  in the turn says so, beginning `Lever told the Agent`. It is not one of
+  your messages, so it has no bubble and nothing to branch from.
   The same control works beside a child. The heading shows **Stopping group**
   until the attached work ends, then **Group stopped**. Completed results stay
   readable. Other groups and threads marked **Independent** beside the timer

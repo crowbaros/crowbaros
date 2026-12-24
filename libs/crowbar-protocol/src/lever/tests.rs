@@ -2474,7 +2474,7 @@ fn held_assignment() -> TaskSummary {
 #[test]
 fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_uncertain_prompt() {
     use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
-    use RecoveryState::{Claimed, Held, Resumed, ReturnInterrupted, Returning, Suppressed, Uncertain, Unsent};
+    use RecoveryState::{Claimed, Held, Read, Resumed, ReturnInterrupted, Returning, Suppressed, Uncertain, Unsent};
     for status in [
         Unsent,
         Uncertain,
@@ -2483,6 +2483,7 @@ fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_unce
         Returning,
         Claimed { turn: 4 },
         ReturnInterrupted { turn: 4 },
+        Read { turn: 4 },
         Suppressed,
     ] {
         for state in [
@@ -2577,6 +2578,48 @@ fn only_a_new_revision_on_the_same_interrupted_child_can_advance_an_assigned_tur
     sibling.recovery.as_mut().unwrap().revision = 3;
     let action = RecoveryAction::ResumeRemaining {};
     assert!(action.request("parent", &[before, sibling]).is_none());
+}
+
+#[test]
+fn an_interrupted_task_keeps_its_choices_while_the_others_in_its_group_return() {
+    use RecoveryState::{Claimed, Read, Returning};
+    let interrupted = held_assignment();
+    let resume = RecoveryAction::for_task(&interrupted).unwrap();
+    let close = RecoveryAction::ReturnResults {};
+    let mut other = interrupted.clone();
+    other.id = "other".into();
+    other.report = TaskReport::Each;
+    for (state, ended, returning) in [
+        (Returning, false, true),
+        (Returning, true, true),
+        (Claimed { turn: 4 }, true, false),
+        (Read { turn: 4 }, true, false),
+    ] {
+        other.state = if ended { TaskState::Done } else { TaskState::Working };
+        other.ended = ended.then_some(3);
+        other.return_pending = ended && returning;
+        other.recovery = Some(TaskRecovery { revision: 2, state });
+        for group in [
+            [interrupted.clone(), other.clone()],
+            [other.clone(), interrupted.clone()],
+        ] {
+            let request = resume.request("parent", &group).unwrap();
+            assert!(!request.invalidated_by("parent", &other), "{state:?}");
+            assert_eq!(close.request("parent", &group).is_some(), ended, "{state:?}");
+        }
+        let alone = std::slice::from_ref(&other);
+        assert!(close.request("parent", alone).is_none(), "{state:?}");
+    }
+    let request = resume.request("parent", std::slice::from_ref(&interrupted)).unwrap();
+    let mut held = other.clone();
+    held.recovery = Some(TaskRecovery {
+        revision: 2,
+        state: RecoveryState::Held,
+    });
+    assert!(other.supersedes(&held) && !held.supersedes(&other));
+    let mut released = interrupted.clone();
+    released.recovery.as_mut().unwrap().revision = 3;
+    assert!(request.invalidated_by("parent", &released));
 }
 
 #[test]

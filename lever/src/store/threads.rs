@@ -206,9 +206,11 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                         (SELECT substr(ct.answer,1,512) FROM turns ct
                          WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='done')
                     END,
-                    t.at,t.seq,g.stopped,g.delivery,g.recovery_version,g.report,
+                    t.at,t.seq,g.stopped,g.delivery,g.recovery_version,g.report,g.on_hold,
                     t.return_turn IS NOT NULL OR t.read_turn IS NOT NULL AS heard,
-                    COALESCE(t.return_turn,t.read_turn,g.return_turn) AS return_turn,
+                    t.return_turn IS NULL AND (t.read_turn IS NOT NULL OR g.return_turn IS NULL) AS only_read,
+                    COALESCE(t.return_turn,t.read_turn,g.return_turn,(SELECT max(COALESCE(o.return_turn,o.read_turn))
+                        FROM tasks o WHERE o.group_id=g.id)) AS return_turn,
                     CASE WHEN g.return_turn IS NOT NULL THEN
                         (SELECT r.state FROM turns r WHERE r.thread_id=g.parent_thread
                           AND r.turn_number=COALESCE(t.return_turn,t.read_turn,g.return_turn))
@@ -324,13 +326,17 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => None,
     };
     let state = TaskState::from(r.get::<_, String>(5)?);
+    let returns_alone = !heard && report == TaskReport::Each && state != TaskState::Refused;
+    let still_returns =
+        returns_alone && state != TaskState::Interrupted && (ended.is_none() || !r.get::<_, bool>("on_hold")?);
     let return_pending = match delivery.as_str() {
         "ready" => !heard,
         "collecting" if ended.is_none() => independent,
-        "collecting" => !heard && report == TaskReport::Each && state != TaskState::Refused,
+        "collecting" => returns_alone,
+        "held" => still_returns && (ended.is_some() || independent),
         _ => false,
     };
-    let recovery = recovery::summary(r, independent)?;
+    let recovery = recovery::summary(r, independent, still_returns, heard && state != TaskState::Interrupted)?;
     let retry = retries::summary(r, ended.is_none())?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
@@ -755,7 +761,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,kind,stopped,delivery,recovery_version,return_turn,report FROM task_groups
+             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,kind,stopped,delivery,recovery_version,return_turn,report,on_hold FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g

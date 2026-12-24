@@ -3201,7 +3201,9 @@ dispatch makes an eligible task `uncertain`. A repeat needs a fresh
 individual decision after every interruption. While asking for confirmation,
 the terminal follows the parent with [resume](#resume). If the group stops
 or the choice changes, both clients dismiss the warning. Other members
-show `held`.
+show `held`, or `returning` when the group reports each result and theirs
+still comes by itself. A result that has [arrived](#when-results-return)
+shows `claimed` or `read`.
 A completed answer stays on its assigned turn. If a helper or a later turn
 started by the harness was interrupted, the assignment stays on hold.
 A helper marked interrupted can keep it on hold even if the reviewer
@@ -3313,11 +3315,13 @@ history. If the child was deleted before Lever saved this flag, an
 interruption still counts as uncertain. A failed or stopped task alone
 cannot tell Lever that a repeat went unsent.
 
-The report stays on hold while any interruption remains unresolved.
+In a group that reports together, the report stays on hold while any
+interruption remains unresolved. In one that reports each result, only the
+interrupted task's own report waits.
 After the last continuation, the group is `resumed` and follows the usual
 [return order](#review). A released report is `returning` until claimed.
-For a `claimed` or `return-interrupted` report, `turn` identifies the
-parent turn to inspect. Lever never replays a claimed report. A parent
+For a `claimed` or `return-interrupted` report, or a result the parent
+`read` itself, `turn` identifies the parent turn to inspect. Lever never replays a claimed report. A parent
 Stop leaves a held group `suppressed`, even after a restart or later
 message.
 
@@ -3881,8 +3885,9 @@ gets these fields, in reports, handoffs and `task_result`:
 When a task ends without being done and the person chose its target, giving
 work to another instance, Model or effort needs their approval. So does
 turning that choice into a desktop task. This holds from the turn that gave
-the task through the turn that reports it, and also if Lever has no record of
-who chose. The parent can replace a target it chose itself without
+the task through the last turn that reads or reports a result of its group,
+and also if Lever has no record of who chose. A turn that Lever starts for
+another result of the group is no way around it. The parent can replace a target it chose itself without
 that approval, within the same access, privacy and cost limits.
 
 The copied transcript, title prompt and handoff include the review
@@ -4039,7 +4044,10 @@ is not recorded as the person's message. Both clients show it in the turn as
 
 **Each result arrives once.** A result has arrived when the parent read it
 with `task_result` or a report brought it. A report leaves out what the
-parent already read. When nothing is left, the group closes without a turn.
+parent already read. When nothing is left, the group closes without a turn,
+also after a restart. While Lever still compares the folder after a child
+changed files, a reading doesn't count, so the finished comparison still
+arrives.
 The record decides, in the same transaction as the notice, the reading or the
 report turn:
 
@@ -4049,10 +4057,14 @@ report turn:
 | The harness refused it, or may not have got it | No other notice in that turn. The report brings the answer, or a later turn gets the notice. |
 | Lever stopped before it was recorded | The parent's next turn gets the notice. |
 
+A result that cannot reach the parent where it is now, as when the thread
+moved to another folder, gets no notice there and holds back no other.
+
 **Interrupted work** waits for the person, who can
 [resume it or return what it saved](#recover-tasks). It wakes no parent. A
 working parent gets the notice, and the reports of other tasks in a group
-that reports each result go on and say that the person decides.
+that reports each result go on and say that the person decides. Those tasks
+keep **Return pending** until their results arrive.
 
 A restart holds what has not arrived. Lever starts no turn for it, and the
 next turn the person starts gets the notice. [Stop](#stop) and

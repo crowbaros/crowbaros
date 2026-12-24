@@ -22,6 +22,19 @@ impl PendingNotice {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Notices {
+    #[default]
+    Look,
+    Told,
+    Declined,
+}
+
+fn quoted(label: &str) -> String {
+    let inside = label.replace(['"', '“', '”', '„', '‟', '＂'], "'");
+    format!("“{inside}”")
+}
+
 fn outcome(state: &TaskState) -> &str {
     match state {
         TaskState::Done => "finished",
@@ -42,7 +55,7 @@ pub(super) fn still_running(count: usize) -> String {
 
 impl Service {
     pub(super) fn tell_working_parents(&mut self, log: &mut Log) {
-        for parent in self.recorded().parents_to_tell() {
+        for parent in self.working_parents_to_tell() {
             let Some((turn, session)) = self.steerable_turn(&parent) else {
                 continue;
             };
@@ -63,7 +76,7 @@ impl Service {
                 Ok(None) => {}
                 Err(err) => {
                     store_failed(log, &err);
-                    self.decline_notices(&parent, turn);
+                    self.set_notices(&parent, turn, Notices::Declined);
                 }
             }
         }
@@ -82,10 +95,6 @@ impl Service {
     fn notice_for(&mut self, parent: &str, turn: u64) -> Result<Option<PendingNotice>, String> {
         let record = self.recorded();
         let untold = record.untold_tasks(parent)?;
-        if untold.is_empty() {
-            self.record().parent_told(parent);
-            return Ok(None);
-        }
         let mut comparing = false;
         let mut tasks = Vec::new();
         if let Some(meta) = record.meta(parent)?.filter(|meta| !meta.needs_history) {
@@ -106,7 +115,7 @@ impl Service {
         }
         if tasks.is_empty() {
             if !comparing {
-                self.decline_notices(parent, turn);
+                self.set_notices(parent, turn, Notices::Told);
             }
             return Ok(None);
         }
@@ -129,7 +138,7 @@ impl Service {
         let mut note = String::from("Lever told the Agent: ");
         for task in tasks {
             let name = match &task.purpose {
-                Some(purpose) => format!("“{purpose}”"),
+                Some(purpose) => quoted(purpose),
                 None => format!(
                     "The task for {}",
                     self.instance_config(&task.instance)
@@ -185,7 +194,7 @@ impl Service {
             );
         }
         if effects.broadcasts.is_empty() {
-            self.decline_notices(&notice.thread, notice.turn);
+            self.set_notices(&notice.thread, notice.turn, Notices::Declined);
         }
         effects
     }

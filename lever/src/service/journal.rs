@@ -81,7 +81,6 @@ pub(super) struct WriteBehindJournal {
     returns: Vec<(ReviewReturn, Option<Instant>)>,
     announced_returns: HashSet<(String, String)>,
     changed_groups: HashSet<(String, String)>,
-    parents_to_tell: BTreeSet<String>,
     retry_return_updates: bool,
     stops: Vec<PendingStop>,
     withdrawals: HashMap<String, HashSet<String>>,
@@ -133,18 +132,6 @@ impl WriteBehindJournal {
 
     pub(super) fn group_changed(&mut self, parent: &str, group: &str) {
         self.changed_groups.insert((parent.to_owned(), group.to_owned()));
-    }
-
-    pub(super) fn tell_parent(&mut self, parent: &str) {
-        self.parents_to_tell.insert(parent.to_owned());
-    }
-
-    pub(super) fn parents_to_tell(&self) -> Vec<String> {
-        self.parents_to_tell.iter().cloned().collect()
-    }
-
-    pub(super) fn parent_told(&mut self, parent: &str) {
-        self.parents_to_tell.remove(parent);
     }
 
     pub(super) fn move_returns(&mut self, thread: &str, from: &str, to: &str) {

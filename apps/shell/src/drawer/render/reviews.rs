@@ -979,7 +979,10 @@ impl AgentSurface {
                 );
             }
         }
-        let Some(recovery) = first.recovery else { return column };
+        let states = || tasks.iter().filter_map(|t| t.recovery);
+        let Some(recovery) = states().find(|r| r.state.held()).or(first.recovery) else {
+            return column;
+        };
         let footer = div()
             .w_full()
             .min_w_0()
@@ -1037,13 +1040,20 @@ impl AgentSurface {
                 cx,
             ));
         }
-        let note = if tasks.iter().any(|t| t.state.is_active()) {
+        let note = if states().any(|r| r.state == RecoveryState::Returning) {
+            "The other results still return to the parent."
+        } else if tasks.iter().any(|t| t.state.is_active()) {
             "Report on hold while work continues."
         } else if interrupted {
             "You can return progress to the parent without repeating any work."
         } else {
             "The parent hasn’t received this report."
         };
+        let note = div()
+            .id(SharedString::from(format!("task-group-note:{}", first.group)))
+            .role(Role::Label)
+            .aria_label(note)
+            .child(note);
         column.child(footer.child(note).child(actions))
     }
 

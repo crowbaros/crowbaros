@@ -23,6 +23,8 @@ stateDiagram-v2
     held --> held: Resume some interrupted assignments
     held --> collecting: Resume the last interrupted assignments
     held --> ready: Return results when all work has ended
+    held --> held: One result reported, an interrupted one waits for you
+    held --> closed: Every answer read
     collecting --> suppressed: Stop
     ready --> suppressed: Stop
     held --> suppressed: Stop
