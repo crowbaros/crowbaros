@@ -50,7 +50,7 @@ impl Palette {
 
     fn preview(&self) -> Option<&ActiveTheme> {
         let trial = self.trial.as_ref()?;
-        let stale = |edit: &EditSettings<ActiveTheme>| edit.base_revision != self.revision;
+        let stale = |edit: &EditSettings| edit.base_revision != self.revision;
         if trial.edit.as_ref().is_some_and(stale) {
             return None;
         }

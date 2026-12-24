@@ -393,7 +393,6 @@ fn a_live_edit_shows_its_own_preferences_only_on_the_reviewed_revision() {
                 sequence,
                 edit: Some(EditSettings {
                     base_revision,
-                    editor: None,
                     reduced_motion: true,
                 }),
             }),
