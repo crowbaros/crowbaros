@@ -429,7 +429,7 @@ fn watchers_hear_once_that_a_turn_changed_a_file() {
     let mut desk = Desk::new();
     let folder = desk.folder("Book");
     let writer = desk.work_in(&folder, "Fix the ending", "full-access");
-    let mut heard = |files: &[&str]| {
+    let heard = |desk: &mut Desk, files: &[&str]| {
         desk.harness.push_event(HarnessEvent::FilesEdited {
             thread_id: writer.clone(),
             paths: files.iter().map(PathBuf::from).collect(),
@@ -438,9 +438,12 @@ fn watchers_hear_once_that_a_turn_changed_a_file() {
         effects.broadcasts.iter().map(|b| b.message.clone()).collect::<Vec<_>>()
     };
     let edited = json!({"event":"files-edited","thread":writer});
-    assert_eq!(heard(&["one.md", "two.md"]), std::slice::from_ref(&edited));
-    assert!(heard(&["two.md"]).is_empty());
-    assert_eq!(heard(&["two.md", "three.md"]), [edited]);
+    assert_eq!(heard(&mut desk, &["one.md", "two.md"]), std::slice::from_ref(&edited));
+    assert!(heard(&mut desk, &["two.md"]).is_empty());
+    assert_eq!(heard(&mut desk, &["two.md", "three.md"]), [edited]);
+    let elsewhere = desk.folder("Elsewhere");
+    desk.work_in(&elsewhere, "Somewhere else", "full-access");
+    assert!(heard(&mut desk, &["two.md"]).is_empty());
 }
 
 #[test]

@@ -771,6 +771,22 @@ fn turns_a_harness_goes_on_with_belong_to_the_task_until_the_person_writes() {
 }
 
 #[test]
+fn a_file_is_new_to_a_turn_once_and_its_edit_is_newer_whenever_another_turn_began_since() {
+    let family = Family::new("edits-again");
+    family.give("one", &[]);
+    let edited = |file: &str| {
+        let saved = family.store.files_edited("one", 1, &[file.into()], 13).unwrap();
+        (saved.new_file, saved.newer_edit)
+    };
+    assert_eq!(edited("a.md"), (true, true));
+    assert_eq!(edited("a.md"), (false, false));
+    family.store.create_turn("parent", "Go on", None, None, 14).unwrap();
+    assert_eq!(edited("a.md"), (false, true));
+    assert_eq!(edited("b.md"), (true, true));
+    family.close();
+}
+
+#[test]
 fn a_summary_names_changed_files_once_and_counts_the_ones_it_leaves_out() {
     let family = Family::new("changes-summary");
     family.give("one", &[]);
