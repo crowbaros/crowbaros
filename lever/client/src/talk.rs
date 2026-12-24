@@ -2048,7 +2048,7 @@ mod tests {
             1,
             vec![
                 r#"{"reply":"sent","thread":"t-1","turn":2}"#.to_string(),
-                r#"{"event":"message","thread":"t-1","turn":2,"text":"check diff","delegate":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high"}}"#.to_string(),
+                r#"{"event":"message","thread":"t-1","turn":2,"text":"check diff","delegate":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high","access":"commands"}}"#.to_string(),
                 r#"{"event":"text","thread":"t-1","turn":2,"text":"All good."}"#.to_string(),
                 r#"{"event":"done","thread":"t-1","turn":2}"#.to_string(),
             ],
@@ -2094,7 +2094,7 @@ mod tests {
         let (mut lever, handle, _quiet) = crate::connection::mock_lever(
             1,
             vec![
-                r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"full-access","turns":[{"turn":1,"message":"check diff","answer":"done","state":"done","delegate":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high"}}]}"#.to_string(),
+                r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"full-access","turns":[{"turn":1,"message":"check diff","answer":"done","state":"done","delegate":{"instance":"codex","name":"Codex","model":"gpt-5.4","effort":"high","access":"commands"}}]}"#.to_string(),
             ],
         );
         let stood = resume(&mut lever, "t-1", &mut ThreadActivity::default())

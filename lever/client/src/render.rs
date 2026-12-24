@@ -1192,10 +1192,10 @@ mod tests {
             "instance":"work","model":"example","started":1
         }))
         .unwrap();
-        assert!(super::task_line(&task, None).ends_with(" · starting · Read only"));
+        assert!(super::task_line(&task, None).ends_with(" · starting · Files only"));
         task.state = super::TaskState::Stopped;
         task.group_stopped = true;
-        assert!(super::task_line(&task, None).ends_with(" · stopped · Read only"));
+        assert!(super::task_line(&task, None).ends_with(" · stopped · Files only"));
     }
 
     #[test]
@@ -1211,7 +1211,7 @@ mod tests {
         .unwrap();
         let line = super::task_line(&task, None);
         assert!(
-            line.contains("interrupted · reviewer turn 2 · Read only · Answer saved"),
+            line.contains("interrupted · reviewer turn 2 · Files only · Answer saved"),
             "{line}"
         );
         assert!(!line.contains("prompt may have been sent"));
@@ -1321,20 +1321,20 @@ mod tests {
         let head = "check  work · example ·";
         let waits = |n| {
             format!(
-                "{head} working · reviewer turn 1 · Read only · Trying again, attempt {n} of 3\n    {REASON} No prompt was sent."
+                "{head} working · reviewer turn 1 · Files only · Trying again, attempt {n} of 3\n    {REASON} No prompt was sent."
             )
         };
         let steps = [
             (task("working", 2, "waiting"), waits(2)),
             (
                 task("working", 2, "started"),
-                format!("{head} working · reviewer turn 1 · Read only · Attempt 2 of 3"),
+                format!("{head} working · reviewer turn 1 · Files only · Attempt 2 of 3"),
             ),
             (task("working", 3, "waiting"), waits(3)),
             (
                 task("failed", 3, "unsent"),
                 format!(
-                    "{head} failed · reviewer turn 1 · Read only\n    {REASON} {NEXT}\n    Tried 3 times. No prompt was sent."
+                    "{head} failed · reviewer turn 1 · Files only\n    {REASON} {NEXT}\n    Tried 3 times. No prompt was sent."
                 ),
             ),
         ];
@@ -1353,19 +1353,19 @@ mod tests {
         }
         assert_eq!(
             task_line(&task("done", 2, "started"), None),
-            format!("{head} done · reviewer turn 1 · Read only · Finished on attempt 2")
+            format!("{head} done · reviewer turn 1 · Files only · Finished on attempt 2")
         );
         let mut stopped = task("working", 2, "waiting");
         stopped.group_stopped = true;
         assert_eq!(
             task_line(&stopped, None),
-            format!("{head} working · reviewer turn 1 · Read only")
+            format!("{head} working · reviewer turn 1 · Files only")
         );
         stopped.state = super::TaskState::Stopped;
         stopped.retry = task("stopped", 1, "unsent").retry;
         assert_eq!(
             task_line(&stopped, None),
-            format!("{head} stopped · reviewer turn 1 · Read only\n    Tried once. No prompt was sent.")
+            format!("{head} stopped · reviewer turn 1 · Files only\n    Tried once. No prompt was sent.")
         );
     }
 
