@@ -225,11 +225,7 @@ fn a_failed_project_send_points_to_folder_recovery_without_resending_or_losing_t
             &sent,
             |cmd| matches!(cmd, AgentCommand::Send { thread: Some(id), .. } if id == "t-1")
         ));
-        let effects = ctrl.handle_event(AgentEvent::Error {
-            code: "project-error".into(),
-            message: "The working folder changed.".into(),
-            request: None,
-        });
+        let effects = ctrl.handle_event(refusal(&sent, "project-error", "The working folder changed."));
         let error = ctrl.state().error().unwrap();
         assert!(error.starts_with("The working folder changed."));
         assert_eq!(error.contains("Ctrl+Shift+P"), registered, "{error}");

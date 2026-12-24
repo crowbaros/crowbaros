@@ -5,9 +5,8 @@ use super::*;
 use crate::agent::slash::{self, Menu, Resolve, Run, Take};
 
 impl AgentController {
-    pub(super) fn acknowledge_message(&mut self, thread: &str, open: bool) -> Option<String> {
-        if let Some(at) = self.composer.submission_that_became(thread)
-            && let Some(submission) = self.composer.submitted.get(at)
+    pub(super) fn acknowledge_message(&mut self, from: Option<&str>, thread: &str, open: bool) -> Option<String> {
+        if let Some(submission) = self.composer.submission_from(from)
             && let Some(source) = self
                 .composer
                 .quotes
@@ -21,7 +20,7 @@ impl AgentController {
         {
             self.desktop.remember_source(thread, source);
         }
-        self.composer.acknowledge(thread, open)
+        self.composer.acknowledge(from, thread, open)
     }
 
     pub(super) fn refuse(&mut self, why: String, effects: &mut Vec<AgentEffect>) {
@@ -478,15 +477,15 @@ impl AgentController {
                         effects,
                     );
                 };
-                self.state.begin_sending(&text);
+                self.state.begin_sending(&text, Some(draft_key.clone()));
                 AgentCommand::AskSide(Box::new(crowbar_protocol::lever::AskSide {
                     source,
                     draft_key,
                     text,
                 }))
             } else {
-                self.state.begin_sending(&text);
                 AgentCommand::Send {
+                    request: Some(self.state.begin_sending(&text, None)),
                     draft_key: None,
                     project: None,
                     thread: self.state.thread().map(str::to_owned),
@@ -613,7 +612,9 @@ impl AgentController {
             self.composer.save_unsent_text(&self.state, &query);
         }
         let text = compose_message_with_quotes(&staged_quotes, trimmed);
-        self.state.begin_sending(&text);
+        let key = self.composer.active_key(&self.state);
+        let draft_key = self.composer.next_key(&key);
+        let request = Some(self.state.begin_sending(&text, draft_key.clone()));
         let (mode, model, effort) = if self.state.draft_project().is_some() {
             let picks = self.state.draft_picks();
             (picks.mode, picks.model, picks.effort)
@@ -629,13 +630,11 @@ impl AgentController {
         let switches = thread.is_none().then(|| self.state.switches_to_send());
         let images = collect_send_images(&staged_quotes, &staged_images);
         let documents = collect_send_documents(&staged_documents);
-        let key = self.composer.active_key(&self.state);
         self.shares.close_share_menu();
 
         let (shares, grants_before_send, route_via_share_worker) =
             self.shares.take_for_send(&self.state, &self.desktop, thread.as_deref());
 
-        let draft_key = self.composer.next_key(&key);
         let send_delegate = staged_delegate
             .as_ref()
             .map(|r| crowbar_protocol::lever::SendDelegate::Exact {
@@ -663,10 +662,16 @@ impl AgentController {
             None
         };
         let cmd = if let Some((thread, task)) = recheck {
-            AgentCommand::Recheck { thread, task, text }
+            AgentCommand::Recheck {
+                thread,
+                task,
+                text,
+                request,
+            }
         } else {
             AgentCommand::Send {
                 draft_key,
+                request,
                 project: self.state.draft_project().cloned().map(|mut project| {
                     project.start = project.start.for_send(self.state.inherited_instance(None));
                     Box::new(project)

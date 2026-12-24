@@ -93,7 +93,7 @@ impl AgentController {
     pub(super) fn dispatch(&mut self, command: AgentCommand, grants: Vec<ShareGrant>, shares: bool) -> AgentEffect {
         if self.resumes_hands() {
             AgentEffect::ResumeAndSend { grants, command }
-        } else if shares || self.state.follows_another_send() {
+        } else if shares {
             AgentEffect::SendWithShare { grants, command }
         } else {
             AgentEffect::SendLeverCommand(command)

@@ -289,6 +289,11 @@ fn a_busy_drawer_keeps_the_result_until_it_can_be_opened(cx: &mut TestAppContext
         view.read(cx).model.clone().update(cx, |m, _| {
             m.agent
                 .handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":turns(1,1)})).unwrap(),
+            );
+            assert!(m.agent.can_open_from_launcher());
+            m.agent.handle_intent(AgentIntent::Action(ThreadAction::Archive));
             assert!(!m.agent.can_open_from_launcher());
         });
     });
@@ -306,11 +311,7 @@ fn a_busy_drawer_keeps_the_result_until_it_can_be_opened(cx: &mut TestAppContext
             .try_iter()
             .any(|cmd| matches!(cmd, AgentCommand::OpenHistory { .. }))
     );
-    deliver(
-        &view,
-        win,
-        json!({"reply":"resumed","thread":"parent","turns":turns(1,1)}),
-    );
+    deliver(&view, win, json!({"reply":"kept","thread":"parent"}));
     assert!(!has(win, Role::Status, "The drawer is busy. Try again in a moment."));
     assert!(
         !commands
@@ -683,7 +684,7 @@ fn a_missing_title_during_import_keeps_the_way_back_to_search(cx: &mut TestAppCo
     deliver(
         &view,
         win,
-        json!({"reply":"error","code":"no-thread","message":"This thread no longer exists."}),
+        json!({"reply":"error","code":"no-thread","message":"This thread no longer exists.","request":"old"}),
     );
     assert!(has(win, Role::Button, "Back to results"));
     let mut rows = threads();

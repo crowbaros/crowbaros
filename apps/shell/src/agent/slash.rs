@@ -164,6 +164,7 @@ impl Own {
             }
             Own::Project if state.mode_locked() => Some(WORKING.into()),
             Own::Delete if state.can_stop() => Some("Stop the turn before deleting the thread.".into()),
+            Own::New | Own::Threads if state.may_leave() => None,
             Own::New | Own::Launch | Own::Threads if state.is_busy() => {
                 Some("One moment: the thread is still opening.".into())
             }

@@ -142,7 +142,7 @@ fn link_targets(state: &agent::AgentState) -> impl Iterator<Item = &agent::types
 }
 
 fn can_follow_thread(state: &agent::AgentState, id: &str, anchored: bool) -> bool {
-    !state.is_busy() && (anchored || state.thread() != Some(id))
+    state.may_leave() && (anchored || state.thread() != Some(id))
 }
 
 /// What the summon gesture, Super+L, does.

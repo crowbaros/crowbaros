@@ -33,10 +33,6 @@ pub(super) struct QueuedMessage<'a> {
 }
 
 impl SendCaller {
-    pub(super) fn may_move_running_work(self) -> bool {
-        self == Self::Person
-    }
-
     fn awaits_outcome(self) -> bool {
         matches!(self, Self::Action { .. })
     }
@@ -297,10 +293,8 @@ impl Service {
                 },
                 text,
             );
-            if client.caller.may_move_running_work() {
-                harness.hurry_message();
-            }
         }
+        self.hurry_message(thread_id, client.caller == SendCaller::Person);
         let announced = Self::announce_queued(
             (!client.caller.awaits_outcome()).then_some(client.peer_id),
             thread_id,
@@ -607,17 +601,14 @@ impl Service {
         if let Err(err) = self.record().settle_steer(&thread_id, &queued, &to) {
             self.discard_delivery(&queued.id);
             self.record().could_not_save(&thread_id, &err, log);
-            return Effects {
-                broadcasts: Vec::new(),
-                replies: peer_id
-                    .map(|peer_id| PeerReply {
-                        peer_id,
-                        message: super::wire::mcp_result(false, "Could not record the steering result.".into(), None),
-                        subscribe: None,
-                    })
-                    .into_iter()
-                    .collect(),
-            };
+            queued.state = QueuedState::Uncertain;
+            let mut effects = Self::announce_queued(None, &thread_id, turn, &queued);
+            effects.replies.extend(peer_id.map(|peer_id| PeerReply {
+                peer_id,
+                message: super::wire::mcp_result(false, "Could not record the steering result.".into(), None),
+                subscribe: None,
+            }));
+            return effects;
         }
         let is_archived = self.recorded().archived(&thread_id).unwrap_or(true);
         if to == QueuedState::Queued

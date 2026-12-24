@@ -626,7 +626,6 @@ impl Harness for ClaudeHarness {
                     taken: Err("Claude Code exited before the message was taken.".to_string()),
                 });
             }
-            self.moved_work_exited(&mut events);
             self.flush_deferred_turn_finish(&mut events);
             if self.is_probe_slot && !self.initialized {
                 events.push(HarnessEvent::InitializeFailed {
@@ -1027,6 +1026,10 @@ impl Harness for ClaudeHarness {
         self.free_step();
     }
 
+    fn stop_moved_work(&mut self) {
+        self.stop_moved_tasks();
+    }
+
     fn can_steer(&self, session_id: &str) -> bool {
         self.options.review.is_none()
             && self.active_turn.is_some()
@@ -1074,9 +1077,7 @@ impl Harness for ClaudeHarness {
         if !self.task_to_thread.contains_key(session_id) {
             self.stop_requested = true;
             self.interrupt();
-            for task_id in self.step_work.moved_tasks() {
-                self.stop_task(&task_id);
-            }
+            self.stop_moved_tasks();
             return;
         }
         if self.transport.is_some() {

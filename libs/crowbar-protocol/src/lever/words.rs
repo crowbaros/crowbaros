@@ -235,6 +235,9 @@ wire_word! {
     ActState {
         Pending => "pending",
         Working => "working",
+        /// The command moved to the background. It runs on after its step, and
+        /// after its turn.
+        Background => "background",
         Done => "done",
         Failed => "failed",
     }

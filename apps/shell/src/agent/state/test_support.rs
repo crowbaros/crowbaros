@@ -153,7 +153,7 @@ impl AgentState {
 
     pub(crate) fn set_sending_for_test(&mut self, sending: bool) {
         if sending {
-            self.begin_sending("");
+            self.begin_sending("", None);
         } else {
             self.sending.unanswered.clear();
         }

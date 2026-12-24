@@ -667,6 +667,7 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
 fn act_from_wire(a: ActWire, cut_bytes: Option<u64>) -> Act {
     let state = match a.state {
         WireActState::Working => ActState::Working,
+        WireActState::Background => ActState::Background,
         WireActState::Done => ActState::Done,
         WireActState::Failed => ActState::Failed,
         WireActState::Pending | WireActState::Other(_) => ActState::Pending,

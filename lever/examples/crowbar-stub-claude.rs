@@ -2043,6 +2043,10 @@ fn main() -> ExitCode {
                     }
                     "stop_task" => {
                         if let Some(tid) = req.get("task_id").and_then(Value::as_str) {
+                            append_log(
+                                guard.log_path.as_deref(),
+                                &json!({ "event": "stop_task", "task_id": tid }),
+                            );
                             guard.stopped_tasks.insert(tid.to_string());
                             cv.notify_all();
                         }

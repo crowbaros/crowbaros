@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 136] = [
+pub(crate) const SCENES: [&str; 137] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -96,6 +96,7 @@ pub(crate) const SCENES: [&str; 136] = [
     "timeline-expanded",
     "follow-up",
     "follow-up-taken",
+    "follow-up-runs-on",
     "follow-up-list",
     "live-reasoning",
     "live-command-tail",
@@ -893,6 +894,7 @@ mod tests {
                     let turn = &state.turns()[0];
                     assert!(turn.has_yet_to_read(&turn.steered[0]), "{name}");
                 }
+                "follow-up-runs-on" => assert!(state.current_turn().is_none() && state.can_stop(), "{name}"),
                 "follow-up-list" => assert!(state.sending() && state.list_view() && !state.is_busy(), "{name}"),
                 "failed-ask" => assert!(controller.confirming_retry(), "{name}"),
                 "failed-queued" => {

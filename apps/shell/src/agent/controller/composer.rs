@@ -962,8 +962,8 @@ impl Composer {
         before != self.unsent_threads.len() || was_active
     }
 
-    pub(super) fn acknowledge(&mut self, thread: &str, open: bool) -> Option<String> {
-        let sent = self.submitted.remove(self.submission_that_became(thread)?);
+    pub(super) fn acknowledge(&mut self, from: Option<&str>, thread: &str, open: bool) -> Option<String> {
+        let sent = self.forget_submission(from)?;
         if sent.key.is_some() {
             self.checking_receipt = false;
         }

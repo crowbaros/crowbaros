@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::common::send;
+
 struct Working {
     lever: RunningLever,
     person: UnixStream,
@@ -103,10 +104,12 @@ fn claude_reads_a_message_while_a_command_runs_on_and_hears_its_result_later() {
         assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
         assert!(!work.dir.0.join("ended").exists(), "the command still runs");
         let act = work.act();
+        assert_eq!(act["state"], "background", "{act}");
         assert!(
             act["detail"].as_str().unwrap().starts_with("Moved to the background"),
             "{act}"
         );
+        assert_eq!(work.record()["working"], true, "the command runs on");
 
         work.end_command();
         let own = read_until(&mut work.person, |f| {
@@ -218,6 +221,37 @@ fn stop_ends_the_command_lever_moved() {
     common::wait_until("the moved command to end", || work.act()["state"] == "failed");
     assert_eq!(work.act()["detail"], "one\ntwo\nStopped.");
     assert_eq!(work.record()["turns"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn stop_and_stop_all_end_a_moved_command_after_its_turn() {
+    for all in [false, true] {
+        let dir = TempDir::new();
+        let steps = json!([
+            command(&dir.0, json!({"steps":[{"step":"text","text":"Never."}]})),
+            {"step":"text","text":"Still running."}
+        ]);
+        let mut work = working(dir, steps);
+        let (thread, turn) = (work.thread.clone(), work.turn);
+        steer(&mut work.person, &thread, "How is it going?");
+        let events = turn_events(&mut work.person, &thread, turn);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        if all {
+            let stopped = call(&mut work.person, json!({"op":"stop-all"}));
+            assert_eq!(stopped["stopped"], json!([thread]), "{stopped}");
+        } else {
+            let stopped = call(&mut work.person, json!({"op":"stop","thread":thread}));
+            assert_eq!(stopped["reply"], "ok", "{stopped}");
+        }
+        common::wait_until("the moved command to end", || work.act()["state"] == "failed");
+        assert_eq!(work.act()["detail"], "one\ntwo\nStopped.");
+        let record = work.record();
+        assert_eq!(record["working"], false, "{record}");
+        assert_eq!(record["turns"].as_array().unwrap().len(), 1, "{record}");
+        assert_eq!(work.log("stop_task").len(), 1);
+        let (_, next) = send(&mut work.person, Some(&thread), "And now?");
+        assert_eq!(text_of(&turn_events(&mut work.person, &thread, next)), "Next turn.");
+    }
 }
 
 #[test]

@@ -19,6 +19,7 @@ use super::{
 pub(crate) enum ActState {
     Pending,
     Working,
+    Background,
     Done,
     Failed,
 }
@@ -28,6 +29,7 @@ impl ActState {
         match self {
             ActState::Pending => "Waiting",
             ActState::Working => "Working…",
+            ActState::Background => "In the background",
             ActState::Done => "Done",
             ActState::Failed => "Failed",
         }
@@ -371,26 +373,30 @@ impl Act {
     pub(crate) fn display_title(&self) -> String {
         if self.is_desktop_context() {
             match self.state {
-                ActState::Pending | ActState::Working => "Checking desktop context".to_string(),
+                ActState::Pending | ActState::Working | ActState::Background => "Checking desktop context".to_string(),
                 ActState::Done => "Checked desktop context".to_string(),
                 ActState::Failed => "Check desktop context".to_string(),
             }
         } else if self.is_read_clipboard() {
             match self.state {
-                ActState::Pending | ActState::Working => "Reading clipboard".to_string(),
+                ActState::Pending | ActState::Working | ActState::Background => "Reading clipboard".to_string(),
                 ActState::Done => "Read clipboard".to_string(),
                 ActState::Failed => "Read clipboard".to_string(),
             }
         } else if self.is_read_selection() {
             match self.state {
-                ActState::Pending | ActState::Working => "Reading primary selection".to_string(),
+                ActState::Pending | ActState::Working | ActState::Background => "Reading primary selection".to_string(),
                 ActState::Done => "Read primary selection".to_string(),
                 ActState::Failed => "Read primary selection".to_string(),
             }
         } else if let Some(read) = self.window_read() {
             match (self.state, read) {
-                (ActState::Pending | ActState::Working, WindowRead::Terminal) => "Terminal text requested".into(),
-                (ActState::Pending | ActState::Working, WindowRead::Controls) => "Window controls requested".into(),
+                (ActState::Pending | ActState::Working | ActState::Background, WindowRead::Terminal) => {
+                    "Terminal text requested".into()
+                }
+                (ActState::Pending | ActState::Working | ActState::Background, WindowRead::Controls) => {
+                    "Window controls requested".into()
+                }
                 _ => format!("Read {}", read.subject()),
             }
         } else if self.is_capture_window() {
@@ -402,8 +408,10 @@ impl Act {
                     window_short_label(audit.app_id.as_deref(), audit.title.as_deref(), audit.target.as_deref())
                 });
             match (self.state, label) {
-                (ActState::Pending | ActState::Working, Some(name)) => format!("Capturing {name}"),
-                (ActState::Pending | ActState::Working, None) => "Capturing window".to_string(),
+                (ActState::Pending | ActState::Working | ActState::Background, Some(name)) => {
+                    format!("Capturing {name}")
+                }
+                (ActState::Pending | ActState::Working | ActState::Background, None) => "Capturing window".to_string(),
                 (ActState::Done, Some(name)) => format!("Captured {name}"),
                 (ActState::Done, None) => "Captured window".to_string(),
                 (ActState::Failed, Some(name)) => format!("Capture {name}"),
@@ -421,8 +429,10 @@ impl Act {
                         .or_else(|| audit.title.filter(|s| !s.trim().is_empty()))
                 });
             match (self.state, label) {
-                (ActState::Pending | ActState::Working, Some(name)) => format!("Capturing {name}"),
-                (ActState::Pending | ActState::Working, None) => "Capturing display".to_string(),
+                (ActState::Pending | ActState::Working | ActState::Background, Some(name)) => {
+                    format!("Capturing {name}")
+                }
+                (ActState::Pending | ActState::Working | ActState::Background, None) => "Capturing display".to_string(),
                 (ActState::Done, Some(name)) => format!("Captured {name}"),
                 (ActState::Done, None) => "Captured display".to_string(),
                 (ActState::Failed, Some(name)) => format!("Capture {name}"),
@@ -430,13 +440,13 @@ impl Act {
             }
         } else if self.matches_crowbar_tool(TOOL_START_RECORDING) {
             match self.state {
-                ActState::Pending | ActState::Working => "Asking to record".into(),
+                ActState::Pending | ActState::Working | ActState::Background => "Asking to record".into(),
                 ActState::Done => "Began to record".into(),
                 ActState::Failed => "Did not record".into(),
             }
         } else if self.matches_crowbar_tool(TOOL_STOP_RECORDING) {
             match self.state {
-                ActState::Pending | ActState::Working => "Saving the recording".into(),
+                ActState::Pending | ActState::Working | ActState::Background => "Saving the recording".into(),
                 ActState::Done => "Got the recording".into(),
                 ActState::Failed => "Found no recording".into(),
             }
@@ -612,7 +622,7 @@ pub(crate) fn compaction_state_for_legacy_act(turn_state: &TurnState, act: &Act)
     match act.state {
         ActState::Done => CompactionState::Completed,
         ActState::Failed => CompactionState::Failed,
-        ActState::Pending | ActState::Working => compaction_state_for_turn(turn_state),
+        ActState::Pending | ActState::Working | ActState::Background => compaction_state_for_turn(turn_state),
     }
 }
 
@@ -1544,8 +1554,9 @@ impl Turn {
                 unconfirmed += 1;
             } else {
                 running |= subagent.is_none()
-                    && matches!(self.state, TurnState::Working)
-                    && matches!(act.state, ActState::Pending | ActState::Working);
+                    && (act.state == ActState::Background
+                        || matches!(self.state, TurnState::Working)
+                            && matches!(act.state, ActState::Pending | ActState::Working));
                 work.push(entry);
             }
         }
@@ -2229,14 +2240,19 @@ pub(crate) struct ActDisplay {
 }
 
 /// Returns display label and tone for rendering an act inside a turn.
-/// Terminal turns never leave an unfinished act highlighted as `Working` or `Pending`.
+/// Terminal turns never leave an unfinished act highlighted as `Working` or
+/// `Pending`. One in the background runs on after its turn and says so.
 pub(crate) fn act_display_status(turn_state: &TurnState, act: &Act) -> ActDisplay {
     let tone_for = |state: ActState| match state {
-        ActState::Working => ActTone::Active,
+        ActState::Working | ActState::Background => ActTone::Active,
         ActState::Failed => ActTone::Failed,
         ActState::Pending | ActState::Done => ActTone::Muted,
     };
     match turn_state {
+        _ if act.state == ActState::Background => ActDisplay {
+            label: act.state.label(),
+            tone: tone_for(act.state),
+        },
         TurnState::Working => ActDisplay {
             label: act.state.label(),
             tone: tone_for(act.state),

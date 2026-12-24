@@ -11,6 +11,7 @@ mod drafts;
 mod forks;
 mod history;
 mod idle_windows;
+mod moved_work;
 mod recordings;
 mod retry;
 mod review_returns;

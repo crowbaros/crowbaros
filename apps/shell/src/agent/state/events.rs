@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::super::types::{
-    Act, AgentEvent, DISCONNECTED, ErrorCode, ImageLaunch, LastPick, Mark, QueuedState, RequestState, SubagentMessage,
-    SubagentState, SubagentVideo, Thought, Turn, TurnState, VideoCard, calm_turn_error, unix_now,
+    Act, ActState, AgentEvent, DISCONNECTED, ErrorCode, ImageLaunch, LastPick, Mark, QueuedState, RequestState,
+    SubagentMessage, SubagentState, SubagentVideo, Thought, Turn, TurnState, VideoCard, calm_turn_error, unix_now,
 };
 use super::{AgentState, FolderChoice};
 use crowbar_protocol::lever::{CompactionState, InstanceState, ThreadSummary, TurnOrigin};
@@ -329,6 +329,7 @@ impl AgentState {
                 let mut changed = !self.connected || self.error != resume_error || self.missing_model.is_some();
                 self.connected = true;
                 self.sending.unanswered.clear();
+                self.sending.opening.clear();
                 self.error = resume_error;
                 self.missing_model = None;
                 self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
@@ -425,6 +426,7 @@ impl AgentState {
                 self.thread_instance.suggestion = None;
                 self.connected = false;
                 self.sending.unanswered.clear();
+                self.sending.opening.clear();
                 self.active_turn = None;
                 self.lever_version = None;
                 self.harness_started = false;
@@ -759,15 +761,15 @@ impl AgentState {
                     if let Some(existing_act) = existing_turn.acts.iter_mut().find(|a| a.id == act.id) {
                         act.at = act.at.or(existing_act.at);
                         act.seq = act.seq.or(existing_act.seq);
-                        if act.detail.is_none()
-                            && matches!(
-                                act.state,
-                                crate::agent::types::ActState::Working | crate::agent::types::ActState::Pending
-                            )
-                        {
+                        if act.detail.is_none() && matches!(act.state, ActState::Working | ActState::Pending) {
                             act.detail = existing_act.detail.take();
                         }
+                        let ran_on = existing_act.state == ActState::Background && act.state != ActState::Background;
+                        let done = act.state == ActState::Done;
                         *existing_act = act;
+                        if ran_on && self.active_turn.is_none() {
+                            self.thread_mark = self.mark_after_turn_ends(drawer_up, done);
+                        }
                     } else {
                         act.at = act.at.or(Some(existing_turn.answer_bytes()));
                         act.seq = act.seq.or_else(|| Some(existing_turn.next_local_seq()));
@@ -792,10 +794,7 @@ impl AgentState {
                 let Some(existing_act) = existing_turn.acts.iter_mut().find(|a| a.id == act) else {
                     return false;
                 };
-                if !matches!(
-                    existing_act.state,
-                    crate::agent::types::ActState::Working | crate::agent::types::ActState::Pending
-                ) {
+                if !matches!(existing_act.state, ActState::Working | ActState::Pending) {
                     return false;
                 }
                 existing_act.cut_bytes = None;
@@ -1188,7 +1187,7 @@ impl AgentState {
                 self.apply_thread_moved(moved)
             }
             AgentEvent::ProjectMade { thread, cwd, .. } => {
-                self.loading = false;
+                self.loading &= self.thread.as_deref() != Some(thread.as_str());
                 self.error = None;
                 if let Some(summary) = Arc::make_mut(&mut self.threads).iter_mut().find(|t| t.thread == thread) {
                     summary.cwd.clone_from(&cwd);
@@ -1786,8 +1785,17 @@ impl AgentState {
                 self.apply(placed, drawer_up)
             }
             AgentEvent::Error { code, message, request } => {
+                let refused = request
+                    .as_deref()
+                    .and_then(|key| self.unanswered_send(key))
+                    .map(|sent| sent.thread.clone());
+                let lost = (request.is_none() && code.as_str() == DISCONNECTED).then(|| self.thread.clone());
+                let was_sending = refused
+                    .or(lost)
+                    .is_some_and(|from| self.end_sending(from.as_deref()).is_some());
+                let refuses_view = was_sending || request.is_some() && request.as_deref() == self.thread();
                 // Request-scoped `answer-share` errors return early so unrelated loading/sending state stays intact.
-                if let Some(req_id) = request.as_deref() {
+                if let Some(req_id) = request.as_deref().filter(|_| !refuses_view) {
                     let card_error = if code == ErrorCode::NoRequest {
                         "That request no longer waits for an answer.".to_string()
                     } else {
@@ -1827,8 +1835,7 @@ impl AgentState {
                     }
                     return true;
                 }
-                self.loading = false;
-                let was_sending = self.end_sending(self.thread.clone().as_deref()).is_some();
+                self.loading &= self.is_opening();
                 for turn in &mut self.turns {
                     for request in &mut turn.requests {
                         request.sending = None;

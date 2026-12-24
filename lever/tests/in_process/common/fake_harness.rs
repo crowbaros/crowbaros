@@ -109,6 +109,7 @@ struct Inner {
     capabilities: HarnessCapabilities,
     decline_steer: bool,
     hurried: usize,
+    stopped_moved_work: usize,
     confirm_bridge: bool,
     planning: HashMap<String, bool>,
     covered_mode: Option<String>,
@@ -361,6 +362,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn take_hurried(&self) -> usize {
         std::mem::take(&mut self.inner.lock().unwrap().hurried)
+    }
+
+    pub(crate) fn take_stopped_moved_work(&self) -> usize {
+        std::mem::take(&mut self.inner.lock().unwrap().stopped_moved_work)
     }
 
     pub(crate) fn calls(&self) -> Vec<RecordedCall> {
@@ -908,6 +913,10 @@ impl Harness for FakeHarness {
 
     fn hurry_message(&mut self) {
         self.handle.inner.lock().unwrap().hurried += 1;
+    }
+
+    fn stop_moved_work(&mut self) {
+        self.handle.inner.lock().unwrap().stopped_moved_work += 1;
     }
 
     fn steer(

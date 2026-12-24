@@ -13,7 +13,12 @@ const OUTPUT_BYTES: u64 = 16 * 1024;
 #[derive(Default)]
 pub(super) struct StepWork {
     waited_on: HashMap<String, String>,
-    moved: HashMap<String, String>,
+    moved: HashMap<String, Moved>,
+}
+
+struct Moved {
+    task_id: String,
+    stop_asked: bool,
 }
 
 pub(super) struct EndedCommand {
@@ -44,15 +49,19 @@ impl StepWork {
     }
 
     pub(super) fn moved(&mut self, call_id: String, task_id: String) {
-        self.moved.insert(call_id, task_id);
+        let stop_asked = false;
+        self.moved.insert(call_id, Moved { task_id, stop_asked });
     }
 
     pub(super) fn runs_on(&self, call_id: &str) -> bool {
         self.moved.contains_key(call_id)
     }
 
-    pub(super) fn moved_tasks(&self) -> Vec<String> {
-        self.moved.values().cloned().collect()
+    pub(super) fn take_to_stop(&mut self) -> Vec<String> {
+        self.moved
+            .values_mut()
+            .filter_map(|moved| (!std::mem::replace(&mut moved.stop_asked, true)).then(|| moved.task_id.clone()))
+            .collect()
     }
 
     pub(super) fn ended(&mut self, notification: &Value) -> Option<EndedCommand> {
@@ -60,7 +69,7 @@ impl StepWork {
         let call_id = self
             .moved
             .iter()
-            .find_map(|(call_id, id)| (id == task_id).then(|| call_id.clone()))?;
+            .find_map(|(call_id, moved)| (moved.task_id == task_id).then(|| call_id.clone()))?;
         self.moved.remove(&call_id);
         let output = notification["output_file"]
             .as_str()
@@ -86,11 +95,6 @@ impl StepWork {
                 detail
             },
         })
-    }
-
-    pub(super) fn exited(&mut self) -> Vec<String> {
-        self.waited_on.clear();
-        self.moved.drain().map(|(call_id, _)| call_id).collect()
     }
 }
 

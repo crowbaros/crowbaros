@@ -113,11 +113,18 @@ pub(super) fn scene(name: &str) -> Scene {
             then: Vec::new(),
         },
         "follow-up" | "follow-up-taken" => Scene {
-            events: with(follow_up_thread(name == "follow-up-taken")),
+            events: with(follow_up_thread(name == "follow-up-taken", false)),
             then: Vec::new(),
         },
+        "follow-up-runs-on" => Scene {
+            events: with(follow_up_thread(true, true)),
+            then: vec![
+                action(ThreadAction::WorkBurst("burst:a1".into())),
+                action(ThreadAction::Act("a1".into())),
+            ],
+        },
         "follow-up-list" => Scene {
-            events: with(follow_up_thread(false)),
+            events: with(follow_up_thread(false, false)),
             then: vec![
                 Then::Intent(AgentIntent::DraftChanged("Then import my bookmarks".into())),
                 Then::Intent(AgentIntent::Enter),

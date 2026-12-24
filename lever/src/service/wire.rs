@@ -104,7 +104,18 @@ impl ReplyFrame {
         }
     }
 
-    pub(super) fn for_request(mut self, key: String) -> Self {
+    pub(crate) fn names_no_request(&self) -> bool {
+        matches!(
+            self.as_reply(),
+            Some(wire::Reply::Error {
+                request: None,
+                thread: None,
+                ..
+            })
+        )
+    }
+
+    pub(crate) fn for_request(mut self, key: String) -> Self {
         if let Self::Reply(reply) = &mut self
             && let wire::Reply::Error { request, .. } = reply.as_mut()
         {

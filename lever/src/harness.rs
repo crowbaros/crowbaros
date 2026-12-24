@@ -1371,6 +1371,8 @@ pub trait Harness {
     /// where it runs on, so that the message just sent is read soon. It never
     /// ends work, and does nothing where the harness has no such request.
     fn hurry_message(&mut self) {}
+    /// Asks the harness to end what [`Self::hurry_message`] moved.
+    fn stop_moved_work(&mut self) {}
     /// Requests cancellation of an active turn or subagent session.
     fn cancel_session(&mut self, session_id: &str);
     /// Answers (or withdraws with `None`) a waiting permission request.

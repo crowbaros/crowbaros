@@ -1611,8 +1611,8 @@ fn a_restored_recheck_can_only_go_to_its_original_assignment() {
             assert_eq!(reopened.current_draft(), note);
         } else {
             assert!(send.iter().any(|effect| matches!(effect,
-                AgentEffect::SendLeverCommand(AgentCommand::Recheck {thread,task,text}) |
-                AgentEffect::ResumeAndSend{command:AgentCommand::Recheck {thread,task,text},..}
+                AgentEffect::SendLeverCommand(AgentCommand::Recheck {thread,task,text,..}) |
+                AgentEffect::ResumeAndSend{command:AgentCommand::Recheck {thread,task,text,..},..}
                 if thread=="child" && task=="retry" && text==note
             )));
         }

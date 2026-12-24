@@ -140,6 +140,7 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        request: None,
         draft_key: None,
         expected_start: if thread.is_none() {
             selection.project.clone()
@@ -1824,6 +1825,7 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                request: None,
                 draft_key: None,
                 expected_start: None,
                 project: None,
@@ -1859,6 +1861,7 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                request: None,
                 draft_key: None,
                 expected_start: None,
                 project: None,
@@ -1936,6 +1939,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                request: None,
                 draft_key: None,
                 expected_start: None,
                 project: None,
@@ -2036,6 +2040,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                request: None,
                 draft_key: None,
                 expected_start: None,
                 project: None,

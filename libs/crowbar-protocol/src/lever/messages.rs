@@ -263,6 +263,9 @@ pub enum ClientRequest {
         thread: String,
         task: String,
         text: String,
+        /// The client's own ID for this message. A refusal carries it back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     Tasks {
         thread: String,
@@ -302,6 +305,9 @@ pub enum ClientRequest {
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_key: Option<String>,
+        /// The client's own ID for this message. A refusal carries it back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_start: Option<Box<ProjectStart>>,
         thread: Option<String>,
@@ -724,8 +730,9 @@ pub enum Reply {
         code: ErrorCode,
         #[serde(default = "default_error_message")]
         message: String,
-        /// Optional request ID when the error replies to a specific Share card
-        /// answer (`answer-share`).
+        /// What was refused, so that a client with several requests on their
+        /// way can tell which: the `request` or `draft_key` of a message, the
+        /// thread of a `resume`, or the request ID of an answer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
         /// The thread an `archive` or `delete` that was refused asked

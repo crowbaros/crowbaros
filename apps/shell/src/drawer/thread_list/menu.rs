@@ -339,7 +339,7 @@ impl AgentSurface {
                     agent.focused_project() == Some(&menu.id),
                     agent.manual_order(),
                     connected,
-                    !state.is_busy() && !agent.project().saving,
+                    state.may_leave() && !agent.project().saving,
                 )?,
                 rows::icon_menu(connected),
             )),

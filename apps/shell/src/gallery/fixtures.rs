@@ -1221,7 +1221,7 @@ pub(super) fn on(mut thread: ThreadSummary, instance: &str, harness: &str, model
     thread
 }
 
-pub(super) fn follow_up_thread(taken: bool) -> ResumedThread {
+pub(super) fn follow_up_thread(taken: bool, runs_on: bool) -> ResumedThread {
     let text = "How far along is it? I need the browser in ten minutes.";
     let mut update = turn(
         1,
@@ -1260,6 +1260,18 @@ pub(super) fn follow_up_thread(taken: bool) -> ResumedThread {
             documents: Vec::new(),
             delegate: None,
         }];
+    }
+    if runs_on {
+        update.state = TurnState::Done;
+        update.ended = Some(unix_now() - 10);
+        update
+            .answer
+            .push_str("\n\nThe download is about half done. I'll make it the default browser once it's installed.");
+        update.acts[0].state = ActState::Background;
+        update.acts[0].detail = Some(
+            "Moved to the background so that the Agent could read your message. Its output shows here once it ends."
+                .into(),
+        );
     }
     resumed("t-chrome", "Set Chrome as the default browser", HOME, vec![update])
 }

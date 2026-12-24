@@ -45,18 +45,12 @@ impl Composer {
         self.submitted.iter().find(|sent| sent.key.is_some())
     }
 
-    pub(in crate::agent::controller) fn submission_that_became(&self, thread: &str) -> Option<usize> {
-        self.submitted
-            .iter()
-            .position(|sent| sent.owner == thread)
-            .or_else(|| self.submitted.iter().position(|sent| is_draft(&sent.owner)))
+    pub(in crate::agent::controller) fn submission_from(&self, thread: Option<&str>) -> Option<&Submission> {
+        self.submitted.iter().find(|sent| sent.is_from(thread))
     }
 
     pub(in crate::agent::controller) fn forget_submission(&mut self, thread: Option<&str>) -> Option<Submission> {
-        let at = self.submitted.iter().position(|sent| match thread {
-            Some(thread) => sent.owner == thread,
-            None => is_draft(&sent.owner),
-        })?;
+        let at = self.submitted.iter().position(|sent| sent.is_from(thread))?;
         Some(self.submitted.remove(at))
     }
 
@@ -278,6 +272,12 @@ impl Composer {
         }
         self.submitted.retain(|sent| sent.owner != submission.owner);
         self.submitted.push(submission);
+    }
+}
+
+impl Submission {
+    fn is_from(&self, thread: Option<&str>) -> bool {
+        thread.map_or_else(|| is_draft(&self.owner), |thread| self.owner == thread)
     }
 }
 

@@ -1074,17 +1074,19 @@ ACP today:
   subagent, Lever sends `background_tasks` with that call's ID, as Ctrl+B does
   in the terminal. Claude Code moves it to the background, takes the message
   in the same turn, and reports the result in a later turn of its own. The
-  command's action says it was moved, and shows the end of its output once it
-  ends. Claude Code can move a command from about three seconds in. Lever
+  command's action is `background` until the command ends, and then shows the
+  end of its output. The thread works for that long, whether or not a turn
+  does. Claude Code can move a command from about three seconds in. Lever
   asks for one that has only begun as soon as it can be moved, once for each
   command, and never for one a subagent runs. What it can't move, such as a
   tool of Lever's, holds the message until the step ends.
 
   Lever does not use `interrupt` with `send_now`. In
   [the check](../docs/development/lever-claude-follow-ups-2026-12-24.md) it
-  ended the command and the turn. A Stop ends the commands that Lever moved,
-  in the turn they came from or a later one. While only a moved command runs
-  and no turn works, the thread has nothing to stop.
+  ended the command and the turn. A Stop of the thread, or of every thread,
+  ends the commands that Lever moved, also once their turn has ended. If one
+  has not ended after `--stop-timeout-ms`, Lever stops the harness. When the
+  harness or Lever ends first, the action is `failed` and says so.
 - **Stop and OpenCode's background work.** OpenCode's `session/cancel` stops
   only a prompt in flight. A subagent that outlives its turn, and a turn the
   harness began, go on when told to stop, so Lever stops the harness after
@@ -3559,8 +3561,8 @@ read or whether the conclusion still holds.
 
 The surface socket accepts `{"op":"recheck","thread":"t-abcdef012345","task":"task-id","text":"Does the retry limit survive a restart?"}`.
 Lever verifies the child, task and parent before it accepts the message.
-The request takes text only. If the reviewer is busy, Lever refuses it so
-the person can retry. An accepted recheck starts its own turn with a new
+The request takes text only, and a `request` ID as [`send`](#send) does. If
+the reviewer is busy, Lever refuses it so the person can retry. An accepted recheck starts its own turn with a new
 observation. The assigned answer and the group’s return stay intact.
 
 #### `research`
@@ -4892,8 +4894,9 @@ Reply:
 
 - `state`: the newest turn's state (`"working"`, `"done"`, `"stopped"`,
   `"failed"`, `"interrupted"`, or `"idle"`), or `"working"` while any subagent
-  of this thread is still working.
-- `working`: `true` while a turn or subagent on this thread is running.
+  of this thread is still working or a command of it runs in the background.
+- `working`: `true` while a turn, a subagent or a command that Lever moved to
+  the background is running on this thread.
 - `waiting`: `true` while a request of this thread (or one of its subagents)
   waits for the person.
 - `pending` on the surface socket lists the requests waiting for a person,
@@ -6311,6 +6314,10 @@ Request:
   names the key in `request` so an unrelated error cannot interrupt
   the send. After a refusal or a lost reply, the drawer uses
   [`resolve-draft`](#resolve-draft).
+- `request` is the client's own ID for the message, up to 128 bytes. A
+  refusal carries it back, so a client can tell which message was refused
+  while it asks for other things. A `draft_key` takes its place on a first
+  message that has one.
 - `project` is an optional saved project ID for a new thread only.
   Include its absolute primary path in `cwd`. Lever checks the folder's
   identity and saves the project, working directory and first turn
@@ -6423,7 +6430,8 @@ same `queued` ID:
 | `queued`, `"state":"uncertain"` | The harness may have it. Lever won't send it again |
 
 That event comes when the turn ends at the latest, so a client that waits
-for it waits no longer than the turn. `send_thread` is the exception. Its
+for it waits no longer than the turn. If Lever can't save what became of the
+message, the event and `resume` say `uncertain`. `send_thread` is the exception. Its
 one reply waits for the harness and names what happened, within the 180
 seconds [it has](#sending-and-stopping-another-thread).
 
@@ -6710,14 +6718,15 @@ saved record with `"needs_history":true` so the person can try again.
 The reply holds the thread and the newest part of its record, the
 newest 64 turns or as many as fit in 1 MiB, and at least one. It reaches back to
 the oldest turn that can still change (one that works, has a subagent that
-works, or holds a request, a Share card, or a message that waits, or the
-newest turn while an act of it is still open), however long that makes it.
+works, has a command in the background, or holds a request, a Share card, or a
+message that waits, or the newest turn while an act of it is still open), however long that makes it.
 Every turn older than the reply holds has ended. A harness can still finish
 an act it left open in an older turn, and an `act` event then says so. A turn
 goes whole into a part, so a part can be longer than 1 MiB, and one that can
 still change is never cut.
 When older turns are left, the reply carries `"more":true`, and
-[`read-turns`](#read-turns) reads them.
+[`read-turns`](#read-turns) reads them. A refusal carries the thread's ID in
+`"request"`.
 
 In a turn that cannot change, each text longer than 64 KiB is cut to its first
 64 KiB, on a character's boundary: the person's message, the answer, an act's
@@ -6773,7 +6782,8 @@ dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
 of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`). A turn the harness began itself carries
 `"origin":"harness"` and an empty `"message"`. An idle compaction has the
 same origin with `"message":"/compact"`. A thread's `"working"` is `true`
-while any of its turns or subagents still works.
+while any of its turns or subagents still works, or a command that Lever moved
+to the background still runs.
 
 Errors: `no-thread`, `invalid-request`.
 
@@ -7191,7 +7201,9 @@ A request Lever cannot answer gets one of three outcomes:
   Errors returned for an `answer-share` request also carry an optional
   `"request"` string field echoing the share request ID (for example
   `"sh-01a2b3c4d5e6"`) so the Agent's surface can correlate the failure to that
-  exact Share card regardless of dispatch order.
+  exact Share card regardless of dispatch order. A refused [`send`](#send),
+  [`recheck`](#recheck) or [`resume`](#resume) says in the same field what it
+  refuses, also when the refusal comes later.
 
 - A frame that is not JSON gets no reply, and Lever closes the connection. The
   peer connects again and states its version to go on.
@@ -7262,7 +7274,7 @@ which the examples below leave out:
 
 - **`act`** — an act started, progressed, or finished (with Lever's own `act`
   ID, `kind` in `read`, `edit`, `delete`, `move`, `search`, `command`, `think`,
-  `fetch`, `mode`, `generate_image`, `other`, `state` in `pending`, `working`, `done`, `failed`,
+  `fetch`, `mode`, `generate_image`, `other`, `state` in `pending`, `working`, `background`, `done`, `failed`,
   optional `detail`, `at`: how many bytes of the turn's `answer` had come
   when the act began, so the words before it and after it can show apart, and
   optional `order`: the thread-wide chronological sequence shared across

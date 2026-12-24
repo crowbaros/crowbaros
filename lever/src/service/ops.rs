@@ -1864,6 +1864,7 @@ impl Service {
             ),
             ClientRequest::Send {
                 draft_key,
+                request: _,
                 thread,
                 retry,
                 project: _,
@@ -2626,6 +2627,7 @@ impl Service {
             }
         }
         record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
+            || self.turns.has_moved_command(thread_id)
             || record
                 .turns
                 .iter()

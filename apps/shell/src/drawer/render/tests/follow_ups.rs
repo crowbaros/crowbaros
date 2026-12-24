@@ -41,6 +41,17 @@ fn show_threads(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
     }
 }
 
+fn go_to(view: &Entity<AgentSurface>, win: &mut VisualTestContext, keyboard: bool, (thread, title): (&str, &str)) {
+    show_threads(view, win);
+    if keyboard {
+        arrow_to_row(win, title);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+    } else {
+        click_drawer_control(view, win, &format!("thread:{thread}"));
+    }
+}
+
 fn saved(state: &str) -> [Value; 2] {
     [
         json!({"reply":"queued","thread":"source","turn":3,"queued":"q-1","state":state}),
@@ -76,25 +87,19 @@ fn every_thread_opens_by_mouse_and_keyboard_while_a_follow_up_waits(cx: &mut Tes
                     assert_eq!(text, "", "the box is ready for the next message");
                 }
 
-                if keyboard {
-                    show_threads(&view, win);
-                    arrow_to_row(win, "Monday");
-                    win.simulate_keystrokes("enter");
-                    win.run_until_parked();
-                } else {
-                    show_threads(&view, win);
-                    click_drawer_control(&view, win, "thread:child");
-                }
                 let case = format!("{width} keyboard {keyboard} answered {answered}");
+                let opened = |thread: &str| resumed(thread, json!({"turn":1,"message":"When?","state":"done"}));
+                go_to(&view, win, keyboard, ("child", "Monday"));
                 assert_eq!(open_thread(&view, win).as_deref(), Some("child"), "{case}");
-                receive(
-                    &view,
-                    win,
-                    resumed("child", json!({"turn":1,"message":"When?","state":"done"})),
-                );
-                view.read_with(win, |v, cx| {
-                    assert!(v.model.read(cx).agent.state().can_send(), "{case}");
-                });
+                if answered {
+                    receive(&view, win, opened("child"));
+                    view.read_with(win, |v, cx| {
+                        assert!(v.model.read(cx).agent.state().can_send(), "{case}");
+                    });
+                } else {
+                    go_to(&view, win, keyboard, ("source", "Choose a day"));
+                    assert_eq!(open_thread(&view, win).as_deref(), Some("source"), "{case}");
+                }
 
                 if keyboard {
                     win.simulate_keystrokes("ctrl-n");
@@ -104,14 +109,18 @@ fn every_thread_opens_by_mouse_and_keyboard_while_a_follow_up_waits(cx: &mut Tes
                 }
                 assert_eq!(open_thread(&view, win), None, "{case}");
                 view.read_with(win, |v, cx| {
-                    assert!(!v.model.read(cx).agent.state().list_view(), "{case}");
+                    let state = v.model.read(cx).agent.state();
+                    assert!(!state.list_view() && state.can_send(), "{case}");
                 });
 
                 if !answered {
                     for message in saved("confirming") {
                         receive(&view, win, message);
                     }
-                    assert_eq!(open_thread(&view, win), None, "the answer pulls nobody back: {case}");
+                    for thread in ["child", "source"] {
+                        receive(&view, win, opened(thread));
+                    }
+                    assert_eq!(open_thread(&view, win), None, "the answers pull nobody back: {case}");
                 }
                 show_threads(&view, win);
                 arrow_to_row(win, "Choose a day");
@@ -166,4 +175,28 @@ fn a_follow_up_moves_to_its_place_once_and_says_when_it_waits_for_a_step(cx: &mu
         let turn = v.model.read(cx).agent.state().turns().last().unwrap().clone();
         assert!(!turn.has_yet_to_read(&turn.steered[0]), "the Agent went on after it");
     });
+}
+
+#[gpui::test]
+fn stop_stays_while_a_moved_command_runs_on_after_its_turn(cx: &mut TestAppContext) {
+    for width in [360., 1024.] {
+        let (view, win) = drawer(cx, width, "source", Some(2));
+        let act = |state: &str| {
+            json!({"event":"act","thread":"source","turn":3,"act":"check","kind":"command","title":"cargo test",
+                "state":state,"order":1,"at":13})
+        };
+        receive(&view, win, act("working"));
+        receive(&view, win, act("background"));
+        receive(&view, win, json!({"event":"done","thread":"source","turn":3}));
+        assert_eq!(shown(win, Role::Button, "Stop"), 1, "{width}");
+        let burst = view.read_with(win, |v, cx| {
+            let state = v.model.read(cx).agent.state();
+            assert!(state.working() && state.can_send(), "{width}");
+            state.turns().last().unwrap().acts[0].clone()
+        });
+        let shows = crate::agent::types::act_display_status(&crate::agent::TurnState::Done, &burst);
+        assert_eq!(shows.label, "In the background");
+        receive(&view, win, act("failed"));
+        assert_eq!(shown(win, Role::Button, "Stop"), 0, "{width}");
+    }
 }

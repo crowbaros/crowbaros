@@ -336,7 +336,7 @@ impl AgentController {
     }
 
     pub(crate) fn can_open_desktop_target(&self) -> bool {
-        !self.state.is_busy()
+        self.state.may_leave()
             && !self.project.saving
             && !self.project.opening_folder
             && !matches!(self.project.panel, ProjectPanel::Clone(_))

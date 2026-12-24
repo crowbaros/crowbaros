@@ -1032,6 +1032,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not mark interrupted subagents: {e}"))?;
     conn.execute(
+        "UPDATE acts SET state = 'failed', detail = 'Lever stopped before the command ended.' WHERE state = 'background'",
+        [],
+    )
+    .map_err(|e| format!("could not end background commands: {e}"))?;
+    conn.execute(
         "UPDATE compactions SET state = 'cancelled', ended_at = COALESCE(ended_at, ?1) WHERE state = 'in-progress'",
         params![now],
     )

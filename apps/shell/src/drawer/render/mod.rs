@@ -817,7 +817,7 @@ impl Render for AgentSurface {
             }
         } else if state.list_view() {
             if split {
-                let free = !state.is_busy() && !controller.project.saving;
+                let free = state.may_leave() && !controller.project.saving;
                 let (label, action) = controller
                     .focused_project
                     .as_deref()
