@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod projects;
+
 use super::turn::{failure_card, field_fill, yolo_amber};
 use super::*;
 use crate::agent::controller::review::RecheckState;
@@ -8,7 +9,7 @@ use crate::drawer::{
     waits::{wait_title, wait_when},
 };
 use crowbar_actions::time_format::TimeFormat;
-pub(super) use projects::project_items;
+pub(super) use projects::action_notice;
 use std::fmt::Write as _;
 
 pub(super) fn wait_came_line(message: &str) -> String {
@@ -2820,6 +2821,7 @@ impl AgentSurface {
                 .when_some(self.message_check(controller, p, cx), gpui::ParentElement::child)
                 .when(!minimal && !tools && !list_open && ask.is_none(), |area| {
                     area.when_some(self.launch_notice(controller, p, cx), gpui::ParentElement::child)
+                        .children(action_notice(self, controller, p, cx))
                 })
                 .child(
                     div()

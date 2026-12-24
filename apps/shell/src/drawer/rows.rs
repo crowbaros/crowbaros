@@ -611,6 +611,7 @@ pub(crate) enum MenuItem {
     RemoveProject,
     ConfirmRemoval,
     CancelRemoval,
+    ProjectActions,
     ProjectSettings,
     PinProject,
     RenameProject,
@@ -651,6 +652,7 @@ impl MenuItem {
             MenuItem::RemoveProject => "remove-project",
             MenuItem::CancelRemoval => "cancel-removal",
             MenuItem::ConfirmRemoval => "confirm-removal",
+            MenuItem::ProjectActions => "project-actions",
             MenuItem::ProjectSettings => "project-settings",
             MenuItem::PinProject => "pin-project",
             MenuItem::RenameProject => "rename-project",
@@ -718,11 +720,14 @@ pub(crate) fn project_menu(
             .is_some_and(|p| p.pinned == pinned)
     };
     Some(vec![
-        vec![entry(
-            MenuItem::FocusProject,
-            if focused { "All projects" } else { "Focus on project" },
-            ready,
-        )],
+        vec![
+            entry(
+                MenuItem::FocusProject,
+                if focused { "All projects" } else { "Focus on project" },
+                ready,
+            ),
+            entry(MenuItem::ProjectActions, "Actions…", connected && ready),
+        ],
         vec![
             entry(
                 MenuItem::PinProject,

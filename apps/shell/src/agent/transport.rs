@@ -5,9 +5,9 @@
 mod drafts;
 mod images;
 mod project_actions;
+pub(crate) use project_actions::ProjectActions;
 #[cfg(test)]
-pub(crate) use project_actions::tests::project_service;
-pub(crate) use project_actions::{ProjectActions, SavedAction};
+pub(crate) use project_actions::tests::{project_service, serve_actions};
 
 use crate::agent::controller::{AgentController, DraftArchive};
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};

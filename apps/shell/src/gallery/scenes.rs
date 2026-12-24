@@ -1923,6 +1923,26 @@ pub(super) fn scene(name: &str) -> Scene {
                 Then::Event(Box::new(dirs())),
             ],
         },
+        "project-actions" | "action-review" | "action-running" | "action-failed" | "action-notice" => {
+            let mut events = project_list(false);
+            events.push(AgentEvent::Resumed(chrome_thread()));
+            let (saved, running, failed) = project_actions();
+            let mut then = vec![Then::SavedActions(saved.clone())];
+            let run = if name == "action-failed" { failed } else { running };
+            if !matches!(name, "project-actions" | "action-review") {
+                then.push(Then::Event(Box::new(AgentEvent::ProjectScript(Box::new(run)))));
+            }
+            then.push(action(match name {
+                "project-actions" => ThreadAction::InspectProject("book".into()),
+                "action-review" => ThreadAction::ReviewAction {
+                    action: saved[0].clone(),
+                    copy: None,
+                },
+                "action-notice" => ThreadAction::List,
+                _ => ThreadAction::ViewRun(1),
+            }));
+            Scene { events, then }
+        }
         "project-clone" | "project-clone-parent" => Scene {
             events: with(settled()),
             then: [

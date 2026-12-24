@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod actions;
 mod archive;
 mod clone;
 mod launch;
@@ -3702,7 +3703,7 @@ fn project_settings_return_to_the_same_heading_or_menu_button(cx: &mut TestAppCo
     assert!(!has(win, Role::Menu, "Project"));
     assert!(has(win, Role::Button, "Inspect project Books, /other/Books"));
     assert!(!has(win, Role::Button, "Inspect project Books, /work/Books"));
-    win.simulate_keystrokes("left menu down down down down down down down enter");
+    win.simulate_keystrokes("left menu down down down down down down down down enter");
     assert!(!has(win, Role::Menu, "Project"));
     let take_keyboard = |win: &mut VisualTestContext| {
         win.update(|w, cx| view.update(cx, |v, cx| v.dispatch_intent(AgentIntent::TakeKeyboard, w, cx)));

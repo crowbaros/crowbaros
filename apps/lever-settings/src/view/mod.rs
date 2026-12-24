@@ -9,6 +9,7 @@ pub(crate) mod harnesses;
 mod icons;
 mod inputs;
 mod instructions;
+mod project_actions;
 mod project_images;
 mod projects;
 pub(crate) mod providers;
@@ -44,6 +45,7 @@ actions!(lever_settings, [Next, Previous, Escape, Quit]);
 pub(crate) enum Dropdown {
     Project,
     ProjectStart(Field),
+    ActionFolder,
     ProjectSwitch(usize),
     ImageFolder,
     ImageLimit,
@@ -58,11 +60,14 @@ pub(crate) enum Dropdown {
     GeneralWidth,
 }
 
+const ACTION_SAVING: &str = "Wait for the action to finish saving.";
+
 impl Dropdown {
     fn trigger(self) -> SharedString {
         let key = match self {
             Self::ProjectSwitch(index) => return format!("project-switch-{index}-select").into(),
             Self::Project => "project-select",
+            Self::ActionFolder => "action-folder-select",
             Self::ImageFolder => "image-folder-select",
             Self::ImageLimit => "image-limit-select",
             Self::ProjectStart(Field::Harness) => "project-harness-select",
@@ -89,6 +94,8 @@ pub(crate) struct LeverSettingsView {
     project_images: Option<tasks::ImageEditor>,
     instructions: Entity<instructions::Instructions>,
     image_folder_input: Entity<TextInput>,
+    action_name_input: Entity<TextInput>,
+    action_command_input: Entity<TextInput>,
     browse: browse::Browse,
     pub(crate) providers: crate::state::ProviderSettingsState,
     pub(crate) backend: Arc<dyn LeverBackend>,
@@ -164,6 +171,8 @@ impl LeverSettingsView {
         let new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
         let edit_secret_input = make_masked_input("New secret value", 512, palette, cx);
         let image_folder_input = make_input("Image folder path", "Absolute folder path", 4096, true, palette, cx);
+        let action_name_input = make_input("Action name", "Build PDF", 1024, false, palette, cx);
+        let action_command_input = make_input("Command", "make pdf", 64 * 1024, true, palette, cx);
         let project_folder_input = make_input("Project folder", "Absolute project folder", 4096, true, palette, cx);
         let new_model_id_input = make_input("Model ID", "provider/model-id", 160, true, palette, cx);
         let new_model_name_input = make_input("Model name", "Display name", 120, false, palette, cx);
@@ -332,6 +341,14 @@ impl LeverSettingsView {
             }));
         }
 
+        for input in [&action_name_input, &action_command_input] {
+            subs.push(cx.subscribe(input, |this, _, event: &TextInputEvent, cx| {
+                if matches!(event, TextInputEvent::Changed) {
+                    project_actions::pull_action_inputs(this, cx);
+                }
+            }));
+        }
+
         if let Some(rx) = live_rx {
             cx.spawn(async move |this, cx| {
                 while let Ok(event) = rx.recv().await {
@@ -362,12 +379,14 @@ impl LeverSettingsView {
                                 this.providers.secret_clear = false;
                                 inputs::clear_entry(&this.provider_secret_input, cx);
                                 this.projects.invalidate();
+                                this.projects.actions.disconnected();
                                 this.project_images = None;
                                 this.open_dropdown = None;
                                 this.sync_input_disabled(cx);
                             }
                             LiveEvent::Projects(result) => {
                                 this.projects.replace(result);
+                                this.projects.actions.refresh();
                             }
                             LiveEvent::Instances(snapshot) => {
                                 if this.state.snapshot() != snapshot.as_ref() {
@@ -420,6 +439,8 @@ impl LeverSettingsView {
             project_images: None,
             instructions,
             image_folder_input,
+            action_name_input,
+            action_command_input,
             browse: browse::Browse::default(),
             backend,
             palette,
@@ -515,6 +536,7 @@ impl LeverSettingsView {
             PageId::Threads if self.project_limits_open && self.state.connected => {
                 window.focus(&self.project_folder_input.focus_handle(cx), cx);
             }
+            PageId::Projects if self.projects.actions.saving => {}
             PageId::Harnesses if self.state.add_wizard.is_some() => self.focus_wizard(window, cx),
             PageId::Harnesses if self.state.selected_instance().is_some() => self.focus_detail(window, cx),
             page => {
@@ -681,7 +703,11 @@ impl LeverSettingsView {
                     outcome: NavigateOutcome::BlockedByDraft,
                 };
             }
-            if self.providers.saving || self.projects.saving || self.state.install.busy() {
+            if self.providers.saving
+                || self.projects.saving
+                || self.projects.actions.saving
+                || self.state.install.busy()
+            {
                 return self.navigation_blocked("Wait for the current operation to finish.", cx);
             }
             if self.providers.draft_is_dirty() {
@@ -716,7 +742,7 @@ impl LeverSettingsView {
             if next == PageId::Projects
                 && let Some(project_id) = destination.project_id
             {
-                self.projects.select(project_id);
+                self.open_project(project_id);
             }
             self.finish_page_change(cx);
             self.restore_focus(window, cx);
@@ -731,7 +757,12 @@ impl LeverSettingsView {
             if self.projects.saving || self.project_images.is_some() {
                 return self.navigation_blocked("Finish editing this project first.", cx);
             }
-            self.projects.select(project_id);
+            if !self.open_project(project_id) {
+                cx.notify();
+                return ControlReply::Ok {
+                    outcome: NavigateOutcome::BlockedByDraft,
+                };
+            }
             self.open_dropdown = None;
         }
         cx.notify();
@@ -757,11 +788,35 @@ impl LeverSettingsView {
         if self.providers.saving {
             return false;
         }
-        if self.providers.draft_is_dirty() {
+        if self.projects.actions.saving {
+            self.state.notice = Some(ACTION_SAVING.into());
+            return false;
+        }
+        if self.providers.draft_is_dirty() || self.projects.actions.dirty() {
             self.state.confirm = Some(PendingConfirm::DiscardUnsavedClose);
             return false;
         }
         true
+    }
+
+    fn open_project(&mut self, id: String) -> bool {
+        let opens = self.projects.selected.as_ref() == Some(&id) || !self.keeps_action_draft();
+        if opens {
+            self.projects.select(id);
+        }
+        opens
+    }
+
+    fn keeps_action_draft(&mut self) -> bool {
+        if self.projects.actions.saving {
+            self.state.notice = Some(ACTION_SAVING.into());
+            return true;
+        }
+        if self.projects.actions.dirty() {
+            self.state.notice = Some("Save or cancel the open action first.".into());
+            return true;
+        }
+        false
     }
 
     fn accept_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -773,7 +828,7 @@ impl LeverSettingsView {
                     ProviderDestination::Page(page) => self.state.set_page_local(*page, self.backend.as_ref()),
                     ProviderDestination::Project(id) => {
                         self.state.set_page_local(PageId::Projects, self.backend.as_ref());
-                        self.projects.select(id.clone());
+                        self.open_project(id.clone());
                     }
                     _ => {}
                 }
@@ -863,6 +918,15 @@ impl LeverSettingsView {
         }
         if self.project_images.is_some() {
             self.close_project_images(window, cx);
+            return;
+        }
+        let projects_shown = self.state.page == PageId::Projects && self.state.connected && self.projects.loaded;
+        if projects_shown && self.projects.actions.form.is_some() {
+            if self.keeps_action_draft() {
+                cx.notify();
+            } else {
+                project_actions::close_action_form(self, window, cx);
+            }
             return;
         }
         if self.state.page == PageId::Threads && std::mem::take(&mut self.project_limits_open) {
@@ -1074,6 +1138,7 @@ impl LeverSettingsView {
                             (self.state.draft_is_dirty(), "harness"),
                             (self.providers.draft_is_dirty(), "Provider"),
                             (self.instructions.read(cx).has_unsaved(cx), "instruction"),
+                            (self.projects.actions.dirty(), "project action"),
                         ];
                         let names: Vec<_> = unsaved
                             .iter()
@@ -1115,7 +1180,11 @@ impl LeverSettingsView {
                 }
                 PendingConfirm::Install { .. } => return None,
                 PendingConfirm::StopInstallClose { name } => (
-                    if self.state.close_discards_edits() || self.providers.draft_is_dirty() {
+                    if self.state.close_discards_edits()
+                        || self.providers.draft_is_dirty()
+                        || self.projects.actions.dirty()
+                        || self.instructions.read(cx).has_unsaved(cx)
+                    {
                         format!("{name} is still installing. Closing stops it and discards your unsaved edits.")
                     } else {
                         format!("{name} is still installing. Closing stops it.")
@@ -1241,6 +1310,7 @@ impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         self.reconcile_editor(window, cx);
+        project_actions::load_actions(self, window, cx);
         browse::leave(self);
         self.follow_project(window, cx);
         self.focus_confirmation(window, cx);

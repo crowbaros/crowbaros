@@ -6,7 +6,7 @@ from scenarios.agent_threads import StubModelSession
 
 SPARE = 'spare/spare-1'
 STUB = 'stub/stub-1'
-PROJECT_MENU_ITEMS = 8
+PROJECT_MENU_ITEMS = 9
 
 
 def run(session):

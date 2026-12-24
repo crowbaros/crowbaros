@@ -19,6 +19,7 @@ pub(crate) use crowbar_protocol::lever::{
 mod events;
 mod formatting;
 mod mark;
+mod project_action;
 mod requests;
 mod turn;
 mod video;
@@ -26,6 +27,7 @@ mod video;
 pub(crate) use events::*;
 pub(crate) use formatting::*;
 pub(crate) use mark::*;
+pub(crate) use project_action::*;
 pub(crate) use requests::*;
 pub(crate) use turn::*;
 pub(crate) use video::*;

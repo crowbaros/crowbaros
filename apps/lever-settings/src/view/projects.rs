@@ -29,7 +29,7 @@ fn project_picker(view: &LeverSettingsView, window: &mut Window, cx: &mut Contex
                 WidgetCtx::new(&focus, focus.is_focused(window), view.palette),
                 view.action_cb(cx, move |this, window, cx| {
                     this.close_dropdown(window, cx);
-                    this.projects.select(id.clone());
+                    this.open_project(id.clone());
                     cx.notify();
                 }),
             ));
@@ -329,22 +329,28 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
             palette,
         ));
     }
-    if projects.items.is_empty() {
-        return body.child(message(
-            "projects-empty",
-            "Open a folder from the Agent drawer to set its starting choices.".into(),
-            palette.muted,
-            palette,
-        ));
+    let empty = projects.items.is_empty();
+    if !empty {
+        body = body.child(project_picker(view, window, cx));
     }
-    body = body.child(project_picker(view, window, cx));
     let Some(project) = projects.current() else {
-        return body.child(message(
-            "project-gone",
-            "This project is no longer available. Choose a project above.".into(),
-            palette.warning,
-            palette,
-        ));
+        let (id, says, color) = if empty {
+            (
+                "projects-empty",
+                "Open a folder from the Agent drawer to set its starting choices.",
+                palette.muted,
+            )
+        } else {
+            (
+                "project-gone",
+                "This project is no longer available. Choose a project above.",
+                palette.warning,
+            )
+        };
+        return body.child(
+            super::project_actions::stranded(view, window, cx)
+                .unwrap_or_else(|| div().child(message(id, says.into(), color, palette))),
+        );
     };
     let focus = view.focus_for("project-check", cx);
     let check = subtle_button(
@@ -397,7 +403,9 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
         body = body.child(message("project-priority", note.into(), palette.muted, palette));
     }
     let note = limits(snapshot, project);
+    let id = project.id.clone();
     body.when(!note.is_empty(), |d| {
         d.child(message("project-limits-note", note, palette.muted, palette))
     })
+    .child(super::project_actions::render(view, &id, window, cx))
 }

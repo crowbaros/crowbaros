@@ -14,6 +14,15 @@ pub struct ListProjects {
     pub cursor: Option<u32>,
 }
 
+/// The most actions one project can save.
+pub const MAX_PROJECT_ACTIONS: usize = 16;
+/// The most bytes the JSON of a project's actions can take in all.
+pub const MAX_PROJECT_ACTIONS_BYTES: usize = 12 * 1024;
+/// The most bytes an action's name can take.
+pub const MAX_PROJECT_ACTION_NAME_BYTES: usize = 128;
+/// The most bytes an action's command or folder can take.
+pub const MAX_PROJECT_ACTION_COMMAND_BYTES: usize = 4096;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectScript {
@@ -26,6 +35,15 @@ pub struct ProjectScript {
     pub folder: Option<String>,
     #[serde(default)]
     pub run_on_copy_create: bool,
+}
+
+impl ProjectScript {
+    /// Whether one project can save all of `actions`, by their number and
+    /// their size together.
+    pub fn fit(actions: &[Self]) -> bool {
+        actions.len() <= MAX_PROJECT_ACTIONS
+            && serde_json::to_vec(actions).is_ok_and(|json| json.len() <= MAX_PROJECT_ACTIONS_BYTES)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

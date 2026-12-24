@@ -450,6 +450,7 @@ pub(crate) enum AgentEvent {
         working: Vec<String>,
         waiting: Vec<String>,
     },
+    ProjectScript(Box<crowbar_protocol::lever::ProjectScriptRun>),
     /// Every wait that outlasts its turn.
     Waits(Vec<WaitWire>),
     /// One wait changed, or ended.

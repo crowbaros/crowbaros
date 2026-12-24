@@ -2,6 +2,8 @@
 //! Lever Settings: the CrowbarOS app for setting up harness instances,
 //! new-thread defaults, and the Agent's surface.
 
+#[cfg(all(test, feature = "gallery"))]
+mod action_tests;
 mod backend;
 mod drawer_place;
 #[cfg(feature = "gallery")]

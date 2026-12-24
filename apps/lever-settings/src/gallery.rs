@@ -13,9 +13,9 @@ use crowbar_protocol::lever::{
     GuidanceTarget, HarnessGuidance, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
     ImageGenerationStatusWire, InstanceModelsConfig, InstanceState, InstancesSnapshot, InstructionSource,
     InstructionState, LastPick, ModelInfo, NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityRule,
-    ProjectCapabilityStatus, ProjectDelegation, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire,
-    RepositoryGuidance, Route, RouteCandidate, SecretValue, SessionInstructions, StatusInfo, SwitchInfo, TitleModel,
-    resolve_image_route,
+    ProjectCapabilityStatus, ProjectDelegation, ProjectInfo, ProjectScript, ProjectSetupTrust, ProjectSummary,
+    ProviderKeyStatus, ProviderKind, ProviderStatusWire, RepositoryGuidance, Route, RouteCandidate, SecretValue,
+    SessionInstructions, StatusInfo, SwitchInfo, TitleModel, UpdateProject, resolve_image_route,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -40,6 +40,8 @@ pub(crate) const SCENES: &[&str] = &[
     "project-limits",
     "project-instructions",
     "project-instructions-empty",
+    "project-actions",
+    "project-actions-empty",
     "project-capabilities",
     "project-capabilities-off",
     "project-capabilities-missing",
@@ -255,6 +257,60 @@ impl GalleryHome {
     }
 }
 
+pub(crate) fn sample_actions(scene: &str) -> ProjectInfo {
+    let project = sample_project();
+    let script = |id: &str, name: &str, command: &str, folder: Option<&str>, run_on_copy_create| ProjectScript {
+        id: id.into(),
+        name: name.into(),
+        command: command.into(),
+        icon: None,
+        folder: folder.map(str::to_owned),
+        run_on_copy_create,
+    };
+    let scripts = if scene == "project-actions" {
+        vec![
+            script(
+                "pdf",
+                "Build PDF",
+                "make pdf && cp build/manual.pdf ~/Documents/",
+                None,
+                true,
+            ),
+            script(
+                "tests",
+                "Run tests",
+                "cargo test --locked",
+                Some("/projects/manual"),
+                false,
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
+    let trusted = scripts.first().map(|script: &ProjectScript| ProjectSetupTrust {
+        script_id: script.id.clone(),
+        command: script.command.clone(),
+        copy_path: "/copies/c-release/release".into(),
+    });
+    ProjectInfo {
+        id: project.id,
+        revision: "one".into(),
+        name: project.name,
+        path: project.primary,
+        folders: project.folders,
+        pinned: false,
+        defaults: Default::default(),
+        default_workspace: String::new(),
+        scripts,
+        trusted_setup: Some(trusted.into_iter().collect()),
+        thread_count: 0,
+        exists_on_disk: true,
+        is_git_repo: true,
+        copies: Vec::new(),
+        copies_before: None,
+    }
+}
+
 pub(crate) struct GalleryBackend {
     capabilities: std::sync::Mutex<CapabilityStatus>,
     home: std::sync::Mutex<GalleryHome>,
@@ -262,6 +318,7 @@ pub(crate) struct GalleryBackend {
     pub(crate) opened: std::sync::Mutex<Vec<String>>,
     #[cfg(test)]
     pub(crate) saved_after_guidance: std::sync::Mutex<Option<AgentHomeRequest>>,
+    pub(crate) actions: std::sync::Mutex<ProjectInfo>,
 }
 
 impl GalleryBackend {
@@ -347,6 +404,7 @@ impl GalleryBackend {
             opened: std::sync::Mutex::default(),
             #[cfg(test)]
             saved_after_guidance: std::sync::Mutex::default(),
+            actions: std::sync::Mutex::new(sample_actions(scene)),
         };
         (backend, state)
     }
@@ -522,6 +580,43 @@ impl LeverBackend for GalleryBackend {
 
     fn set_project_start(&self, _change: crowbar_protocol::lever::SetProjectStart) -> Result<(), BackendError> {
         Ok(())
+    }
+
+    fn project_info(&self, project: &str) -> Result<ProjectInfo, BackendError> {
+        let info = self.actions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(ProjectInfo {
+            id: project.into(),
+            ..info.clone()
+        })
+    }
+
+    fn update_project(&self, change: UpdateProject) -> Result<String, BackendError> {
+        let mut info = self.actions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if change.expected_revision.as_deref() != Some(&info.revision) {
+            return Err(BackendError::Refused {
+                code: "project-changed".into(),
+                message: "The project changed, so nothing was saved. Check its actions and try again.".into(),
+            });
+        }
+        if let Some(scripts) = change.scripts {
+            let trusted = info.trusted_setup.take().unwrap_or_default();
+            info.trusted_setup = Some(
+                trusted
+                    .into_iter()
+                    .filter(|trust| {
+                        scripts
+                            .iter()
+                            .any(|script| script.id == trust.script_id && info.scripts.contains(script))
+                    })
+                    .collect(),
+            );
+            info.scripts = scripts;
+        }
+        if let Some(trusted) = change.trusted_setup {
+            info.trusted_setup = Some(trusted);
+        }
+        info.revision.push('+');
+        Ok(info.revision.clone())
     }
 
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError> {
@@ -1209,6 +1304,8 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
         }
         "project-instructions"
         | "project-instructions-empty"
+        | "project-actions"
+        | "project-actions-empty"
         | "project-capabilities"
         | "project-capabilities-off"
         | "project-capabilities-missing" => {

@@ -116,6 +116,11 @@ changed and which skills and tools Lever offers it. The
 [instruction checks](lever-project-instructions-2026-12-23.md) cover the
 real Codex, Claude Code and OpenCode CLIs.
 
+Name a project's actions in Lever Settings or ask the Agent to prepare
+them. The [project menu](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
+reviews the command and folder, runs it and follows its output. A run the
+Agent starts appears in the same place.
+
 The person and surface sockets can [prepare, list and cancel a project copy](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy)
 without a Model. The [copy checks](lever-project-copies-recheck-2026-12-16.md)
 cover current work, clean local Git revisions, exclusions and failed

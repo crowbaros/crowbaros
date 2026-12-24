@@ -746,6 +746,27 @@ impl Service {
         self.harnesses.harness_mut(&HarnessKey::Probe(instance_id.to_string()))
     }
 
+    /// Why Lever cannot tell this instance's main agent from its helpers, if it
+    /// cannot. The thread's harness answers for itself once it has started, and the
+    /// version until then.
+    pub(super) fn callers_unknown(
+        &self,
+        thread: Option<&str>,
+        instance: &crowbar_protocol::lever::HarnessInstanceConfig,
+    ) -> Option<&'static str> {
+        if !crate::factory::describe(instance.kind).identifies_review_caller {
+            return Some("This thread’s harness cannot delegate tasks through Lever.");
+        }
+        let running = thread
+            .filter(|thread| self.review_parent_slot(thread) == Some(instance.id.as_str()))
+            .and_then(|thread| self.thread_harness(thread))
+            .filter(|harness| harness.is_initialized());
+        match running {
+            Some(harness) => harness.callers_unknown(),
+            None => crate::factory::callers_unknown(instance.kind, self.instance_status(instance).version.as_deref()),
+        }
+    }
+
     pub(super) fn slot_instance_id(&self, key: &HarnessKey) -> Option<String> {
         self.harnesses
             .instance_of(key)

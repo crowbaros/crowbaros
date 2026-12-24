@@ -519,11 +519,15 @@ class StubModelSession:
 
     def refresh_lever_models(self):
         """Runs the exact `models` refresh `crowbar-agent login` sends on Lever's person socket."""
+        return self.lever_person({'op': 'models', 'refresh': True}, timeout=60)
+
+    def lever_person(self, request, timeout=10):
+        """Send one framed request on Lever's person socket as the person."""
         return self.session.ask_framed(
             f'/run/user/{void_base.PERSON_UID}/crowbar-lever/person',
-            {'op': 'models', 'refresh': True},
+            request,
             user=self.person,
-            timeout=60,
+            timeout=timeout,
         )
 
     def lever_surface(self, request):

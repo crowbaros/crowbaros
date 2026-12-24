@@ -251,7 +251,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                         | agent::AgentEvent::Connected { .. }
                         | agent::AgentEvent::Disconnected
                 );
-                let launcher_changed = matches!(
+                let mut launcher_changed = matches!(
                     *agent_event,
                     agent::AgentEvent::Projects(..)
                         | agent::AgentEvent::Activity { .. }
@@ -265,8 +265,14 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                         | agent::AgentEvent::Status(_)
                         | agent::AgentEvent::Disconnected
                 );
+                let offline = matches!(*agent_event, agent::AgentEvent::Disconnected);
+                let action_changed = matches!(*agent_event, agent::AgentEvent::ProjectScript(_));
                 if drawer::handle_agent_event(model, *agent_event, cx) {
                     refresh = true;
+                    launcher_changed |= action_changed;
+                }
+                if offline {
+                    model.update(cx, |m, _| m.scripts.disconnected());
                 }
                 if scripts_changed {
                     launcher::refresh_scripts(model, true, cx);
@@ -432,10 +438,19 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 launcher::refresh_entries(model, cx);
                 refresh = true;
             }
-            Event::ProjectActionFinished(result) => {
-                model.update(cx, |m, _| m.scripts.finish(result));
+            Event::ProjectActionFinished(key, result) => {
+                if matches!(result, Err(agent::types::RunFailure::Changed(_))) {
+                    launcher::refresh_scripts(model, true, cx);
+                }
+                model.update(cx, |m, _| m.scripts.finish(key, result));
+                drawer::project_actions_changed(model, cx);
                 launcher::refresh_entries(model, cx);
             }
+            Event::ProjectActionStopFailed(key, message) => {
+                model.update(cx, |m, _| m.scripts.stop_failed(key, message));
+                drawer::project_actions_changed(model, cx);
+            }
+            Event::CheckProjectActions => launcher::refresh_scripts(model, false, cx),
             Event::LauncherUsage(usage) => {
                 model.update(cx, |m, _| m.launcher_history.restore(usage));
                 if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {

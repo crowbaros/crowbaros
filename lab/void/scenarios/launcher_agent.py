@@ -122,7 +122,7 @@ def run(session):
         saved = stub.lever_surface({'op': 'open-project', 'path': folder})
         session.check('Lever saves the LauncherBook project', saved['reply'] == 'project-saved')
         action = {'id': 'proof', 'name': 'Build proof', 'command': 'pwd > proof.txt'}
-        updated = stub.lever_surface({'op': 'update-project', 'project': saved['project'], 'scripts': [action]})
+        updated = stub.lever_person({'op': 'update-project', 'project': saved['project'], 'scripts': [action]})
         session.check('Lever saves the named action', updated['reply'] == 'project-updated')
         session.wait('the shell lists LauncherBook',
                      lambda: any(p['id'] == saved['project'] for p in session.agent_view().get('projects', [])))

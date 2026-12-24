@@ -1,8 +1,12 @@
 use super::{
-    ActionFolders, Caller, CheckedActions, Operation, PendingProjectAction, Plan, ProjectRow, RequestOutcome, Service,
-    UNAVAILABLE, WireReply, invalid, label, mcp, project_error, refused, selected_project,
+    ActionFolders, Caller, CheckedActions, Operation, PendingProjectAction, Plan, ProjectError, ProjectRow,
+    RequestOutcome, Service, UNAVAILABLE, WireReply, invalid, label, mcp, project_error, refused, selected_project,
+    stale,
 };
-use crowbar_protocol::lever::{ListProjects, ProjectCopies, ProjectIcon, SetProjectStart, UpdateProject};
+use crowbar_protocol::lever::{
+    ListProjects, MAX_PROJECT_ACTION_COMMAND_BYTES as MAX_COMMAND, MAX_PROJECT_ACTION_NAME_BYTES as MAX_NAME,
+    ProjectCopies, ProjectIcon, ProjectScript, SetProjectStart, UpdateProject,
+};
 
 fn validate(change: &UpdateProject) -> Result<(), RequestOutcome> {
     if change.name.is_none()
@@ -25,15 +29,15 @@ fn validate(change: &UpdateProject) -> Result<(), RequestOutcome> {
         return Err(invalid("Choose an available project icon."));
     }
     if let Some(scripts) = &change.scripts {
-        if scripts.len() > 16 || serde_json::to_vec(scripts).map_or(true, |s| s.len() > 12 * 1024) {
+        if !ProjectScript::fit(scripts) {
             return Err(invalid("Save up to 16 project actions in 12 KiB of JSON."));
         }
         for script in scripts {
-            if !label(&script.id, 128)
-                || !label(&script.name, 128)
-                || script.icon.as_deref().is_some_and(|text| !label(text, 128))
-                || script.folder.as_deref().is_some_and(|path| !label(path, 4096))
-                || !label(&script.command, 4096)
+            if !label(&script.id, MAX_NAME)
+                || !label(&script.name, MAX_NAME)
+                || script.icon.as_deref().is_some_and(|text| !label(text, MAX_NAME))
+                || script.folder.as_deref().is_some_and(|path| !label(path, MAX_COMMAND))
+                || !label(&script.command, MAX_COMMAND)
             {
                 return Err(invalid(
                     "Use readable action names, IDs and icons up to 128 bytes, and single-line commands and folders up to 4 KiB.",
@@ -104,7 +108,14 @@ impl Operation {
                             .recorded()
                             .action_copy(&current.id, path, service.pending_copy_key(&current.id))
                     })
-                    .map_err(project_error)?;
+                    .map_err(|error| match error {
+                        ProjectError::Changed(agent) => stale(
+                            caller,
+                            "The project changed, so nothing was saved. Check its actions and try again.",
+                            agent,
+                        ),
+                        error => project_error(error),
+                    })?;
                 Ok(Plan::Edit {
                     current: Box::new(current),
                     next: Box::new(next),

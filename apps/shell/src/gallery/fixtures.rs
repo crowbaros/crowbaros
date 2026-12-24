@@ -2014,3 +2014,55 @@ pub(super) fn project_list(concurrent: bool) -> Vec<AgentEvent> {
         efforts(),
     ]
 }
+
+pub(super) fn project_actions() -> (
+    Vec<std::sync::Arc<crate::agent::types::SavedAction>>,
+    crowbar_protocol::lever::ProjectScriptRun,
+    crowbar_protocol::lever::ProjectScriptRun,
+) {
+    use crate::agent::types::SavedAction;
+    use crowbar_protocol::lever::{ProjectCopyLocation, ProjectScriptRun, ProjectScriptStatus};
+
+    let folder = format!("{HOME}/Writing/Manuscript");
+    let mut pdf = SavedAction::sample("book", "pdf", &folder);
+    pdf.project_name = "Manuscript".into();
+    pdf.command =
+        "pandoc chapters/*.md --toc --pdf-engine=xelatex --metadata title='The Harbor' -o build/book.pdf".into();
+    pdf.copies.push(ProjectCopyLocation {
+        id: "c-book".into(),
+        path: format!("{HOME}/Copies/c-book/Manuscript"),
+        folder: folder.clone(),
+        branch: Some("shorter-opening".into()),
+    });
+    let mut tests = pdf.clone();
+    tests.script_id = "tests".into();
+    tests.name = "Run tests".into();
+    tests.command = "make check".into();
+    let running = ProjectScriptRun {
+        run_id: "a-1".into(),
+        project: "book".into(),
+        script_id: "pdf".into(),
+        name: pdf.name.clone(),
+        command: pdf.command.clone(),
+        cwd: folder,
+        thread_id: None,
+        setup: false,
+        status: ProjectScriptStatus::Running,
+        elapsed_ms: 74_000,
+        stdout: (1..=14).map(|n| format!("Reading chapters/{n:02}.md\n")).collect(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+        exit_code: None,
+        signal: None,
+        diagnostic: None,
+    };
+    let failed = ProjectScriptRun {
+        status: ProjectScriptStatus::Failed,
+        stderr: "chapters/09.md:41: missing figure harbor-map.png\nError producing PDF.\n".into(),
+        exit_code: Some(43),
+        diagnostic: Some("The command failed (exit status: 43). Check its output before retrying.".into()),
+        ..running.clone()
+    };
+    (vec![pdf.into(), tests.into()], running, failed)
+}

@@ -289,6 +289,11 @@ pub(crate) enum ThreadAction {
     CancelClone,
     OpenClone,
     InspectProject(String),
+    ReviewAction {
+        action: std::sync::Arc<crate::agent::types::SavedAction>,
+        copy: Option<String>,
+    },
+    ViewRun(u64),
     OpenProjectFolder {
         project: String,
         index: usize,
@@ -466,6 +471,14 @@ pub(crate) enum ThreadAction {
     OpenDraft(String),
     /// Discard an unsent new-thread draft row by its local draft ID.
     DiscardDraft(String),
+}
+
+impl ThreadAction {
+    pub(crate) fn project_settings(project: &str) -> Self {
+        Self::OpenSettings {
+            page: Some(crowbar_protocol::lever::project_settings_page(project)),
+        }
+    }
 }
 
 /// Where a quote came from: a window, the clipboard, or a place in a thread.

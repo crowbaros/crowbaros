@@ -978,6 +978,22 @@ impl Harness for AcpHarness {
         self.session_models.get(session_id).map(String::as_str)
     }
 
+    fn review_calls_ready(&self) -> std::task::Poll<bool> {
+        std::task::Poll::Ready(self.dialect.callers_unknown().is_none())
+    }
+
+    fn requires_session_token(&self) -> bool {
+        self.dialect.requires_session_token()
+    }
+
+    fn caller_not_named(&mut self) {
+        self.dialect.caller_not_named();
+    }
+
+    fn callers_unknown(&self) -> Option<&'static str> {
+        self.dialect.callers_unknown()
+    }
+
     fn session_current_mode(&self, session_id: &str) -> Option<&str> {
         self.session_modes.confirmed.get(session_id).map(String::as_str)
     }

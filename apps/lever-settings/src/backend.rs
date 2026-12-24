@@ -12,9 +12,9 @@ use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonReques
 use crowbar_protocol::lever::{
     AgentHomeReply, AgentHomeRequest, CapabilitySettings, CapabilityStatus, ClientRequest, DelegationSettings,
     EffortInfo, Event, Guidance, GuidanceTarget, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot,
-    NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityQuery, ProjectCapabilityStatus, ProjectDelegation,
-    ProjectSummary, ProviderConfig, Reply, SecretValue, ServerMessage, SetProjectStart, StatusInfo, TitleModel,
-    read_reply,
+    ListProjects, NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityQuery, ProjectCapabilityStatus,
+    ProjectDelegation, ProjectInfo, ProjectSummary, ProviderConfig, Reply, SecretValue, ServerMessage, SetProjectStart,
+    StatusInfo, TitleModel, UpdateProject, read_reply,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -117,6 +117,8 @@ pub(crate) trait LeverBackend: Send + Sync {
     }
     fn efforts_in(&self, cwd: Option<&str>, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError>;
     fn set_project_start(&self, change: SetProjectStart) -> Result<(), BackendError>;
+    fn project_info(&self, project: &str) -> Result<ProjectInfo, BackendError>;
+    fn update_project(&self, change: UpdateProject) -> Result<String, BackendError>;
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError>;
     fn set_delegation(&self, expected: DelegationSettings, delegation: DelegationSettings) -> Result<(), BackendError>;
     fn set_project_delegation(
@@ -664,6 +666,40 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
+    fn project_info(&self, project: &str) -> Result<ProjectInfo, BackendError> {
+        let mut cursor = None;
+        loop {
+            let query = ListProjects {
+                search: Some(project.to_owned()),
+                limit: Some(16),
+                cursor,
+                ..Default::default()
+            };
+            let Reply::ProjectList(page) = self.request(&ClientRequest::ListProjects(query))? else {
+                return Err(BackendError::Transport(
+                    "Lever did not list this project’s actions.".into(),
+                ));
+            };
+            if let Some(info) = page.projects.into_iter().find(|info| info.id == project) {
+                return Ok(info);
+            }
+            if page.cursor.is_none() || page.cursor <= cursor {
+                return Err(BackendError::Transport("This project is no longer available.".into()));
+            }
+            cursor = page.cursor;
+        }
+    }
+
+    fn update_project(&self, change: UpdateProject) -> Result<String, BackendError> {
+        let project = change.project.clone();
+        match self.request(&ClientRequest::UpdateProject(change))? {
+            Reply::ProjectUpdated { project: id, revision } if id == project => Ok(revision),
+            _ => Err(BackendError::Transport(
+                "Lever did not confirm these actions. Check the project and try again.".into(),
+            )),
+        }
+    }
+
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError> {
         match self.request(&ClientRequest::SetNewThread { new_thread })? {
             Reply::NewThread { new_thread } => Ok(new_thread),
@@ -1097,6 +1133,70 @@ mod tests {
             })
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_actions_are_read_by_id_across_pages_and_saved_against_the_revision_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("person.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let info = |id: &str| {
+            serde_json::json!({
+                "id": id, "revision": "one", "name": "Book", "path": "/work/book", "folders": [], "pinned": false,
+                "defaults": {}, "default_workspace": "", "scripts": [], "thread_count": 0, "exists_on_disk": true,
+                "is_git_repo": false, "copies": []
+            })
+        };
+        let change = UpdateProject {
+            project: "p-1".into(),
+            expected_revision: Some("one".into()),
+            scripts: Some(vec![]),
+            ..Default::default()
+        };
+        let list = |cursor| {
+            ClientRequest::ListProjects(ListProjects {
+                search: Some("p-1".into()),
+                limit: Some(16),
+                cursor,
+                ..Default::default()
+            })
+        };
+        let exchanges = [
+            (
+                list(None),
+                serde_json::json!({"reply":"project-list","projects":[info("p-10")],"cursor":16}),
+            ),
+            (
+                list(Some(16)),
+                serde_json::json!({"reply":"project-list","projects":[info("p-1")]}),
+            ),
+            (
+                ClientRequest::UpdateProject(change.clone()),
+                serde_json::json!({"reply":"project-updated","project":"p-10","revision":"two"}),
+            ),
+            (
+                ClientRequest::UpdateProject(change.clone()),
+                serde_json::json!({"reply":"project-updated","project":"p-1","revision":"two"}),
+            ),
+        ];
+        let server = std::thread::spawn(move || {
+            for (expected, reply) in exchanges {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+                stream
+                    .write_all(&encode_frame(&serde_json::json!({"version": VERSION_1})))
+                    .unwrap();
+                let request: ClientRequest =
+                    serde_json::from_slice(&read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap()).unwrap();
+                assert_eq!(request, expected);
+                stream.write_all(&encode_frame(&reply)).unwrap();
+            }
+        });
+        let backend = LiveLeverBackend::new(sock, None, dir.path().join("launcher.sock"));
+        assert_eq!(backend.project_info("p-1").unwrap().id, "p-1");
+        assert!(backend.update_project(change.clone()).is_err());
+        assert_eq!(backend.update_project(change).unwrap(), "two");
+        server.join().unwrap();
     }
 
     #[test]

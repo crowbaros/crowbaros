@@ -767,7 +767,19 @@ that takes no other program's word for who is asking.
   The shell reads named actions with `ListProjects` on the surface
   socket in the background. After review, `RunProjectScript` names the
   project, action and expected revision. Lever checks the caller and
-  owns execution. The shell grants no thread access or setup trust.
+  owns execution. On this socket Lever takes a project's name, pin and
+  icon, and runs actions already saved. It refuses changes to actions,
+  starting choices and setup trust, refuses setup runs and runs in a
+  thread, and leaves the saved trust out of the list. The person changes
+  actions and trust in Lever Settings.
+  The launcher and the drawer share the review's text and one list of
+  runs in [`model/scripts.rs`](../apps/shell/src/model/scripts.rs). Each
+  decides when its review has been read. The launcher starts on the first
+  line and Enter steps through the rest. The drawer offers Run once every
+  line has been in view. The list follows
+  `project-script` events, so a run the Agent starts appears there too
+  and a run outlives the drawer's window. A late or repeated event
+  never moves a run back. The list stays in memory.
   Asking the Agent starts a separate draft with the person's defaults
   and no attachments or shares. Only a send gesture submits the text.
   Neither prompts nor thread visits enter launcher history.
@@ -1920,6 +1932,11 @@ state kept inside its part.
   runs with a private home and agent, inherited customizations disabled
   and only `read_file` enabled. Before sharing each review message,
   Lever matches a fresh check to the [CLI's local session record](development/lever-council-isolation-2026-12-14.md).
+  For delegation, the bridge reads who called from the IDs the CLI puts in
+  `_meta`. Only a conversation that is its own root and has no parent can
+  stand for the thread, and only while it is the thread's session. Any other
+  caller becomes a value that matches no session. Missing IDs turn delegation
+  off for that process.
   Antigravity enforces its own permissions. It has no Full access mode, so
   Lever provides one. `Service::mode_allows_request` alone decides whether
   Lever answers a request with the one-time choice. The saved mode and the
@@ -1932,7 +1949,7 @@ state kept inside its part.
   name for that thread, never by the title. A tool that the CLI's own `deny` or
   `ask` rules name still waits for the person. A mode the CLI changes itself
   ends Full access until the person chooses it again. Full access that Lever provides
-  does not qualify a parent for tasks.
+  does not qualify a parent for desktop tasks.
   Lever scopes continuation to the instance and folder.
   Neither identifies an account. Separate settings folders can use the
   same sign-in through the desktop keyring.

@@ -555,7 +555,7 @@ impl Service {
                 place,
                 path,
             } => self.handle_make_project(peer_id, thread, name, place, path, log),
-            ClientRequest::ListProjects(query) => self.person_list_projects(peer_id, query),
+            ClientRequest::ListProjects(query) => self.list_projects(peer_id, is_person, query),
             ClientRequest::RemoveProject { project } => self.remove_project(&project),
             ClientRequest::PreviewProjectArchive { project, request } => {
                 self.preview_project_archive(&project, request)
@@ -570,8 +570,8 @@ impl Service {
                 archive,
                 request,
             } => self.restore_project(&project, &archive, request),
-            ClientRequest::UpdateProject(change) => self.person_update_project(peer_id, change),
-            ClientRequest::RunProjectScript(request) => self.person_run_project_script(peer_id, request),
+            ClientRequest::UpdateProject(change) => self.update_project(peer_id, is_person, change),
+            ClientRequest::RunProjectScript(request) => self.run_project_script(peer_id, is_person, request),
             ClientRequest::CancelProjectScript(request) => self.cancel_project_script(&request.run_id),
             ClientRequest::Projects { watch } => self.handle_projects(peer_id, watch),
             ClientRequest::ForkThread(request) => self.handle_fork(request),

@@ -543,3 +543,296 @@ fn antigravity_promotion_preserves_the_read_only_session_and_stop_in_the_new_roo
     assert_eq!(outcome["independent"], true);
     assert!(!resume(&mut peer, child).to_string().contains("Late answer"));
 }
+
+const MAIN: &str = "0a1b2c3d-0000-4000-8000-000000000001";
+const HELPER: &str = "0a1b2c3d-0000-4000-8000-000000000002";
+const MAIN_ONLY: [&str; 11] = [
+    "review_targets",
+    "delegate",
+    "task_result",
+    "cancel_task",
+    "task_message",
+    "task_messages",
+    "launch_thread",
+    "send_thread",
+    "stop_thread",
+    "update_project",
+    "run_project_script",
+];
+
+/// A working Antigravity thread and the tool socket its CLI was given.
+struct Caller {
+    lever: RunningLever,
+    instance: Value,
+    socket: std::path::PathBuf,
+    peer: UnixStream,
+    bridge: UnixStream,
+    thread: String,
+    auth: String,
+    token: String,
+    dir: TempDir,
+}
+
+impl Caller {
+    fn start(version: &str, mode: &str) -> Self {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("workspace"), "example").unwrap();
+        let script = crate::common::write_script(
+            &dir.0,
+            &json!({
+                "agent_info":{"name":"Antigravity ACP Server","version":version},"session_id":MAIN,
+                "modes":true,"mode_values":["default","accept-edits","auto","plan"],
+                "models":[{"id":NEON,"name":"Example","efforts":["low","high"]}],
+                "turns":[{"match":"work","steps":[{"kind":"text","text":"Working."}],"stall":true},
+                    {"match":"","steps":[{"kind":"text","text":"Heard."}]}]
+            }),
+        );
+        let instance = crate::harness_instances::antigravity_stub_instance(&dir, &script);
+        let program = dir.0.join("agy");
+        let named = std::fs::read_to_string(&program).unwrap().replace("1.5.28", version);
+        std::fs::write(&program, named).unwrap();
+        let lever = start_with_instances(&dir.0, vec![instance.clone()]);
+        let mut peer = handshake(&lever.person);
+        call(&mut peer, json!({"op":"instances"}));
+        call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","cwd":"/tmp","instance":"work","mode":mode,"text":"work"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        read_until(&mut peer, |event| event["event"] == "text");
+        let frames = crate::common::live_log_entries(&dir.0.join("stub.log"));
+        let server = frames
+            .iter()
+            .filter_map(|frame| frame["params"]["mcpServers"].as_array())
+            .flatten()
+            .next_back()
+            .unwrap();
+        let field = |name: &str| {
+            let env = server["env"].as_array().unwrap();
+            let value = &env.iter().find(|value| value["name"] == name).unwrap()["value"];
+            value.as_str().unwrap().to_owned()
+        };
+        let socket = std::path::PathBuf::from(field("CROWBAR_MCP_SOCKET"));
+        Self {
+            bridge: handshake(&socket),
+            socket,
+            instance,
+            auth: field("CROWBAR_MCP_AUTH"),
+            token: field("CROWBAR_MCP_SESSION"),
+            thread: sent["thread"].as_str().unwrap().into(),
+            lever,
+            peer,
+            dir,
+        }
+    }
+
+    fn request(&self, tool: &str, caller: Option<&str>, arguments: &Value) -> Value {
+        json!({"op":"mcp-call","auth":self.auth,"session":self.token,"meta_session":caller,
+            "tool":tool,"arguments":arguments})
+    }
+
+    fn call(&mut self, tool: &str, caller: Option<&str>, arguments: &Value) -> Value {
+        let request = self.request(tool, caller, arguments);
+        call(&mut self.bridge, request)
+    }
+
+    fn offered(&mut self) -> Vec<String> {
+        let list = call(&mut self.bridge, json!({"op":"mcp-list-tools","auth":self.auth}));
+        let tools = list["tools"].as_array().unwrap().iter();
+        tools
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .filter(|tool| MAIN_ONLY.contains(&tool.as_str()))
+            .collect()
+    }
+
+    fn tasks(&mut self) -> Value {
+        call(&mut self.peer, json!({"op":"tasks","thread":self.thread}))["tasks"].clone()
+    }
+}
+
+fn arguments(tool: &str) -> Value {
+    match tool {
+        "delegate" => bridge_assignment("one", "Check the draft")["arguments"].clone(),
+        "task_result" | "cancel_task" => json!({"task":"one"}),
+        _ => json!({}),
+    }
+}
+
+#[test]
+fn only_the_main_antigravity_agent_can_delegate_and_it_gets_the_report() {
+    let mut caller = Caller::start("1.6.3", "full-access");
+    assert_eq!(caller.offered().len(), MAIN_ONLY.len());
+    for tool in MAIN_ONLY {
+        for other in [HELPER, "other-agent", "earlier-session"] {
+            let refused = caller.call(tool, Some(other), &arguments(tool));
+            assert_eq!(refused["ok"], false, "{tool} {other}");
+            assert!(
+                refused["text"].as_str().unwrap().contains("live main session"),
+                "{refused}"
+            );
+        }
+    }
+    for tool in ["make_project", "request_thread"] {
+        let refused = caller.call(tool, Some("other-agent"), &json!({"name":"Book","reason":"Compare"}));
+        assert_eq!(refused["ok"], false, "{tool}");
+        assert!(refused["text"].as_str().unwrap().contains("Only the main"), "{refused}");
+    }
+    for token in ["", "earlier-token"] {
+        let mut request = caller.request("review_targets", Some(MAIN), &json!({}));
+        request["session"] = token.into();
+        for tool in MAIN_ONLY
+            .into_iter()
+            .chain(["list_waits", "make_project", "request_thread"])
+        {
+            request["tool"] = tool.into();
+            let refused = call(&mut caller.bridge, request.clone());
+            assert_eq!(refused["text"], "The tool session has ended.", "{tool} {token}");
+        }
+    }
+    assert_eq!(caller.tasks(), json!([]));
+    let targets = caller.call("review_targets", Some(MAIN), &json!({}));
+    assert!(targets["text"].as_str().unwrap().contains("fixture"), "{targets}");
+    let receipt = caller.call("delegate", Some(MAIN), &arguments("delegate"));
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    crate::common::wait_until("the review to finish", || caller.tasks()[0]["state"] == "done");
+    let task = caller.tasks()[0].clone();
+    let read = caller.call("task_result", Some(MAIN), &json!({"task":task["id"]}));
+    assert!(read["text"].as_str().unwrap().contains("answered"), "{read}");
+    let thread = caller.thread.clone();
+    assert_eq!(
+        call(&mut caller.peer, json!({"op":"stop","thread":thread}))["reply"],
+        "ok"
+    );
+    let late = caller.call("review_targets", Some(MAIN), &json!({}));
+    assert_eq!(late["ok"], false, "{late}");
+    assert!(caller.dir.0.join("reviews").exists());
+}
+
+#[test]
+fn a_cli_that_stops_naming_callers_loses_only_what_the_main_agent_may_do() {
+    for (version, named) in [("1.6.3", true), ("1.5.29", false)] {
+        let mut caller = Caller::start(version, "full-access");
+        assert_eq!(caller.offered().is_empty(), !named, "{version}");
+        for id in [None, Some(MAIN)] {
+            let refused = caller.call("review_targets", id, &json!({}));
+            assert_eq!(refused["ok"], false, "{version}");
+            assert!(
+                refused["text"].as_str().unwrap().contains("does not say which agent"),
+                "{version} {refused}"
+            );
+        }
+        assert!(caller.offered().is_empty(), "{version}");
+        let mention = json!({"op":"send","thread":caller.thread,"text":"Check this",
+            "delegate":{"kind":"exact","instance":"fixture","model":"fixture","effort":"high"}});
+        let refused = call(&mut caller.peer, mention);
+        assert!(
+            refused.to_string().contains("does not say which agent"),
+            "{version} {refused}"
+        );
+        let waits = caller.call("list_waits", None, &json!({}));
+        assert_eq!(waits["ok"], true, "{version} {waits}");
+        assert_eq!(caller.tasks(), json!([]));
+    }
+}
+
+#[test]
+fn a_delegate_mention_is_refused_while_an_antigravity_too_old_for_it_still_starts() {
+    let dir = TempDir::new();
+    let turns = json!({"agent_info":{"name":"Antigravity ACP Server","version":"1.5.29"},
+        "modes":true,"mode_values":["default","accept-edits","auto","plan"]});
+    let script = crate::common::write_script(&dir.0, &turns);
+    let instance = crate::harness_instances::antigravity_stub_instance(&dir, &script);
+    let program = dir.0.join("agy");
+    let held = std::fs::read_to_string(&program)
+        .unwrap()
+        .replace("1.5.28", "1.5.29")
+        .replace("exec ", "until [ -e \"$LOG.go\" ]; do sleep 0.02; done\nexec ");
+    std::fs::write(&program, held).unwrap();
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    let start = json!({"op":"send","cwd":"/tmp","instance":"work","mode":"full-access","text":"Start"});
+    let sent = call(&mut peer, start);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let mention = json!({"op":"send","thread":sent["thread"],"text":"Check this",
+        "delegate":{"kind":"exact","instance":"fixture","model":"fixture","effort":"high"}});
+    let refused = call(&mut peer, mention);
+    assert!(refused.to_string().contains("does not say which agent"), "{refused}");
+    std::fs::write(dir.0.join("stub.log.go"), "").unwrap();
+}
+
+#[test]
+fn an_antigravity_side_is_told_it_can_message_its_parent_only_when_callers_are_named() {
+    for (version, lost, named) in [("1.6.3", false, true), ("1.6.3", true, false), ("1.5.29", false, false)] {
+        let mut caller = Caller::start(version, "full-access");
+        if lost {
+            assert_eq!(caller.call("review_targets", None, &json!({}))["ok"], false);
+        }
+        let parent = resume(&mut caller.peer, &caller.thread);
+        let source = json!({"thread":caller.thread,"instance":parent["instance"],"cwd":parent["cwd"],
+            "model":parent["model"],"effort":parent["effort"],"project":null});
+        let ask = json!({"op":"ask-side","draft_key":format!("{:032x}", 1),"text":"Which day?","source":source});
+        let script = caller.dir.0.join("script.json");
+        let own_session = std::fs::read_to_string(&script).unwrap().replace(MAIN, HELPER);
+        std::fs::write(&script, own_session).unwrap();
+        let mut drawer = handshake(&caller.lever.surface);
+        let side = call(&mut drawer, ask);
+        assert_eq!(side["reply"], "sent", "{side}");
+        read_until(&mut drawer, |event| {
+            event["event"] == "text" && event["thread"] == side["thread"]
+        });
+        let log = std::fs::read_to_string(caller.dir.0.join("stub.log")).unwrap();
+        assert!(log.contains("This is Side"), "{version}");
+        assert_eq!(log.contains("use send_thread with"), named, "{version}");
+        assert_eq!(log.contains("you can’t message the parent"), !named, "{version}");
+    }
+}
+
+#[test]
+fn a_held_antigravity_review_expires_when_its_turn_session_harness_or_caller_names_change() {
+    for change in ["none", "turn", "session", "harness", "names"] {
+        let mut caller = Caller::start("1.6.3", "full-access");
+        let ask = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+        assert_eq!(call(&mut caller.peer, ask)["reply"], "ok");
+        let mut held = caller.bridge.try_clone().unwrap();
+        caller.bridge = handshake(&caller.socket);
+        let request = caller.request("delegate", Some(MAIN), &arguments("delegate"));
+        crate::common::write_frame(&mut held, &request).unwrap();
+        let asked = read_until(&mut caller.peer, |event| event["event"] == "request");
+        assert_eq!(asked["title"], "delegate", "{asked}");
+        let thread = caller.thread.clone();
+        match change {
+            "turn" => {
+                let stopped = call(&mut caller.peer, json!({"op":"stop","thread":thread}));
+                assert_eq!(stopped["reply"], "ok");
+            }
+            "session" => {
+                let moved = json!({"name":"Book","place":caller.dir.0});
+                let moved = caller.call("make_project", Some(MAIN), &moved);
+                assert_eq!(moved["ok"], true, "{moved}");
+            }
+            "harness" => {
+                let mut settings = caller.instance.clone();
+                settings["env"]["EXAMPLE_SETTING"] = "changed".into();
+                let changed = call(&mut caller.peer, json!({"op":"update-instance","instance":settings}));
+                assert_eq!(changed["reply"], "instance", "{changed}");
+            }
+            "names" => {
+                assert_eq!(caller.call("review_targets", None, &json!({}))["ok"], false);
+            }
+            _ => {}
+        }
+        let answer = json!({"op":"answer","thread":thread,"request":asked["request"],"answer":"once"});
+        let answered = call(&mut caller.peer, answer);
+        assert_eq!(answered["reply"] == "error", change == "turn", "{change} {answered}");
+        let ended = read_until(&mut held, |reply| reply.get("ok").is_some());
+        assert_eq!(ended["ok"], change == "none", "{change} {ended}");
+        let tasks = caller.tasks();
+        assert_eq!(
+            tasks.as_array().unwrap().len(),
+            usize::from(change == "none"),
+            "{change} {tasks}"
+        );
+    }
+}

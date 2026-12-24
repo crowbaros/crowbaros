@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::types::{AgentEffect, FocusTarget};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing};
+use crate::agent::types::{AgentCommand, CloneJob, ClonePlan, DirEntry, DirListing, SavedAction};
 use crowbar_actions::git::{CloneField, ClonedRepository};
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_protocol::launcher::GitCloneArgs;
@@ -61,6 +61,11 @@ pub(crate) enum ProjectPanel {
     },
     Clone(CloneStep),
     Inspect(String),
+    Action {
+        action: Arc<SavedAction>,
+        copy: Option<String>,
+    },
+    Run(u64),
     Choose {
         thread: String,
         choices: Vec<String>,
