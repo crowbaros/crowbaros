@@ -33,8 +33,7 @@ jobs:
 
       - name: Install what the sandboxes use
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends bubblewrap socat ripgrep zstd
+          .github/workflows/apt_install.sh bubblewrap socat ripgrep zstd
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Install Rust
