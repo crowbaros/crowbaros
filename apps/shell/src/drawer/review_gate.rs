@@ -43,6 +43,7 @@ pub(super) struct ReviewGate {
     sheet: Option<Sheet>,
     view: View,
     read_to: Pixels,
+    shown_since: Option<Instant>,
     busy_since: Option<Instant>,
     pressed: Option<Reading>,
 }
@@ -56,6 +57,7 @@ impl ReviewGate {
         let before = self.reading(&sheet);
         if before == Reading::Unmeasured || self.view.width != view.width {
             self.read_to = px(0.);
+            self.shown_since = Some(now);
             self.busy_since = Some(now);
             self.pressed = None;
         }
@@ -95,8 +97,12 @@ impl ReviewGate {
     }
 
     pub(super) fn press(&mut self, sheet: &Sheet, now: Instant) {
-        let at_rest = self.busy_since.is_some_and(|since| rested(since, now));
-        self.pressed = at_rest.then_some(self.reading(sheet));
+        let reading = self.reading(sheet);
+        let since = match reading {
+            Reading::Partial => self.shown_since,
+            _ => self.busy_since,
+        };
+        self.pressed = since.is_some_and(|since| rested(since, now)).then_some(reading);
         self.busy_since = Some(now);
     }
 

@@ -2016,9 +2016,10 @@ exercise the choices and verify which prompts reach the harness.
   line you read. Page Up and Page Down move through it. A new window or
   text size asks you to read it again. In a short drawer the choices
   scroll below the command. If not even two lines fit, a line asks for a
-  larger drawer or window and nothing runs. Only a press that begins once the review has been on screen for
-  half a second counts, so a double-click or a repeated Enter on the
-  action never runs it. In a thread that works in a separate copy the action starts
+  larger drawer or window and nothing runs. No press counts in the first
+  half second. **Run action** also needs half a second without a press
+  before it, so a double-click or a repeated Enter never runs an action. In
+  a thread that works in a separate copy the action starts
   there. Choose a different copy or the project folder below **Run action**.
   If the copy is missing or changed, the review stays on it and offers
   **Check again**. The project folder is a separate choice.

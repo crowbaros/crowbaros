@@ -656,7 +656,8 @@ fn only_a_press_that_began_on_a_review_shown_to_its_end_runs_it(cx: &mut TestApp
                     assert_eq!(d.latest(), before, "{case}");
                     pages += 1;
                 }
-                assert_eq!(pages > 0, words == 60, "{case}");
+                let read_on_meanwhile = gesture.starts_with("double");
+                assert!(read_on_meanwhile || (pages > 0) == (words == 60), "{case}");
                 if gesture.contains("click") {
                     d.click("run-action", 1);
                 } else {
@@ -738,6 +739,58 @@ fn a_second_press_of_run_never_stops_what_the_first_one_started(cx: &mut TestApp
     d.settle();
     d.keys("enter");
     assert!(has(d.win, Role::Status, "Stopping · 1m 05s"));
+}
+
+#[gpui::test]
+fn steady_presses_read_a_long_command_to_its_end_and_never_run_it(cx: &mut TestAppContext) {
+    for pointer in [false, true] {
+        for gap in [100, 200, 300, 480] {
+            let action = SavedAction {
+                command: "make chapter-with-a-long-name.md ".repeat(60).trim().into(),
+                ..saved()
+            };
+            let (mut d, _service) = drawer(cx, action, vec![Reply::Ok]);
+            d.keys("ctrl-l shift-f10 down enter enter");
+            d.resize(420., 640., 13);
+            let before = d.latest();
+            for press in 0..60 {
+                if pointer {
+                    d.click("run-action", press + 1);
+                } else {
+                    d.enter(false);
+                }
+                d.wait(gap);
+            }
+            assert!(d.says("Run action"), "pointer {pointer}, every {gap} ms");
+            assert_eq!(d.latest(), before, "pointer {pointer}, every {gap} ms");
+            d.win.update(|w, _| w.remove_window());
+        }
+    }
+}
+
+#[gpui::test]
+fn page_down_alone_reads_a_command_to_its_end_in_the_shortest_review(cx: &mut TestAppContext) {
+    let action = SavedAction {
+        command: "make chapter-with-a-long-name.md ".repeat(20).trim().into(),
+        ..saved()
+    };
+    let (mut d, _service) = drawer(cx, action, vec![Reply::Ok]);
+    d.keys("ctrl-l shift-f10 down enter enter");
+    let mut read = 0;
+    for height in 176_u8..200 {
+        d.resize(360., f32::from(height), 13);
+        d.settle();
+        d.keys("home");
+        d.frame();
+        for _ in 0..80 {
+            d.keys("pagedown");
+            d.frame();
+        }
+        let too_short = d.says("Make the drawer or window larger");
+        assert!(too_short || d.says("Run action"), "{height}");
+        read += usize::from(!too_short);
+    }
+    assert!(read > 10, "{read}");
 }
 
 #[gpui::test]

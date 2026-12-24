@@ -533,7 +533,8 @@ impl Element for Turn {
 pub(super) fn scroll_by_key(scroll: &ScrollHandle, key: &str, line: Pixels) -> bool {
     let offset = scroll.offset().y;
     let max = scroll.max_offset().y;
-    let page = (scroll.bounds().size.height - line).max(line);
+    let height = scroll.bounds().size.height;
+    let page = if height > line { height - line } else { line };
     let next = match key {
         "home" => px(0.),
         "end" => -max,
