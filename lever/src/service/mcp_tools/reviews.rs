@@ -5,7 +5,9 @@ use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
-use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskState};
+use crowbar_protocol::lever::{
+    DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskKind, TaskState,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -68,10 +70,24 @@ pub(super) enum ReviewAsk {
     No,
     DelegationPolicy,
     Work(String),
-    Substitution {
-        requested: crowbar_protocol::lever::TurnDelegate,
-        proposed: String,
-    },
+    Substitution { requested: String, proposed: String },
+}
+
+fn proposed_targets(assignments: &[ReviewAssignment]) -> String {
+    let targets = assignments
+        .iter()
+        .map(|a| format!("{} · {} · {}", a.instance, a.model, a.effort))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match assignments.len() {
+        1 => targets,
+        count => format!("{count} assignments ({targets})"),
+    }
+}
+
+fn proposed_desktop(assignments: &[ReviewAssignment]) -> String {
+    let targets = proposed_targets(assignments);
+    format!("A desktop task with its own windows and input ({targets})")
 }
 
 fn bad_request(message: &str) -> RequestOutcome {
@@ -368,10 +384,9 @@ impl Service {
         }
         let (mode, detail) = self.work_detail(thread, request);
         match ask {
-            ReviewAsk::Substitution { requested, proposed } => ReviewAsk::Work(format!(
-                "Requested: {}\nProposed: {proposed}\n\n{detail}",
-                requested.label()
-            )),
+            ReviewAsk::Substitution { requested, proposed } => {
+                ReviewAsk::Work(format!("Requested: {requested}\nProposed: {proposed}\n\n{detail}"))
+            }
             ReviewAsk::No if super::caller::acts_freely(&mode) => ReviewAsk::No,
             _ => ReviewAsk::Work(detail),
         }
@@ -382,8 +397,8 @@ impl Service {
             Ok(Some(requested)) => {
                 if matches!(request.assignment, AssignmentKind::Desktop) {
                     return ReviewAsk::Substitution {
-                        requested,
-                        proposed: "A desktop task with its own windows and input".into(),
+                        requested: requested.label(),
+                        proposed: proposed_desktop(&request.assignments),
                     };
                 }
                 let exact_match = request.assignments.len() == 1
@@ -397,29 +412,47 @@ impl Service {
                     .unwrap_or(true)
                     || self.has_pending_review_assign(thread, request.turn, &request.key);
                 if !exact_match || already_assigned {
-                    let proposed = if request.assignments.len() == 1 {
-                        let a = &request.assignments[0];
-                        if already_assigned {
-                            format!("additional assignment: {} · {} · {}", a.instance, a.model, a.effort)
-                        } else {
-                            format!("{} · {} · {}", a.instance, a.model, a.effort)
-                        }
-                    } else {
-                        format!(
-                            "{} assignments ({})",
-                            request.assignments.len(),
-                            request
-                                .assignments
-                                .iter()
-                                .map(|a| format!("{} · {} · {}", a.instance, a.model, a.effort))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
+                    let mut proposed = proposed_targets(&request.assignments);
+                    if already_assigned && request.assignments.len() == 1 {
+                        proposed.insert_str(0, "additional assignment: ");
+                    }
+                    return ReviewAsk::Substitution {
+                        requested: requested.label(),
+                        proposed,
                     };
-                    return ReviewAsk::Substitution { requested, proposed };
                 }
             }
-            Ok(None) => {}
+            Ok(None) => match self.recorded().standing_choices(thread, request.turn) {
+                Ok(chosen) => {
+                    let desktop = matches!(request.assignment, AssignmentKind::Desktop);
+                    let kept = request.assignments.iter().all(|a| {
+                        chosen.iter().any(|(target, kind)| {
+                            target.matches_assignment(&a.instance, &a.model, &a.effort)
+                                && (!desktop || *kind == TaskKind::Desktop)
+                        })
+                    });
+                    if !chosen.is_empty() && !kept {
+                        return ReviewAsk::Substitution {
+                            requested: chosen
+                                .into_iter()
+                                .map(|(mut target, _)| {
+                                    if let Some(instance) = self.instance_config(&target.instance) {
+                                        target.name.clone_from(&instance.name);
+                                    }
+                                    target.label()
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            proposed: if desktop {
+                                proposed_desktop(&request.assignments)
+                            } else {
+                                proposed_targets(&request.assignments)
+                            },
+                        };
+                    }
+                }
+                Err(_) => return ReviewAsk::DelegationPolicy,
+            },
             Err(_) => return ReviewAsk::DelegationPolicy,
         }
         if !self

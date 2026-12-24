@@ -370,7 +370,13 @@ fn assigned_task<'a>(
     state: &AgentState,
     evidence: &ReviewEvidence,
 ) -> Option<&'a TaskSummary> {
-    let link = state.task_parent().filter(|link| link.task == evidence.task)?;
+    assignment(parent, state, evidence.assigned.turn).filter(|task| task.id == evidence.task)
+}
+
+/// The assignment a turn of the thread in front works on, from its parent's
+/// record.
+pub(super) fn assignment<'a>(parent: Option<&'a AgentState>, state: &AgentState, turn: u64) -> Option<&'a TaskSummary> {
+    let link = state.task_parent()?;
     let parent = parent.filter(|p| p.thread() == Some(&link.thread))?;
     let tasks = parent
         .turns()
@@ -383,6 +389,6 @@ fn assigned_task<'a>(
             && t.turn == link.turn
             && t.child
                 .as_ref()
-                .is_some_and(|c| c.turn == evidence.assigned.turn && state.thread() == Some(&c.thread))
+                .is_some_and(|c| c.turn == turn && state.thread() == Some(&c.thread))
     })
 }

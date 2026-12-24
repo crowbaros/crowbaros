@@ -209,10 +209,10 @@ impl AcpHarness {
                 });
             }
             PendingRpc::CheckReview { thread_id, turn, .. } | PendingRpc::ResumeReview { thread_id, turn, .. } => {
-                events.push(super::review::failed(&thread_id, turn));
+                events.push(super::review::rejected(&thread_id, turn, cause));
             }
             PendingRpc::Initialize => events.push(HarnessEvent::InitializeFailed {
-                message: self.redact_for_thread(None, &raw_msg),
+                failure: self.redact_for_thread(None, &raw_msg).into(),
             }),
             PendingRpc::ProbeModels { cwd } => {
                 self.probing_models.remove(&cwd);
@@ -315,7 +315,7 @@ impl AcpHarness {
                 ..
             } if cancelled => {
                 let outcome = match prompt_calls.cancel_reason {
-                    Some(message) => TurnOutcome::Failed(message),
+                    Some(message) => TurnOutcome::Failed(*message),
                     None => TurnOutcome::Stopped,
                 };
                 events.push(HarnessEvent::PromptFinished {
@@ -385,7 +385,7 @@ impl AcpHarness {
             .is_some_and(|r| !r.supported(&result))
         {
             events.push(HarnessEvent::InitializeFailed {
-                message: crate::harness::review_failure::SUPPORT.into(),
+                failure: crate::harness::review_failure::SUPPORT.into(),
             });
             return;
         }
@@ -406,10 +406,10 @@ impl AcpHarness {
                 events.push(HarnessEvent::Initialized);
             }
             Ok(_) => events.push(HarnessEvent::InitializeFailed {
-                message: "The harness uses an unsupported protocol version.".to_string(),
+                failure: "The harness uses an unsupported protocol version.".into(),
             }),
             Err(_) => events.push(HarnessEvent::InitializeFailed {
-                message: "The harness returned an invalid initialization response.".to_string(),
+                failure: "The harness returned an invalid initialization response.".into(),
             }),
         }
     }
@@ -947,9 +947,11 @@ impl AcpHarness {
         match serde_json::from_value::<PromptResponse>(result) {
             Ok(resp) => {
                 let outcome = match resp.stop_reason {
-                    StopReason::EndTurn => calls.notice.map_or(TurnOutcome::Done, TurnOutcome::Failed),
+                    StopReason::EndTurn => calls
+                        .notice
+                        .map_or(TurnOutcome::Done, |notice| TurnOutcome::Failed(*notice)),
                     StopReason::Cancelled => match calls.cancel_reason {
-                        Some(message) => TurnOutcome::Failed(message),
+                        Some(message) => TurnOutcome::Failed(*message),
                         None => TurnOutcome::Stopped,
                     },
                     StopReason::Refusal => TurnOutcome::Failed("The harness refused to continue.".into()),

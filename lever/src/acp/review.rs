@@ -1,6 +1,7 @@
 use super::{AcpDialect, AcpTransport, PendingRpc};
-use crate::harness::{HarnessEvent, ReviewSession, review_failure};
+use crate::harness::{Failure, HarnessEvent, ReviewSession, review_failure};
 use agent_client_protocol_schema::v1::{AGENT_METHOD_NAMES, McpServer, ResumeSessionRequest, SessionId};
+use crowbar_protocol::lever::FailureCause;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
@@ -74,6 +75,20 @@ pub(crate) struct AcpReview {
 
 pub(super) fn failed(thread: &str, turn: u64) -> HarnessEvent {
     failed_for(thread, turn, review_failure::TOOLS)
+}
+
+/// A request of the check that the harness refused. Only a provider it could
+/// not reach may pass by itself.
+pub(super) fn rejected(thread: &str, turn: u64, cause: Option<FailureCause>) -> HarnessEvent {
+    HarnessEvent::SessionFailed {
+        thread_id: thread.to_owned(),
+        turn,
+        failure: Failure::new(
+            review_failure::TOOLS,
+            cause.filter(|cause| *cause == FailureCause::Unreachable),
+        ),
+        no_models: false,
+    }
 }
 
 fn failed_for(thread: &str, turn: u64, reason: &str) -> HarnessEvent {

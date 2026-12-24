@@ -110,6 +110,7 @@ impl Service {
             self.next_thread_action(),
             self.next_discussion_wait(),
             self.next_authorized_prompt(),
+            self.next_start_again(),
             self.next_steer_check(),
             self.next_catalog_search(),
             self.next_change_wait(),
@@ -484,6 +485,9 @@ impl Service {
         effects.broadcasts.extend(expired_terminal);
         effects.extend(wait_effects);
         effects.broadcasts.extend(self.send_held_prompts(log));
+        effects
+            .broadcasts
+            .extend(self.start_again(std::time::Instant::now(), log));
         effects.broadcasts.extend(self.check_prompt_folders(log));
         for (thread_id, turn) in self.harness_turns_stopped_and_quiet() {
             effects

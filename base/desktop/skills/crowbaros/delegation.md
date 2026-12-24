@@ -72,8 +72,10 @@ Antigravity can give work through Lever.
 
 Check `review_targets` for the parent's folder. Honor the person's exact
 instance, Model and effort. If access cannot be verified, ask the person
-to choose and confirm a compatible mode. Never widen access or substitute
-a target to work around a refusal.
+to choose and confirm a compatible mode. Never widen access to work around
+a refusal. If the person chose the target, ask before using another. When
+the choice was yours, another available target can take the work within the
+same access, privacy and cost limits.
 
 Match the brief to `capabilities.tools`. Require `commands` for Git or
 tests, `commands-with-scratch` for private temporary output in `$TMPDIR`,
@@ -168,9 +170,16 @@ Use research for any remaining work under the person's latest instructions.
 Cite the assigned turn when using its evidence. For reviews, give one answer
 with actionable findings and cite the assigned turns. Flag disagreement,
 missing answers and any limits from truncated evidence. For a failed or
-interrupted task, use its `error` to explain what is known and what to
-do next. Check the child for partial work before trying again. Never
-infer which tool failed from the outcome alone.
+interrupted task, use its `error`, `partial` and `files` to explain the
+cause, what ran and what can still be done. `prompt_sent` false means the
+child got nothing, so the same work is safe to give again. Otherwise it may
+have had effects those fields don't show. Check for them first, and leave
+an effect you can't confirm to the person. Never infer which tool failed
+from the outcome alone.
+
+`person_chose_target` says whether the person chose the instance, Model and
+effort through Lever. They can also have chosen in their own words. Keep
+that choice for the next attempt and ask before using another.
 
 Use `task_result` with the task ID for a specific assignment, even after
 a follow-up. If a finding needs evidence beyond the excerpt, follow

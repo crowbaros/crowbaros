@@ -384,6 +384,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().start_failure = Some(err);
     }
 
+    pub(crate) fn set_fault(&self, fault: &'static str) {
+        self.inner.lock().unwrap().fault = Some(fault);
+    }
+
     pub(crate) fn close_input(&self, thread_id: &str) {
         self.inner.lock().unwrap().closed_inputs.insert(thread_id.to_owned());
     }

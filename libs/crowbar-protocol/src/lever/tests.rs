@@ -2626,3 +2626,55 @@ fn an_overlap_says_which_file_who_else_and_how_sure_lever_is() {
     overlap.title = Some("One\r\nmore".into());
     assert!(!overlap.warning().contains(char::is_control));
 }
+
+#[test]
+fn a_task_says_how_its_starts_went_and_an_older_start_never_returns() {
+    let base = json!({"id":"a","group":"g","turn":1,"position":0,"state":"working","instance":"i","model":"m",
+        "child":{"thread":"t-1","turn":1},"started":1});
+    let plain: TaskSummary = serde_json::from_value(base.clone()).unwrap();
+    assert_eq!((plain.retry.as_ref(), plain.retry_status()), (None, None));
+    let at = |attempt: u32, state: &str| {
+        let mut task = base.clone();
+        task["retry"] = json!({"attempt":attempt,"limit":3,"reason":"exited","state":state});
+        let typed: TaskSummary = serde_json::from_value(task.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&typed).unwrap(), task);
+        typed
+    };
+    let steps = [
+        plain,
+        at(2, "waiting"),
+        at(2, "started"),
+        at(3, "waiting"),
+        at(3, "started"),
+    ];
+    for (i, later) in steps.iter().enumerate() {
+        for (j, earlier) in steps.iter().enumerate() {
+            assert_eq!(later.supersedes(earlier), i > j, "{i} over {j}");
+        }
+        let mut ended = later.clone();
+        ended.state = TaskState::Stopped;
+        ended.ended = Some(9);
+        assert!(
+            steps
+                .iter()
+                .all(|step| ended.supersedes(step) && !step.supersedes(&ended))
+        );
+    }
+    let ended = |attempt, state: &str, outcome: TaskState| {
+        let mut task = at(attempt, state);
+        task.state = outcome;
+        task.retry_status().unwrap()
+    };
+    assert_eq!(steps[1].retry_status().unwrap(), "Trying again, attempt 2 of 3");
+    assert_eq!(steps[2].retry_status().unwrap(), "Attempt 2 of 3");
+    assert_eq!(ended(2, "started", TaskState::Done), "Finished on attempt 2");
+    assert_eq!(
+        ended(1, "unsent", TaskState::Stopped),
+        "Tried once. No prompt was sent."
+    );
+    assert_eq!(
+        ended(3, "unsent", TaskState::Failed),
+        "Tried 3 times. No prompt was sent."
+    );
+    assert_eq!(ended(2, "started", TaskState::Failed), "Tried twice.");
+}

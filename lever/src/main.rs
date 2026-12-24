@@ -20,7 +20,7 @@ const USAGE: &str = "usage: crowbar-lever \
   [--settings <path>] \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
-  [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>] \
+  [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>] [--start-again-ms <ms>] \
   [--version-deadline-ms <ms>] [--stall-deadline-ms <ms>]";
 
 fn parse_options(args: &[String]) -> Option<Options> {
@@ -39,6 +39,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let mut wake_quiet = None;
     let mut discovery_debounce = None;
     let mut discovery_timeout = None;
+    let mut start_again_after = None;
     let mut version_deadline = None;
     let mut stall_deadline = None;
 
@@ -76,6 +77,9 @@ fn parse_options(args: &[String]) -> Option<Options> {
             "--discovery-timeout-ms" if discovery_timeout.is_none() => {
                 discovery_timeout = Some(Duration::from_millis(value.parse::<u64>().ok()?));
             }
+            "--start-again-ms" if start_again_after.is_none() => {
+                start_again_after = Some(Duration::from_millis(value.parse::<u64>().ok()?));
+            }
             "--version-deadline-ms" if version_deadline.is_none() => {
                 version_deadline = Some(Duration::from_millis(value.parse::<u64>().ok()?));
             }
@@ -102,6 +106,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
         wake_quiet: wake_quiet.unwrap_or(DEFAULT_WAKE_QUIET),
         discovery_debounce: discovery_debounce.unwrap_or(DEFAULT_DISCOVERY_DEBOUNCE),
         discovery_timeout,
+        start_again_after,
         peer_deadlines: Deadlines {
             version: version_deadline.unwrap_or(Deadlines::DEFAULT.version),
             stall: stall_deadline.unwrap_or(Deadlines::DEFAULT.stall),

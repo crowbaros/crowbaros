@@ -36,6 +36,11 @@ review = "agents.enabled=false" in sys.argv
 desktop = review and (home / "desktop-calls").exists()
 bridge = None
 command = None
+if review and (home / "exit-early").exists():
+    left = int((home / "exit-early").read_text())
+    if left:
+        (home / "exit-early").write_text(str(left - 1))
+        sys.exit("Private startup trouble")
 if review:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     (home / "review-opened").touch()
@@ -785,6 +790,9 @@ for line in sys.stdin:
             send(id="command", method="item/commandExecution/requestApproval",
                  params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
                          "itemId": "act", "reason": reason, "availableDecisions": ["accept", "decline"]})
+        elif review and text == "lost command":
+            emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "check", "command": "cargo test"})
+            sys.exit()
         elif review and text == "long command":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "check", "command": "cargo test"})
         elif text == "run":

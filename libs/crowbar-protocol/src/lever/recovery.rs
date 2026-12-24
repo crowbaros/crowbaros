@@ -152,6 +152,7 @@ mod proofs {
             group_stopped,
             return_pending,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
+            retry: None,
             waiting: false,
             independent,
             kind: TaskKind::Review,

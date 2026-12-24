@@ -4,7 +4,11 @@ fn reviewer(dir: &TempDir, book: &TempDir, chapter: &TempDir) -> (Service, FakeH
     start_review(dir, Some(book), chapter)
 }
 
-fn start_review(dir: &TempDir, book: Option<&TempDir>, chapter: &TempDir) -> (Service, FakeHarnessHandle, Log, String) {
+pub(super) fn start_review(
+    dir: &TempDir,
+    book: Option<&TempDir>,
+    chapter: &TempDir,
+) -> (Service, FakeHarnessHandle, Log, String) {
     let config = HarnessConfig {
         kind: HarnessKind::Codex,
         ..fake_config()
@@ -45,7 +49,13 @@ fn start_review(dir: &TempDir, book: Option<&TempDir>, chapter: &TempDir) -> (Se
     (svc, handle, log, child.to_owned())
 }
 
-fn ready(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, child: &str, catalog: ModelCatalog) {
+pub(super) fn session_ready(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    child: &str,
+    catalog: ModelCatalog,
+) {
     handle.set_session_mode("review", "read-only+never");
     let mut options = levels("low");
     options.extend(levels("high"));
@@ -64,6 +74,10 @@ fn ready(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, child: &s
         current_model: Some("org/neon-8".into()),
     });
     svc.on_harness_readable(log);
+}
+
+pub(super) fn ready(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, child: &str, catalog: ModelCatalog) {
+    session_ready(svc, handle, log, child, catalog);
     let idle = svc.wait_poll_fds().len();
     svc.on_wake(log);
     finish_checks(svc, log, idle);

@@ -1054,6 +1054,12 @@ impl AgentSurface {
         let footer = &progress.footer;
         let open = !controller.collapsed_live_footers.contains(&turn.turn);
         let elapsed = turn.elapsed(now).filter(|s| *s > 0);
+        let assignment = controller.assignment(turn.turn).filter(|task| task.state.is_active());
+        let held = assignment.is_some_and(crowbar_protocol::lever::TaskSummary::waits_to_retry);
+        let attempt = assignment.and_then(crowbar_protocol::lever::TaskSummary::retry_status);
+        let retry_reason = assignment
+            .and_then(crowbar_protocol::lever::TaskSummary::retry_reason)
+            .filter(|_| self.reachable && !stopping && !asks && !sending);
         let (header_label, header_color) = if !self.reachable {
             ("Paused".to_string(), p.muted)
         } else if stopping {
@@ -1062,6 +1068,8 @@ impl AgentSurface {
             ("Waiting for you".to_string(), p.warning())
         } else if sending {
             ("Sending decision…".into(), p.muted)
+        } else if let Some(status) = attempt.clone().filter(|_| retry_reason.is_some()) {
+            (status, p.muted)
         } else {
             let phase = if progress.replying
                 && shown == 0
@@ -1071,7 +1079,9 @@ impl AgentSurface {
                 && turn.compactions.is_empty()
             {
                 "Replying"
-            } else if elapsed.is_some_and(|seconds| seconds >= 10) && !turn.has_agent_activity() {
+            } else if let Some(attempt) = attempt.as_deref().filter(|_| !held && !turn.has_agent_activity()) {
+                attempt
+            } else if elapsed.is_some_and(|seconds| seconds >= 10) && !held && !turn.has_agent_activity() {
                 "Waiting for first response"
             } else {
                 "Working"
@@ -1092,7 +1102,7 @@ impl AgentSurface {
         let control = format!("working-footer:{}", turn.turn);
         let row_phase = view
             .shimmer_phase
-            .filter(|_| self.reachable && !asks && !sending && !stopping);
+            .filter(|_| self.reachable && !asks && !sending && !stopping && retry_reason.is_none());
         let mut header = self
             .turn_status(header_label.clone(), header_color, asks, p)
             .id(SharedString::from(control.clone()))
@@ -1118,7 +1128,18 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(self.progress_row(header, turn, view, window, cx));
+            .child(self.progress_row(header, turn, view, window, cx))
+            .children(retry_reason.map(|reason| {
+                div()
+                    .id(SharedString::from(format!("retry-reason:{}", turn.turn)))
+                    .role(Role::Label)
+                    .aria_label(reason.clone())
+                    .pl(px(18.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.muted))
+                    .child(reason)
+            }));
         if open && room > 0 {
             let mut rows = live_rows(room, shown, p);
             if let Some(comp) = footer.compaction {

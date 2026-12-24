@@ -168,6 +168,7 @@ impl ClaudeHarness {
                 if let Some(transport) = self.transport.take() {
                     self.depart(transport);
                 }
+                self.refused = Some("did not keep to its read-only session");
                 events.push(HarnessEvent::Exited);
             }
         }
@@ -254,7 +255,7 @@ impl ClaudeHarness {
                         self.depart(t);
                     }
                     events.push(HarnessEvent::InitializeFailed {
-                        message: err_msg.to_string(),
+                        failure: err_msg.into(),
                     });
                     return;
                 }
@@ -262,7 +263,7 @@ impl ClaudeHarness {
                     if let Some(t) = self.transport.take() {
                         self.depart(t);
                     }
-                    events.push(HarnessEvent::InitializeFailed { message: msg });
+                    events.push(HarnessEvent::InitializeFailed { failure: msg.into() });
                     return;
                 }
                 let (_, who) = body.get("account").map_or((false, None), parse_account_auth);

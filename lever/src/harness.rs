@@ -7,7 +7,8 @@
 
 use crate::mcp::McpServerSpec;
 use crowbar_protocol::lever::{
-    AccessMode, FailureCause, HarnessInstanceConfig, HarnessKind, InstanceState, Review, TurnOrigin, WriteScope,
+    AccessMode, FailureCause, HarnessInstanceConfig, HarnessKind, InstanceState, Review, StartFailure, TurnOrigin,
+    WriteScope,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -278,6 +279,8 @@ pub enum HarnessSpawnError {
     Cgroup(std::io::Error),
     /// The harness's program is not there, or cannot be executed.
     Missing(String),
+    /// The system had no process, memory or descriptor to spare.
+    Resources(String),
     Harness(String),
 }
 
@@ -285,7 +288,7 @@ impl std::fmt::Display for HarnessSpawnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cgroup(err) => write!(f, "control group placement failed: {err}"),
-            Self::Missing(msg) | Self::Harness(msg) => f.write_str(msg),
+            Self::Missing(msg) | Self::Resources(msg) | Self::Harness(msg) => f.write_str(msg),
         }
     }
 }
@@ -497,6 +500,8 @@ pub enum TurnOutcome {
 pub struct Failure {
     pub message: String,
     pub cause: Option<FailureCause>,
+    /// Set where a start failed for a reason that can pass by itself.
+    pub passing: Option<StartFailure>,
 }
 
 impl Failure {
@@ -504,6 +509,14 @@ impl Failure {
         Self {
             message: message.into(),
             cause,
+            passing: None,
+        }
+    }
+
+    pub fn passing(message: impl Into<String>, reason: StartFailure) -> Self {
+        Self {
+            passing: Some(reason),
+            ..Self::new(message, None)
         }
     }
 }
@@ -511,7 +524,11 @@ impl Failure {
 impl From<HarnessSpawnError> for Failure {
     fn from(err: HarnessSpawnError) -> Self {
         let cause = matches!(err, HarnessSpawnError::Missing(_)).then_some(FailureCause::HarnessMissing);
-        Self::new(err.to_string(), cause)
+        let passing = matches!(err, HarnessSpawnError::Resources(_)).then_some(StartFailure::Resources);
+        Self {
+            passing,
+            ..Self::new(err.to_string(), cause)
+        }
     }
 }
 
@@ -716,7 +733,7 @@ pub enum HarnessEvent {
     },
     Initialized,
     InitializeFailed {
-        message: String,
+        failure: Failure,
     },
     /// The Models a session opened in `cwd` was offered, read for that
     /// working directory alone.

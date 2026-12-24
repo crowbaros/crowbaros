@@ -1,13 +1,14 @@
 use super::{
     GroupStop, NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store,
-    TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, task_summary,
+    TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, first_line_preview,
+    task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember, ReviewMembers,
-    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskState, TaskSummary,
+    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskKind, TaskState, TaskSummary, TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -16,6 +17,25 @@ use std::collections::HashSet;
 const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
     SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
       AND live.stop_scope IS NULL AND live.child_thread NOT IN (SELECT child_thread FROM promotions))";
+
+const RESULT_COLUMNS: &str = "c.done_when,c.stop_when,t.person_chose,
+    t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
+    CASE WHEN t.state IN ('failed','stopped') AND t.child_thread IS NOT NULL THEN NOT EXISTS (
+        SELECT 1 FROM undispatched_attempts u WHERE u.thread_id=t.child_thread AND u.turn_number=t.child_turn
+          AND u.review_admission IN ('initial','resume')) END AS prompt_sent,
+    CASE WHEN t.state='failed' AND c.state='failed' THEN (
+        SELECT substr(a.title,1,512) FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number
+          AND a.kind<>'question' AND NOT EXISTS (SELECT 1 FROM requests q
+            WHERE q.thread_id=a.thread_id AND q.turn_number=a.turn_number AND q.act_id=a.id)
+        ORDER BY a.seq DESC LIMIT 1) END AS failed_act";
+
+const PARTIAL_ANSWER: &str = "COALESCE(
+    (SELECT p.answer FROM interrupted_progress p WHERE p.task=t.id),
+    CASE WHEN t.state='failed' AND c.state='failed' THEN c.answer END)";
+
+const STANDING_CHOICES: &str = "FROM task_groups g JOIN tasks t ON t.group_id=g.id
+    WHERE g.parent_thread=?1 AND (g.return_turn=?2 OR g.parent_turn=?2 OR g.parent_turn<?2 AND g.delivery IN ('collecting','ready'))
+      AND t.ended_at IS NOT NULL AND t.state<>'done' AND t.person_chose IS NOT 0";
 
 fn request_hash(request: &ReviewGroup) -> String {
     let mut hash = Sha256::new();
@@ -123,7 +143,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
             bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
-    let activity = task.activity.take();
+    let activity = task.activity.take().or(first_line_preview(row.get("failed_act")?));
     let partial = if row.get::<_, bool>("unfinished")? {
         answer.take().filter(|text| !text.is_empty()).or(activity)
     } else {
@@ -149,6 +169,8 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
         untrusted_evidence: true,
         files: None,
         conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
+        prompt_sent: row.get("prompt_sent")?,
+        person_chose_target: row.get("person_chose")?,
         answer,
         partial,
         truncated,
@@ -263,6 +285,49 @@ impl Store {
                 |row| row.get(0),
             )
             .map_err(|e| format!("could not check existing assignments on this turn: {e}"))
+    }
+
+    /// The targets that the person chose, or may have chosen, for tasks which
+    /// this turn gave or reports and which ended without being done.
+    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(TurnDelegate, TaskKind)>, String> {
+        let failed = |e| format!("could not read the chosen targets: {e}");
+        self.conn
+            .prepare(&format!(
+                "SELECT DISTINCT t.instance,t.model,COALESCE(t.effort,''),g.kind {STANDING_CHOICES}"
+            ))
+            .map_err(failed)?
+            .query_map(params![thread, turn as i64], |row| {
+                let target = TurnDelegate {
+                    tools: None,
+                    instance: row.get(0)?,
+                    name: String::new(),
+                    model: row.get(1)?,
+                    effort: row.get(2)?,
+                };
+                Ok((target, row.get::<_, String>(3)?.into()))
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// Whether the person chose the target of what the parent gives on this
+    /// turn. Another target needs their approval while a choice of theirs
+    /// stands, so everything given then is one they chose or approved.
+    fn chosen_on_turn(&self, thread: &str, turn: u64) -> Result<Option<bool>, String> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT CASE
+                       WHEN EXISTS (SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND delegate IS NOT NULL)
+                         THEN 1
+                       WHEN EXISTS (SELECT 1 {STANDING_CHOICES}) THEN (SELECT max(t.person_chose) {STANDING_CHOICES})
+                       ELSE 0 END"
+                ),
+                params![thread, turn as i64],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check who chose the target: {e}"))
     }
 
     pub(crate) fn task_handoff_pending(&self, thread: &str) -> Result<bool, String> {
@@ -626,6 +691,7 @@ impl Store {
         request: &ReviewGroup,
         folder: &ReviewFolder,
         plans: &[ReviewPlan],
+        by_person: bool,
         now: i64,
     ) -> Result<(ReviewReceipt, Vec<TaskSummary>), String> {
         let cwd = folder.cwd.as_str();
@@ -642,6 +708,11 @@ impl Store {
             {
                 return Err("This parent cannot take the requested reviews.".into());
             }
+            let person_chose = if by_person {
+                Some(true)
+            } else {
+                self.chosen_on_turn(&request.thread, request.turn)?
+            };
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
@@ -783,8 +854,8 @@ impl Store {
                 self.conn
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
-                                        child_thread,child_turn,ended_at,error,purpose,at,seq)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                                        child_thread,child_turn,ended_at,error,purpose,at,seq,person_chose)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                         params![
                             id,
                             group,
@@ -802,7 +873,8 @@ impl Store {
                             error,
                             choice.purpose,
                             task_at.map(|at| at as i64),
-                            task_seq
+                            task_seq,
+                            person_chose
                         ],
                     )
                     .map_err(|e| format!("could not save the review task: {e}"))?;
@@ -876,11 +948,9 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,
-                    t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
+                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},
                     CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
-                         WHEN t.ended_at IS NOT NULL THEN
-                           (SELECT substr(CAST(p.answer AS BLOB),1,?3) FROM interrupted_progress p WHERE p.task=t.id)
+                         WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?3)
                     END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
@@ -904,11 +974,9 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,t.cwd AS folder,g.delivery IN ('suppressed','held') AS report_suppressed,
-                t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
+                "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,g.delivery IN ('suppressed','held') AS report_suppressed,
                 CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
-                     WHEN t.ended_at IS NOT NULL THEN
-                       (SELECT substr(CAST(p.answer AS BLOB),1,?2) FROM interrupted_progress p WHERE p.task=t.id)
+                     WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,
                 CASE WHEN t.ended_at IS NULL THEN

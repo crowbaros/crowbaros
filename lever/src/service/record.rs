@@ -1447,6 +1447,14 @@ impl<'a> Recorded<'a> {
         self.store.turn_delegate(thread_id, turn_number)
     }
 
+    pub(super) fn standing_choices(
+        &self,
+        thread: &str,
+        turn: u64,
+    ) -> Result<Vec<(crowbar_protocol::lever::TurnDelegate, crowbar_protocol::lever::TaskKind)>, String> {
+        self.store.standing_choices(thread, turn)
+    }
+
     pub(super) fn turn_has_other_review(&self, thread_id: &str, turn_number: u64, key: &str) -> Result<bool, String> {
         self.store.turn_has_other_review(thread_id, turn_number, key)
     }
@@ -1749,6 +1757,10 @@ impl<'a> Recorder<'a> {
         self.store.begin_changes(target)
     }
 
+    pub(super) fn forget_changes(&self, target: &crate::store::ChangeTarget) -> Result<(), ProjectError> {
+        self.store.forget_changes(target)
+    }
+
     pub(super) fn confirm_change_project(
         &self,
         thread: &str,
@@ -1788,10 +1800,11 @@ impl<'a> Recorder<'a> {
         request: &ReviewGroup,
         folder: &ReviewFolder,
         plans: &[ReviewPlan],
+        by_person: bool,
         now: i64,
         log: &mut Log,
     ) -> Result<RecordedReviews, String> {
-        let (mut receipt, tasks) = self.store.begin_review(request, folder, plans, now)?;
+        let (mut receipt, tasks) = self.store.begin_review(request, folder, plans, by_person, now)?;
         let mut turns = Vec::new();
         let mut broadcasts = Vec::new();
         for task in tasks {
@@ -1878,6 +1891,34 @@ impl<'a> Recorder<'a> {
             }
         }
         Ok(turns)
+    }
+
+    pub(super) fn start_failed(
+        &mut self,
+        child: &str,
+        turn: u64,
+        session: Option<&str>,
+        reason: &crowbar_protocol::lever::StartFailure,
+    ) -> Result<crate::store::NextStart, String> {
+        self.store.start_failed(child, turn, session, reason)
+    }
+
+    pub(super) fn start_again(&mut self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.start_again(child, turn)
+    }
+
+    /// Tells the parent how the assignment of a child's turn now stands.
+    pub(super) fn task_changed(&self, child: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        match self.store.child_assignment(child, Some(turn)) {
+            Ok(assignment) => assignment
+                .into_iter()
+                .map(|(parent, task)| task_event(parent, task))
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
     }
 
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {

@@ -1343,6 +1343,7 @@ fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violati
     let mut events = Vec::new();
     assert!(!harness.drain_messages(&mut events));
     assert!(matches!(events.as_slice(), [HarnessEvent::Exited]));
+    assert!(harness.fault().is_some(), "the harness did not end by itself");
     assert!(harness.transport.inbox.is_empty());
     Box::new(harness).kill_tree(&[]);
 }

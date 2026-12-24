@@ -1860,6 +1860,8 @@ pub(super) fn scene(name: &str) -> Scene {
         "reviews"
         | "reviews-done"
         | "reviews-failed"
+        | "reviews-retrying"
+        | "reviews-retry-spent"
         | "reviews-interrupted"
         | "reviews-uncertain"
         | "reviews-repeat-failed"
@@ -1870,6 +1872,7 @@ pub(super) fn scene(name: &str) -> Scene {
         | "reviews-return-interrupted"
         | "reviews-stopped"
         | "review-child"
+        | "review-child-retrying"
         | "review-question"
         | "review-finding"
         | "review-stale"
@@ -2056,7 +2059,8 @@ fn shared(thread: &str, title: &str) -> crowbar_protocol::lever::WorkOverlap {
 
 fn reviews(name: &str) -> Scene {
     use crowbar_protocol::lever::{
-        RecoveryAction, RecoveryState, TaskChild, TaskKind, TaskParent, TaskRecovery, TaskState, TaskSummary,
+        RecoveryAction, RecoveryState, RetryState, StartFailure, TaskChild, TaskKind, TaskParent, TaskRecovery,
+        TaskRetry, TaskState, TaskSummary,
     };
     let cwd = "/home/crowbar/checkouts/tide";
     let work = name.starts_with("work");
@@ -2072,8 +2076,12 @@ fn reviews(name: &str) -> Scene {
     let done = name == "reviews-done" || evidence;
     let failed = name == "reviews-failed";
     let closed_repeat = matches!(name, "reviews-repeat-failed" | "reviews-repeat-stopped");
+    let retrying = matches!(name, "reviews-retrying" | "review-child-retrying");
+    let spent = name == "reviews-retry-spent";
     let now = unix_now();
-    let assigned_ago = if done || failed || name.starts_with("reviews-") {
+    let assigned_ago = if retrying {
+        12
+    } else if done || failed || name.starts_with("reviews-") {
         120
     } else {
         80
@@ -2146,7 +2154,11 @@ fn reviews(name: &str) -> Scene {
             ("reviews-stopped", _) => Some(RecoveryState::Suppressed),
             _ => None,
         };
-        let status = if done || id == "limit" || matches!(name, "reviews-saved" | "reviews-return-interrupted") {
+        let status = if retrying {
+            if id == "limit" { "done" } else { "working" }
+        } else if spent {
+            if id == "restart" { "failed" } else { "done" }
+        } else if done || id == "limit" || matches!(name, "reviews-saved" | "reviews-return-interrupted") {
             "done"
         } else if matches!(recovery, Some(RecoveryState::Unsent | RecoveryState::Uncertain)) {
             "interrupted"
@@ -2201,10 +2213,25 @@ fn reviews(name: &str) -> Scene {
         row.started = now - assigned_ago;
         row.updated = if row.working { now } else { row.started + secs };
         let state = if row.working { TaskState::Working } else { status.into() };
+        let retry = match id {
+            "restart" if retrying => Some((2, RetryState::Waiting)),
+            "tests" if retrying => Some((2, RetryState::Started)),
+            "limit" if spent => Some((2, RetryState::Started)),
+            "restart" if spent => Some((3, RetryState::Unsent)),
+            _ => None,
+        }
+        .map(|(attempt, state)| TaskRetry {
+            attempt,
+            limit: 3,
+            reason: StartFailure::Exited,
+            state,
+        });
+        let waits = retry.as_ref().is_some_and(|retry| retry.state == RetryState::Waiting);
         ask.tasks.push(TaskSummary {
             discussion: None,
             tools,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
+            retry,
             waiting: row.waiting,
             group_stopped: name == "reviews-stopped",
             return_pending: false,
@@ -2233,6 +2260,9 @@ fn reviews(name: &str) -> Scene {
             started: row.started,
             ended: (!row.working).then_some(row.updated),
             error: match status {
+                "failed" if spent => Some(
+                    "The harness stopped before it was ready. Open the child thread to check what happened.".into(),
+                ),
                 "failed" => Some("The harness exited unexpectedly. Check the child thread before trying again.".into()),
                 "interrupted" if recovery == Some(RecoveryState::Unsent) => Some(
                     "The task was interrupted before its prompt was sent. No work had started for this assignment."
@@ -2247,6 +2277,7 @@ fn reviews(name: &str) -> Scene {
             prompt_may_have_been_sent: (blocked_repeat || status == "interrupted").then_some(blocked_repeat),
             activity: match recovery {
                 _ if blocked_repeat && id == "tests" => Some("Running the restart tests".into()),
+                _ if waits => None,
                 _ if row.waiting => Some("Waiting on scope clarification".into()),
                 Some(_) if row.working => Some("cargo test --test restart".into()),
                 _ if row.working && work => Some("Editing worker/store.rs".into()),
@@ -2284,7 +2315,8 @@ fn reviews(name: &str) -> Scene {
             child.effort.clone_from(&row.effort);
             child.mode.clone_from(&row.mode);
             failure = Some(child);
-        } else if ((matches!(name, "review-child" | "work-child") || evidence) && id == "restart")
+        } else if ((matches!(name, "review-child" | "review-child-retrying" | "work-child") || evidence)
+            && id == "restart")
             || (name == "review-question" && id == "tests")
         {
             let mut work = turn(
@@ -2312,6 +2344,10 @@ fn reviews(name: &str) -> Scene {
                     &work.answer,
                     vec![act("a3", "read", "tests/test_recovery.py", ActState::Working, None)],
                 ));
+            }
+            if waits {
+                work.answer.clear();
+                work.acts.clear();
             }
             if name == "work-child" {
                 work = turn(

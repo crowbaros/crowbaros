@@ -450,7 +450,7 @@ and `desktop.log` for the checks on saved selection and each destination.
 
 Run `lab/void/project_gallery.py --reviews` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
-Inspect the 104 numbered captures in order. Each set of thirteen uses fixed
+Inspect the 128 numbered captures in order. Each set of sixteen uses fixed
 records. In Dark and then Light, check the 360 px drawer at default and
 large text, then the 760 px split view and 1024 px window at large text.
 
@@ -470,8 +470,15 @@ large text, then the 760 px split view and 1024 px window at large text.
    show “before merging” in the draft with that reviewer still selected.
    The next scene has no available reviewers. Check the explanation and
    confirm that **Reference files** remains available.
-5. In the last scene, check that each interrupted task gives its reason
-   above the recovery controls.
+5. In the thirteenth frame, check that each interrupted task gives its
+   reason above the recovery controls.
+6. In the next frame, one review is done, one waits to start again and one
+   is on its second attempt. Check that **Trying again** is muted and that
+   the line below gives the attempt and the reason and says no prompt was
+   sent. In the frame after it, the failed review shows its reason, the
+   next step and how many times Lever tried.
+7. In the last frame, the child is in front while Lever waits. Its status
+   should say **Trying again, attempt 2 of 3**.
 
 The gallery uses no provider and does not switch between real threads.
 

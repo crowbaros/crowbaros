@@ -94,7 +94,7 @@ impl AcpHarness {
         if let Some(calls) = self.prompt_calls(thread)
             && !calls.cancelling()
         {
-            calls.cancel_reason = Some(failure);
+            calls.cancel_reason = Some(Box::new(failure));
             self.notify_cancel(session);
         }
     }
@@ -1151,7 +1151,7 @@ impl AcpHarness {
                     if let Some(cause) = self.dialect.failure_notice(&text)
                         && let Some(calls) = self.prompt_calls(&thread_id)
                     {
-                        calls.notice = Some(Failure::new(text.trim(), Some(cause)));
+                        calls.notice = Some(Box::new(Failure::new(text.trim(), Some(cause))));
                         return;
                     }
                     if !text.trim().is_empty() {

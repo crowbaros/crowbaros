@@ -295,6 +295,10 @@ impl Service {
         self.set_cgroups(crate::cgroup::CgroupManager::init(root, log));
     }
 
+    pub fn expire_project_checks_for_test(&mut self) {
+        self.expire_pending_project_checks_for_test();
+    }
+
     pub fn expire_copies_for_test(&mut self) {
         self.expire_pending_copies_for_test();
     }
@@ -441,6 +445,10 @@ impl Service {
 
     pub fn check_steers_after(&mut self, elapsed: Duration, log: &mut Log) -> Effects {
         self.advance_steers(std::time::Instant::now() + elapsed, log).into()
+    }
+
+    pub fn start_again_after(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {
+        broadcasts(self.start_again(std::time::Instant::now() + elapsed, log))
     }
 
     pub fn compact_after_idle(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {

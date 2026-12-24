@@ -2576,8 +2576,18 @@ from what [Lever supports today](../lever/README.md#review).
   resume it. Retry only a known safe operation with bounded backoff.
   Record the attempt and let Stop cancel it. Distinguish a lost process
   from work still running or waiting on a decision.
-- **Recover only on the person's decision.** A lost harness or a restart
-  holds an unclaimed group. Silence alone leaves a command or request
+- **Start again only what never left Lever.** An adapter or Lever marks a
+  failure that [can pass by itself](../lever/README.md#starting-an-assignment-again)
+  with a typed reason. Text from a harness never decides it, and an unmarked
+  failure is final. One [statement in the store](../lever/src/store/threads/retries.rs)
+  checks that the first dispatch of the assignment left no evidence and
+  that nothing stopped it, and counts the start. The assigned turn stays
+  open while it waits, so Stop, the child's queue and a restart treat it as
+  any unsent turn. When the starts run out, the task fails and the group
+  reports. The parent then knows that giving the work again is safe. An
+  attempt the person approved in recovery never starts again by itself.
+- **Recover only on the person's decision.** A harness lost after dispatch
+  or a restart holds an unclaimed group. Silence alone leaves a command or request
   active. The [recovery operation](../lever/README.md#recover-tasks)
   checks the held revision and current ownership, session, folder,
   capacity and access. The store records all selected turns and the

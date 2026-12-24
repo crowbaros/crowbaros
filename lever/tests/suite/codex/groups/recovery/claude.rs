@@ -6,7 +6,7 @@ use std::os::unix::fs::symlink;
 
 const BRIEF: &str = "Check the chapter";
 
-fn reviewer(dir: &Path) -> Value {
+pub(in crate::codex::groups) fn reviewer(dir: &Path) -> Value {
     let script = write_script(dir, &json!({"version":"2.1.345","rules":[]}));
     let mut instance = claude_instance_json("checker", "Reader", &script, None, Some(&dir.join("account")));
     instance["args"] = json!([]);
@@ -26,7 +26,7 @@ fn count(dir: &Path, text: &str) -> usize {
         .count()
 }
 
-fn ready(peer: &mut UnixStream) {
+pub(in crate::codex::groups) fn ready(peer: &mut UnixStream) {
     wait_for_instance_state(peer, "checker", "signed-in");
     let response = call(peer, json!({"op":"models","instance":"checker","cwd":"/tmp"}));
     assert_eq!(response["reply"], "models");

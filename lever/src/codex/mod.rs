@@ -9,14 +9,14 @@ mod review;
 mod setup;
 
 use crate::harness::{
-    Departing, EffortOption, EffortSelector, EffortTarget, GivenInstructions, Harness, HarnessCapabilities,
+    Departing, EffortOption, EffortSelector, EffortTarget, Failure, GivenInstructions, Harness, HarnessCapabilities,
     HarnessConfig, HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT,
     ModelCatalog, ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches, TurnOutcome, ViewedImage,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
 use access::Access;
-use crowbar_protocol::lever::CODEX_HOME_ENV;
+use crowbar_protocol::lever::{CODEX_HOME_ENV, StartFailure};
 pub(crate) use discovery::discoverer;
 use extras::{Ability, Control, Extras, SettingsChange};
 use requests::Request;
@@ -27,6 +27,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+const MALFORMED: &str = "sent a malformed message";
+const NO_ANSWER: &str = "did not answer in time";
 
 const CHANGED_INSTRUCTIONS: &str = "The person's instructions changed. These replace the earlier ones.";
 const WITHDRAWN_INSTRUCTIONS: &str = "The person's earlier instructions for this thread no longer apply.";
@@ -683,6 +686,7 @@ impl Harness for Codex {
                 }
                 Err(_) => {
                     self.finish_fork_discard(DiscardEnd::Exited);
+                    self.process.refuse(MALFORMED);
                     self.push_exited();
                     break;
                 }
@@ -707,6 +711,7 @@ impl Harness for Codex {
                 self.protocol.pending.remove(&id);
                 self.protocol.push_abandoned_fork_archive(archive.session_id);
             }
+            self.process.refuse(NO_ANSWER);
             self.push_exited();
         }
         std::mem::take(&mut self.protocol.events)

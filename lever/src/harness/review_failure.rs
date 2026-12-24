@@ -1,4 +1,5 @@
-use crowbar_protocol::lever::ReviewStatus;
+use crowbar_protocol::lever::{ReviewStatus, StartFailure, TaskRetry, TurnFailure};
+use std::borrow::Cow;
 
 pub(crate) const TOOLS: &str = "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings. An update to the harness can also cause this.";
 pub(crate) const ACCESS: &str =
@@ -27,10 +28,43 @@ pub(crate) const DISCUSSION: &str =
 pub(crate) const DESKTOP: &str =
     "The harness could not verify the desktop tools for this task. Check the instance’s tool servers.";
 pub(crate) const WORKSPACE: &str = "The desktop task lost its workspace or access. No message was sent.";
+pub(crate) const FOLDER_CHECK: &str =
+    "Lever could not check the folder in time, so no message was sent. Try again shortly.";
+pub(crate) const UNAVAILABLE: &str =
+    "The harness became unavailable before the task could start. Check it in Lever Settings.";
+pub(crate) const INDEPENDENT: &str =
+    "The thread became independent before the task could start. Send it a message to give it the work.";
 pub(crate) const CHANGED: &str = "The session’s access changed. Check the child thread before starting another task.";
 
-pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static str {
-    match error {
+pub(crate) fn explanation(
+    error: Option<&str>,
+    failure: Option<&TurnFailure>,
+    failed_start: Option<&TaskRetry>,
+    checked_folder: bool,
+    never_sent: bool,
+) -> Cow<'static, str> {
+    let failed_start = failed_start.filter(|_| never_sent);
+    if let Some(retry) = failed_start.filter(|retry| retry.reason != StartFailure::Exited) {
+        return retry.advice().into();
+    }
+    if let Some(known) = known(error, never_sent) {
+        return known.into();
+    }
+    if let Some(retry) = failed_start {
+        return retry.advice().into();
+    }
+    if let Some(reason) = failure.and_then(TurnFailure::reason) {
+        return reason.into();
+    }
+    if checked_folder {
+        "The cause is unknown. Open the child thread to check its work.".into()
+    } else {
+        "The task failed during setup. Open the child thread to check what happened.".into()
+    }
+}
+
+fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
+    Some(match error {
         Some(
             TOOLS
             | "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.",
@@ -52,6 +86,10 @@ pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static
         Some(DISCUSSION) => DISCUSSION,
         Some(DESKTOP) => DESKTOP,
         Some(WORKSPACE) => WORKSPACE,
+        Some(FOLDER_CHECK) => FOLDER_CHECK,
+        Some(UNAVAILABLE) => UNAVAILABLE,
+        Some(INDEPENDENT) => INDEPENDENT,
+        Some("The harness exited unexpectedly.") if never_sent => return None,
         Some("The harness exited unexpectedly.") => {
             "The harness exited unexpectedly. Check the child thread before trying again."
         }
@@ -69,20 +107,106 @@ pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static
         Some(reason) if reason == ReviewStatus::NotSignedIn.label() => {
             "The harness needs a sign-in. Open Lever Settings to connect it."
         }
-        _ if !checked_folder => "The task failed during setup. Open the child thread to check what happened.",
-        _ => "The cause is unknown. Open the child thread to check its work.",
-    }
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_protocol::lever::{FailureCause, RetryState};
+
+    fn explanation(error: Option<&str>, checked_folder: bool) -> Cow<'static, str> {
+        super::explanation(error, None, None, checked_folder, false)
+    }
+
+    #[test]
+    fn a_saved_cause_is_named_unless_our_own_reason_says_more() {
+        let failed = |cause| TurnFailure {
+            cause,
+            instance: Some("work".into()),
+            harness: "Codex".into(),
+            offers_sign_in: false,
+        };
+        for (cause, expected) in [
+            (FailureCause::UsageLimit, "Codex has reached a usage limit."),
+            (FailureCause::NotSignedIn, "Codex needs you to sign in."),
+            (FailureCause::ModelUnavailable, "Codex cannot use this Model right now."),
+            (
+                FailureCause::Unreachable,
+                "Codex could not reach its Model. Check your connection.",
+            ),
+            (
+                FailureCause::HarnessMissing,
+                "Codex could not start. Check that it is installed.",
+            ),
+            (FailureCause::HarnessStopped, "Codex stopped before it finished."),
+        ] {
+            let failure = failed(cause);
+            for checked in [false, true] {
+                let named = super::explanation(Some("Private detail"), Some(&failure), None, checked, false);
+                assert_eq!(named, expected);
+                assert_eq!(
+                    super::explanation(Some(MODEL), Some(&failure), None, checked, false),
+                    MODEL
+                );
+            }
+        }
+        let other = failed(FailureCause::Other("private-word".into()));
+        assert!(super::explanation(None, Some(&other), None, true, false).contains("cause is unknown"));
+        let exit = Some("The harness exited unexpectedly.");
+        let stopped = failed(FailureCause::HarnessStopped);
+        assert_eq!(
+            super::explanation(exit, Some(&stopped), None, false, true),
+            "Codex stopped before it finished."
+        );
+        assert!(super::explanation(exit, Some(&stopped), None, true, false).contains("Check the child thread"));
+    }
+
+    #[test]
+    fn starts_that_ran_out_say_why_and_what_to_do_unless_a_cause_is_known() {
+        for reason in StartFailure::KNOWN {
+            let retry = TaskRetry {
+                attempt: 3,
+                limit: 3,
+                reason: reason.clone(),
+                state: RetryState::Unsent,
+            };
+            let said = |never_sent| super::explanation(Some("Private detail"), None, Some(&retry), false, never_sent);
+            assert!(said(true).starts_with(retry.reason()), "{reason}");
+            assert!(said(true).len() > retry.reason().len(), "{reason}");
+            assert!(said(false).contains("failed during setup"), "{reason}");
+            for ours in [START, TOOLS, FOLDER_CHECK] {
+                let told = super::explanation(Some(ours), None, Some(&retry), false, true);
+                assert_eq!(told == ours, *reason == StartFailure::Exited, "{reason} {told}");
+            }
+        }
+    }
 
     #[test]
     fn a_reason_is_always_ours_and_an_unknown_cause_says_so() {
         for reason in [
-            TOOLS, ACCESS, MODEL, SANDBOX, START, SETTINGS, HOOKS, SERVERS, FEATURES, VERSION, STOPPED, SUPPORT,
-            RECORD, CUSTOMIZED, DISCUSSION, DESKTOP, WORKSPACE, CHANGED,
+            TOOLS,
+            ACCESS,
+            MODEL,
+            SANDBOX,
+            START,
+            SETTINGS,
+            HOOKS,
+            SERVERS,
+            FEATURES,
+            VERSION,
+            STOPPED,
+            SUPPORT,
+            RECORD,
+            CUSTOMIZED,
+            DISCUSSION,
+            DESKTOP,
+            WORKSPACE,
+            CHANGED,
+            FOLDER_CHECK,
+            UNAVAILABLE,
+            INDEPENDENT,
         ] {
             assert_eq!(explanation(Some(reason), true), reason);
         }

@@ -23,7 +23,7 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     };
-    let (_, tasks) = store.begin_review(&work(child), &folder, &[plan], 12).unwrap();
+    let (_, tasks) = store.begin_review(&work(child), &folder, &[plan], true, 12).unwrap();
     tasks[0].id.clone()
 }
 
@@ -47,6 +47,98 @@ fn a_store_from_before_overlaps_keeps_its_work_and_warns_from_then_on() {
     };
     assert!(family.warnings("one").is_empty());
     family.close();
+}
+
+#[test]
+fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on() {
+    let target = |model: &str| crowbar_protocol::lever::TurnDelegate {
+        tools: None,
+        instance: "work".into(),
+        name: String::new(),
+        model: model.into(),
+        effort: "high".into(),
+    };
+    let kinds: [fn() -> AssignmentKind; 4] = [
+        || AssignmentKind::Review,
+        || AssignmentKind::Desktop,
+        || AssignmentKind::Research(Research::default()),
+        || AssignmentKind::Work(Work::default()),
+    ];
+    for kind in kinds {
+        let store = store_in_temp("who-chose");
+        begin_thread(&store, "parent", "Check");
+        let folder = ReviewFolder {
+            cwd: "/tmp".into(),
+            identity: "folder".into(),
+        };
+        let give = |child: &str, model: &str, by_person: bool| {
+            let mut request: ReviewGroup = task().into();
+            request.key = child.into();
+            request.assignment = kind();
+            request.assignments[0].model = model.into();
+            let plan = if request.is_work() {
+                ReviewPlan::Work {
+                    child: child.into(),
+                    name: "Example".into(),
+                    mode: "full-access".into(),
+                    own_mode: "full-access".into(),
+                    session_id: None,
+                }
+            } else {
+                ReviewPlan::Launch {
+                    tools: crowbar_protocol::lever::ReviewTools::Commands,
+                    child: child.into(),
+                    name: "Example".into(),
+                    continuation_key: None,
+                }
+            };
+            store.begin_review(&request, &folder, &[plan], by_person, 12).unwrap();
+            assert!(store.prior_review(&request).unwrap().unwrap().1);
+            chose(&store, child)
+        };
+        let ends = |child: &str, state: &TurnState| {
+            store.finish_turn(child, 1, state, None, 20).unwrap();
+            store.finish_task(child, 1, 20).unwrap();
+        };
+        assert_eq!(give("own", "one", false), Some(false));
+        ends("own", &TurnState::Failed);
+        assert_eq!(store.standing_choices("parent", 1).unwrap(), []);
+        assert_eq!(give("direct", "two", true), Some(true));
+        assert_eq!(store.standing_choices("parent", 1).unwrap(), []);
+        ends("direct", &TurnState::Failed);
+        let standing = |turn| -> Vec<_> {
+            let choices = store.standing_choices("parent", turn).unwrap();
+            choices.into_iter().map(|(target, _)| target).collect()
+        };
+        assert_eq!(standing(1), [target("two")]);
+        assert_eq!(standing(2), [target("two")], "it has yet to be reported");
+        store
+            .conn
+            .execute("UPDATE task_groups SET delivery='held'", [])
+            .unwrap();
+        assert_eq!((standing(1).len(), standing(2).len()), (1, 0));
+        assert_eq!(give("again", "two", false), Some(true));
+        ends("again", &TurnState::Done);
+        store.conn.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();
+        assert_eq!(give("unknown", "two", false), None);
+        ends("unknown", &TurnState::Done);
+        store.conn.execute("UPDATE tasks SET person_chose=0", []).unwrap();
+        store
+            .conn
+            .execute("UPDATE turns SET delegate='{}' WHERE thread_id='parent'", [])
+            .unwrap();
+        assert_eq!(give("named", "three", false), Some(true));
+        store.close().unwrap();
+    }
+}
+
+fn chose(store: &Store, child: &str) -> Option<bool> {
+    store
+        .conn
+        .query_row("SELECT person_chose FROM tasks WHERE child_thread=?1", [child], |row| {
+            row.get(0)
+        })
+        .unwrap()
 }
 
 #[test]
@@ -167,7 +259,7 @@ impl Family {
             cwd: cwd.into(),
             identity: "folder".into(),
         };
-        self.store.begin_review(&request, &folder, &[plan], 12).unwrap();
+        self.store.begin_review(&request, &folder, &[plan], true, 12).unwrap();
         self.store.note_overlaps(child, 1).unwrap();
     }
 

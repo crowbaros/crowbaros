@@ -1366,6 +1366,50 @@ fn replaced_folder(link: bool) {
 }
 
 #[test]
+fn the_snapshot_names_a_members_failure_and_what_can_still_be_done() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let limit = json!({"message":"Private words from the provider","codexErrorInfo":"usageLimitExceeded",
+        "additionalDetails":null,"misalignment":null});
+    std::fs::write(dir.0.join("turn-error"), limit.to_string()).unwrap();
+    let (_, receipt) = group(&mut peer, &dir.0, &parent, &["refused by the Model", "wait"]);
+    let db = store(&lever);
+    wait_until("a failed and a working child", || {
+        db.query_row("SELECT COUNT(*) FROM tasks WHERE state='failed'", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+            == 1
+            && resume(&mut peer, receipt["tasks"][1]["child"].as_str().unwrap())["turns"][0]["answer"] == "waiting"
+    });
+    db.execute(
+        "UPDATE turns SET answer='Half an answer' WHERE thread_id=?1",
+        [receipt["tasks"][0]["child"].as_str().unwrap()],
+    )
+    .unwrap();
+    let n = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    let context = &prompts(&other.0)[0];
+    assert!(context.contains("what can still be done") && !context.contains("Private words"));
+    let tasks: Vec<Value> = serde_json::from_str(context.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    let failed = &tasks[0];
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("has reached a usage limit."),
+        "{failed}"
+    );
+    assert_eq!(failed["partial"], "Half an answer");
+    assert_eq!(failed["prompt_sent"], true);
+    assert_eq!(failed["person_chose_target"], false);
+    assert_eq!(tasks[1]["progress"], "waiting");
+    assert!(tasks[1].get("prompt_sent").is_none());
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}
+
+#[test]
 fn the_snapshot_uses_recent_progress_and_only_the_assigned_answers() {
     let dir = TempDir::new();
     let other = TempDir::new();

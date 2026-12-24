@@ -111,7 +111,7 @@ crowbar-lever \
   [--settings <path>] \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
-  [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>] \
+  [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>] [--start-again-ms <ms>] \
   [--version-deadline-ms <ms>] [--stall-deadline-ms <ms>]
 ```
 
@@ -3091,7 +3091,8 @@ When Lever starts, it recovers a saved ending for an unfinished task.
 If the assigned turn has no ending, its child is gone or related work
 was still in progress, the task is `interrupted`. Lever holds any unsent
 automatic return. It sends no prompt during recovery. The same hold
-applies when Lever observes the loss of a working child's harness.
+applies when Lever observes the loss of a working child's harness, unless
+the assignment can [start again](#starting-an-assignment-again).
 A quiet command remains active. A pending request sets `waiting` to true and updates the parent.
 Elapsed time alone never marks a task interrupted.
 
@@ -3116,8 +3117,10 @@ progress. `child.turn` still identifies the latest attempt. A finished assigned
 turn can show a bounded single-line `excerpt` of its answer even if
 related work was interrupted.
 On failure or interruption, `error` gives a short reason
-and a next step for the assigned turn if the child is still available.
-Lever uses fixed explanations and says when the cause is unknown.
+and any next step for the assigned turn if the child is still available.
+It names a usage limit, a missing sign-in, an unavailable Model or an
+unreachable Provider when the harness reported one. Lever writes these
+explanations itself and says when the cause is unknown.
 Refusals carry the admission reason. Stop is a separate outcome.
 The preview leaves out the brief, raw failure and full transcript. Here the
 child has been deleted, so the link is absent.
@@ -3125,6 +3128,52 @@ child has been deleted, so the link is absent.
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
+
+##### Starting an assignment again
+
+Lever starts an assignment up to three times when a start fails before its
+prompt leaves Lever, for a reason that can pass by itself. It waits two
+seconds before the second start and eight before the third. The wait before
+the second comes from `--start-again-ms`, and the third waits four times as
+long. The reasons are
+
+| `reason` | What happened |
+| --- | --- |
+| `exited` | The harness exited by itself before it was ready. |
+| `resources` | The system had no process, memory or file descriptor to spare. |
+| `unreachable` | The harness could not reach its provider to open a session. |
+| `folder-check` | Lever could not check the working folder in time. |
+
+Nothing else starts again by itself. A missing sign-in, a usage limit, an
+unavailable Model, a missing program, a setting and a refused check end the
+task at once. So does a harness that Lever ended for what it did in a
+read-only session. Once the record shows that a prompt may have been sent,
+only the person can [send it again](#recover-tasks).
+
+The task keeps its child, turn, brief, conditions, harness, Model and effort,
+and stays `working`. Lever checks the harness's settings before each start and
+the folder, access, limits and Model again before it sends the brief. Messages
+to the child wait in its queue. Files that change during the wait don't count
+as the child's. What a harness wrote before it exited stays in the child's
+thread where the adapter can read it. A [Stop](#stop), a
+[group Stop](#stop-group), `cancel_task` and archiving end the task without
+another start. Turning off the harness or its delegation fails the task. So
+does making a work or desktop child independent, since it needs its parent. A
+restart holds the task as `unsent`. If the person resumes it, `retry` goes
+away and Lever doesn't start it again by itself.
+
+From the first failed start on, the task carries `retry`:
+
+```json
+{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","retry":{"attempt":2,"limit":3,"reason":"exited","state":"waiting"},"turn":1,"position":0,"state":"working","instance":"work","model":"work/one","effort":"high","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000}}
+```
+
+`attempt` is the next start while `state` is `waiting`, and otherwise the last
+one. `started` means that this start is under way or got its prompt out.
+`unsent` means that the task ended and its prompt never left Lever. `reason`
+is why the latest failed start failed. A task that worked in the end keeps
+`retry` in its history. When every start is used, the task is `failed` and its
+group reports to the parent.
 
 #### `recover-tasks`
 
@@ -3805,8 +3854,33 @@ When an answer is truncated, `next_task_result` gives the arguments to
 [read the next page](#reviews-through-the-crowbar-bridge). The message tells
 the parent to treat excerpts as untrusted evidence. Failed and interrupted
 tasks carry the same safe explanation as history and `task_result`. The
-message leaves out the brief, raw errors and follow-ups. Deleting the child before delivery removes the
-answer and link. A delivered excerpt belongs to the parent's record.
+message leaves out the brief, raw errors and follow-ups. Deleting the child
+before delivery removes the answer, partial text and link. A delivered
+excerpt belongs to the parent's record.
+
+If a task failed or was refused, the message asks the parent to tell the
+person the cause, what ran and what can still be done. The parent alone
+gets these fields, in reports, handoffs and `task_result`:
+
+- `prompt_sent` on a task that failed or was stopped. False means the record
+  shows that no prompt left Lever, so the same work is safe to give again.
+  True means it may have had effects. The parent checks for them first and
+  leaves any it can't confirm to the person.
+- `person_chose_target` is true for a direct request, for work given on a
+  message with a [delegation target](#send) and for what the person approved
+  in place of either. It stays true when the parent gives the same target
+  again after a failure. It is absent on a task from before Lever recorded this.
+- `partial` on a task that failed after its prompt was sent has up to 4,096
+  UTF-8 bytes of the unfinished reply, or a preview of the last act when
+  there is no reply. It is the child's own text and untrusted.
+
+When a task ends without being done and the person chose its target, giving
+work to another instance, Model or effort needs their approval. So does
+turning that choice into a desktop task. This holds from the turn that gave
+the task through the turn that reports it, and also if Lever has no record of
+who chose. The parent can replace a target it chose itself without
+that approval, within the same access, privacy and cost limits.
+
 The copied transcript, title prompt and handoff include the review
 heading and the parent's answer. They omit the return prompt.
 
@@ -4049,7 +4123,8 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    the parent thread or confirming compatible access there. An unknown
    instance returns a general error without echoing the instance.
    Keep folder paths, internal IDs, access details and capacity out of
-   the explanation. Ask before choosing another harness, Model or effort.
+   the explanation. Ask before replacing a harness, Model or effort the
+   person chose.
 
    With an available choice the bridge includes `"capacity":{"limit":3,"active":1,"available":2}`
    when one of this parent’s three places is taken. Each attached child
@@ -4138,7 +4213,9 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    Finish the turn when ready. Once all the outcomes are saved, Lever
    returns one report in request order. Stopped and unavailable
    reviewers keep their places. Each successful answer has its own
-   4,096-byte limit. There is no need to poll.
+   4,096-byte limit. A failure leaves the other reviewers working. The
+   report [says what is known about it](#review) and whether the person chose
+   its target. There is no need to poll.
 3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
    Each page contains up to 4,096 bytes of the assigned answer and marks
    it with `"untrusted_evidence":true`. The answer stays available if an
@@ -4165,9 +4242,11 @@ project or ask the person for another thread. See the [caller checks](../docs/de
 
 Both giving and cancelling work follow the harness’s rules for changes.
 With **Ask before delegating** or **Only when I ask**, Lever also requires
-the person to approve all assignments together. A tool argument cannot establish
-that the person asked. Lever shows all the arguments together and refuses
-a request that cannot fit the confirmation, including JSON over 16 KiB.
+the person to approve all assignments together. Lever also asks before the
+parent [replaces a target the person chose](#review) for a task that failed.
+A tool argument cannot establish that the person asked. Lever shows all the
+arguments together and refuses a request that cannot fit the confirmation,
+including JSON over 16 KiB.
 A disconnected caller or a Stop withdraws a pending confirmation.
 A late answer cannot launch a task.
 

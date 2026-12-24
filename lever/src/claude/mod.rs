@@ -22,7 +22,7 @@ mod tests;
 
 use crate::actions::ActionPermission;
 use crate::harness::{
-    Departing, EffortSelector, EffortTarget, FirstTitleTiming, GivenInstructions, GuidanceFiles, Harness,
+    Departing, EffortSelector, EffortTarget, Failure, FirstTitleTiming, GivenInstructions, GuidanceFiles, Harness,
     HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions,
     HarnessSpawnError, InstructionChannel, ModelCatalog, Switches, TurnOutcome,
 };
@@ -30,7 +30,7 @@ use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
 use crowbar_protocol::lever::{
     CLAUDE_CONFIG_DIR_ENV, DEFAULT_CLAUDE_CODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
-    RequestQuestion,
+    RequestQuestion, StartFailure,
 };
 pub(crate) use discovery::discoverer;
 use format::{
@@ -364,6 +364,7 @@ pub(crate) struct ClaudeHarness {
     caller: caller::ParentCalls,
     resuming_existing: bool,
     retried_fresh: bool,
+    refused: Option<&'static str>,
     session_initialized: bool,
 
     signed_in_as: Option<String>,
@@ -467,6 +468,7 @@ impl ClaudeHarness {
             caller: caller::ParentCalls::default(),
             resuming_existing: false,
             retried_fresh: false,
+            refused: None,
             session_initialized: false,
             signed_in_as: None,
             cached_catalog: None,
@@ -617,7 +619,7 @@ impl Harness for ClaudeHarness {
             self.flush_deferred_turn_finish(&mut events);
             if self.is_probe_slot && !self.initialized {
                 events.push(HarnessEvent::InitializeFailed {
-                    message: "Claude Code exited before completing startup.".to_string(),
+                    failure: "Claude Code exited before completing startup.".into(),
                 });
             } else if !self.is_probe_slot && self.perform_missing_resume_retry(&mut events) {
                 // Respawned fresh session; skip SessionFailed below.
@@ -626,10 +628,13 @@ impl Harness for ClaudeHarness {
                     events.push(HarnessEvent::SessionFailed {
                         thread_id: spawn.thread_id,
                         turn: spawn.turn,
-                        failure: if self.review.as_ref().is_some_and(review::Review::commands) {
-                            crate::harness::review_failure::START.into()
-                        } else {
-                            "Claude Code exited before starting the session.".into()
+                        failure: Failure {
+                            passing: self.fault().is_none().then_some(StartFailure::Exited),
+                            ..if self.review.as_ref().is_some_and(review::Review::commands) {
+                                crate::harness::review_failure::START.into()
+                            } else {
+                                "Claude Code exited before starting the session.".into()
+                            }
                         },
                         no_models: false,
                     });
@@ -644,7 +649,8 @@ impl Harness for ClaudeHarness {
     }
 
     fn fault(&self) -> Option<&'static str> {
-        self.transport.as_ref().and_then(|t| t.process.fault())
+        self.refused
+            .or_else(|| self.transport.as_ref().and_then(|t| t.process.fault()))
     }
 
     fn off_protocol(&self) -> Option<crate::harness::OffProtocolTail> {

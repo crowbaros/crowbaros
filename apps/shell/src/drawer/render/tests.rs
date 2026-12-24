@@ -11441,6 +11441,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
 mod projects;
 mod retry;
 mod spelling;
+mod starts;
 
 #[gpui::test]
 fn each_focused_starter_action_is_visible_above_the_message_box_at_high_scale(cx: &mut gpui::TestAppContext) {

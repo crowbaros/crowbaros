@@ -637,6 +637,8 @@ struct CheckedInstance {
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    /// The check did not finish in time, or its worker ended without a result.
+    pub(in super::super) unanswered: bool,
     instances: Vec<CheckedInstance>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
@@ -820,10 +822,14 @@ impl PendingProject {
                 });
             }
         } else if (!pending || timed_out) && self.request.is_some() {
+            let unanswered = || ProjectResult {
+                unanswered: true,
+                ..ProjectResult::default()
+            };
             let result = if timed_out && !self.creating() {
-                ProjectResult::default()
+                unanswered()
             } else {
-                result.unwrap_or_default()
+                result.unwrap_or_else(|_| unanswered())
             };
             if let Some((peer, check)) = self.request.take() {
                 ready.push((peer, check, result));
@@ -1157,6 +1163,27 @@ impl Service {
             }
         }
         self.reply_later_all(replies);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(in crate::service) fn expire_pending_project_checks_for_test(&mut self) {
+        for job in &mut self.instances.projects {
+            job.deadline = Instant::now();
+        }
+    }
+
+    pub(in crate::service) fn has_project_check_room(&self) -> bool {
+        PendingProject::has_room(&self.instances.projects, None, false)
+    }
+
+    /// Drops the answer of a folder check for a prompt that goes to another
+    /// session.
+    pub(in crate::service) fn cancel_prompt_check(&mut self, thread: &str, number: u64) {
+        for pending in &mut self.instances.projects {
+            pending.request.take_if(
+                |(_, check)| matches!(check, ProjectCheck::Prompt { child, turn, .. } if child == thread && *turn == number),
+            );
+        }
     }
 
     pub(in crate::service) fn forget_project_check(&mut self, peer: u64) {
@@ -1534,6 +1561,7 @@ impl Service {
                     .unwrap_or_default();
                 let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
+                    unanswered: false,
                     instances,
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),

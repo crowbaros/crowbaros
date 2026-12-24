@@ -120,6 +120,15 @@ pub(super) struct Departed {
     pub(super) ending: Ending,
 }
 
+/// What a harness that exited left behind.
+pub(super) struct Reaped {
+    /// The harness instance it ran, when it held a slot.
+    pub(super) instance: Option<String>,
+    pub(super) off_protocol: Option<OffProtocol>,
+    /// Whether it exited without Lever giving up on it first.
+    pub(super) by_itself: bool,
+}
+
 /// Moves each stopped harness in `departures` on towards its end, and takes
 /// out those that have ended.
 fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
@@ -2176,22 +2185,19 @@ impl Service {
     }
 
     /// Takes a harness that exited out of its slot and ends what is left
-    /// under it. The harness instance it ran is returned, when the slot held
-    /// one, with what the harness wrote outside its protocol.
-    pub(super) fn reap_exited_slot(
-        &mut self,
-        key: &HarnessKey,
-        log: &mut Log,
-    ) -> (Option<String>, Option<OffProtocol>) {
+    /// under it.
+    pub(super) fn reap_exited_slot(&mut self, key: &HarnessKey, log: &mut Log) -> Reaped {
         self.forget_hold(key);
         self.kill_departures_of(key, log);
         self.park_pending_fork_discard(key, Some(log));
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         let mut off_protocol = None;
+        let mut by_itself = false;
         if let Some(slot) = self.remove_harness_slot(key) {
             let pid = slot.harness.pid();
             let fault = slot.harness.fault();
+            by_itself = fault.is_none();
             let tail = slot.harness.off_protocol();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
@@ -2215,7 +2221,11 @@ impl Service {
         if stopped_instance.is_some() {
             self.recheck_deferred_fork_discards();
         }
-        (stopped_instance, off_protocol)
+        Reaped {
+            instance: stopped_instance,
+            off_protocol,
+            by_itself,
+        }
     }
 
     fn cleanup_slot_ephemeral(&mut self, key: &HarnessKey, instance_id: Option<&str>, preserve_history: bool) {

@@ -207,6 +207,15 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     if task.waiting {
         line.push_str(" · Waiting for you");
     }
+    let retry_reason = task.retry_reason();
+    let retry_status = task
+        .retry_status()
+        .filter(|_| warning.is_none() && (retry_reason.is_some() || !task.waits_to_retry()));
+    let running_or_done = task.state.is_active() || task.state == TaskState::Done;
+    if let Some(status) = retry_status.as_ref().filter(|_| running_or_done) {
+        line.push_str(" · ");
+        line.push_str(status);
+    }
     if let Some(recovery) = task.recovery {
         if task.child.is_some()
             && (task.state == TaskState::Done || task.state == TaskState::Interrupted && task.excerpt.is_some())
@@ -239,6 +248,10 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
             line.push_str("\n    ");
             line.push_str(detail);
         }
+    }
+    if let Some(detail) = retry_reason.or(retry_status.filter(|_| !running_or_done)) {
+        line.push_str("\n    ");
+        line.push_str(&detail);
     }
     line
 }
@@ -1266,6 +1279,69 @@ mod tests {
     }
 
     #[test]
+    fn a_task_prints_once_for_each_step_of_its_starts() {
+        use super::{Answer, TaskSummary, ThreadActivity, task_line};
+        use serde_json::json;
+        const REASON: &str = "The harness could not reach its provider.";
+        const NEXT: &str = "Open the child thread to check what happened.";
+        let task = |state: &str, attempt: u32, retry: &str| -> TaskSummary {
+            let ended = state != "working";
+            serde_json::from_value(json!({
+                "id":"check","group":"group","turn":1,"position":0,"state":state,
+                "instance":"work","model":"example","started":1,"ended":ended.then_some(5),
+                "child":{"thread":"reviewer","turn":1},
+                "error":(state == "failed").then(|| format!("{REASON} {NEXT}")),
+                "retry":{"attempt":attempt,"limit":3,"reason":"unreachable","state":retry}
+            }))
+            .unwrap()
+        };
+        let head = "check  work · example ·";
+        let waits = |n| {
+            format!(
+                "{head} working · reviewer turn 1 · Trying again, attempt {n} of 3\n    {REASON} No prompt was sent."
+            )
+        };
+        let steps = [
+            (task("working", 2, "waiting"), waits(2)),
+            (
+                task("working", 2, "started"),
+                format!("{head} working · reviewer turn 1 · Attempt 2 of 3"),
+            ),
+            (task("working", 3, "waiting"), waits(3)),
+            (
+                task("failed", 3, "unsent"),
+                format!("{head} failed · reviewer turn 1\n    {REASON} {NEXT}\n    Tried 3 times. No prompt was sent."),
+            ),
+        ];
+        let mut activity = ThreadActivity::default();
+        let mut answer = Answer::new();
+        for (step, line) in &steps {
+            assert_eq!(&task_line(step, None), line);
+            assert!(activity.should_print_task(step), "{line}");
+            activity.show_task(&mut answer, "parent", step).unwrap();
+            let mut unrelated = step.clone();
+            unrelated.activity = Some("Reading files".into());
+            assert!(!activity.should_print_task(&unrelated), "{line}");
+        }
+        for (step, line) in &steps {
+            assert!(!activity.should_print_task(step), "{line}");
+        }
+        assert_eq!(
+            task_line(&task("done", 2, "started"), None),
+            format!("{head} done · reviewer turn 1 · Finished on attempt 2")
+        );
+        let mut stopped = task("working", 2, "waiting");
+        stopped.group_stopped = true;
+        assert_eq!(task_line(&stopped, None), format!("{head} working · reviewer turn 1"));
+        stopped.state = super::TaskState::Stopped;
+        stopped.retry = task("stopped", 1, "unsent").retry;
+        assert_eq!(
+            task_line(&stopped, None),
+            format!("{head} stopped · reviewer turn 1\n    Tried once. No prompt was sent.")
+        );
+    }
+
+    #[test]
     fn show_task_skips_reprinting_when_only_activity_changes() {
         use super::{Answer, TaskState, TaskSummary, ThreadActivity};
         let mut activity = ThreadActivity::default();
@@ -1274,6 +1350,7 @@ mod tests {
             discussion: None,
             tools: Some(crowbar_protocol::lever::ReviewTools::Commands),
             recovery: None,
+            retry: None,
             waiting: false,
             group_stopped: false,
             return_pending: false,

@@ -9,6 +9,7 @@ use super::serde_helpers::{
     default_subagent_title, default_turn_done, deserialize_lenient_vec, is_false, is_zero,
 };
 use super::starts::ProjectStart;
+use super::task_retry::TaskRetry;
 use super::words::{
     ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind,
     TaskState, ThreadState, TurnOrigin, TurnState,
@@ -246,6 +247,9 @@ pub struct TaskSummary {
     pub tools: Option<super::harness::ReviewTools>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<TaskRecovery>,
+    /// Present once a start of this assignment failed before its prompt was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<TaskRetry>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub waiting: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -378,6 +382,25 @@ pub fn task_result_heading(message: &str) -> &str {
 }
 
 impl TaskSummary {
+    /// Whether Lever waits to start this assignment again.
+    pub fn waits_to_retry(&self) -> bool {
+        self.retry.as_ref().is_some_and(|retry| retry.waits(&self.state))
+    }
+
+    /// Why Lever waits to start this assignment again, and that its prompt is
+    /// still in Lever. None once its group is stopped.
+    pub fn retry_reason(&self) -> Option<String> {
+        let waits = self.waits_to_retry() && !self.group_stopped;
+        let retry = self.retry.as_ref().filter(|_| waits)?;
+        Some(format!("{} No prompt was sent.", retry.reason()))
+    }
+
+    /// What the person should know about an assignment that did not start at
+    /// once.
+    pub fn retry_status(&self) -> Option<String> {
+        self.retry.as_ref().map(|retry| retry.status(&self.state))
+    }
+
     pub fn dispatch_warning(&self) -> Option<&'static str> {
         match (&self.state, self.prompt_may_have_been_sent) {
             (TaskState::Failed | TaskState::Stopped, Some(true)) => {
@@ -466,6 +489,7 @@ impl TaskSummary {
             && (!previous.independent || self.independent || self.child.is_none())
             && if previous.state.is_active() {
                 !(previous.state == TaskState::Working && self.state == TaskState::Starting)
+                    && !(self.state.is_active() && TaskRetry::goes_back(previous.retry.as_ref(), self.retry.as_ref()))
             } else {
                 resumed
                     || self.state == previous.state
@@ -1765,6 +1789,7 @@ mod proofs {
                 ..TaskDiscussion::default()
             })),
             recovery: None,
+            retry: None,
             tools: None,
             waiting: false,
             independent: false,

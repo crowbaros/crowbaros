@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_protocol::lever::{
-    OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState, TaskDiscussion, TaskKind, TaskState, TaskSummary,
-    ThreadState, ThreadSummary,
+    OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState, RetryState, TaskDiscussion, TaskKind, TaskState,
+    TaskSummary, ThreadState, ThreadSummary,
 };
 use std::fmt::Write as _;
 
@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 enum Activity {
     Independent,
     Waiting,
+    Retrying,
     Working,
     Offline,
     Failed,
@@ -32,6 +33,9 @@ impl Activity {
         }
         if !task.independent && (task.waiting || child.is_some_and(|c| c.waiting)) {
             return Self::Waiting;
+        }
+        if task.retry_reason().is_some() {
+            return Self::Retrying;
         }
         if active {
             return Self::Working;
@@ -61,7 +65,7 @@ impl Activity {
             .justify_center();
         match self {
             Self::Waiting => area.child(icon("clock", color, 13.)),
-            Self::Working | Self::Independent => area.child(style::state_dot(color)),
+            Self::Working | Self::Retrying | Self::Independent => area.child(style::state_dot(color)),
             Self::Done => area.child(icon("check", color, 14.)),
             Self::Stopped => area.child(div().size(px(7.)).rounded(px(1.5)).bg(rgb(color))),
             _ => area.child(icon("alert", color, 13.)),
@@ -73,7 +77,7 @@ impl Activity {
             Self::Waiting => p.warning(),
             Self::Working => style::accent_ink(p),
             Self::Done => p.success(),
-            Self::Offline | Self::Stopped | Self::Unavailable | Self::Independent => p.muted,
+            Self::Retrying | Self::Offline | Self::Stopped | Self::Unavailable | Self::Independent => p.muted,
             _ => p.danger(),
         }
     }
@@ -176,6 +180,31 @@ pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'
     }
 }
 
+fn task_error(task: &TaskSummary) -> Option<String> {
+    task.error
+        .as_deref()
+        .and_then(|text| agent::single_line_excerpt(text, 240))
+}
+
+/// The line a task row adds when the assignment did not start at once.
+pub(super) fn retry_line(task: &TaskSummary, child: Option<&ThreadSummary>, online: bool) -> Option<String> {
+    let retry = task.retry.as_ref()?;
+    match Activity::of(task, child, online) {
+        Activity::Retrying => task
+            .retry_reason()
+            .map(|reason| format!("Attempt {} of {} is next. {reason}", retry.attempt, retry.limit)),
+        Activity::Working | Activity::Waiting if task.state.is_active() && !task.waits_to_retry() => {
+            task.retry_status()
+        }
+        Activity::Failed | Activity::Stopped | Activity::Unavailable
+            if retry.state == RetryState::Unsent && task.dispatch_warning().is_none() =>
+        {
+            task.retry_status()
+        }
+        _ => None,
+    }
+}
+
 /// Single-line preview text shown inline on a delegated task row.
 pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, online: bool) -> Option<String> {
     let last_progress = || {
@@ -184,7 +213,7 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             .and_then(|s| agent::single_line_excerpt(s, 160))
             .map(|s| format!("{} · {s}", task.last_progress_label()))
     };
-    let error = || task.error.as_deref().and_then(|s| agent::single_line_excerpt(s, 160));
+    let error = || task_error(task);
     if task.dispatch_warning().is_some() {
         return last_progress().or_else(error);
     }
@@ -204,6 +233,7 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
                     .map(|a| a.label().to_string())
             })
             .or_else(|| (!task.state.is_active()).then(|| "Follow-up working".to_string())),
+        Activity::Retrying => None,
         Activity::Waiting => task
             .activity
             .as_deref()
@@ -1043,17 +1073,15 @@ impl AgentSurface {
             }
         });
         let preview = task_preview(task, child, state.connected());
-        let reason = task
-            .error
-            .as_deref()
-            .filter(|_| {
-                warning.is_some() || matches!(activity, Activity::Failed | Activity::Refused | Activity::Interrupted)
-            })
-            .and_then(|text| agent::single_line_excerpt(text, 160));
+        let reason = task_error(task).filter(|_| {
+            warning.is_some() || matches!(activity, Activity::Failed | Activity::Refused | Activity::Interrupted)
+        });
+        let retry = retry_line(task, child, state.connected());
         let preview = preview.filter(|text| reason.as_ref() != Some(text));
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
             Activity::Independent => format!("Independent · {elapsed}"),
+            Activity::Retrying => "Trying again".into(),
             Activity::Working | Activity::Waiting => {
                 if task.ended.is_some() {
                     "Working".into()
@@ -1074,7 +1102,10 @@ impl AgentSurface {
             Activity::Failed | Activity::Refused | Activity::Interrupted => p.danger(),
             _ => p.muted,
         };
-        let is_active = matches!(activity, Activity::Working | Activity::Waiting | Activity::Independent);
+        let is_active = matches!(
+            activity,
+            Activity::Working | Activity::Retrying | Activity::Waiting | Activity::Independent
+        );
         let turn = task.child.as_ref().map(|link| format!("Assigned turn {}", link.turn));
         let mut details = turn.as_ref().map_or_else(
             || format!("{} · {model}", mark.name),
@@ -1082,6 +1113,14 @@ impl AgentSurface {
         );
         if let Some(effort) = &task.effort {
             let _ = write!(details, " · {effort}");
+        }
+        let retried = task.retry_status().filter(|_| {
+            activity != Activity::Offline
+                && task.dispatch_warning().is_none()
+                && (task.retry_reason().is_some() || !task.waits_to_retry())
+        });
+        if let Some(status) = &retried {
+            let _ = write!(details, "\n{status}");
         }
         if let Some(tools) = task.tools {
             let _ = write!(details, "\n{}", tools.description());
@@ -1092,6 +1131,7 @@ impl AgentSurface {
         }
         let aria_status = match activity {
             Activity::Waiting => "Waiting for you",
+            Activity::Retrying => "Trying again",
             Activity::Working if task.state == TaskState::Done => "Working",
             Activity::Failed if task.state == TaskState::Done => "Follow-up failed",
             _ => status,
@@ -1105,6 +1145,9 @@ impl AgentSurface {
         }
         if let Some(reason) = &reason {
             let _ = write!(label, " · {reason}");
+        }
+        if let Some(retry) = retry.as_ref().or(retried.as_ref()) {
+            let _ = write!(label, " · {retry}");
         }
         if let Some(ref excerpt) = preview {
             let _ = write!(label, " · {excerpt}");
@@ -1168,19 +1211,22 @@ impl AgentSurface {
                     .text_color(rgb(p.text))
                     .child(title),
             )
-            .when(writes && is_active && activity != Activity::Waiting, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_size(p.interface.px(style::META))
-                        .text_color(rgb(p.muted))
-                        .child(icon("pencil", p.muted, 11.))
-                        .child("Can edit"),
-                )
-            })
+            .when(
+                writes && matches!(activity, Activity::Working | Activity::Independent),
+                |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .text_size(p.interface.px(style::META))
+                            .text_color(rgb(p.muted))
+                            .child(icon("pencil", p.muted, 11.))
+                            .child("Can edit"),
+                    )
+                },
+            )
             .when(activity == Activity::Waiting, |row| {
                 row.child(
                     div()
@@ -1245,24 +1291,26 @@ impl AgentSurface {
                 )
             });
         let overlaps = overlap_lines(task, p);
-        let body = if warning.is_some() || reason.is_some() || progress.is_some() || !overlaps.is_empty() {
-            div().w_full().min_w_0().flex().flex_col().child(body).child(
-                div()
-                    .pl(px(26.))
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.line(18.))
-                    .text_color(rgb(p.muted))
-                    .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
-                    .children(overlaps)
-                    .children(reason)
-                    .children(progress),
-            )
-        } else {
-            body
-        };
+        let body =
+            if warning.is_some() || reason.is_some() || retry.is_some() || progress.is_some() || !overlaps.is_empty() {
+                div().w_full().min_w_0().flex().flex_col().child(body).child(
+                    div()
+                        .pl(px(26.))
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.line(18.))
+                        .text_color(rgb(p.muted))
+                        .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
+                        .children(overlaps)
+                        .children(reason)
+                        .children(retry)
+                        .children(progress),
+                )
+            } else {
+                body
+            };
         if let Some(link) = &task.child {
             self.task_link(ReviewLink::Task(task), &link.thread, state, body, p, cx)
                 .aria_label(label)

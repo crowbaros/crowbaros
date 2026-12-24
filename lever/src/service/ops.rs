@@ -3851,6 +3851,10 @@ impl Service {
                     session: session.to_owned(),
                 }
             } else {
+                if !self.has_project_check_room() && self.recovery_parent_instance(&child, turn).is_none() {
+                    events.extend(self.fail_turn(&child, turn, folder_unchecked(), log));
+                    continue;
+                }
                 ProjectCheck::Prompt {
                     child: child.clone(),
                     turn,
@@ -4026,6 +4030,7 @@ impl Service {
             Err(_) if self.recovery_verification_incomplete(child, active, result) => {
                 return self.interrupt_recovery_prompt(child, turn, log);
             }
+            Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
                 let why = outcome
                     .reply
@@ -4099,6 +4104,7 @@ impl Service {
         };
         let session = match self.verified_work_session(child, active, folders, result) {
             Ok(session) => session,
+            Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
                 let why = outcome
                     .reply
@@ -4197,6 +4203,7 @@ impl Service {
                 "Check the task folders. The parent needs a real folder without links.",
             );
         };
+        let by_person = matches!(requester, ReviewRequester::Person);
         let planned = if check.request.is_work() {
             self.plan_work(&check, requester, &parent, result, folder)
         } else {
@@ -4261,7 +4268,10 @@ impl Service {
             receipt,
             mut broadcasts,
             turns,
-        } = match self.record().begin_review(request, folder, &plans, started_at, log) {
+        } = match self
+            .record()
+            .begin_review(request, folder, &plans, by_person, started_at, log)
+        {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
@@ -4485,11 +4495,11 @@ impl Service {
         } else {
             self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log)
         };
+        let folder = launch
+            .as_ref()
+            .and_then(|start| start.fingerprint)
+            .or(request.catalog_folder);
         if harness_start.is_ok() {
-            let folder = launch
-                .as_ref()
-                .and_then(|start| start.fingerprint)
-                .or(request.catalog_folder);
             self.note_starting_session_folder(&target.thread_id, folder);
         }
         let starts_with = if target.new_thread {
@@ -4528,6 +4538,7 @@ impl Service {
                 user_documents: files.documents,
                 delegate: request.resolved_delegate.clone(),
                 cwd: target.cwd,
+                folder,
                 existing_session_id: target.existing_session_id,
                 model_inherited: target.new_thread
                     && request.model.is_none()
@@ -4598,6 +4609,13 @@ impl Service {
             self.update_last_pick(Some(&target.instance_id), pick_model, pick_effort, log);
         }
     }
+}
+
+fn folder_unchecked() -> crate::harness::Failure {
+    crate::harness::Failure::passing(
+        crate::harness::review_failure::FOLDER_CHECK,
+        crowbar_protocol::lever::StartFailure::FolderCheck,
+    )
 }
 
 fn turn_write_failed(broadcasts: Vec<Broadcast>, err: &str, log: &mut Log) -> RequestOutcome {

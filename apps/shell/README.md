@@ -43,8 +43,8 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
-`reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
-`review-child`, `review-question`,
+`reviews`, `reviews-done`, `reviews-failed`, `reviews-retrying`, `reviews-retry-spent`, the [assignment recovery scenes](#assignment-recovery-scenes),
+`review-child`, `review-child-retrying`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
 `review-unknown`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
@@ -1253,6 +1253,9 @@ exercise the choices and verify which prompts reach the harness.
   Below the message, **Working** gives way to **Replying** as the answer
   streams in. After ten seconds with no activity from the Agent, the status
   says **Waiting for first response**. The elapsed time covers the whole turn.
+  In a child that Lever waits to start again, the status says **Trying
+  again, attempt 2 of 3** with the reason below. Once that attempt starts,
+  **Attempt 2 of 3** and the time stay until the Agent's first activity.
   Under **Working**, a row names the command or other act once it has run for
   0.3 seconds, and it opens to the output so far. When the act ends, its room
   stays until the reply starts or the turn ends, so the conversation above
@@ -1400,7 +1403,16 @@ exercise the choices and verify which prompts reach the harness.
   purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
   optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
   A failure, interruption or refusal can add a reason and next step
-  within the same keyboard target. Clicking a delegated row opens the
+  within the same keyboard target.
+  When an assignment fails to start before its prompt is sent and
+  [Lever starts it again](../../lever/README.md#tasks), its row says
+  **Trying again** in muted text. The line below names the next attempt,
+  why the last one failed and that no prompt was sent. The next attempt
+  looks like other work and adds **Attempt 2 of 3**. Once finished, the
+  row looks like any other and its tooltip says **Finished on attempt 2**.
+  After the last attempt the row says **Failed**, gives the reason and the
+  next step, then how many times Lever tried. Other rows in the group
+  keep working and open as usual. Clicking a delegated row opens the
   child thread in the right-side pane beside the parent (at 760 pixels
   wide or more) or full-width on narrow screens. **Back** (`review-back`)
   or Escape returns to the parent. When you open a review by keyboard,
