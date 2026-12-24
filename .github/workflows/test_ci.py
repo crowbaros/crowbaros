@@ -689,10 +689,10 @@ class Changes(unittest.TestCase):
     def test_the_rust_legs_together_test_every_package_but_xtask(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         self.assertIn("contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') "
-                      """&& '["Crates", "Lever"]' || '["Crates"]'""", job)
+                      """&& '["Crates", "Lever", "Codex"]' || '["Crates"]'""", job)
         self.assertIn('fail-fast: false', job)
         for step, leg in [('Lint', 'Crates'), ('Test', 'Crates'), ('Test Lever', 'Lever'),
-                          ('Test Lever on real Codex', 'Lever')]:
+                          ('Test Lever on real Codex', 'Codex')]:
             self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
         self.assertIn('RUST_TEST_THREADS: "8"', job)
         cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
@@ -707,13 +707,15 @@ class Changes(unittest.TestCase):
         asset = recipe['assets']['x86_64']
         setup = (REPO_ROOT / 'lever/src/codex/setup.rs').read_text()
         oldest = '.'.join(re.search(r'min_version: Some\(\((\d+), (\d+), (\d+)\)\)', setup).groups())
-        self.assertIn(f'          CODEX_RELEASES: |\n            {oldest} ', job)
-        with tempfile.TemporaryDirectory() as temp, \
-                patch.dict(os.environ, RUNNER_TEMP=temp, CODEX_RELEASES='1.0.0 old\n2.0.0 new\n'):
+        self.assertIn(f'          OLDEST_CODEX: {oldest} ', job)
+        newest = json.loads((REPO_ROOT / '.github/workflows/harness_releases.json').read_text())['codex']
+        self.assertRegex(newest['hash'], '^sha256:[0-9a-f]{64}$')
+        newest = (newest['version'], newest['hash'].removeprefix('sha256:'))
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp, OLDEST_CODEX='1.0.0 old'):
             cargo += 'sudo() { :; }\ncurl() { printf "%s\\n" "$4"; }\nsha256sum() { cat; }\n'
             cargo += 'tar() { echo unpacked; }\nsync() { echo flushed; }\n'
             self.assertEqual(ran('Test Lever on real Codex', ''), [
-                line for version, sha in [('1.0.0', 'old'), ('2.0.0', 'new')] for line in (
+                line for version, sha in [('1.0.0', 'old'), newest] for line in (
                     f'https://github.com/openai/codex/releases/download/rust-v{version}/{asset}',
                     f'{sha}  {temp}/codex-{version}.tar.gz',
                     'unpacked', 'flushed',
@@ -865,6 +867,15 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['boot'], 'true')
                 self.assertIn('crowbar-lever', needs['rust_packages'].split())
                 self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+
+    def test_accepting_a_codex_release_tests_lever_on_it(self):
+        for name in ('harness_releases.json', 'harnesses.py'):
+            with self.subTest(name=name):
+                before = self.git('rev-parse', 'HEAD')
+                needs = self.needs(base=before, head=self.commit({f'.github/workflows/{name}': 'changed'}))
+                self.assertEqual(needs['rust_packages'].split(), ['crowbar-lever'])
+                self.assertEqual(needs['lab_scripts'], 'true')
+                self.assertEqual(needs['boot'], 'false')
 
     def test_the_base_cache_scripts_select_the_boot_that_uses_them(self):
         for name in ('desktop_key.py', 'void_cache.py'):

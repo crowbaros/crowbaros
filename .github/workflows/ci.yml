@@ -212,7 +212,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever"]' || '["Crates"]') }}
+        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever", "Codex"]' || '["Crates"]') }}
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
@@ -302,6 +302,10 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+      - name: Test that a downloaded harness runs alone
+        if: matrix.suite == 'Crates'
+        run: python3 .github/workflows/test_harnesses.py Alone
+
       - name: Lint
         if: matrix.suite == 'Crates'
         env:
@@ -343,16 +347,14 @@ jobs:
           python3 -u .github/workflows/lever_tests.py
 
       - name: Test Lever on real Codex
-        if: matrix.suite == 'Lever'
+        if: matrix.suite == 'Codex'
         env:
-          # The oldest release Lever accepts, then the newest one it was tested with.
-          CODEX_RELEASES: |
-            0.177.0 7bf8e24fce34ac461b4b4feb99030831ed083ee39c3a326faadf57b75eefae14
-            0.180.0 2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2
+          OLDEST_CODEX: 0.177.0 7bf8e24fce34ac461b4b4feb99030831ed083ee39c3a326faadf57b75eefae14
         run: |
           set -o pipefail
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           asset=$(sed -n 's/^x86_64 = "\(.*\)"$/\1/p' libs/crowbar-actions/recipes/codex.toml)
+          newest_codex=$(python3 -I .github/workflows/harnesses.py tested codex)
           while read -r version sha; do
             codex="$RUNNER_TEMP/codex-$version"
             mkdir -p "$codex"
@@ -362,7 +364,7 @@ jobs:
             sync
             export CROWBAR_CODEX="$codex/bin/codex"
             cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 | python3 -u .github/workflows/suite_times.py "Codex $version"
-          done <<< "${CODEX_RELEASES%$'\n'}"
+          done <<< "$OLDEST_CODEX"$'\n'"$newest_codex"
 
       - name: Prepare the Rust cache
         if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
