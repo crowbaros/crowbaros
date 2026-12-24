@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{
     ActState, CompactionState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState,
     RequestQuestion, RequestState, ResearchRequest, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire,
     SubagentState, Switches, TaskChild, TaskKind, TaskParent, TaskSummary, ThreadMoveWire, ThreadState, TurnDelegate,
-    TurnOrigin, TurnState,
+    TurnOrigin, TurnState, WorkRequest,
 };
 
 #[derive(serde::Serialize, PartialEq, Eq)]
@@ -73,9 +73,12 @@ pub(crate) struct SideLink {
     pub mode: String,
     pub own_mode: String,
     pub parent_mode: Option<String>,
+    /// The mode of the session a parent still has while it waits to move.
+    pub before_move: Option<String>,
     pub parent_archived: bool,
     pub same_folder: bool,
     pub archived: bool,
+    pub work: bool,
 }
 
 pub(crate) struct PriorMessage {
@@ -142,6 +145,13 @@ pub(crate) enum AssignmentKind {
     Review,
     Research(Research),
     Desktop,
+    Work(Work),
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Work {
+    pub reuse_child: Option<String>,
 }
 
 pub(crate) struct ReviewGroup {
@@ -178,7 +188,34 @@ impl From<ResearchRequest> for ReviewGroup {
     }
 }
 
+impl From<WorkRequest> for ReviewGroup {
+    fn from(task: WorkRequest) -> Self {
+        Self {
+            assignment: AssignmentKind::Work(Work {
+                reuse_child: task.reuse_child,
+            }),
+            ..ReviewRequest {
+                tools: None,
+                thread: task.thread,
+                turn: task.turn,
+                key: task.key,
+                instance: task.instance,
+                model: task.model,
+                effort: task.effort,
+                brief: task.brief,
+                done_when: task.done_when,
+                stop_when: task.stop_when,
+            }
+            .into()
+        }
+    }
+}
+
 impl ReviewGroup {
+    pub(crate) fn is_work(&self) -> bool {
+        matches!(self.assignment, AssignmentKind::Work(_))
+    }
+
     pub(crate) fn collaborating(&self) -> bool {
         self.research().is_some_and(|r| r.collaborate)
     }
@@ -198,7 +235,11 @@ impl ReviewGroup {
     }
 
     pub(crate) fn reuse_child(&self) -> Option<&str> {
-        self.research()?.reuse_child.as_deref()
+        match &self.assignment {
+            AssignmentKind::Research(research) => research.reuse_child.as_deref(),
+            AssignmentKind::Work(work) => work.reuse_child.as_deref(),
+            _ => None,
+        }
     }
 
     pub(crate) fn origin(&self) -> TurnOrigin {
@@ -206,6 +247,7 @@ impl ReviewGroup {
             AssignmentKind::Review => TurnOrigin::Review,
             AssignmentKind::Research(_) => TurnOrigin::Research,
             AssignmentKind::Desktop => TurnOrigin::Desktop,
+            AssignmentKind::Work(_) => TurnOrigin::Work,
         }
     }
 
@@ -214,6 +256,7 @@ impl ReviewGroup {
             AssignmentKind::Review => TaskKind::Review,
             AssignmentKind::Research(_) => TaskKind::Research,
             AssignmentKind::Desktop => TaskKind::Desktop,
+            AssignmentKind::Work(_) => TaskKind::Work,
         }
     }
 
@@ -230,6 +273,8 @@ impl ReviewGroup {
             let data = crate::format::escape_prompt_json(&fields.to_string());
             let scope = if desktop {
                 "Use the desktop tools only in windows you open for this task. Commands stay read-only. Yield to the person. If the workspace is unavailable, report what remains."
+            } else if self.is_work() {
+                "Do this work in this session’s folder."
             } else {
                 "Work read-only in this session’s folder."
             };
@@ -300,6 +345,13 @@ pub(crate) enum ReviewPlan {
         name: String,
         session_id: String,
         continuation_key: String,
+    },
+    Work {
+        child: String,
+        name: String,
+        mode: String,
+        own_mode: String,
+        session_id: Option<String>,
     },
     Refused(&'static str),
 }

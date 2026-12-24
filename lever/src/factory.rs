@@ -221,6 +221,19 @@ pub(crate) fn review_capabilities(
     }
 }
 
+pub(crate) fn work_capabilities(instance: &HarnessInstanceConfig, command_network: bool) -> ReviewCapabilities {
+    ReviewCapabilities {
+        tools: ReviewTools::Commands,
+        file_reads: true,
+        project_writes: true,
+        session_in_folder: false,
+        command_network,
+        provider_network: true,
+        free_hosted: instance.kind == HarnessKind::OpenCode && instance.free_hosted_models,
+        integrations: Vec::new(),
+    }
+}
+
 pub(crate) fn select_review_tools(
     kind: HarnessKind,
     offered: ReviewTools,

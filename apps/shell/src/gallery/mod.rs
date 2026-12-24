@@ -77,7 +77,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 128] = [
+pub(crate) const SCENES: [&str; 130] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -175,6 +175,8 @@ pub(crate) const SCENES: [&str; 128] = [
     "review-proof",
     "review-recheck",
     "review-unknown",
+    "work",
+    "work-child",
     "subagents",
     "subagents-open",
     "failed",
@@ -984,6 +986,15 @@ mod tests {
                     assert_eq!(known.unwrap().config.enabled, !offered.tools.is_empty(), "{name}");
                     assert_eq!(*all, name == "list-guidance-all");
                     assert!(guidance.started.as_ref().unwrap().changed);
+                }
+                "work" => {
+                    use crowbar_protocol::lever::TaskKind;
+                    let kinds: Vec<_> = state.turns()[1].tasks.iter().map(|task| &task.kind).collect();
+                    assert_eq!(kinds, [&TaskKind::Review, &TaskKind::Work, &TaskKind::Work]);
+                }
+                "work-child" => {
+                    let parent = state.task_parent().unwrap();
+                    assert_eq!(parent.kind, crowbar_protocol::lever::TaskKind::Work);
                 }
                 "reviews" | "reviews-done" | "reviews-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");

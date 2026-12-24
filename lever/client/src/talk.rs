@@ -832,20 +832,7 @@ fn watch(
             ..
         } = &event
         {
-            if (only_requests
-                || matches!(
-                    origin,
-                    Some(
-                        TurnOrigin::Harness
-                            | TurnOrigin::TaskResult
-                            | TurnOrigin::Review
-                            | TurnOrigin::Research
-                            | TurnOrigin::Desktop
-                            | TurnOrigin::Launch
-                    )
-                ))
-                && (turn.is_none() || ended.is_some())
-            {
+            if (only_requests || origin.as_ref().is_some_and(starts_unasked)) && (turn.is_none() || ended.is_some()) {
                 answer.end()?;
                 answer.write(&format!("\n{}\n", message_line(origin.as_ref(), text)))?;
                 if let Some(delegate) = delegate {
@@ -1544,10 +1531,29 @@ pub(crate) fn repl(
     }
 }
 
+/// Whether a turn with this origin began without the person's message here, so
+/// that a terminal which has nothing left to show goes on with it.
+fn starts_unasked(origin: &TurnOrigin) -> bool {
+    origin.assignment().is_some()
+        || matches!(
+            origin,
+            TurnOrigin::Harness | TurnOrigin::TaskResult | TurnOrigin::Launch
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crowbar_protocol::lever::RequestQuestionOption;
+
+    #[test]
+    fn a_terminal_follows_every_turn_an_assignment_starts() {
+        for origin in TurnOrigin::KNOWN {
+            let expected = *origin != TurnOrigin::Wait;
+            assert_eq!(super::starts_unasked(origin), expected, "{origin}");
+        }
+        assert!(!super::starts_unasked(&TurnOrigin::from("something-new")));
+    }
 
     #[test]
     fn resolves_cli_structured_question_inputs_for_single_multi_and_custom() {

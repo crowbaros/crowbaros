@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 pub(super) enum TaskContext {
     Handoff,
     Report,
+    Work,
 }
 
 pub(super) enum TurnDispatch {
@@ -1202,6 +1203,10 @@ impl TurnTracker {
         }
     }
 
+    pub(super) fn attached_task_children(&self) -> impl Iterator<Item = &str> {
+        self.task_parents.keys().map(String::as_str)
+    }
+
     pub(super) fn active_task_parents(&self, thread: Option<&str>, turn: Option<u64>) -> HashSet<&str> {
         self.task_parents
             .values()
@@ -1668,6 +1673,21 @@ impl Service {
     /// by the next message.
     pub(super) fn thread_busy(&self, thread_id: &str) -> bool {
         self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
+    }
+
+    /// Children doing work that have a session or a turn, whatever it reports,
+    /// and those at rest whose parent has changed.
+    pub(super) fn children_to_keep(&self) -> Vec<crate::store::SideLink> {
+        let live = |child: &str| self.thread_harness(child).is_some() || self.has_work_to_stop(child);
+        let mut links: Vec<_> = self
+            .turns
+            .attached_task_children()
+            .filter(|child| live(child))
+            .filter_map(|child| self.recorded().work_link(child).ok().flatten())
+            .collect();
+        let resting = self.recorded().take_work_to_keep().unwrap_or_default();
+        links.extend(resting.into_iter().filter(|link| !live(&link.side)));
+        links
     }
 
     pub(super) fn modes_in_use(&self, thread_id: &str) -> Vec<String> {
@@ -2535,7 +2555,7 @@ impl Service {
         {
             let check = crate::harness::PromptCheck {
                 turn,
-                require_review_access: active.task_context.is_some(),
+                require_review_access: self.hands_over_read_only_work(thread_id, active),
             };
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return self.fail_turn(thread_id, turn, "The session ended before sending the message.", log);
@@ -2551,6 +2571,17 @@ impl Service {
             return Vec::new();
         }
         self.send_ready_prompt(thread_id, session_id, None, log)
+    }
+
+    /// Whether a turn gives the parent what read-only children found, so that
+    /// the parent's own access has to cover theirs.
+    fn hands_over_read_only_work(&self, thread: &str, active: &WorkingTurn) -> bool {
+        let evidence = match active.task_context {
+            Some(TaskContext::Report) => crate::store::TaskEvidence::Report(active.turn),
+            Some(TaskContext::Handoff) => crate::store::TaskEvidence::Handoff(active.turn),
+            Some(TaskContext::Work) | None => return false,
+        };
+        !matches!(self.recorded().only_work_evidence(thread, &evidence), Ok(true))
     }
 
     fn change_target(&self, thread: &str, turn: u64, log: &mut Log) -> Option<crate::store::ChangeTarget> {

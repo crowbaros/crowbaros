@@ -765,6 +765,7 @@ pub(super) fn start_with_stream_clone(
                         parent_instance: threadless.then(|| key.parent_instance.clone()).flatten(),
                         parent_mode: threadless.then(|| key.parent_mode.clone()).flatten(),
                         instance: None,
+                        work: false,
                     };
                     review_targets(key, request);
                     continue;

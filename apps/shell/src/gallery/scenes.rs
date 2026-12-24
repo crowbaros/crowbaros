@@ -1875,7 +1875,9 @@ pub(super) fn scene(name: &str) -> Scene {
         | "review-stale"
         | "review-proof"
         | "review-recheck"
-        | "review-unknown" => reviews(name),
+        | "review-unknown"
+        | "work"
+        | "work-child" => reviews(name),
         "subagents" => Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
@@ -2047,7 +2049,12 @@ fn reviews(name: &str) -> Scene {
         RecoveryAction, RecoveryState, TaskChild, TaskKind, TaskParent, TaskRecovery, TaskState, TaskSummary,
     };
     let cwd = "/home/crowbar/checkouts/tide";
-    let title = "Review the retry limit";
+    let work = name.starts_with("work");
+    let title = if work {
+        "Fix the retry limit"
+    } else {
+        "Review the retry limit"
+    };
     let evidence = matches!(
         name,
         "review-finding" | "review-stale" | "review-proof" | "review-recheck" | "review-unknown"
@@ -2071,8 +2078,16 @@ fn reviews(name: &str) -> Scene {
     )];
     let mut ask = turn(
         2,
-        "Review the retry limit before we ship. Check recovery and test coverage too.",
-        "I split the review into three checks. I’ll bring the findings together here when everyone finishes.",
+        if work {
+            "Fix the retry limit before we ship. Add a test for a restart too."
+        } else {
+            "Review the retry limit before we ship. Check recovery and test coverage too."
+        },
+        if work {
+            "I gave the fix and the test to separate threads. I’ll check their changes together when they finish."
+        } else {
+            "I split the review into three checks. I’ll bring the findings together here when everyone finishes."
+        },
         TurnState::Done,
         (assigned_ago + 6, assigned_ago - 5),
     );
@@ -2080,10 +2095,20 @@ fn reviews(name: &str) -> Scene {
     let mut failure = None;
     for (position, (id, purpose, secs)) in [
         ("limit", "Check the attempt limit", 21),
-        ("restart", "Trace restart recovery", 94),
+        (
+            "restart",
+            if work {
+                "Save the retry count"
+            } else {
+                "Trace restart recovery"
+            },
+            94,
+        ),
         (
             "tests",
-            if failed {
+            if work {
+                "Add a restart test"
+            } else if failed {
                 "Review test coverage for jobs that restart during a network outage"
             } else {
                 "Review test coverage"
@@ -2126,7 +2151,12 @@ fn reviews(name: &str) -> Scene {
         } else {
             "working"
         };
-        let tools = Some(if id == "limit" {
+        let kind = if work && id != "limit" {
+            TaskKind::Work
+        } else {
+            TaskKind::Review
+        };
+        let tools = (kind != TaskKind::Work).then_some(if id == "limit" {
             crowbar_protocol::lever::ReviewTools::CommandsWithScratch
         } else {
             crowbar_protocol::lever::ReviewTools::FilesOnly
@@ -2137,7 +2167,7 @@ fn reviews(name: &str) -> Scene {
             thread: "parent".into(),
             task: id.into(),
             group: "retry".into(),
-            kind: TaskKind::Review,
+            kind: kind.clone(),
             turn: 2,
             activity: None,
         };
@@ -2148,7 +2178,7 @@ fn reviews(name: &str) -> Scene {
             model,
         );
         row.parent = Some(Box::new(parent.clone()));
-        row.mode = Some("read-only".into());
+        row.mode = Some(if tools.is_none() { "full-access" } else { "read-only" }.into());
         row.effort = Some("high".into());
         row.working |= row.waiting;
         let deleted = name == "reviews-repeat-stopped" && id == "restart";
@@ -2170,10 +2200,12 @@ fn reviews(name: &str) -> Scene {
             return_pending: false,
             independent: false,
             id: id.into(),
-            kind: TaskKind::Review,
+            kind,
             group: "retry".into(),
             group_purpose: Some(if name == "reviews-continuing" {
                 "Check whether the retry limit holds after a restart and a second worker takes over".into()
+            } else if work {
+                "Retry policy fix".into()
             } else {
                 "Retry policy review".into()
             }),
@@ -2207,6 +2239,7 @@ fn reviews(name: &str) -> Scene {
                 _ if blocked_repeat && id == "tests" => Some("Running the restart tests".into()),
                 _ if row.waiting => Some("Waiting on scope clarification".into()),
                 Some(_) if row.working => Some("cargo test --test restart".into()),
+                _ if row.working && work => Some("Editing worker/store.rs".into()),
                 _ if row.working => Some("Reading worker/retry.rs".into()),
                 _ => None,
             },
@@ -2236,7 +2269,7 @@ fn reviews(name: &str) -> Scene {
             child.effort.clone_from(&row.effort);
             child.mode.clone_from(&row.mode);
             failure = Some(child);
-        } else if ((name == "review-child" || evidence) && id == "restart")
+        } else if ((matches!(name, "review-child" | "work-child") || evidence) && id == "restart")
             || (name == "review-question" && id == "tests")
         {
             let mut work = turn(
@@ -2264,6 +2297,28 @@ fn reviews(name: &str) -> Scene {
                     &work.answer,
                     vec![act("a3", "read", "tests/test_recovery.py", ActState::Working, None)],
                 ));
+            }
+            if name == "work-child" {
+                work = turn(
+                    1,
+                    "Save the retry count with the job so a restart can’t reset it.",
+                    "The count now goes into `worker/store.py` beside the next attempt. I’m running the recovery test.",
+                    TurnState::Working,
+                    (assigned_ago, 0),
+                );
+                work.acts = after(
+                    &work.answer,
+                    vec![
+                        act("a1", "edit", "worker/store.py", ActState::Done, None),
+                        act(
+                            "a2",
+                            "command",
+                            "pytest tests/test_recovery.py",
+                            ActState::Working,
+                            None,
+                        ),
+                    ],
+                );
             }
             if evidence {
                 work = turn(
@@ -2334,6 +2389,9 @@ fn reviews(name: &str) -> Scene {
     }
     let repeat = RecoveryAction::SendAgain { task: "tests".into() }.request("parent", &ask.tasks);
     let mut parent = resumed("parent", title, cwd, vec![intro, ask]);
+    if work {
+        parent.mode = Some("full-access".into());
+    }
     if closed_repeat {
         let mut result = turn(
             3,

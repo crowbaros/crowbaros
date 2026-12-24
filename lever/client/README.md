@@ -56,8 +56,9 @@ crowbar-agent modes [--harness ID]     # list access choices for this folder
 crowbar-agent models [--harness ID]    # list the Models a harness offers
 crowbar-agent tasks THREAD             # list a thread’s assignments and its parent
 crowbar-agent promote THREAD           # make a child and its attached work independent
-crowbar-agent reviewers THREAD [--harness ID]
-                                       # check which harnesses can review for this thread
+crowbar-agent reviewers THREAD [--harness ID] [--work]
+                                       # check which harnesses can review for this thread,
+                                       # or with --work take work that changes files
 crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
@@ -65,6 +66,8 @@ crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent desktop THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
+crowbar-agent work THREAD TURN --harness ID --model MODEL --effort LEVEL
+              [--key KEY] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent switches [--harness ID] M
                                        # list the switches of Model M and what they cost
@@ -173,7 +176,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **[Make a thread independent](../README.md#promote).** Run
   `crowbar-agent promote CHILD` with the child ID from `tasks`. Check the
   source and type `yes` to confirm. Any other answer or Ctrl-D cancels.
-  Reviews and research keep running with read-only access. Making a desktop
+  Reviews and research keep running with read-only access. Work keeps the
+  access it has. Making a desktop
   task independent stops its active assignment. Later messages are read-only.
   Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
   prevent a pending return to that parent. It leaves the branch running.
@@ -271,6 +275,20 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   ```sh
   crowbar-agent research t-example 2 --harness work --model work/one --effort high --reuse-child t-child 'How many were there?'
   ```
+- **[Give work that changes files](../README.md#work).** The child works in
+  the parent's folder with the parent's access and no more. Check the choices
+  and that access with `--work` first.
+
+  ```sh
+  crowbar-agent reviewers t-example --work
+  crowbar-agent work t-example 2 --harness codex --model gpt-5.5 --effort high \
+    --done-when 'The recovery test passes.' 'Save the retry count with the job and add a test.'
+  crowbar-agent tasks t-example
+  ```
+
+  The child edits, tests and reports, and the result comes back to the
+  parent. To send a correction to the same child, add `--reuse-child ID`.
+  Use `--stop CHILD` to stop it. Files it already changed stay as they are.
 - **[Give a desktop task](../README.md#desktop).** Choose a parent with
   confirmed Full access and an eligible Codex instance, Model and effort.
   Antigravity's Full access does not qualify.
@@ -468,7 +486,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
-- **`status`, `home`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `retry`, `promote`, `reviewers`, `review`, `research`, `efforts`, `commands`,
+- **`status`, `home`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `retry`, `promote`, `reviewers`, `review`, `research`, `desktop`, `work`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.

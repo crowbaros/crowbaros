@@ -2097,6 +2097,7 @@ impl AgentSurface {
                     Some(kind) if kind.is_review() => "Reviewer’s answer",
                     Some(crowbar_protocol::lever::TaskKind::Research) => "Research answer",
                     Some(crowbar_protocol::lever::TaskKind::Desktop) => "Desktop task answer",
+                    Some(crowbar_protocol::lever::TaskKind::Work) => "What the child did",
                     Some(_) => "Task answer",
                     None => "Follow-up",
                 };

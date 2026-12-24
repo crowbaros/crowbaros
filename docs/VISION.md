@@ -424,6 +424,12 @@ require a question first or limit delegation to work they ask for. A child
 gets no more access than its parent. A thread's shares and root allowance
 stay with that thread.
 
+A parent can hand over a review, a question or work that changes files. For
+work, the child gets the parent's own access in the same folder, so it can
+edit, test and report without asking again. The parent chooses this for each
+task, and nothing the child reads can choose it. If the parent gets less
+access, the work stops. A child can't pass work on or message other threads.
+
 Read-only work can include running commands and tests. A reviewer can
 inspect a change in Git and write temporary files in private without
 changing the original. Lever shows what each harness can do before the

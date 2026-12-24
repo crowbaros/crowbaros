@@ -133,7 +133,7 @@ impl Store {
                     TaskKind::Review => TurnOrigin::Review,
                     TaskKind::Research => TurnOrigin::Research,
                     TaskKind::Desktop => TurnOrigin::Desktop,
-                    TaskKind::Other(_) => return Ok(None),
+                    TaskKind::Work | TaskKind::Other(_) => return Ok(None),
                 };
                 let turn = self.conn.query_row(
                     "SELECT c.message,c.done_when,c.stop_when,h.harness_session_id,h.session_continuation_key,

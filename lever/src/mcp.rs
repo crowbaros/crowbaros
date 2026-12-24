@@ -276,6 +276,12 @@ pub(crate) fn delegates(tool: &str) -> bool {
     is_review_tool(tool) || DISCUSSION_TOOLS.contains(&tool) || tool == TOOL_LAUNCH_THREAD
 }
 
+/// Tools that act on other threads or on the project itself.
+pub(crate) fn reaches_past_the_child(tool: &str) -> bool {
+    THREAD_ACTIONS.contains(&tool) || matches!(tool, TOOL_UPDATE_PROJECT | TOOL_RUN_PROJECT_SCRIPT | TOOL_MAKE_PROJECT)
+}
+
+pub(crate) const WORK_APPROVAL_TITLE: &str = "Let a child thread change files?";
 pub(crate) const LAUNCH_APPROVAL_TITLE: &str = "Start an independent thread?";
 pub(crate) const COPY_APPROVAL_TITLE: &str = "Prepare a separate project copy?";
 
@@ -649,21 +655,27 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_REVIEW_TARGETS,
-            "description":"List choices for read-only review and research in this folder, or pass desktop true for a desktop task. No project is required. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. Otherwise capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Check capabilities.tools before assigning work. For task messages, choose instances from collaborators. Commands have no network access. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
+            "description":"List choices for read-only review and research in this folder. Pass desktop true for a desktop task or work true for work that changes files. No project is required. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. Otherwise capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Check capabilities.tools before assigning work. For task messages, choose instances from collaborators. Commands have no network access. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
             "inputSchema":{"type":"object","properties":{
                 "instance":name,
-                "desktop":{"type":"boolean","description":"Set true to list only choices for a fresh desktop task in its own workspace."}
+                "desktop":{"type":"boolean","description":"Set true to list only choices for a fresh desktop task in its own workspace."},
+                "work":{"type":"boolean","description":"Set true to list only harnesses that can change files for you. required_access is the access a child would get, which is this thread’s own."}
             },"additionalProperties":false},
             "annotations":read
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":"Give one to three independent read-only reviews in this thread’s folder, in result order. For read-only research, prefer a native helper when it fits. When a distinct thread or harness is needed, include research. For a desktop task, include desktop and one assignment. No project is required. A group receipt lists tasks and refusals in that order. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Finish your turn when ready. Lever returns the result automatically, so do not poll.",
+            "description":"Give one to three independent read-only reviews in this thread’s folder, in result order. For read-only research, prefer a native helper when it fits. When a distinct thread or harness is needed, include research. For a desktop task, include desktop and one assignment. For a child that changes files, include work and one assignment. No project is required. A group receipt lists tasks and refusals in that order. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Finish your turn when ready. Lever returns the result automatically, so do not poll.",
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
                 "desktop":{"type":"object","additionalProperties":false,"properties":{},
                     "description":"Include this empty object for one fresh desktop task. Omit research. Check review_targets with desktop true first. The child can open and use its own windows. Parent shares and root approvals do not transfer."},
+                "work":{"type":"object","additionalProperties":false,
+                    "description":"Include this object for one child that edits files, runs commands and reports what it did, when the person asked for that work. Check review_targets with work true first. The child has this thread’s access in the same folder, so say in the brief which files are its own and leave them alone until it ends. It can’t give work to others. Check its changes yourself. Omit research, desktop and tools.",
+                    "properties":{
+                        "reuse_child":{"type":"string","minLength":1,"maxLength":128,"description":"Send a correction or the next step to this parent’s idle work child by thread ID, keeping its conversation. Match its folder, instance, Model and effort."}
+                    }},
                 "research":{"type":"object","additionalProperties":false,
                     "description":"One read-only research assignment by default. Omit reuse_child to start fresh. An empty object sends only the assignment. Keep working or finish the turn to wait. The result returns to the original request.",
                     "properties":{

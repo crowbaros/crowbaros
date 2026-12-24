@@ -72,6 +72,9 @@ impl TaskParent {
         if self.kind == TaskKind::Desktop {
             "Making this thread independent stops its active desktop task. Later messages have read-only access. \
              Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
+        } else if self.kind == TaskKind::Work {
+            "This thread will keep the access it has now, and the parent’s access will no longer limit it. \
+             Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
         } else {
             PROMOTION_EXPLANATION
         }
@@ -302,6 +305,7 @@ pub fn task_result_heading(message: &str) -> &str {
             line.strip_prefix("Review results for turn ")
                 .or_else(|| line.strip_prefix("Research results for turn "))
                 .or_else(|| line.strip_prefix("Desktop results for turn "))
+                .or_else(|| line.strip_prefix("Work results for turn "))
                 .is_some_and(|n| n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty())
         })
         .unwrap_or("Review results")

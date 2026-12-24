@@ -87,6 +87,26 @@ pub struct ResearchRequest {
     pub reuse_child: Option<String>,
 }
 
+/// A task whose child can change files and run commands with the parent's
+/// access.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkRequest {
+    pub thread: String,
+    pub turn: u64,
+    pub key: String,
+    pub instance: String,
+    pub model: String,
+    pub effort: String,
+    pub brief: String,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<String>,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub stop_when: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_child: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewReceipt {
     pub thread: String,
@@ -464,6 +484,7 @@ pub enum ClientRequest {
     Review(ReviewRequest),
     Research(ResearchRequest),
     Desktop(ReviewRequest),
+    Work(WorkRequest),
     ReviewTargets {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
@@ -475,6 +496,8 @@ pub enum ClientRequest {
         parent_mode: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        work: bool,
     },
     Models {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -747,6 +770,7 @@ pub enum Reply {
     ReviewAccepted(ReviewReceipt),
     ResearchAccepted(ReviewReceipt),
     DesktopAccepted(ReviewReceipt),
+    WorkAccepted(ReviewReceipt),
     Text(TextSliceWire),
     ForkFolder {
         thread: String,

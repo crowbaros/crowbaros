@@ -1017,6 +1017,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
 pub(crate) enum Assignment {
     Review,
     Desktop,
+    Work {
+        reuse_child: Option<String>,
+    },
     Research {
         context: Option<String>,
         reuse_child: Option<String>,
@@ -1091,12 +1094,25 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
     let noun = match task {
         Assignment::Review => "review",
         Assignment::Desktop => "desktop task",
+        Assignment::Work { .. } => "work task",
         Assignment::Research { .. } => "research task",
     };
     eprintln!("To retry this {noun}, use --key {}", plain(&request.key));
     let request = match task {
         Assignment::Review => ClientRequest::Review(request),
         Assignment::Desktop => ClientRequest::Desktop(request),
+        Assignment::Work { reuse_child } => ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
+            thread: request.thread,
+            turn: request.turn,
+            key: request.key,
+            instance: request.instance,
+            model: request.model,
+            effort: request.effort,
+            brief: request.brief,
+            done_when: request.done_when,
+            stop_when: request.stop_when,
+            reuse_child: reuse_child.clone(),
+        }),
         Assignment::Research { context, reuse_child } => {
             ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
                 thread: request.thread,
@@ -1118,6 +1134,7 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
     let receipt = match (task, reply) {
         (Assignment::Review, Reply::ReviewAccepted(receipt))
         | (Assignment::Desktop, Reply::DesktopAccepted(receipt))
+        | (Assignment::Work { .. }, Reply::WorkAccepted(receipt))
         | (Assignment::Research { .. }, Reply::ResearchAccepted(receipt)) => receipt,
         (_, reply) => {
             refused(&reply);
@@ -1142,13 +1159,14 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
     Ok(Ended::Done)
 }
 
-pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&str>) -> Result<Ended> {
+pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&str>, work: bool) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::ReviewTargets {
         thread: Some(thread.into()),
         cwd: None,
         parent_instance: None,
         parent_mode: None,
         instance: instance.map(str::to_string),
+        work,
     })?;
     let Reply::ReviewTargets {
         thread,
@@ -1162,12 +1180,20 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
         refused(&reply);
         return Ok(Ended::Failed);
     };
-    println!(
-        "{} · {}    Review requires {}",
-        plain(&thread),
-        mode_name(&parent_mode),
-        mode_name(&required_access)
-    );
+    if work {
+        println!(
+            "{} · {}    A child works with this access",
+            plain(&thread),
+            mode_name(&required_access)
+        );
+    } else {
+        println!(
+            "{} · {}    Review requires {}",
+            plain(&thread),
+            mode_name(&parent_mode),
+            mode_name(&required_access)
+        );
+    }
     if let Some(when) = delegation {
         println!("Delegation · {}", when.label());
     }

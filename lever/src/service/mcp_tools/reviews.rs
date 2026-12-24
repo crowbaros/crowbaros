@@ -8,6 +8,7 @@ use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewR
 use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskState};
 use serde::Serialize;
 use serde_json::Value;
+use std::fmt::Write as _;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +16,8 @@ struct Discovery {
     instance: Option<String>,
     #[serde(default)]
     desktop: bool,
+    #[serde(default)]
+    work: bool,
 }
 
 #[derive(Serialize)]
@@ -32,6 +35,7 @@ struct Submission {
     assignments: Vec<ReviewAssignment>,
     research: Option<crate::store::Research>,
     desktop: Option<Desktop>,
+    work: Option<crate::store::Work>,
 }
 
 #[derive(serde::Deserialize)]
@@ -46,9 +50,16 @@ enum Cancel {
 }
 
 pub(super) enum ReviewTool {
-    Targets { instance: Option<String>, desktop: bool },
+    Targets {
+        instance: Option<String>,
+        desktop: bool,
+        work: bool,
+    },
     Give(ReviewGroup),
-    Result { page: TaskResultPage, cwd: String },
+    Result {
+        page: TaskResultPage,
+        cwd: String,
+    },
     Stop(TaskChild),
     StopGroup(GroupStop),
 }
@@ -56,6 +67,7 @@ pub(super) enum ReviewTool {
 pub(super) enum ReviewAsk {
     No,
     DelegationPolicy,
+    Work(String),
     Substitution {
         requested: crowbar_protocol::lever::TurnDelegate,
         proposed: String,
@@ -151,12 +163,23 @@ impl Service {
         let args = call.arguments.clone();
         let tool = match call.tool {
             mcp::TOOL_REVIEW_TARGETS => {
-                let Discovery { instance, desktop } = serde_json::from_value(args)
-                    .map_err(|_| bad_request("Give an optional harness instance and desktop flag."))?;
+                let Discovery {
+                    instance,
+                    desktop,
+                    work,
+                } = serde_json::from_value(args)
+                    .map_err(|_| bad_request("Give an optional harness instance and one desktop or work flag."))?;
+                if desktop && work {
+                    return Err(bad_request("Ask for desktop or work choices, not both."));
+                }
                 if instance.as_ref().is_some_and(|id| id.trim().is_empty()) {
                     return Err(bad_request("Choose a harness instance or omit it."));
                 }
-                ReviewTool::Targets { instance, desktop }
+                ReviewTool::Targets {
+                    instance,
+                    desktop,
+                    work,
+                }
             }
             mcp::TOOL_DELEGATE => {
                 if let Some(desktop) = args.get("desktop")
@@ -164,6 +187,16 @@ impl Service {
                 {
                     return Err(bad_request(
                         "Give desktop as an empty object for one fresh desktop task. Omit research.",
+                    ));
+                }
+                if let Some(work) = args.get("work")
+                    && (!work.is_object()
+                        || !work.get("reuse_child").is_none_or(Value::is_string)
+                        || args.get("research").is_some()
+                        || args.get("desktop").is_some())
+                {
+                    return Err(bad_request(
+                        "Give work as an object with an optional reuse_child. Omit research and desktop.",
                     ));
                 }
                 if !args.is_object()
@@ -190,6 +223,7 @@ impl Service {
                     assignments,
                     research,
                     desktop,
+                    work,
                 } = serde_json::from_value(args).map_err(|_| {
                     bad_request(
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
@@ -201,11 +235,12 @@ impl Service {
                     key,
                     purpose,
                     assignments,
-                    assignment: match (desktop, research) {
-                        (Some(_), None) => AssignmentKind::Desktop,
-                        (None, Some(options)) => AssignmentKind::Research(options),
-                        (None, None) => AssignmentKind::Review,
-                        (Some(_), Some(_)) => return Err(bad_request("Choose one kind of assignment.")),
+                    assignment: match (desktop, research, work) {
+                        (Some(_), None, None) => AssignmentKind::Desktop,
+                        (None, Some(options), None) => AssignmentKind::Research(options),
+                        (None, None, Some(options)) => AssignmentKind::Work(options),
+                        (None, None, None) => AssignmentKind::Review,
+                        _ => return Err(bad_request("Choose one kind of assignment.")),
                     },
                 };
                 super::super::decode::validate_review(&request)?;
@@ -319,6 +354,22 @@ impl Service {
         let ReviewTool::Give(request) = tool else {
             return ReviewAsk::No;
         };
+        let ask = self.assignment_ask(thread, request);
+        if !request.is_work() {
+            return ask;
+        }
+        let (mode, detail) = self.work_detail(thread, request);
+        match ask {
+            ReviewAsk::Substitution { requested, proposed } => ReviewAsk::Work(format!(
+                "Requested: {}\nProposed: {proposed}\n\n{detail}",
+                requested.label()
+            )),
+            ReviewAsk::No if super::caller::acts_freely(&mode) => ReviewAsk::No,
+            _ => ReviewAsk::Work(detail),
+        }
+    }
+
+    fn assignment_ask(&self, thread: &str, request: &ReviewGroup) -> ReviewAsk {
         match self.recorded().turn_delegate(thread, request.turn) {
             Ok(Some(requested)) => {
                 if matches!(request.assignment, AssignmentKind::Desktop) {
@@ -372,6 +423,41 @@ impl Service {
         ReviewAsk::No
     }
 
+    /// The parent's mode, and what the person reads before a child may change
+    /// files.
+    fn work_detail(&self, thread: &str, request: &ReviewGroup) -> (String, String) {
+        let meta = self.recorded().meta(thread).ok().flatten();
+        let mode = meta.as_ref().map_or("", |meta| meta.mode.as_str());
+        let access = crowbar_protocol::lever::mode_name(mode, &[]);
+        let folder = meta.as_ref().map_or("", |meta| meta.cwd.as_str());
+        let mut detail = request
+            .assignments
+            .iter()
+            .map(|choice| {
+                let name = self
+                    .instance_config(&choice.instance)
+                    .map_or(choice.instance.as_str(), |instance| instance.name.as_str());
+                format!(
+                    "{name} · {} · {}\n{folder}\nAccess: {access}\n\n{}",
+                    choice.model, choice.effort, choice.brief
+                )
+            })
+            .collect::<String>();
+        for (label, text) in request
+            .assignments
+            .iter()
+            .flat_map(|choice| [("Done when", &choice.done_when), ("Stop when", &choice.stop_when)])
+        {
+            if let Some(text) = text {
+                let _ = write!(detail, "\n\n{label}: {text}");
+            }
+        }
+        if let Some(child) = request.reuse_child() {
+            let _ = write!(detail, "\n\nContinues child {child}");
+        }
+        (mode.to_owned(), detail)
+    }
+
     pub(super) fn run_review_tool(
         &mut self,
         peer: u64,
@@ -381,11 +467,16 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         review_reply(match tool {
-            ReviewTool::Targets { instance, desktop } => {
+            ReviewTool::Targets {
+                instance,
+                desktop,
+                work,
+            } => {
                 let outcome = self.handle_review_targets(
                     peer,
                     ReviewTargetsQuery {
                         desktop,
+                        work,
                         thread: Some(thread),
                         cwd: None,
                         parent_instance: None,

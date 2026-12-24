@@ -2755,7 +2755,7 @@ impl Service {
         if parsed.requested_mode.is_none()
             && let Some(link) = self
                 .recorded()
-                .side_link(tid)
+                .held_link(tid)
                 .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
             && let Some(mode) = self.keep_side_mode(&link)?
         {
@@ -3839,7 +3839,7 @@ impl Service {
                     session: session.to_owned(),
                     folders: self.review_folders(cwd),
                 }
-            } else if context.is_some() {
+            } else if context.is_some_and(|context| context != TaskContext::Work) {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(&child, turn, "The parent session ended before the handoff.", log));
                     continue;
@@ -3897,7 +3897,7 @@ impl Service {
         let evidence = match active.task_context {
             Some(TaskContext::Report) => TaskEvidence::Report(turn),
             Some(TaskContext::Handoff) => TaskEvidence::Handoff(turn),
-            None => return Vec::new(),
+            Some(TaskContext::Work) | None => return Vec::new(),
         };
         if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
             return self.fail_turn(thread, turn, &message, log);
@@ -4017,6 +4017,9 @@ impl Service {
             }
             return Vec::new();
         }
+        if active.task_context == Some(TaskContext::Work) {
+            return self.checked_work_prompt(child, turn, folders, result, log);
+        }
         let session_id = match self.verified_review_session(child, active, folders, result) {
             Ok(Some(sid)) => sid,
             Ok(None) => return self.interrupt_recovery_prompt(child, turn, log),
@@ -4081,6 +4084,41 @@ impl Service {
             active.dispatch = TurnDispatch::PromptInFlight { session_id };
         }
         events
+    }
+
+    fn checked_work_prompt(
+        &mut self,
+        child: &str,
+        turn: u64,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(active) = self.turns.working_turn(child) else {
+            return Vec::new();
+        };
+        let session = match self.verified_work_session(child, active, folders, result) {
+            Ok(session) => session,
+            Err(outcome) => {
+                let why = outcome
+                    .reply
+                    .as_ref()
+                    .and_then(|r| r.refusal_message())
+                    .unwrap_or("The session for this work is unavailable.");
+                return self.fail_turn(child, turn, why, log);
+            }
+        };
+        let Some(source) = result.observation.as_ref() else {
+            return self.fail_turn(child, turn, "Could not check the folder for this work.", log);
+        };
+        if let Err(err) = self.record().record_review_source(child, turn, source) {
+            return self.fail_turn(child, turn, &err, log);
+        }
+        let guide = match self.recorded().work_link(child) {
+            Ok(link) => link.map(|link| handoff::work_guide(&link.parent)),
+            Err(err) => return self.fail_turn(child, turn, &err, log),
+        };
+        self.send_ready_prompt(child, session, guide, log)
     }
 
     pub(super) fn launch_side(
@@ -4155,7 +4193,12 @@ impl Service {
                 "Check the task folders. The parent needs a real folder without links.",
             );
         };
-        let (plans, catalog_folder) = match self.plan_reviews(&mut check, requester, &parent, result, folder) {
+        let planned = if check.request.is_work() {
+            self.plan_work(&check, requester, &parent, result, folder)
+        } else {
+            self.plan_reviews(&mut check, requester, &parent, result, folder)
+        };
+        let (plans, catalog_folder) = match planned {
             Ok(ReviewPlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
             Ok(ReviewPlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
@@ -4171,7 +4214,20 @@ impl Service {
                     session_id,
                     ..
                 } => (child, name, Some(session_id.clone())),
+                ReviewPlan::Work {
+                    child,
+                    name,
+                    session_id,
+                    ..
+                } => (child, name, session_id.clone()),
                 ReviewPlan::Refused(_) => continue,
+            };
+            let (mode, access) = match plan {
+                ReviewPlan::Work { mode, .. } => match self.work_access(&request.thread, &choice.instance, mode) {
+                    Ok(access) => (mode.clone(), access),
+                    Err(outcome) => return outcome,
+                },
+                _ => (REVIEW_ACCESS.id(), Some(REVIEW_ACCESS.id())),
             };
             let mut message = match SendRequest::to_thread(child, &request.prompt(choice)) {
                 Ok(message) => message,
@@ -4181,8 +4237,10 @@ impl Service {
             message.catalog_folder = catalog_folder;
             let target = SendTarget {
                 new_thread: existing_session_id.is_none(),
+                mode_changed: request.is_work() && existing_session_id.is_some(),
                 existing_session_id,
                 effort_required: true,
+                mode,
                 ..SendTarget::read_only(
                     child.clone(),
                     &choice.instance,
@@ -4192,7 +4250,7 @@ impl Service {
                     &choice.effort,
                 )
             };
-            launches.push((target, message));
+            launches.push((target, message, access));
         }
         let started_at = unix_now();
         let super::record::RecordedReviews {
@@ -4203,9 +4261,10 @@ impl Service {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        for ((target, message), turn) in launches.into_iter().zip(turns) {
+        for ((target, message, access), turn) in launches.into_iter().zip(turns) {
             let origin = request.origin();
-            let recorded = RecordedTurn::ready(SendOrigin::Review(&origin), &message, target, turn, started_at);
+            let mut recorded = RecordedTurn::ready(SendOrigin::Review(&origin), &message, target, turn, started_at);
+            recorded.prepared.access = access;
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
@@ -4402,6 +4461,8 @@ impl Service {
             Some(TaskContext::Handoff)
         } else if matches!(origin, SendOrigin::TaskResult(_)) {
             Some(TaskContext::Report)
+        } else if matches!(origin, SendOrigin::Review(TurnOrigin::Work)) {
+            Some(TaskContext::Work)
         } else {
             None
         };

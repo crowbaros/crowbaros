@@ -1,5 +1,4 @@
 use super::super::Service;
-use super::super::sides::CANNOT_DELEGATE;
 use super::super::wire::{RequestOutcome, guidance_refused};
 use crate::guidance::{Harness, Inspection, no_channel};
 use crate::harness::{GuidanceFiles, InstructionChannel};
@@ -138,13 +137,16 @@ impl Service {
         }
         let mut tools = named(mcp::tool_definitions().as_array().map_or(&[], Vec::as_slice));
         tools.extend(named(&self.thread_tools(thread, limit)));
+        if self.began_as_work(thread) {
+            tools.retain(|tool| !mcp::delegates(tool) && !mcp::reaches_past_the_child(tool));
+        }
         if self.actions.tools().is_empty() {
             unavailable.push("Lever could not read the system's actions.".into());
         }
         if !self.offers_main_tools(thread) {
             unavailable.push("Delegation and project tools need a running session that can use them.".into());
         } else if !self.may_delegate(thread) {
-            unavailable.push(CANNOT_DELEGATE.into());
+            unavailable.push(self.cannot_delegate(thread).into());
         }
         ThreadCapabilities {
             tools,

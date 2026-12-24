@@ -117,6 +117,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Review(_)
         | ClientRequest::Research(_)
         | ClientRequest::Desktop(_)
+        | ClientRequest::Work(_)
         | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::SetDelegation { .. }
@@ -539,12 +540,25 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             context: Some("Example context".into()),
             reuse_child: None,
         }),
+        ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
+            thread: thread(),
+            turn: 1,
+            key: "key".into(),
+            instance: "work".into(),
+            model: "chosen".into(),
+            effort: "high".into(),
+            brief: "Fix the count.".into(),
+            done_when: Some("The test passes.".into()),
+            stop_when: None,
+            reuse_child: Some("t-51c79fa368ab".into()),
+        }),
         ClientRequest::ReviewTargets {
             thread: Some(thread()),
             cwd: None,
             parent_instance: None,
             parent_mode: None,
             instance: None,
+            work: true,
         },
         ClientRequest::Models {
             instance: None,

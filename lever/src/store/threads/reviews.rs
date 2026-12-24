@@ -22,6 +22,13 @@ fn request_hash(request: &ReviewGroup) -> String {
     if matches!(request.assignment, crate::store::AssignmentKind::Desktop) {
         hash.update(b"desktop");
     }
+    if let crate::store::AssignmentKind::Work(work) = &request.assignment {
+        hash.update(b"work");
+        if let Some(child) = &work.reuse_child {
+            hash.update((child.len() as u64).to_le_bytes());
+            hash.update(child);
+        }
+    }
     if let Some(research) = request.research() {
         hash.update(b"research");
         if research.collaborate {
@@ -472,7 +479,7 @@ impl Store {
             .query_row(
                 &format!(
                     "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access,
-                      (SELECT review_tools FROM threads WHERE id=?1),discussion_profile FROM reviews WHERE child_thread=?1
+                      (SELECT review_tools FROM threads WHERE id=?1),discussion_profile FROM reviews WHERE child_thread=?1 AND kind<>'work'
                       UNION ALL SELECT instance,model,effort,cwd,access,NULL,0 FROM thread_sides WHERE child=?1 AND read_only=1"
                 ),
                 [thread],
@@ -518,7 +525,7 @@ impl Store {
             "SELECT c.harness_session_id FROM threads c
              JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
              JOIN task_groups g ON g.id=t.group_id
-             WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL AND g.kind<>'desktop'
+             WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL AND g.kind IN ('review','research')
                AND EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)=?10
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND c.archived=0 AND c.waits_stopped=0 AND c.needs_history=0 AND c.needs_handoff=0
@@ -534,6 +541,77 @@ impl Store {
             params![child,request.thread,folder.cwd,choice.instance,continuation_key,choice.model,choice.effort,REVIEW_ACCESS.id(),folder.identity,request.collaborating()],
             |row| row.get(0)
         ).optional().map_err(|e| format!("could not check the child's session: {e}"))
+    }
+
+    pub(crate) fn work_session(&self, request: &ReviewGroup, folder: &ReviewFolder) -> Result<Option<String>, String> {
+        let (Some(child), [choice]) = (request.reuse_child(), request.assignments.as_slice()) else {
+            return Ok(None);
+        };
+        self.conn
+            .query_row(
+                "SELECT c.harness_session_id FROM threads c
+                 JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
+                 JOIN task_groups g ON g.id=t.group_id
+                 WHERE c.id=?1 AND g.parent_thread=?2 AND g.kind='work' AND t.ended_at IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
+                   AND NOT c.archived AND NOT c.waits_stopped AND NOT c.needs_history AND NOT c.needs_handoff
+                   AND same_folder(g.folder_id,?4) AND c.cwd=?3 AND t.cwd=c.cwd
+                   AND c.harness_instance=?5 AND c.session_instance=c.harness_instance AND c.harness_session_id<>''
+                   AND c.model=?6 AND c.effort=?7
+                   AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=c.id AND state='working')
+                   AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=c.id AND state IN ('queued','steering','confirming'))
+                   AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=c.id AND state='waiting')
+                   AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')",
+                params![
+                    child,
+                    request.thread,
+                    folder.cwd,
+                    folder.identity,
+                    choice.instance,
+                    choice.model,
+                    choice.effort
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not check the child's session: {e}"))
+    }
+
+    pub(crate) fn is_work_group(&self, group: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE id=?1 AND kind='work')",
+                [group],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the group's kind: {e}"))
+    }
+
+    /// Whether everything `evidence` hands to the parent came from children
+    /// that worked with the parent's own access.
+    pub(crate) fn only_work_evidence(&self, thread: &str, evidence: &TaskEvidence<'_>) -> Result<bool, String> {
+        let group = "SELECT count(*)>0 AND count(*)=sum(g.kind='work') FROM task_groups g WHERE g.parent_thread=?1";
+        match evidence {
+            TaskEvidence::Report(turn) => self.conn.query_row(
+                &format!("{group} AND g.return_turn=?2"),
+                params![thread, *turn as i64],
+                |row| row.get(0),
+            ),
+            TaskEvidence::Handoff(turn) => self.conn.query_row(
+                &format!(
+                    "{group} AND (g.delivery IN ('collecting','ready') OR g.return_turn=?2 OR {HAS_WORKING_ASSIGNMENT})"
+                ),
+                params![thread, *turn as i64],
+                |row| row.get(0),
+            ),
+            TaskEvidence::Result(task) => self.conn.query_row(
+                &format!("{group} AND g.id=(SELECT group_id FROM tasks WHERE id=?2)"),
+                params![thread, task],
+                |row| row.get(0),
+            ),
+            TaskEvidence::Assignment(_) | TaskEvidence::Discussion(_) => return Ok(false),
+        }
+        .map_err(|e| format!("could not check what the tasks could do: {e}"))
     }
 
     pub(crate) fn begin_review(
@@ -581,9 +659,12 @@ impl Store {
                     .execute("INSERT INTO task_discussions (group_id) VALUES (?1)", [&group])
                     .map_err(|e| format!("could not start the task discussion: {e}"))?;
             }
-            let mode = REVIEW_ACCESS.id();
             for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
                 let id = format!("task-{}", sys::random_hex(12));
+                let mode = match plan {
+                    ReviewPlan::Work { mode, .. } => mode.clone(),
+                    _ => REVIEW_ACCESS.id(),
+                };
                 let (state, child, turn, ended, error) = match plan {
                     ReviewPlan::Launch {
                         tools,
@@ -637,6 +718,48 @@ impl Store {
                             self.create_turn(child, &request.prompt(choice), None, Some(request.origin()), now)?;
                         ("working", Some(child), Some(turn as i64), None, None)
                     }
+                    ReviewPlan::Work {
+                        child,
+                        name,
+                        session_id,
+                        ..
+                    } => {
+                        if session_id.is_some() {
+                            if request.reuse_child() != Some(child.as_str())
+                                || self.work_session(request, folder)?.as_ref() != session_id.as_ref()
+                            {
+                                return Err("This child can no longer take the assignment.".into());
+                            }
+                            self.set_thread_mode(child, &mode, now)?;
+                        } else {
+                            if request.reuse_child().is_some() {
+                                return Err("The selected child cannot be replaced by a new one.".into());
+                            }
+                            let title = choice.purpose.clone().unwrap_or_else(|| format!("Work with {name}"));
+                            let thread = NewThread {
+                                project: None,
+                                title: &title,
+                                cwd,
+                                harness_instance: Some(&choice.instance),
+                                harness_name: Some(name),
+                                mode: &mode,
+                            };
+                            self.create_thread(child, &thread, now)?;
+                            self.conn
+                                .execute(
+                                    "UPDATE threads SET (project_id,project_state)=
+                                     (SELECT project_id,project_state FROM threads WHERE id=?1)
+                                     WHERE id=?2",
+                                    params![request.thread, child],
+                                )
+                                .map_err(|e| format!("could not save the child's project: {e}"))?;
+                            self.set_thread_model(child, &choice.model, now)?;
+                            self.set_thread_effort(child, Some(&choice.effort), now)?;
+                        }
+                        let turn =
+                            self.create_turn(child, &request.prompt(choice), None, Some(request.origin()), now)?;
+                        ("working", Some(child), Some(turn as i64), None, None)
+                    }
                     ReviewPlan::Refused(reason) => ("refused", None, None, Some(now), Some(*reason)),
                 };
                 if let (Some(child), Some(turn)) = (child, turn) {
@@ -676,6 +799,14 @@ impl Store {
                         ],
                     )
                     .map_err(|e| format!("could not save the review task: {e}"))?;
+                if let ReviewPlan::Work { own_mode, .. } = plan {
+                    self.conn
+                        .execute(
+                            "UPDATE tasks SET chosen=nullif(?1,access) WHERE id=?2",
+                            params![own_mode, id],
+                        )
+                        .map_err(|e| format!("could not save the child's own mode: {e}"))?;
+                }
             }
             let tasks = self.group_tasks(&request.thread, &group)?;
             if tasks.len() != plans.len() {

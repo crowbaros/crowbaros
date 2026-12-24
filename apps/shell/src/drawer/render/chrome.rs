@@ -654,6 +654,7 @@ impl AgentSurface {
             crowbar_protocol::lever::TaskKind::Review => "Hide review",
             crowbar_protocol::lever::TaskKind::Research => "Hide research",
             crowbar_protocol::lever::TaskKind::Desktop => "Hide desktop task",
+            crowbar_protocol::lever::TaskKind::Work => "Hide work",
             crowbar_protocol::lever::TaskKind::Other(_) => "Hide task",
         };
         div()
@@ -2146,6 +2147,7 @@ impl AgentSurface {
             crowbar_protocol::lever::TaskKind::Review => "Stop review",
             crowbar_protocol::lever::TaskKind::Research => "Stop research",
             crowbar_protocol::lever::TaskKind::Desktop => "Stop desktop task",
+            crowbar_protocol::lever::TaskKind::Work => "Stop work",
             crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
         });
         self.stop_button(
@@ -3239,6 +3241,7 @@ impl AgentSurface {
                         Some(TaskKind::Review) => "Parent width beside review",
                         Some(TaskKind::Research) => "Parent width beside research",
                         Some(TaskKind::Desktop) => "Parent width beside desktop task",
+                        Some(TaskKind::Work) => "Parent width beside work",
                         _ if state.in_side() => "Parent width beside Side",
                         _ => "Parent width beside task",
                     }

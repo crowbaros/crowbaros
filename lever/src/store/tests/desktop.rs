@@ -1,7 +1,7 @@
 use super::*;
 use crowbar_protocol::lever::{ReviewRequest, TaskKind};
 
-fn task() -> ReviewRequest {
+pub(super) fn task() -> ReviewRequest {
     ReviewRequest {
         tools: None,
         thread: "parent".into(),
@@ -16,7 +16,7 @@ fn task() -> ReviewRequest {
     }
 }
 
-fn launch(store: &Store, request: &ReviewGroup, child: &str) -> String {
+pub(super) fn launch(store: &Store, request: &ReviewGroup, child: &str) -> String {
     let folder = ReviewFolder {
         cwd: "/tmp".into(),
         identity: "1:2".into(),
