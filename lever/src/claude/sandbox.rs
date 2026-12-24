@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 const BWRAP: &str = "/usr/bin/bwrap";
 const SOCAT: &str = "/usr/bin/socat";
-const SCRATCH: &str = "/tmp/lever-review";
+const SCRATCH: &str = "/tmp/lever-scratch";
 const SYSTEM_PATH: &str = "/usr/bin:/bin";
 
 pub(super) fn supported_version(version: Option<&str>) -> bool {
@@ -321,7 +321,7 @@ mod tests {
             "/home/person/.claude.json",
             "/tmp",
             SCRATCH,
-            "/tmp/lever-review/sub",
+            "/tmp/lever-scratch/sub",
             "/usr/share",
             "/proc",
             "/dev",

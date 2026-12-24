@@ -106,7 +106,7 @@ impl Store {
     pub(crate) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT COALESCE(review_admission IN ('resume','send-again'),0)
+                "SELECT COALESCE(assignment_start IN ('resume','send-again'),0)
                  FROM turns WHERE thread_id=?1 AND turn_number=?2",
                 params![child, turn as i64],
                 |row| row.get(0),
@@ -117,7 +117,7 @@ impl Store {
     pub(crate) fn unchecked_assignment(&self, thread: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT review_admission IS NOT NULL AND review_source IS NULL
+                "SELECT assignment_start IS NOT NULL AND started_from IS NULL
                  FROM turns WHERE thread_id=?1 AND turn_number=?2",
                 params![thread, turn as i64],
                 |row| row.get(0),

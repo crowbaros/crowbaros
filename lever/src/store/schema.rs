@@ -95,9 +95,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
          CREATE TEMP VIEW undispatched_attempts AS
-         SELECT c.thread_id,c.turn_number,c.mode,c.review_admission,c.state FROM main.turns c
+         SELECT c.thread_id,c.turn_number,c.mode,c.assignment_start,c.state FROM main.turns c
          WHERE c.state IN ('interrupted','failed','stopped') AND c.origin='assignment'
-           AND c.review_admission IS NOT NULL AND c.review_source IS NULL
+           AND c.assignment_start IS NOT NULL AND c.started_from IS NULL
            AND c.answer='' AND c.continuation_ref IS NULL
            AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
            AND NOT EXISTS (SELECT 1 FROM thoughts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
@@ -107,11 +107,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM steers a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number);
          CREATE TEMP VIEW unsent_assignments AS
          SELECT thread_id,turn_number,mode FROM undispatched_attempts
-         WHERE state='interrupted' AND review_admission IN ('initial','resume');
+         WHERE state='interrupted' AND assignment_start IN ('initial','resume');
          CREATE TEMP VIEW undispatched_repeats AS
          SELECT t.id AS task FROM main.tasks t JOIN undispatched_attempts c
            ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-         WHERE c.review_admission='send-again' AND (c.state=t.state OR t.state='stopped');
+         WHERE c.assignment_start='send-again' AND (c.state=t.state OR t.state='stopped');
          CREATE TEMP VIEW task_dispatch AS
          SELECT t.id AS task, CASE
            WHEN t.child_thread IS NULL AND t.deleted_prompt_may_have_been_sent IS NOT NULL
@@ -395,8 +395,8 @@ CREATE TABLE turns (
     images TEXT,
     documents TEXT,
     delegate TEXT,
-    review_admission TEXT CHECK(review_admission IN ('initial','resume','send-again')),
-    review_source TEXT,
+    assignment_start TEXT CHECK(assignment_start IN ('initial','resume','send-again')),
+    started_from TEXT,
     done_when TEXT,
     stop_when TEXT,
     failure TEXT,

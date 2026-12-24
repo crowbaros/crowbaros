@@ -527,7 +527,7 @@ fn antigravity_stops_checks_and_prompts_without_accepting_a_late_answer() {
         let reply = call(&mut peer, json!({"op":"delete","thread":child}));
         assert_eq!(reply["reply"], "deleted", "{reply}");
         assert!(reply["warning"].is_null(), "{reply}");
-        assert!(!dir.0.join("state/review-homes").join(child).exists());
+        assert!(!dir.0.join("state/limited-homes").join(child).exists());
     }
 }
 

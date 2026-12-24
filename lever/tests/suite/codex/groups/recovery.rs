@@ -242,13 +242,13 @@ fn saved_session_without_a_prompt(dir: &Path) -> (RunningLever, String, Value) {
     let db = store(&lever);
     crate::common::refuse_writes(
         &db,
-        "UPDATE OF review_source,state ON turns WHEN OLD.origin='assignment'",
+        "UPDATE OF started_from,state ON turns WHEN OLD.origin='assignment'",
     );
     let receipt = call(&mut peer, limited_task(&parent, "first", "Private review"));
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_until("the session saved before the first prompt", || {
         db.query_row(
-            "SELECT COALESCE(h.harness_session_id<>'',0) AND c.review_source IS NULL AND c.state='working'
+            "SELECT COALESCE(h.harness_session_id<>'',0) AND c.started_from IS NULL AND c.state='working'
              FROM threads h JOIN turns c ON c.thread_id=h.id WHERE h.id=?1",
             [child],
             |r| r.get::<_, bool>(0),
@@ -776,7 +776,7 @@ fn a_second_interruption_never_bundles_an_uncertain_prompt_with_unsent_siblings(
 fn forget_dispatch(db: &rusqlite::Connection) {
     db.execute_batch(
         "UPDATE tasks SET deleted_prompt_may_have_been_sent=NULL,progress_turn=NULL;
-        UPDATE turns SET review_admission=NULL;
+        UPDATE turns SET assignment_start=NULL;
         UPDATE task_groups SET recovery_version=0;",
     )
     .unwrap();

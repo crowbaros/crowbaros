@@ -634,8 +634,8 @@ fn a_brief_whose_check_is_not_on_record_is_never_sent() {
     let mut pair = parent("full-access");
     pair.db
         .execute_batch(
-            "CREATE TRIGGER forget_check AFTER UPDATE OF review_source ON turns WHEN NEW.review_source IS NOT NULL
-             BEGIN UPDATE turns SET review_source=NULL WHERE id=NEW.id; END;",
+            "CREATE TRIGGER forget_check AFTER UPDATE OF started_from ON turns WHEN NEW.started_from IS NOT NULL
+             BEGIN UPDATE turns SET started_from=NULL WHERE id=NEW.id; END;",
         )
         .unwrap();
     let call = give(&pair, "one", None);

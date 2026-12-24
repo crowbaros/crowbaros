@@ -84,7 +84,7 @@ fn stop_repeat(stop: Stop, public: bool) {
     check(&event, true);
     let sources: (bool, bool) = store(&lever)
         .query_row(
-            "SELECT a.review_source IS NOT NULL, b.review_source IS NOT NULL FROM turns a JOIN turns b
+            "SELECT a.started_from IS NOT NULL, b.started_from IS NOT NULL FROM turns a JOIN turns b
             ON a.thread_id=b.thread_id WHERE a.thread_id=?1 AND a.turn_number=1 AND b.turn_number=2",
             [child],
             |row| Ok((row.get(0)?, row.get(1)?)),

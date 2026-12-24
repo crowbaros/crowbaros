@@ -1159,7 +1159,7 @@ mod tests {
         use serde_json::json;
         use std::time::Duration;
 
-        let dir = std::env::temp_dir().join(format!("crowbar-review-{}", crate::sys::random_hex(8)));
+        let dir = std::env::temp_dir().join(format!("crowbar-delegate-{}", crate::sys::random_hex(8)));
         std::fs::create_dir(&dir).unwrap();
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         let store = Store::open(&dir.join("lever.sqlite"), 1).unwrap();

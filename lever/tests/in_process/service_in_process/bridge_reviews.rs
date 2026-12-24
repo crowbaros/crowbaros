@@ -186,7 +186,7 @@ fn task_result_reports_the_assigned_failure_without_forwarding_private_details()
         "Private\n/folder",
     ] {
         db.execute(
-            "UPDATE turns SET error=?1,review_source='{}' WHERE thread_id='child' AND turn_number=1",
+            "UPDATE turns SET error=?1,started_from='{}' WHERE thread_id='child' AND turn_number=1",
             [error],
         )
         .unwrap();
@@ -208,7 +208,7 @@ fn a_failed_task_without_a_reply_shows_its_last_act_and_whether_its_prompt_was_s
     saved_answer(&dir, &db, &parent, "");
     db.execute_batch(
         "UPDATE tasks SET state='failed',person_chose=0 WHERE id='item';
-         UPDATE turns SET state='failed',origin='assignment',review_admission='initial',review_source='{}'
+         UPDATE turns SET state='failed',origin='assignment',assignment_start='initial',started_from='{}'
           WHERE thread_id='child' AND turn_number=1;
          UPDATE acts SET title='cargo test' WHERE id='tool';
          INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
@@ -226,7 +226,7 @@ fn a_failed_task_without_a_reply_shows_its_last_act_and_whether_its_prompt_was_s
     assert_eq!(sent["prompt_sent"], true);
     assert_eq!(sent["person_chose_target"], false);
     assert!(sent["answer"].is_null() && sent["activity"].is_null());
-    db.execute_batch("DELETE FROM acts; UPDATE turns SET review_source=NULL WHERE thread_id='child';")
+    db.execute_batch("DELETE FROM acts; UPDATE turns SET started_from=NULL WHERE thread_id='child';")
         .unwrap();
     let unsent = read();
     assert_eq!(unsent["prompt_sent"], false, "{unsent}");

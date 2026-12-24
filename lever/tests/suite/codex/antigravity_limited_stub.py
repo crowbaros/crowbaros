@@ -9,7 +9,7 @@ import uuid
 root = Path(__file__).parent
 gemini = Path.home() / ".gemini"
 config = gemini / "config"
-agent = "crowbar-review-" + Path.home().name
+agent = "crowbar-limited-" + Path.home().name
 definition = config / "agents" / agent / "agent.md"
 model = "gemini-4-neon"
 case = (root / "case").read_text() if (root / "case").exists() else ""

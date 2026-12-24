@@ -9,7 +9,7 @@ import time
 root = Path(__file__).parent
 home = Path.home()
 model = "opencode/example-free"
-agent = "crowbar-review"
+agent = "crowbar-limited"
 sid = "ses_" + home.name
 case = (root / "case").read_text() if (root / "case").exists() else ""
 installed = (root / "version").read_text() if (root / "version").exists() else "2.4.5"

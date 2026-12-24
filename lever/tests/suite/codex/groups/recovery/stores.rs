@@ -977,7 +977,7 @@ fn a_child_workspace_switch_during_session_start_blocks_the_recovered_prompt() {
     assert!(!dir.0.join("reviews").exists());
     let sent: bool = store(&lever)
         .query_row(
-            "SELECT review_source IS NOT NULL FROM turns WHERE thread_id=?1 AND turn_number=2",
+            "SELECT started_from IS NOT NULL FROM turns WHERE thread_id=?1 AND turn_number=2",
             [held["child"]["thread"].as_str().unwrap()],
             |row| row.get(0),
         )

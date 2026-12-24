@@ -831,6 +831,7 @@ fn databases_of_other_versions_and_the_work_beside_them_are_never_touched() {
         working(&copy).join("text"),
         working(&copy).join("new page"),
         lever.state.join("attachments").join(&thread).join("page.png"),
+        lever.state.join("limited-homes").join(&thread).join("session"),
         lever.state.join("review-homes").join(&thread).join("session"),
         threads.join(&thread).join("profile"),
     ];

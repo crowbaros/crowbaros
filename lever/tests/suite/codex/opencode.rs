@@ -270,7 +270,7 @@ fn opencode_limited_delegate_stops_the_check_and_the_active_prompt() {
             assert!(!alive(checker));
             assert!(
                 !dir.0
-                    .join("state/review-homes")
+                    .join("state/limited-homes")
                     .join(receipt["child"].as_str().unwrap())
                     .exists()
             );
@@ -313,7 +313,7 @@ fn opencode_limited_delegate_deletes_the_private_session_after_restart() {
     );
     let mut peer = handshake(&lever.person);
     let child = receipt["child"].as_str().unwrap();
-    let home = dir.0.join("state/review-homes").join(child);
+    let home = dir.0.join("state/limited-homes").join(child);
     assert!(home.join("saved").exists());
     let other = home.with_file_name("other");
     fs::create_dir(&other).unwrap();
@@ -334,7 +334,7 @@ fn opencode_limited_delegate_cleanup_refuses_a_redirected_home() {
     let receipt = launch(&mut peer, &parent, "redirect");
     assert_eq!(task_ended(&mut peer, &receipt)["state"], "failed");
     let child = receipt["child"].as_str().unwrap();
-    let homes = dir.0.join("state/review-homes");
+    let homes = dir.0.join("state/limited-homes");
     let other = dir.0.join("elsewhere");
     fs::rename(&homes, &other).unwrap();
     std::os::unix::fs::symlink(&other, &homes).unwrap();
@@ -390,7 +390,7 @@ fn opencode_limited_delegate_deletes_unverified_files_after_the_instance_is_remo
     let receipt = launch(&mut peer, &parent, "failed");
     assert_eq!(task_ended(&mut peer, &receipt)["state"], "failed");
     let child = receipt["child"].as_str().unwrap();
-    let home = dir.0.join("state/review-homes").join(child);
+    let home = dir.0.join("state/limited-homes").join(child);
     assert!(home.join("saved").exists());
     lever.kill_and_wait();
     let lever = restart_with_settings(&dir.0, |instances| instances.retain(|i| i["id"] != "work"));
@@ -427,7 +427,7 @@ fn opencode_limited_delegate_keeps_its_private_store_if_the_instance_changes_dur
     assert_eq!(task_ended(&mut watcher, &receipt)["state"], "failed");
     assert!(!calls(&dir.0).contains("Review fixture"));
     let child = receipt["child"].as_str().unwrap();
-    let home = dir.0.join("state/review-homes").join(child);
+    let home = dir.0.join("state/limited-homes").join(child);
     assert!(home.join("saved").exists());
     let sent = call(
         &mut peer,
@@ -469,7 +469,7 @@ fn opencode_promotion_keeps_a_queued_message_and_the_private_session_after_sourc
     assert_eq!(text_of(&turn_events(&mut watcher, child, 1)), "Reviewed");
     assert_eq!(text_of(&turn_events(&mut watcher, child, 2)), "Reviewed");
     assert_eq!(calls(&dir.0).matches("Personal question").count(), 1);
-    let home = dir.0.join("state/review-homes").join(child);
+    let home = dir.0.join("state/limited-homes").join(child);
     assert_eq!(
         call(&mut peer, json!({"op":"delete","thread":parent}))["reply"],
         "deleted"

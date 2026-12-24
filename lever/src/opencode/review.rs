@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// The oldest CLI whose answers about a read-only session Lever has checked.
 pub(crate) const MIN_VERSION: (u64, u64, u64) = (2, 4, 5);
-const AGENT: &str = "crowbar-review";
+const AGENT: &str = "crowbar-limited";
 const DESCRIPTION: &str = "Read-only session";
 
 pub(crate) fn supported_launch(program: &str, args: &[String], free: bool) -> bool {

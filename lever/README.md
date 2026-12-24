@@ -4121,7 +4121,7 @@ Choose an offered `opencode/` Model ending in `-free` and an explicit
 effort. No sign-in is needed. The hosted Model receives the brief and
 anything OpenCode reads, including sensitive files in the project.
 
-Each child has its own OpenCode home under `review-homes` in Lever's
+Each child has its own OpenCode home under `limited-homes` in Lever's
 state directory. Lever resolves the program using the same search path as
 the version check. If the keyring sets `PATH`, use an absolute program
 path. The session omits project configuration and the instance

@@ -155,7 +155,7 @@ pub(super) fn spawn(
     let limited = Arc::new(Limited {
         target: target.clone(),
         home: home.clone(),
-        agent_name: format!("crowbar-review-{thread}"),
+        agent_name: format!("crowbar-limited-{thread}"),
         marker: format!(
             "Check the session before the task. Do not use tools or answer. {}",
             crate::sys::random_hex(16)

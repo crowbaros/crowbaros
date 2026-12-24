@@ -112,7 +112,7 @@ pub const ENV_MCP_SESSION: &str = "CROWBAR_MCP_SESSION";
 /// disables fallback to the generic session fields.
 pub const ENV_MCP_META_SESSION_KEY: &str = "CROWBAR_MCP_META_SESSION_KEY";
 const ONLY_META_KEY: &str = "only:";
-const CALL_META_KEY: &str = "review:";
+const CALL_META_KEY: &str = "call:";
 const CONVERSATION_META_KEY: &str = "conversation:";
 /// Evidence for a call that names an agent other than the main one. No
 /// harness uses it as a session ID.

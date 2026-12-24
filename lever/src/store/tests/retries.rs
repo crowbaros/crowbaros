@@ -19,7 +19,7 @@ fn summary(store: &Store) -> crowbar_protocol::lever::TaskSummary {
 }
 
 #[test]
-fn an_review_admissions_no_more_than_its_limit_and_keeps_what_happened() {
+fn an_assignment_starts_no_more_than_its_limit_and_keeps_what_happened() {
     let store = assigned("retry-limit");
     assert_eq!(summary(&store).retry, None);
     assert!(!store.start_again("child", 1).unwrap());
@@ -61,7 +61,7 @@ fn a_start_that_worked_stays_in_the_tasks_history() {
     assert!(store.start_again("child", 1).unwrap());
     store
         .conn
-        .execute("UPDATE turns SET review_source='{}' WHERE thread_id='child'", [])
+        .execute("UPDATE turns SET started_from='{}' WHERE thread_id='child'", [])
         .unwrap();
     store.finish_turn("child", 1, &TurnState::Done, None, 20).unwrap();
     store.finish_task("child", 1, 21).unwrap();
@@ -75,7 +75,7 @@ fn a_start_that_worked_stays_in_the_tasks_history() {
 #[test]
 fn nothing_that_may_have_been_sent_or_was_closed_starts_again() {
     let closed = [
-        ("sent", "UPDATE turns SET review_source='{}' WHERE thread_id='child'"),
+        ("sent", "UPDATE turns SET started_from='{}' WHERE thread_id='child'"),
         ("answered", "UPDATE turns SET answer='Reply' WHERE thread_id='child'"),
         (
             "acted",
@@ -87,15 +87,15 @@ fn nothing_that_may_have_been_sent_or_was_closed_starts_again() {
         ),
         (
             "resumed",
-            "UPDATE turns SET review_admission='resume' WHERE thread_id='child'",
+            "UPDATE turns SET assignment_start='resume' WHERE thread_id='child'",
         ),
         (
             "repeated",
-            "UPDATE turns SET review_admission='send-again' WHERE thread_id='child'",
+            "UPDATE turns SET assignment_start='send-again' WHERE thread_id='child'",
         ),
         (
             "unknown",
-            "UPDATE turns SET review_admission=NULL WHERE thread_id='child'",
+            "UPDATE turns SET assignment_start=NULL WHERE thread_id='child'",
         ),
         ("ended", "UPDATE turns SET state='failed' WHERE thread_id='child'"),
         ("cancelled", "UPDATE tasks SET stop_scope='task'"),

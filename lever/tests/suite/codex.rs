@@ -1333,7 +1333,7 @@ fn task_evidence_compares_the_assigned_turn_and_a_focused_follow_up_without_copy
     }
     let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
-        "UPDATE turns SET review_source=NULL WHERE thread_id=?1 AND turn_number=1",
+        "UPDATE turns SET started_from=NULL WHERE thread_id=?1 AND turn_number=1",
         [child],
     )
     .unwrap();
@@ -2265,7 +2265,7 @@ fn deleting_a_codex_delegate_leaves_opencode_files_alone() {
     let receipt = call(&mut peer, limited_task(&parent, "remove", "Review this"));
     assert_eq!(task_ended(&mut peer, &receipt)["state"], "done");
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
-    let other = dir.0.join("state/review-homes").join(child);
+    let other = dir.0.join("state/limited-homes").join(child);
     std::fs::create_dir_all(&other).unwrap();
     let reply = call(&mut peer, json!({"op":"delete","thread":child}));
     assert_eq!(reply["reply"], "deleted", "{reply}");

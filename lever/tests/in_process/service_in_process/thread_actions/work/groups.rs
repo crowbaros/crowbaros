@@ -106,7 +106,7 @@ fn each_member_of_a_group_gets_its_own_access_and_the_check_that_goes_with_it() 
             limit == "parent",
             "{prompt}"
         );
-        let checked = "SELECT CASE WHEN review_source IS NULL THEN '' ELSE 'checked' END FROM turns WHERE thread_id=?1";
+        let checked = "SELECT CASE WHEN started_from IS NULL THEN '' ELSE 'checked' END FROM turns WHERE thread_id=?1";
         assert_eq!(working.text(checked, thread), "checked", "{limit}");
     }
 }

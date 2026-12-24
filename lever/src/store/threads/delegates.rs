@@ -25,7 +25,7 @@ const RESULT_COLUMNS: &str = "c.done_when,c.stop_when,t.person_chose,
     t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
     CASE WHEN t.state IN ('failed','stopped') AND t.child_thread IS NOT NULL THEN NOT EXISTS (
         SELECT 1 FROM undispatched_attempts u WHERE u.thread_id=t.child_thread AND u.turn_number=t.child_turn
-          AND u.review_admission IN ('initial','resume')) END AS prompt_sent,
+          AND u.assignment_start IN ('initial','resume')) END AS prompt_sent,
     CASE WHEN t.state='failed' AND c.state='failed' THEN (
         SELECT substr(a.title,1,512) FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number
           AND a.kind<>'question' AND NOT EXISTS (SELECT 1 FROM requests q
@@ -405,8 +405,8 @@ impl Store {
         let saved = self
             .conn
             .execute(
-                "UPDATE turns SET review_admission=?3,done_when=?4,stop_when=?5
-             WHERE thread_id=?1 AND turn_number=?2 AND state='working' AND review_admission IS NULL",
+                "UPDATE turns SET assignment_start=?3,done_when=?4,stop_when=?5
+             WHERE thread_id=?1 AND turn_number=?2 AND state='working' AND assignment_start IS NULL",
                 params![thread, turn, admission, done_when, stop_when],
             )
             .map_err(|e| format!("could not save the assignment conditions: {e}"))?;
@@ -422,10 +422,10 @@ impl Store {
             .execute(
                 &format!(
                     "{DELEGATE_THREADS}
-                 UPDATE turns SET review_source=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
-                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM delegates WHERE child_thread=?1
+                 UPDATE turns SET started_from=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
+                 AND started_from IS NULL AND EXISTS (SELECT 1 FROM delegates WHERE child_thread=?1
                      AND (limited_to='parent' OR access=turns.mode))
-                 AND (review_admission IS NULL OR review_admission='initial' OR EXISTS (
+                 AND (assignment_start IS NULL OR assignment_start='initial' OR EXISTS (
                     SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
                     JOIN threads p ON p.id=g.parent_thread JOIN threads c ON c.id=t.child_thread
                     WHERE t.child_thread=?1 AND t.child_turn=?2 AND g.delivery IN ('collecting','held')
@@ -459,7 +459,7 @@ impl Store {
         let mut query = self
             .conn
             .prepare(
-                "SELECT turn_number, length(CAST(answer AS BLOB)), review_source, mode
+                "SELECT turn_number, length(CAST(answer AS BLOB)), started_from, mode
              FROM turns WHERE thread_id=?1 AND turn_number IN
              (?2, (SELECT max(turn_number) FROM turns WHERE thread_id=?1))
              ORDER BY turn_number",

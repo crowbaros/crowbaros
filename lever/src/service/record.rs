@@ -611,7 +611,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn limited_home(&self, thread: &str) -> Option<std::path::PathBuf> {
-        let path = self.thread_dir("review-homes", thread)?;
+        let path = self.thread_dir("limited-homes", thread)?;
         std::path::absolute(path).ok()
     }
 

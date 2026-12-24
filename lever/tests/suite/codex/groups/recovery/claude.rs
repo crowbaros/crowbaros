@@ -258,7 +258,7 @@ fn switched_while_opening(recovered: bool) {
     assert_eq!(tasks(&mut peer, &parent)[0]["state"], "failed");
     let unsent: bool = store(&lever)
         .query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM turns WHERE review_source IS NOT NULL)",
+            "SELECT NOT EXISTS(SELECT 1 FROM turns WHERE started_from IS NOT NULL)",
             [],
             |r| r.get(0),
         )

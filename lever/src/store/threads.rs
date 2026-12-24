@@ -184,7 +184,7 @@ pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
 
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
                     t.child_thread,t.child_turn,COALESCE(
-                        (SELECT c.created_at FROM turns c WHERE c.review_admission IN ('resume','send-again')
+                        (SELECT c.created_at FROM turns c WHERE c.assignment_start IN ('resume','send-again')
                          AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn), t.created_at),
                     t.ended_at,
                     CASE WHEN t.state='refused' THEN substr(t.error,1,512)
@@ -238,7 +238,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                           AND later.origin IS NOT 'harness')) AS waiting_for_person,
                     CASE WHEN t.state='failed' THEN EXISTS (
                         SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
-                          AND ct.review_source IS NOT NULL
+                          AND ct.started_from IS NOT NULL
                     ) END AS checked_folder,
                     CASE WHEN t.limited_to='parent' THEN (
                         SELECT json_group_array(json(o.entry)) FROM (
@@ -254,7 +254,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     t.starts,t.start_failure,t.last_start_failed,
                     t.state IN ('failed','stopped','interrupted') AND EXISTS (
                         SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                          AND c.review_admission='initial' AND c.review_source IS NULL) AS never_sent,
+                          AND c.assignment_start='initial' AND c.started_from IS NULL) AS never_sent,
                     CASE WHEN t.state='failed' THEN (SELECT ct.failure FROM turns ct
                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
                     END AS turn_failure,

@@ -2464,7 +2464,7 @@ fn a_changed_schema_has_a_version_of_its_own() {
         .collect();
     assert_eq!(
         (schema::SCHEMA_VERSION, digest.as_str()),
-        (68, "4930d498da730a3f"),
+        (68, "6ff437fd1c952137"),
         "the schema changed: raise SCHEMA_VERSION and write the new pair here"
     );
 }
@@ -3003,7 +3003,7 @@ fn a_restart_keeps_group_stops_and_queue_boundaries_and_holds_unproven_prompts()
     store.close().unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "UPDATE turns SET review_admission=NULL;
+        "UPDATE turns SET assignment_start=NULL;
          UPDATE task_groups SET delivery='suppressed',stopped=1 WHERE id='group';
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,stopped,created_at)
            VALUES ('cancelled','parent',1,'cancel','hash','suppressed',1,11),
