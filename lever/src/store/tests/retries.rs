@@ -1,6 +1,6 @@
 use super::desktop::{launch, task};
 use super::*;
-use crate::store::{MAX_STARTS, NextStart};
+use crate::store::NextStart;
 use crowbar_protocol::lever::{RetryState, StartFailure, TaskState};
 
 fn assigned(name: &str) -> Store {
@@ -23,7 +23,7 @@ fn an_assignment_starts_no_more_than_its_limit_and_keeps_what_happened() {
     let store = assigned("retry-limit");
     assert_eq!(summary(&store).retry, None);
     assert!(!store.start_again("child", 1).unwrap());
-    for next in 2..=MAX_STARTS {
+    for next in 2..=NextStart::LIMIT {
         assert_eq!(failed(&store), NextStart::Waits(next));
         let waiting = summary(&store);
         assert!(waiting.waits_to_retry());

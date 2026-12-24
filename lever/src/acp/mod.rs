@@ -187,8 +187,8 @@ pub(super) struct PromptCalls {
     stopping: bool,
     worker_statuses: HashMap<String, ToolCallStatus>,
     empty_calls: HashSet<String>,
-    cancel_reason: Option<Failure>,
-    notice: Option<Failure>,
+    cancel_reason: Option<Box<Failure>>,
+    notice: Option<Box<Failure>>,
 }
 
 pub(super) enum PendingRpc {
@@ -630,6 +630,7 @@ impl AcpHarness {
                     _ => {}
                 }
             }
+            self.transport.process.refuse("did what a read-only session must not");
             events.push(HarnessEvent::Exited);
         }
         allowed

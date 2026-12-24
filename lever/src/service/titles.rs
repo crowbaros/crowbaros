@@ -824,9 +824,9 @@ impl Service {
                 HarnessEvent::Initialized if matches!(run.phase, Phase::Starting) && run.outcome.is_none() => {
                     Self::open_title_session(run);
                 }
-                HarnessEvent::InitializeFailed { message } => {
+                HarnessEvent::InitializeFailed { failure } => {
                     run.opening = false;
-                    run.outcome = Some(Err(message));
+                    run.outcome = Some(Err(failure.message));
                 }
                 HarnessEvent::SessionReady { session_id, .. } if matches!(run.phase, Phase::Session) => {
                     own_sessions.push(session_id.clone());

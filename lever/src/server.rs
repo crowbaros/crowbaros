@@ -51,6 +51,9 @@ pub struct Options {
     pub wake_quiet: Duration,
     pub discovery_debounce: Duration,
     pub discovery_timeout: Option<Duration>,
+    /// How long an assignment waits before its second start, or `None` for
+    /// Lever's own.
+    pub start_again_after: Option<Duration>,
     pub peer_deadlines: Deadlines,
 }
 
@@ -755,6 +758,9 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     }));
     if let Some(timeout) = options.discovery_timeout {
         service.set_live_list_timeout(timeout);
+    }
+    if let Some(wait) = options.start_again_after {
+        service.set_start_again_after(wait);
     }
 
     let peer_deadlines = options.peer_deadlines;

@@ -110,7 +110,7 @@ impl ClaudeHarness {
             result => result,
         }
         .map_err(|err| {
-            if sandbox.is_some() {
+            if sandbox.is_some() && !matches!(err, HarnessSpawnError::Resources(_)) {
                 HarnessSpawnError::Harness(crate::harness::review_failure::SANDBOX.into())
             } else {
                 err

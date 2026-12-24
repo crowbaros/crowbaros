@@ -114,7 +114,14 @@ pub(crate) fn start_failure(name: &str, err: &io::Error, folder: Option<&Path>) 
     if refused && folder.is_none_or(|folder| folder.join(".").is_dir()) {
         HarnessSpawnError::Missing(message)
     } else {
-        HarnessSpawnError::Harness(message)
+        not_started(message, err)
+    }
+}
+
+fn not_started(message: String, err: &io::Error) -> HarnessSpawnError {
+    match err.raw_os_error() {
+        Some(libc::EAGAIN | libc::ENOMEM | libc::EMFILE | libc::ENFILE) => HarnessSpawnError::Resources(message),
+        _ => HarnessSpawnError::Harness(message),
     }
 }
 
@@ -147,9 +154,10 @@ impl HarnessProcess {
         {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(HarnessSpawnError::Harness(format!(
-                "could not set the pipes of harness {name} nonblocking: {e}"
-            )));
+            return Err(not_started(
+                format!("could not set the pipes of harness {name} nonblocking: {e}"),
+                &e,
+            ));
         }
         let said = Arc::new(Mutex::new(Said::default()));
         let stderr = match child.stderr.take().map(|stderr| start_stderr_reader(stderr, &said)) {
@@ -157,9 +165,10 @@ impl HarnessProcess {
             Some(Err(e)) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(HarnessSpawnError::Harness(format!(
-                    "could not read the standard error of harness {name}: {e}"
-                )));
+                return Err(not_started(
+                    format!("could not read the standard error of harness {name}: {e}"),
+                    &e,
+                ));
             }
             None => None,
         };
@@ -224,6 +233,12 @@ impl HarnessProcess {
 
     pub(crate) fn fault(&self) -> Option<&'static str> {
         self.fault
+    }
+
+    /// Keeps why Lever gives up on a harness that still runs, so that its end
+    /// does not count as the harness's own.
+    pub(crate) fn refuse(&mut self, why: &'static str) {
+        self.fault.get_or_insert(why);
     }
 
     /// Where what the harness writes on its standard error, and the lines
@@ -420,6 +435,16 @@ mod tests {
         long.arg("x".repeat(4 << 20));
         let err = launch(long, None);
         assert!(matches!(err, HarnessSpawnError::Harness(_)), "{err}");
+    }
+
+    #[test]
+    fn only_a_system_without_room_says_that_a_start_can_pass() {
+        let roomless = [libc::EAGAIN, libc::ENOMEM, libc::EMFILE, libc::ENFILE];
+        for code in 1..=133 {
+            let err = start_failure("test", &io::Error::from_raw_os_error(code), None);
+            let passing = crate::harness::Failure::from(err).passing;
+            assert_eq!(passing.is_some(), roomless.contains(&code), "{code}");
+        }
     }
 
     #[test]

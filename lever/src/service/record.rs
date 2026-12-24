@@ -1880,6 +1880,34 @@ impl<'a> Recorder<'a> {
         Ok(turns)
     }
 
+    pub(super) fn start_failed(
+        &mut self,
+        child: &str,
+        turn: u64,
+        session: Option<&str>,
+        reason: &crowbar_protocol::lever::StartFailure,
+    ) -> Result<crate::store::NextStart, String> {
+        self.store.start_failed(child, turn, session, reason)
+    }
+
+    pub(super) fn start_again(&mut self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.start_again(child, turn)
+    }
+
+    /// Tells the parent how the assignment of a child's turn now stands.
+    pub(super) fn task_changed(&self, child: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        match self.store.child_assignment(child, Some(turn)) {
+            Ok(assignment) => assignment
+                .into_iter()
+                .map(|(parent, task)| task_event(parent, task))
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {
         self.store.set_waits_stopped(thread, true)
     }

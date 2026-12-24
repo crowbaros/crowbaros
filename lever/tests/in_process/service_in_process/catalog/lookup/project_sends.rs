@@ -2,6 +2,7 @@ mod automatic;
 mod captures;
 mod history;
 mod reviews;
+mod starts;
 
 use super::*;
 

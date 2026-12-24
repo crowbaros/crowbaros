@@ -270,6 +270,9 @@ impl RunningLever {
         if !extra.iter().any(|arg| arg == "--cgroup-dir") {
             cmd.arg("--cgroup-dir").arg(dir.join("no-cgroups"));
         }
+        if !extra.iter().any(|arg| arg == "--start-again-ms") {
+            cmd.args(["--start-again-ms", "20"]);
+        }
         let home = dir.join("lever-home");
         let runtime = dir.join("lever-runtime");
         std::fs::create_dir_all(&runtime).unwrap();

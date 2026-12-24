@@ -16,7 +16,7 @@ mod threads;
 mod turns;
 mod waits;
 
-pub(crate) use threads::{MAX_STARTS, NextStart, NoteFilter};
+pub(crate) use threads::{NextStart, NoteFilter};
 
 #[cfg(test)]
 mod tests;

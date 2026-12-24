@@ -2,6 +2,7 @@
 
 mod changes;
 mod instructions;
+mod retries;
 
 use super::compaction::{COMPACT, Candidate};
 use super::secrets::{OutputRedactor, Secrets};
@@ -21,9 +22,10 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, FailureCause, HarnessKind, RequestState,
-    ShareAudit, ShareRequestState, SubagentState, TaskSummary, TurnDelegate, TurnOrigin, TurnState,
+    ShareAudit, ShareRequestState, StartFailure, SubagentState, TaskSummary, TurnDelegate, TurnOrigin, TurnState,
 };
 pub(super) use instructions::{Given, SessionStart};
+use retries::AfterFailure;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
 
@@ -36,6 +38,11 @@ pub(super) enum TaskContext {
 
 pub(super) enum TurnDispatch {
     WaitingForInit,
+    /// A start of an assignment failed before its prompt was sent. No harness
+    /// runs until the next one.
+    WaitingToStartAgain {
+        due: Instant,
+    },
     WaitingForAuthorization {
         session: String,
         tasks: Option<String>,
@@ -151,6 +158,8 @@ pub(super) struct WorkingTurn {
     /// Persisted delegate target named on this turn by the person, if any.
     pub(super) delegate: Option<TurnDelegate>,
     pub(super) cwd: String,
+    /// The folder as it was checked for this turn's session.
+    pub(super) folder: Option<crate::project::FolderFingerprint>,
     pub(super) existing_session_id: Option<String>,
     pub(super) desired_model: Option<String>,
     /// `desired_model` is the one a new thread took without asking for it,
@@ -208,6 +217,7 @@ impl WorkingTurn {
             user_documents: Vec::new(),
             delegate: None,
             cwd: meta.cwd,
+            folder: None,
             existing_session_id: meta.harness_session_id,
             desired_model: None,
             model_inherited: false,
@@ -421,6 +431,9 @@ pub(super) struct TurnTracker {
     held_stops: HashMap<String, StopUntil>,
     task_parents: HashMap<String, (String, Option<u64>)>,
     side_parents: HashMap<String, String>,
+    /// How long an assignment waits before its second start, where it is not
+    /// Lever's own wait.
+    start_again_after: Option<Duration>,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
     harness_children: HashMap<String, HashMap<String, Option<SubagentRun>>>,
@@ -2116,6 +2129,7 @@ impl Service {
                 ended
             }
             TurnDispatch::WaitingForInit
+            | TurnDispatch::WaitingToStartAgain { .. }
             | TurnDispatch::WaitingForPromptAccess { .. }
             | TurnDispatch::ReadyForFolderCheck
             | TurnDispatch::CheckingFolder
@@ -2924,7 +2938,11 @@ impl Service {
         failure: impl Into<Failure>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        let Failure { message, cause } = failure.into();
+        let Failure {
+            message,
+            cause,
+            passing,
+        } = failure.into();
         let message = message.as_str();
         if self
             .turns
@@ -2932,6 +2950,13 @@ impl Service {
             .is_none_or(|active| active.turn != turn)
         {
             return Vec::new();
+        }
+        let passing =
+            passing.or_else(|| (cause == Some(FailureCause::Unreachable)).then_some(StartFailure::Unreachable));
+        if let Some(reason) = passing
+            && let AfterFailure::StartsAgain(broadcasts) = self.start_failed(thread_id, turn, &reason, log)
+        {
+            return broadcasts;
         }
         let mut broadcasts = self.withdraw_waiting_shares(
             |w| w.thread_id == thread_id && w.turn == turn,

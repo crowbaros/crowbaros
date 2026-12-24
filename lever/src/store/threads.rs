@@ -12,7 +12,7 @@ mod search;
 mod sides;
 
 pub(crate) use projects::NoteFilter;
-pub(crate) use retries::{MAX_STARTS, NextStart};
+pub(crate) use retries::NextStart;
 
 use super::Store;
 use super::records::*;

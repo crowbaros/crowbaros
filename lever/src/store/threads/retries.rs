@@ -2,9 +2,6 @@ use super::Store;
 use crowbar_protocol::lever::{RetryState, StartFailure, TaskRetry};
 use rusqlite::{OptionalExtension, params};
 
-/// How many times Lever starts one assignment, the first start included.
-pub(crate) const MAX_STARTS: u32 = 3;
-
 /// What Lever may do after a start of an assignment failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NextStart {
@@ -14,6 +11,11 @@ pub(crate) enum NextStart {
     Spent,
     /// The prompt may have left Lever, or the assignment may not go on.
     No,
+}
+
+impl NextStart {
+    /// How many times Lever starts one assignment, the first start included.
+    pub(crate) const LIMIT: u32 = 3;
 }
 
 pub(super) fn summary(row: &rusqlite::Row<'_>, active: bool) -> rusqlite::Result<Option<TaskRetry>> {
@@ -31,7 +33,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>, active: bool) -> rusqlite::Result
     };
     Ok(Some(TaskRetry {
         attempt: starts + u32::from(waits),
-        limit: MAX_STARTS,
+        limit: NextStart::LIMIT,
         reason: StartFailure::from(reason),
         state,
     }))
@@ -80,14 +82,14 @@ impl Store {
                     turn as i64,
                     session.filter(|id| !id.is_empty()),
                     reason.as_str(),
-                    MAX_STARTS
+                    NextStart::LIMIT
                 ],
                 |row| row.get::<_, u32>(0),
             )
             .optional()
             .map_err(|e| format!("could not save the failed start: {e}"))?;
         Ok(match starts {
-            Some(starts) if starts < MAX_STARTS => NextStart::Waits(starts + 1),
+            Some(starts) if starts < NextStart::LIMIT => NextStart::Waits(starts + 1),
             Some(_) => NextStart::Spent,
             None => NextStart::No,
         })
@@ -100,7 +102,7 @@ impl Store {
                 "UPDATE tasks SET starts=starts+1,start_waits=0
                  WHERE child_thread=?1 AND child_turn=?2 AND state='working' AND ended_at IS NULL
                    AND stop_scope IS NULL AND start_waits AND starts<?3",
-                params![child, turn as i64, MAX_STARTS],
+                params![child, turn as i64, NextStart::LIMIT],
             )
             .map(|changed| changed == 1)
             .map_err(|e| format!("could not save the next start: {e}"))

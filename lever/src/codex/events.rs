@@ -45,13 +45,14 @@ impl Codex {
         }
         let Some(id) = frame.id.and_then(|id| id.as_u64()) else {
             self.finish_fork_discard(DiscardEnd::Exited);
+            self.process.refuse(MALFORMED);
             self.push_exited();
             return;
         };
         if id == 0 && !self.protocol.initialized {
             if frame.error.is_some() || !frame.result.is_object() {
                 self.protocol.events.push(Event::InitializeFailed {
-                    message: "Codex could not initialize. Check its version and settings.".into(),
+                    failure: "Codex could not initialize. Check its version and settings.".into(),
                 });
             } else {
                 queue_non_archive(
@@ -1281,7 +1282,10 @@ impl Codex {
         if self.protocol.review.is_some() && !self.protocol.initialized {
             self.protocol.initialized = true;
             self.protocol.events.push(Event::InitializeFailed {
-                message: crate::harness::review_failure::STOPPED.into(),
+                failure: Failure {
+                    passing: self.process.fault().is_none().then_some(StartFailure::Exited),
+                    ..crate::harness::review_failure::STOPPED.into()
+                },
             });
         }
         if !matches!(self.protocol.events.last(), Some(Event::Exited)) {
@@ -1400,6 +1404,7 @@ impl Codex {
         } else {
             self.protocol.fail(&discard.message);
             if matches!(end, DiscardEnd::TimedOut) {
+                self.process.refuse(NO_ANSWER);
                 self.push_exited();
             }
         }
@@ -1438,6 +1443,7 @@ impl Codex {
             });
         }
         p.fail(message);
+        self.process.refuse("could not keep to the thread's access");
         self.push_exited();
     }
 

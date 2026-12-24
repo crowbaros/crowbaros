@@ -11,7 +11,7 @@ impl Service {
     /// with it.
     pub(super) fn kill_harness_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Effects {
         let instance_id = self.kill_slot(key, why, log);
-        self.after_harness_gone_for(key, instance_id.as_deref(), "The harness was stopped.", log)
+        self.after_harness_gone_for(key, instance_id.as_deref(), "The harness was stopped.", false, log)
     }
 
     /// Ends every process of a thread, and what was under way with its
@@ -22,8 +22,13 @@ impl Service {
                 &HarnessKey::Thread(thread_id.to_string()),
                 Some(&instance_id),
                 reason,
+                false,
                 log,
             ),
+            None if self.waits_to_start_again(thread_id) => Effects {
+                broadcasts: self.interrupt_thread(thread_id, log),
+                replies: Vec::new(),
+            },
             None => Effects::default(),
         }
     }
@@ -38,7 +43,7 @@ impl Service {
             && let Some((instance_id, config)) = self.take_background_archive_hold(tid)
         {
             let folder = self.take_starting_session_folder(tid);
-            let (stopped_instance, _) = self.reap_exited_slot(key, log);
+            let stopped_instance = self.reap_exited_slot(key, log).instance;
             let replies = self.forget_gone_slot_for_background_archive_recovery(
                 key,
                 stopped_instance.as_deref(),
@@ -53,13 +58,22 @@ impl Service {
                 replies,
             };
         }
-        let (instance_id, off_protocol) = self.reap_exited_slot(key, log);
+        let super::slots::Reaped {
+            instance: instance_id,
+            off_protocol,
+            by_itself,
+        } = self.reap_exited_slot(key, log);
         let said = match (key.thread_id(), off_protocol) {
             (Some(tid), Some(said)) => self.note_harness_exit(tid, &said.tail, log),
             _ => Vec::new(),
         };
-        let mut effects =
-            self.after_harness_gone_for(key, instance_id.as_deref(), "The harness exited unexpectedly.", log);
+        let mut effects = self.after_harness_gone_for(
+            key,
+            instance_id.as_deref(),
+            "The harness exited unexpectedly.",
+            by_itself,
+            log,
+        );
         effects.broadcasts.splice(0..0, said);
         effects
     }
@@ -69,6 +83,7 @@ impl Service {
         key: &HarnessKey,
         instance_id: Option<&str>,
         why: &str,
+        by_itself: bool,
         log: &mut Log,
     ) -> Effects {
         let mut replies = self.forget_gone_slot(key, instance_id, why);
@@ -91,7 +106,10 @@ impl Service {
         replies.extend(untaken.replies);
         broadcasts.extend(untaken.broadcasts);
 
-        broadcasts.extend(self.interrupt_thread(tid, log));
+        if !self.waits_to_start_again(tid) {
+            let starts = by_itself.then(|| self.exited_before_prompt(tid, why, log)).flatten();
+            broadcasts.extend(starts.unwrap_or_else(|| self.interrupt_thread(tid, log)));
+        }
 
         Effects { broadcasts, replies }
     }

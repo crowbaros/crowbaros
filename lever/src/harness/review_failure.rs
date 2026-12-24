@@ -27,6 +27,10 @@ pub(crate) const DISCUSSION: &str =
 pub(crate) const DESKTOP: &str =
     "The harness could not verify the desktop tools for this task. Check the instance’s tool servers.";
 pub(crate) const WORKSPACE: &str = "The desktop task lost its workspace or access. No message was sent.";
+pub(crate) const FOLDER_CHECK: &str =
+    "Lever could not check the folder in time, so no message was sent. Try again shortly.";
+pub(crate) const TURNED_OFF: &str =
+    "The harness was turned off before the task could start. Check it in Lever Settings.";
 pub(crate) const CHANGED: &str = "The session’s access changed. Check the child thread before starting another task.";
 
 pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static str {
@@ -52,6 +56,8 @@ pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static
         Some(DISCUSSION) => DISCUSSION,
         Some(DESKTOP) => DESKTOP,
         Some(WORKSPACE) => WORKSPACE,
+        Some(FOLDER_CHECK) => FOLDER_CHECK,
+        Some(TURNED_OFF) => TURNED_OFF,
         Some("The harness exited unexpectedly.") => {
             "The harness exited unexpectedly. Check the child thread before trying again."
         }
@@ -81,8 +87,26 @@ mod tests {
     #[test]
     fn a_reason_is_always_ours_and_an_unknown_cause_says_so() {
         for reason in [
-            TOOLS, ACCESS, MODEL, SANDBOX, START, SETTINGS, HOOKS, SERVERS, FEATURES, VERSION, STOPPED, SUPPORT,
-            RECORD, CUSTOMIZED, DISCUSSION, DESKTOP, WORKSPACE, CHANGED,
+            TOOLS,
+            ACCESS,
+            MODEL,
+            SANDBOX,
+            START,
+            SETTINGS,
+            HOOKS,
+            SERVERS,
+            FEATURES,
+            VERSION,
+            STOPPED,
+            SUPPORT,
+            RECORD,
+            CUSTOMIZED,
+            DISCUSSION,
+            DESKTOP,
+            WORKSPACE,
+            CHANGED,
+            FOLDER_CHECK,
+            TURNED_OFF,
         ] {
             assert_eq!(explanation(Some(reason), true), reason);
         }

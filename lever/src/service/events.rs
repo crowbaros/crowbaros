@@ -158,7 +158,7 @@ impl Service {
             }
             HarnessEvent::SteerUncertain { steer } => self.steer_uncertain(steer, log),
             HarnessEvent::Initialized => self.on_initialized(key, log),
-            HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(key, &message, log),
+            HarnessEvent::InitializeFailed { failure } => self.on_initialize_failed(key, &failure, log),
             HarnessEvent::ModelsProbed { cwd, result } => {
                 self.on_probe_answer(key, ProbeAnswer::Models(cwd, result), log)
             }
@@ -487,18 +487,20 @@ impl Service {
         effects
     }
 
-    fn on_initialize_failed(&mut self, key: &HarnessKey, message: &str, log: &mut Log) -> Effects {
+    fn on_initialize_failed(&mut self, key: &HarnessKey, failure: &Failure, log: &mut Log) -> Effects {
         // Route the harness message only to the turns it fails, not the log.
         let _ = log.write(Event::Error, "the harness could not be initialized");
         let mut effects = Effects::default();
         if let Some(tid) = key.thread_id()
             && let Some(turn) = self.turns.working_turn_number(tid)
         {
-            effects.broadcasts.extend(self.fail_turn(tid, turn, message, log));
+            effects
+                .broadcasts
+                .extend(self.fail_turn(tid, turn, failure.clone(), log));
         }
         effects
             .replies
-            .extend(self.fail_pending_peer_requests_for(key, message));
+            .extend(self.fail_pending_peer_requests_for(key, &failure.message));
         effects.extend(self.kill_harness_slot(key, "it could not be initialized", log));
         effects
     }

@@ -925,7 +925,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
     );
     assert!(matches!(
         probe_events.as_slice(),
-        [HarnessEvent::InitializeFailed { message }] if message.contains("2.1.200")
+        [HarnessEvent::InitializeFailed { failure }] if failure.message.contains("2.1.200")
     ));
     assert!(!probe_h.is_initialized());
 

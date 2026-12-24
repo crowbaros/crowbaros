@@ -657,8 +657,9 @@ fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first
     assert!(
         matches!(
             events.as_slice(),
-            [Event::InitializeFailed { message }, Event::Exited]
-                if message == crate::harness::review_failure::STOPPED
+            [Event::InitializeFailed { failure }, Event::Exited]
+                if failure.message == crate::harness::review_failure::STOPPED
+                    && failure.passing == Some(crowbar_protocol::lever::StartFailure::Exited)
         ),
         "{events:?}"
     );
@@ -1016,6 +1017,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
             Event::Exited
         ] if message == "owned by sibling"
     ));
+    assert!(codex.fault().is_some(), "Codex did not end by itself");
 
     codex.protocol.events.clear();
     codex.protocol.work = Some(Work::Open {

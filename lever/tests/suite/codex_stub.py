@@ -36,6 +36,11 @@ review = "agents.enabled=false" in sys.argv
 desktop = review and (home / "desktop-calls").exists()
 bridge = None
 command = None
+if review and (home / "exit-early").exists():
+    left = int((home / "exit-early").read_text())
+    if left:
+        (home / "exit-early").write_text(str(left - 1))
+        sys.exit("Private startup trouble")
 if review:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     (home / "review-opened").touch()
