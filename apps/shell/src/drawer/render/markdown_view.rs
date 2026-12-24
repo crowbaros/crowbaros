@@ -1481,23 +1481,6 @@ pub(super) fn answer_blocks(
     answer_blocks_at(prefix, blocks, p, style::BODY, style::BODY_LINE, code, sel)
 }
 
-/// What the Agent said between its acts, on the way to its answer: smaller
-/// and quieter than the answer, so the two read apart.
-pub(super) fn said_blocks(
-    prefix: &str,
-    blocks: impl Into<ReplyPart>,
-    p: Palette,
-    code: &CodeView,
-    sel: &SelectionRenderCtx<'_>,
-) -> Div {
-    let mut quiet = p;
-    quiet.text = p.muted;
-    answer_blocks_at(prefix, blocks, quiet, style::SMALL, SAID_LINE, code, sel).py(px(2.))
-}
-
-/// The line height of what the Agent said between its acts.
-const SAID_LINE: f32 = 18.;
-
 pub(super) fn answer_blocks_at(
     prefix: &str,
     blocks: impl Into<ReplyPart>,

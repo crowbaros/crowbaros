@@ -699,6 +699,12 @@ impl AgentState {
         })
     }
 
+    pub(crate) fn has_subagent_shimmer(&self, id: &str) -> bool {
+        self.find_subagent(id).is_some_and(|(turn, sub)| {
+            turn.open_requests_of(id).next().is_none() && sub.live_footer(turn).is_some_and(|footer| footer.has_rows())
+        })
+    }
+
     fn child_work(&self, owner: Option<&str>) -> bool {
         owner.is_some_and(|owner| {
             self.threads

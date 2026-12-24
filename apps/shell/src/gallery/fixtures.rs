@@ -772,6 +772,111 @@ pub(super) fn subagents_thread() -> ResumedThread {
     resumed("t-review", "Review the lock screen change", HOME, vec![review])
 }
 
+pub(super) const LONG_BRIEF: &str = "\
+# Check the retry worker
+
+Read `worker/retry.py` and `worker/store.py`, then say what a restart does to a job that has **already failed twice**.
+
+## What to look for
+
+- Where the attempt count is kept, and whether `next_attempt` survives a restart
+- A test that covers a restart between two attempts
+- Anything the [retry notes](https://example.org/notes/retry) promise that the code does not do
+
+## How to check
+
+Run the recovery tests on their own first:
+
+```sh
+python3 -m unittest tests.test_recovery -v
+```
+
+1. Record each failure with the line it comes from.
+2. Change nothing in `worker/`.
+
+> A job is allowed three attempts in all, however often the worker restarts.
+
+Finish with a short list of what to fix, most serious first.";
+
+pub(super) fn subagent_work_thread() -> ResumedThread {
+    let now = unix_now();
+    let said = |role: &str, text: &str| SubagentMessage {
+        role: role.into(),
+        text: text.into(),
+        videos: Vec::new(),
+    };
+    let first = "The worker keeps `next_attempt` in the store. I'm checking where the count goes.";
+    let found = "\n\nThe count stays in memory, so a restart gives a job three more attempts.";
+    let second = "The recovery tests start from an empty store. I'll run them with two failures saved.";
+    let asked = first.len() + found.len();
+    let output = (1..=24)
+        .map(|n| format!("test_restart_{n:02} (tests.test_recovery.Restart) ... ok"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let at = |place: usize, act: Act| Act { at: Some(place), ..act };
+    let mut turn = turn(
+        1,
+        "Find out what a restart does to a failing job.",
+        "A subagent is reading the worker.",
+        TurnState::Working,
+        (131, 0),
+    );
+    turn.mode = Some("full-access".into());
+    turn.subagents = vec![Subagent {
+        id: "sub-retry".into(),
+        title: "Check the retry worker".into(),
+        state: SubagentState::Working,
+        started: Some(now - 113),
+        ended: None,
+        at: None,
+        seq: None,
+        videos: Vec::new(),
+        messages: vec![
+            said("prompt", LONG_BRIEF),
+            said("answer", &format!("{first}{found}")),
+            said("prompt", "Now run the recovery tests with two failed attempts saved."),
+            said("answer", second),
+        ],
+        acts: vec![
+            at(0, act("sw-1", "read", "worker/retry.py", ActState::Done, None)),
+            at(0, act("sw-2", "read", "worker/store.py", ActState::Done, None)),
+            at(
+                0,
+                act(
+                    "sw-3",
+                    "command",
+                    "rg next_attempt worker",
+                    ActState::Done,
+                    Some("worker/store.py:41: next_attempt = row[3]"),
+                ),
+            ),
+            at(
+                first.len(),
+                act("sw-4", "search", "attempts in worker", ActState::Done, None),
+            ),
+            at(
+                asked,
+                act("sw-5", "read", "tests/test_recovery.py", ActState::Done, None),
+            ),
+            at(
+                asked + second.len(),
+                act("sw-6", "edit", "/tmp/two-failures.json", ActState::Done, None),
+            ),
+            at(
+                asked + second.len(),
+                act(
+                    "sw-7",
+                    "command",
+                    "python3 -m unittest tests.test_recovery -v",
+                    ActState::Working,
+                    Some(&output),
+                ),
+            ),
+        ],
+    }];
+    resumed("t-retry", "What a restart does to a failing job", HOME, vec![turn])
+}
+
 /// A multi-turn thread exercising interleaved prose, grouped 1-line work bursts,
 /// standalone and mid-burst reasoning, inline compaction, ShareAudit formatting,
 /// and inline native subagent + delegated child rows (including Waiting for you).

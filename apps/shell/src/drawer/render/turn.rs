@@ -4,7 +4,9 @@ use super::markdown_view::{answer_blocks, message_bubble, message_bubble_with, p
 use super::videos::VideoView;
 use super::viewed_images::ViewedRun;
 use super::*;
+use crate::agent::controller::BriefPlace;
 use crate::agent::types::pictures_of_run;
+use crate::drawer::focus::reveal_on_focus;
 use crowbar_actions::time_format::TimeFormat;
 use crowbar_protocol::lever::{
     CompactionState, ForkMessage, ForkPoint, RESULT_WAITS, RetryOffer, TurnFailure, message_link,
@@ -166,6 +168,7 @@ pub(super) fn live_compaction_row(
     id: String,
     label: String,
     phase: Option<f32>,
+    area: ShimmerArea,
     p: Palette,
 ) -> Stateful<Div> {
     let icon_color = shimmer::shimmer_icon_color(p, phase);
@@ -192,9 +195,7 @@ pub(super) fn live_compaction_row(
                 .text_ellipsis()
                 .child(shimmer::shimmer_text(label, p, phase)),
         )
-        .when(phase.is_some(), |row| {
-            row.child(track_shimmer(frame, ShimmerArea::Thread))
-        })
+        .when(phase.is_some(), |row| row.child(track_shimmer(frame, area)))
 }
 
 /// What went wrong, set apart from what the Agent said.
@@ -276,15 +277,14 @@ fn live_rows(room: usize, shown: usize, p: Palette) -> Div {
         .gap(px(GAP))
 }
 
-struct LiveProgress<'a> {
-    footer: agent::LiveFooter<'a>,
-    other_commands: Option<(&'a str, &'a [agent::WorkEntry<'a>])>,
-    replying: bool,
-    room: usize,
+pub(super) struct LiveProgress<'a> {
+    pub(super) footer: agent::LiveFooter<'a>,
+    pub(super) other_commands: Option<(&'a str, &'a [agent::WorkEntry<'a>])>,
+    pub(super) replying: bool,
 }
 
 impl LiveProgress<'_> {
-    fn rows(&self) -> usize {
+    pub(super) fn rows(&self) -> usize {
         self.footer.rows() + usize::from(self.other_commands.is_some())
     }
 }
@@ -389,11 +389,83 @@ pub(super) fn turn_harness_mark(
     Some(rows::removed_mark(state.thread_harness_name().unwrap_or(active)))
 }
 
-pub(super) struct ActRowScope<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct WorkScope<'a> {
     pub(super) turn: &'a agent::Turn,
-    pub(super) subagent: Option<&'a str>,
-    pub(super) turn_state: &'a agent::TurnState,
+    pub(super) subagent: Option<&'a agent::Subagent>,
     pub(super) focus_composer: bool,
+}
+
+impl<'a> WorkScope<'a> {
+    fn of_turn(turn: &'a agent::Turn) -> Self {
+        Self {
+            turn,
+            subagent: None,
+            focus_composer: true,
+        }
+    }
+
+    fn subagent_id(&self) -> Option<&'a str> {
+        self.subagent.map(|sub| sub.id.as_str())
+    }
+
+    fn place(&self) -> String {
+        match self.subagent {
+            None => self.turn.turn.to_string(),
+            Some(sub) => format!("{}-{}", self.turn.turn, sub.id),
+        }
+    }
+
+    fn shimmer_area(&self) -> ShimmerArea {
+        match self.subagent {
+            None => ShimmerArea::Thread,
+            Some(_) => ShimmerArea::Subagent,
+        }
+    }
+}
+
+struct FoldRow {
+    action: ThreadAction,
+    glyph: &'static str,
+    text: String,
+    open: bool,
+    running: bool,
+    focus_composer: bool,
+}
+
+pub(super) struct Brief<'a> {
+    pub(super) place: BriefPlace,
+    pub(super) label: &'static str,
+    pub(super) text: &'a str,
+    pub(super) scope: String,
+    pub(super) note: Option<&'static str>,
+    pub(super) focus_composer: bool,
+}
+
+pub(super) fn work_end(timeline: &[agent::TimelineItem<'_>]) -> usize {
+    timeline
+        .iter()
+        .rposition(|item| {
+            matches!(
+                item,
+                agent::TimelineItem::Compaction(_)
+                    | agent::TimelineItem::LegacyCompaction(_)
+                    | agent::TimelineItem::Thought(_)
+                    | agent::TimelineItem::InspectViewer(..)
+                    | agent::TimelineItem::Recording(..)
+                    | agent::TimelineItem::GeneratedImage(_)
+                    | agent::TimelineItem::WorkBurst { .. }
+                    | agent::TimelineItem::Prompt { .. }
+                    | agent::TimelineItem::Subagent(_)
+            )
+        })
+        .map_or(0, |pos| pos + 1)
+}
+
+pub(super) fn has_prose(timeline: &[agent::TimelineItem<'_>]) -> bool {
+    timeline
+        .iter()
+        .any(|item| matches!(item, agent::TimelineItem::Prose(text) if !text.trim().is_empty()))
 }
 
 impl AgentSurface {
@@ -624,6 +696,18 @@ impl AgentSurface {
         )
     }
 
+    fn row_button(
+        button: Stateful<Div>,
+        action: ThreadAction,
+        focus_composer: bool,
+        scroll: &ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let button = Self::turn_button(button, action, focus_composer, cx);
+        reveal_on_focus(button, &[scroll], window, cx)
+    }
+
     fn live_thought_row(
         &self,
         controller: &AgentRenderSnapshot,
@@ -726,18 +810,19 @@ impl AgentSurface {
     fn live_act_row(
         &self,
         controller: &AgentRenderSnapshot,
-        turn: &agent::Turn,
-        act: &agent::Act,
-        phase: Option<f32>,
+        scope: WorkScope<'_>,
+        (act, phase): (&agent::Act, Option<f32>),
         view: &TurnView<'_>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (p, sel) = (view.palette, view.sel);
-        let approval = turn.approval_label(act);
+        let (p, sel, scroll) = (view.palette, view.sel, &view.reading.handle);
+        let (turn, subagent, focus_composer) = (scope.turn, scope.subagent_id(), scope.focus_composer);
+        let approval = turn.approval_label(act, subagent);
         let blocked = approval.is_some();
-        let active = !blocked && turn.unconfirmed_command(act, None).is_none();
+        let active = !blocked && turn.unconfirmed_command(act, subagent).is_none();
         let phase = phase.filter(|_| active);
-        let label = approval.unwrap_or_else(|| act.live_label(turn));
+        let label = approval.unwrap_or_else(|| act.live_label(turn, subagent));
         let detail = act.formatted_detail();
         let is_command = act.is_command();
         let expandable = detail.is_some() || (is_command && active);
@@ -775,7 +860,7 @@ impl AgentSurface {
                     .child(shimmer::shimmer_text(label.clone(), p, phase)),
             )
             .when(phase.is_some(), |row| {
-                row.child(track_shimmer(&self.frame, ShimmerArea::Thread))
+                row.child(track_shimmer(&self.frame, scope.shimmer_area()))
             });
         if expandable {
             header = header
@@ -789,7 +874,7 @@ impl AgentSurface {
                 .child(disclosure_icon(open, p.muted))
                 .child(tracked(&self.frame, control, true))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                .map(|button| Self::turn_button(button, action, true, cx));
+                .map(|button| Self::row_button(button, action, focus_composer, scroll, window, cx));
         } else {
             header = header.role(Role::Status).aria_label(label);
         }
@@ -826,7 +911,7 @@ impl AgentSurface {
                             thread: thread.to_owned(),
                             turn: turn.turn,
                             act: act.id.clone(),
-                            subagent: None,
+                            subagent: subagent.map(str::to_owned),
                         },
                         "Read more".into(),
                         controller.state.connected(),
@@ -857,22 +942,9 @@ impl AgentSurface {
                 if long || can_read_more {
                     let mut actions = div().flex().items_center().gap(px(8.));
                     if long {
-                        actions = actions.child(self.toggle(
-                            controls::ToggleSpec {
-                                label: if whole {
-                                    "All of it".into()
-                                } else {
-                                    "Show all of it".into()
-                                },
-                                open: whole,
-                                action: ThreadAction::ActWhole(act.id.clone()),
-                                color: p.muted,
-                                stretch: false,
-                                focus_composer: true,
-                            },
-                            p,
-                            cx,
-                        ));
+                        let action = ThreadAction::ActWhole(act.id.clone());
+                        actions =
+                            actions.child(self.whole_toggle((whole, action, focus_composer), scroll, p, window, cx));
                     }
                     if can_read_more && let Some(thread) = controller.state.thread() {
                         actions = actions.child(self.evidence_action(
@@ -880,7 +952,7 @@ impl AgentSurface {
                                 thread: thread.to_owned(),
                                 turn: turn.turn,
                                 act: act.id.clone(),
-                                subagent: None,
+                                subagent: subagent.map(str::to_owned),
                             },
                             "Read more".into(),
                             controller.state.connected(),
@@ -1036,25 +1108,43 @@ impl AgentSurface {
             .into_any_element()
     }
 
-    fn live_active_turn_footer(
+    pub(super) fn live_active_footer(
         &self,
         controller: &AgentRenderSnapshot,
-        turn: &agent::Turn,
-        progress: LiveProgress<'_>,
+        scope: WorkScope<'_>,
+        (progress, room): (LiveProgress<'_>, usize),
         view: &TurnView<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let (now, p) = (view.now, view.palette);
+        let (turn, subagent) = (scope.turn, scope.subagent_id());
         let stopping = controller.state.stopping(&controller.stopping);
-        let asks = turn.has_waiting_ask();
-        let sending = turn.sending_answer();
         let shown = progress.rows();
-        let room = progress.room;
         let footer = &progress.footer;
-        let open = !controller.collapsed_live_footers.contains(&turn.turn);
-        let elapsed = turn.elapsed(now).filter(|s| *s > 0);
-        let assignment = controller.assignment(turn.turn).filter(|task| task.state.is_active());
+        let (asks, sending, elapsed, open, action) = match scope.subagent {
+            None => (
+                turn.has_waiting_ask(),
+                turn.sending_answer(),
+                turn.elapsed(now),
+                !controller.collapsed_live_footers.contains(&turn.turn),
+                ThreadAction::ToggleLiveFooter(turn.turn),
+            ),
+            Some(sub) => {
+                let sends = |req: &agent::Request| req.sending.is_some();
+                (
+                    turn.open_requests_of(&sub.id).any(|req| !sends(req)),
+                    turn.open_requests_of(&sub.id).any(sends),
+                    sub.elapsed(now),
+                    !controller.collapsed_subagent_footers.contains(&sub.id),
+                    ThreadAction::ToggleSubagentFooter(sub.id.clone()),
+                )
+            }
+        };
+        let elapsed = elapsed.filter(|s| *s > 0);
+        let assignment = controller
+            .assignment(turn.turn)
+            .filter(|task| subagent.is_none() && task.state.is_active());
         let held = assignment.is_some_and(crowbar_protocol::lever::TaskSummary::waits_to_retry);
         let attempt = assignment.and_then(crowbar_protocol::lever::TaskSummary::retry_status);
         let retry_reason = assignment
@@ -1074,14 +1164,17 @@ impl AgentSurface {
             let phase = if progress.replying
                 && shown == 0
                 && footer.waiting_commands.is_empty()
-                && turn.tasks.is_empty()
-                && turn.subagents.is_empty()
-                && turn.compactions.is_empty()
+                && (subagent.is_some()
+                    || turn.tasks.is_empty() && turn.subagents.is_empty() && turn.compactions.is_empty())
             {
                 "Replying"
             } else if let Some(attempt) = attempt.as_deref().filter(|_| !held && !turn.has_agent_activity()) {
                 attempt
-            } else if elapsed.is_some_and(|seconds| seconds >= 10) && !held && !turn.has_agent_activity() {
+            } else if subagent.is_none()
+                && elapsed.is_some_and(|seconds| seconds >= 10)
+                && !held
+                && !turn.has_agent_activity()
+            {
                 "Waiting for first response"
             } else {
                 "Working"
@@ -1091,7 +1184,9 @@ impl AgentSurface {
                 |seconds| format!("{phase} · {}", agent::format_elapsed(seconds)),
             );
             if !open && let Some(act) = footer.act {
-                let action = turn.approval_label(act).unwrap_or_else(|| act.live_label(turn));
+                let action = turn
+                    .approval_label(act, subagent)
+                    .unwrap_or_else(|| act.live_label(turn, subagent));
                 if !action.trim().is_empty() {
                     label.push_str(" · ");
                     label.push_str(&action);
@@ -1099,7 +1194,7 @@ impl AgentSurface {
             }
             (label, p.focus)
         };
-        let control = format!("working-footer:{}", turn.turn);
+        let control = controls::control_id(&action);
         let row_phase = view
             .shimmer_phase
             .filter(|_| self.reachable && !asks && !sending && !stopping && retry_reason.is_none());
@@ -1108,7 +1203,6 @@ impl AgentSurface {
             .id(SharedString::from(control.clone()))
             .aria_label(header_label);
         if room > 0 {
-            let action = ThreadAction::ToggleLiveFooter(turn.turn);
             header = header
                 .role(Role::Button)
                 .aria_expanded(open)
@@ -1119,7 +1213,7 @@ impl AgentSurface {
                 .child(disclosure_icon(open, header_color))
                 .child(tracked(&self.frame, control, true))
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                .map(|button| Self::turn_button(button, action, true, cx));
+                .map(|button| Self::row_button(button, action, scope.focus_composer, &view.reading.handle, window, cx));
         } else {
             header = header.role(Role::Status);
         }
@@ -1128,7 +1222,10 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(self.progress_row(header, turn, view, window, cx))
+            .child(match scope.subagent {
+                None => self.progress_row(header, turn, view, window, cx),
+                Some(_) => header.into_any_element(),
+            })
             .children(retry_reason.map(|reason| {
                 div()
                     .id(SharedString::from(format!("retry-reason:{}", turn.turn)))
@@ -1145,9 +1242,10 @@ impl AgentSurface {
             if let Some(comp) = footer.compaction {
                 rows = rows.child(live_compaction_row(
                     &self.frame,
-                    format!("live-compaction:{}", turn.turn),
+                    format!("live-compaction:{}", scope.place()),
                     comp.label(now),
                     row_phase,
+                    scope.shimmer_area(),
                     p,
                 ));
             }
@@ -1155,32 +1253,31 @@ impl AgentSurface {
                 rows = rows.child(self.live_thought_row(controller, turn.turn, thought, row_phase, view, cx));
             }
             if let Some(commands) = progress.other_commands {
-                rows = rows.child(self.work_burst_row(controller, turn, commands, view, window, cx));
+                rows = rows.child(self.work_burst_row(controller, scope, commands, view, window, cx));
             }
             if let Some(act) = footer.act {
-                rows = rows.child(self.live_act_row(controller, turn, act, row_phase, view, cx));
+                rows = rows.child(self.live_act_row(controller, scope, (act, row_phase), view, window, cx));
             }
             col = col.child(rows);
         }
         col
     }
 
-    pub(super) fn act_row(
+    fn act_row(
         &self,
         controller: &AgentRenderSnapshot,
-        scope: ActRowScope<'_>,
+        scope: WorkScope<'_>,
         act: &agent::Act,
-        p: Palette,
-        sel: &SelectionRenderCtx<'_>,
+        view: &TurnView<'_>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let ActRowScope {
-            turn,
-            subagent,
-            turn_state,
-            focus_composer,
-        } = scope;
-        let display = agent::act_display_status(turn_state, act);
+        let (p, sel, scroll) = (view.palette, view.sel, &view.reading.handle);
+        let (turn, subagent, focus_composer) = (scope.turn, scope.subagent_id(), scope.focus_composer);
+        let display = match scope.subagent {
+            None => agent::act_display_status(&turn.state, act),
+            Some(sub) => agent::act_display_status(&sub.state.as_turn_state(), act),
+        };
         let state_color = match display.tone {
             agent::ActTone::Active => p.focus,
             agent::ActTone::Failed => p.danger(),
@@ -1236,7 +1333,7 @@ impl AgentSurface {
                         .cursor_pointer()
                         .child(tracked(&self.frame, id, true))
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .map(|button| Self::turn_button(button, toggle, focus_composer, cx))
+                        .map(|button| Self::row_button(button, toggle, focus_composer, scroll, window, cx))
                 })
                 .child(
                     div()
@@ -1322,22 +1419,8 @@ impl AgentSurface {
             if long || can_read_more {
                 let mut actions = div().flex().items_center().gap(px(8.));
                 if long {
-                    actions = actions.child(self.toggle(
-                        controls::ToggleSpec {
-                            label: if whole {
-                                "All of it".into()
-                            } else {
-                                "Show all of it".into()
-                            },
-                            open: whole,
-                            action: ThreadAction::ActWhole(act.id.clone()),
-                            color: p.muted,
-                            stretch: false,
-                            focus_composer,
-                        },
-                        p,
-                        cx,
-                    ));
+                    let action = ThreadAction::ActWhole(act.id.clone());
+                    actions = actions.child(self.whole_toggle((whole, action, focus_composer), scroll, p, window, cx));
                 }
                 if can_read_more && let Some(thread) = controller.state.thread() {
                     actions = actions.child(self.evidence_action(
@@ -1359,57 +1442,187 @@ impl AgentSurface {
         row
     }
 
-    pub(super) fn thought_row(
+    fn fold_row(
+        &self,
+        row: FoldRow,
+        scroll: &ScrollHandle,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let FoldRow {
+            action,
+            glyph,
+            text,
+            open,
+            running,
+            focus_composer,
+        } = row;
+        let control = controls::control_id(&action);
+        div()
+            .id(SharedString::from(control.clone()))
+            .role(Role::Button)
+            .aria_label(text.clone())
+            .aria_expanded(open)
+            .relative()
+            .w_full()
+            .tab_index(0)
+            .px(px(4.))
+            .py(px(2.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(style::button_focus(p))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.line(18.))
+            .text_color(rgb(p.muted))
+            .cursor_pointer()
+            .hover(move |s| s.text_color(rgb(p.text)))
+            .child(div().flex_none().child(icon(glyph, p.muted, 14.)))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(text))
+            .when(running, |row| {
+                row.child(div().flex_none().child(style::state_dot(p.focus)))
+            })
+            .child(disclosure_icon(open, p.muted))
+            .child(tracked(&self.frame, control, true))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .map(|button| Self::row_button(button, action, focus_composer, scroll, window, cx))
+    }
+
+    fn whole_toggle(
+        &self,
+        (whole, action, focus_composer): (bool, ThreadAction, bool),
+        scroll: &ScrollHandle,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let toggle = self.toggle(
+            controls::ToggleSpec {
+                label: if whole { "All of it" } else { "Show all of it" }.into(),
+                open: whole,
+                action,
+                color: p.muted,
+                stretch: false,
+                focus_composer,
+            },
+            p,
+            cx,
+        );
+        reveal_on_focus(toggle, &[scroll], window, cx)
+    }
+
+    pub(super) fn brief_row(
+        &self,
+        controller: &AgentRenderSnapshot,
+        brief: Brief<'_>,
+        view: &TurnView<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (p, sel, scroll) = (view.palette, view.sel, &view.reading.handle);
+        let Brief {
+            place,
+            label,
+            text,
+            scope,
+            note,
+            focus_composer,
+        } = brief;
+        let whole = controller.open_briefs.get(&place).copied();
+        let header = FoldRow {
+            action: ThreadAction::Brief(place.clone()),
+            glyph: "file",
+            text: agent::single_line_excerpt(text, 120)
+                .map_or_else(|| label.to_owned(), |excerpt| format!("{label} · {excerpt}")),
+            open: whole.is_some(),
+            running: false,
+            focus_composer,
+        };
+        let col = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(self.fold_row(header, scroll, p, window, cx));
+        let Some(whole) = whole else {
+            return col;
+        };
+        let start = agent::brief_start(text);
+        let shown = start.as_deref().filter(|_| !whole).unwrap_or(text);
+        let fill = style::block_fill(p);
+        let mut within = p;
+        within.canvas = fill;
+        within.surface = p.canvas;
+        let blocks = markdown::answer_part(shown, &mut None);
+        let body = div()
+            .w_full()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(fill))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(answer_blocks(&scope, blocks, within, &self.code_view(cx), sel))
+            .children(note.map(|note| {
+                div()
+                    .id(SharedString::from(format!("{scope}-note")))
+                    .role(Role::Label)
+                    .aria_label(note)
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(17.))
+                    .text_color(rgb(p.muted))
+                    .child(note)
+            }));
+        let toggle = start.is_some().then(|| {
+            let action = ThreadAction::BriefWhole(place);
+            div()
+                .flex()
+                .child(self.whole_toggle((whole, action, focus_composer), scroll, p, window, cx))
+        });
+        col.child(
+            div()
+                .w_full()
+                .pl(px(22.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(body)
+                .children(toggle),
+        )
+    }
+
+    fn thought_row(
         &self,
         controller: &AgentRenderSnapshot,
         turn: u64,
         thought: &agent::Thought,
         view: &TurnView<'_>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let (p, sel) = (view.palette, view.sel);
         let thread = controller.state.thread();
         let open = controller.expanded_thoughts.contains(&thought.id);
-        let headline = thought.headline();
-        let control = format!("thought:{}", thought.id);
-        let action = ThreadAction::Thought(thought.id.clone());
-        let mut col = div().w_full().flex().flex_col().gap(px(4.)).child(
-            div()
-                .id(SharedString::from(control.clone()))
-                .role(Role::Button)
-                .aria_label(headline.clone())
-                .aria_expanded(open)
-                .relative()
-                .w_full()
-                .tab_index(0)
-                .px(px(4.))
-                .py(px(2.))
-                .rounded(px(style::RADIUS_S))
-                .border_1()
-                .border_color(transparent_black())
-                .focus(style::button_focus(p))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(p.interface.px(style::SMALL))
-                .line_height(p.interface.line(18.))
-                .text_color(rgb(p.muted))
-                .cursor_pointer()
-                .hover(move |s| s.text_color(rgb(p.text)))
-                .child(div().flex_none().child(icon("brain", p.muted, 14.)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(headline),
-                )
-                .child(disclosure_icon(open, p.muted))
-                .child(tracked(&self.frame, control, true))
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                .map(|button| Self::turn_button(button, action, true, cx)),
-        );
+        let header = FoldRow {
+            action: ThreadAction::Thought(thought.id.clone()),
+            glyph: "brain",
+            text: thought.headline(),
+            open,
+            running: false,
+            focus_composer: true,
+        };
+        let mut col = div().w_full().flex().flex_col().gap(px(4.)).child(self.fold_row(
+            header,
+            &view.reading.handle,
+            p,
+            window,
+            cx,
+        ));
         if open {
             let scope = format!("thought-body:{}", thought.id);
             col = col.child(
@@ -1452,92 +1665,113 @@ impl AgentSurface {
         col
     }
 
-    pub(super) fn work_burst_row(
+    fn work_burst_row(
         &self,
         controller: &AgentRenderSnapshot,
-        turn: &agent::Turn,
+        scope: WorkScope<'_>,
         (key, entries): (&str, &[agent::WorkEntry<'_>]),
         view: &TurnView<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (p, sel) = (view.palette, view.sel);
-        let (burst_icon, summary, running) = turn.burst_summary(entries, None);
-        let open = if controller.opened_turns.contains(&turn.turn) {
+        let p = view.palette;
+        let turn = scope.turn;
+        let (burst_icon, summary, running) = turn.burst_summary(entries, scope.subagent_id());
+        let open = if scope.subagent.is_none() && controller.opened_turns.contains(&turn.turn) {
             !controller.collapsed_bursts.contains(key)
         } else {
             controller.expanded_bursts.contains(key)
         };
-        let control = key.to_owned();
-        let action = ThreadAction::WorkBurst(control.clone());
-        let mut col = div().w_full().flex().flex_col().gap(px(4.)).child(
-            div()
-                .id(SharedString::from(control.clone()))
-                .role(Role::Button)
-                .aria_label(summary.clone())
-                .aria_expanded(open)
-                .relative()
-                .w_full()
-                .tab_index(0)
-                .px(px(4.))
-                .py(px(2.))
-                .rounded(px(style::RADIUS_S))
-                .border_1()
-                .border_color(transparent_black())
-                .focus(style::button_focus(p))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(p.interface.px(style::SMALL))
-                .line_height(p.interface.line(18.))
-                .text_color(rgb(p.muted))
-                .cursor_pointer()
-                .hover(move |s| s.text_color(rgb(p.text)))
-                .child(div().flex_none().child(icon(burst_icon.asset(), p.muted, 14.)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(summary),
-                )
-                .when(running, |row| {
-                    row.child(div().flex_none().child(style::state_dot(p.focus)))
-                })
-                .child(disclosure_icon(open, p.muted))
-                .child(tracked(&self.frame, control, true))
-                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                .map(|button| Self::turn_button(button, action, true, cx)),
-        );
+        let header = FoldRow {
+            action: ThreadAction::WorkBurst(key.to_owned()),
+            glyph: burst_icon.asset(),
+            text: summary,
+            open,
+            running,
+            focus_composer: scope.focus_composer,
+        };
+        let mut col = div().w_full().flex().flex_col().gap(px(4.)).child(self.fold_row(
+            header,
+            &view.reading.handle,
+            p,
+            window,
+            cx,
+        ));
         if open {
             let mut list = div().w_full().pl(px(20.)).flex().flex_col().gap(px(4.));
             for entry in entries {
                 list = list.child(match entry {
-                    agent::WorkEntry::Thought(thought) => self.thought_row(controller, turn.turn, thought, view, cx),
-                    agent::WorkEntry::Act(act) => self.act_row(
-                        controller,
-                        ActRowScope {
-                            turn,
-                            subagent: None,
-                            turn_state: &turn.state,
-                            focus_composer: true,
-                        },
-                        act,
-                        p,
-                        sel,
-                        cx,
-                    ),
+                    agent::WorkEntry::Thought(thought) => {
+                        self.thought_row(controller, turn.turn, thought, view, window, cx)
+                    }
+                    agent::WorkEntry::Act(act) => self.act_row(controller, scope, act, view, window, cx),
                 });
             }
             col = col.child(list);
         }
         let run = ViewedRun {
             thread: controller.state.thread(),
-            place: turn.turn.to_string(),
+            place: scope.place(),
             pictures: pictures_of_run(entries.iter().filter_map(|entry| entry.act())),
         };
         col.children(self.viewed_images_row(&run, &view.reading.handle, p, window, cx))
+    }
+
+    pub(super) fn work_item(
+        &self,
+        controller: &AgentRenderSnapshot,
+        scope: WorkScope<'_>,
+        item: &agent::TimelineItem<'_>,
+        view: &TurnView<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (p, scroll) = (view.palette, &view.reading.handle);
+        let compaction = |id: &str, state: &CompactionState, live: agent::LiveCompaction<'_>| {
+            if *state == CompactionState::InProgress {
+                live_compaction_row(
+                    &self.frame,
+                    format!("compaction:{id}"),
+                    live.label(view.now),
+                    view.shimmer_phase,
+                    scope.shimmer_area(),
+                    p,
+                )
+                .into_any_element()
+            } else {
+                compaction_row(state, p).into_any_element()
+            }
+        };
+        Some(match item {
+            agent::TimelineItem::Compaction(c) => compaction(&c.id, &c.state, agent::LiveCompaction::Structured(c)),
+            agent::TimelineItem::LegacyCompaction(act) => {
+                let state = match scope.subagent {
+                    None => agent::compaction_state_for_legacy_act(&scope.turn.state, act),
+                    Some(sub) => agent::compaction_state_for_legacy_act(&sub.state.as_turn_state(), act),
+                };
+                compaction(&act.id, &state, agent::LiveCompaction::Legacy(act))
+            }
+            agent::TimelineItem::InspectViewer(id, presentation) => self
+                .viewer_offer(id, presentation.clone(), scroll, p, window, cx)
+                .into_any_element(),
+            agent::TimelineItem::Recording(id, recording) => self
+                .recording_offer(id, recording, scroll, p, window, cx)
+                .into_any_element(),
+            agent::TimelineItem::GeneratedImage(card) => self
+                .generated_image(self.connected_thread(&controller.state), card, scroll, p, window, cx)
+                .into_any_element(),
+            agent::TimelineItem::Thought(thought) => self
+                .thought_row(controller, scope.turn.turn, thought, view, window, cx)
+                .into_any_element(),
+            agent::TimelineItem::WorkBurst { key, entries } => self
+                .work_burst_row(controller, scope, (key, entries), view, window, cx)
+                .into_any_element(),
+            agent::TimelineItem::Prompt { .. }
+            | agent::TimelineItem::Subagent(_)
+            | agent::TimelineItem::TaskGroup(_)
+            | agent::TimelineItem::Prose(_)
+            | agent::TimelineItem::Steer(_) => return None,
+        })
     }
 
     pub(super) fn inline_subagent_row(
@@ -1758,6 +1992,7 @@ impl AgentSurface {
             );
             branch(row, ForkMessage::Steer(index as u32), window, cx)
         };
+        let work_scope = WorkScope::of_turn(turn);
         let working = matches!(turn.state, agent::TurnState::Working);
         let assignment = turn.assignment.as_ref().or_else(|| {
             controller
@@ -1802,7 +2037,7 @@ impl AgentSurface {
                     .child(div().flex_none().child(icon("clock", p.muted, 13.)))
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
             );
-        } else if let Some(kind) = assignment {
+        } else if assignment.is_some() {
             let scope = format!("assignment-{}", turn.turn);
             sel.mark_message(
                 &scope,
@@ -1812,41 +2047,15 @@ impl AgentSurface {
                     message: ForkMessage::Message,
                 },
             );
-            let title = format!("{} brief", kind.label());
-            let warning = "You can’t recall the brief or files sent to a Model.";
-            let brief = div()
-                .w_full()
-                .rounded(px(style::RADIUS_M))
-                .bg(rgb(style::block_fill(p)))
-                .px(px(12.))
-                .py(px(if short { 6. } else { 10. }))
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .id(("brief-title", turn.turn))
-                        .role(Role::Heading)
-                        .aria_label(title.clone())
-                        .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.line(17.))
-                        .text_color(rgb(p.muted))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(sel.selectable_plain(&scope, turn.message.clone(), ""));
-            turn_col = turn_col.child(
-                div().w_full().flex().flex_col().gap(px(4.)).child(brief).child(
-                    div()
-                        .id(("brief-effect", turn.turn))
-                        .role(Role::Label)
-                        .aria_label(warning)
-                        .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.line(17.))
-                        .text_color(rgb(p.muted))
-                        .child(warning),
-                ),
-            );
+            let brief = Brief {
+                place: BriefPlace::Turn(turn.turn),
+                label: "Brief",
+                text: &turn.message,
+                scope,
+                note: Some("You can’t recall the brief or files sent to a Model."),
+                focus_composer: true,
+            };
+            turn_col = turn_col.child(self.brief_row(controller, brief, view, window, cx));
         } else {
             let thread_id = controller.state.thread().map(str::to_string);
             let labels: Vec<Option<String>> = turn.images.iter().map(|image| image.label.clone()).collect();
@@ -1991,7 +2200,7 @@ impl AgentSurface {
 
         let live_footer = {
             let rows = self.live_rows().borrow();
-            turn.live_footer_without(|act| rows.holds(turn, act) && !controller.expanded_acts.contains(&act.id))
+            turn.live_footer_without(|act| rows.holds(turn, None, act) && !controller.expanded_acts.contains(&act.id))
         };
         let ask = live_footer
             .as_ref()
@@ -2001,21 +2210,8 @@ impl AgentSurface {
             _ => None,
         };
         let timeline = turn.timeline_settled(live_footer.as_ref(), requested);
-        let pending = live_footer
-            .as_ref()
-            .and_then(|footer| footer.act)
-            .filter(|act| turn.unconfirmed_command(act, None).is_some());
-        let (timeline, other_commands) = match (timeline.split_last(), pending) {
-            (Some((agent::TimelineItem::WorkBurst { key, entries }, earlier)), Some(latest))
-                if entries.iter().all(|entry| {
-                    matches!(entry, agent::WorkEntry::Act(act)
-                        if act.at == latest.at && turn.unconfirmed_command(act, None).is_some())
-                }) =>
-            {
-                (earlier, Some((key.as_str(), entries.as_slice())))
-            }
-            _ => (timeline.as_slice(), None),
-        };
+        let latest = live_footer.as_ref().and_then(|footer| footer.act);
+        let (timeline, other_commands) = turn.split_unconfirmed(&timeline, latest, None);
         if turn.is_background_compaction()
             && !timeline.iter().any(|item| {
                 matches!(
@@ -2033,6 +2229,7 @@ impl AgentSurface {
                     format!("bg-compaction:{}", turn.turn),
                     label,
                     shimmer_phase,
+                    ShimmerArea::Thread,
                     p,
                 ));
             } else {
@@ -2053,25 +2250,8 @@ impl AgentSurface {
                 agent::RequestView::Waiting | agent::RequestView::Sending(_)
             )
         };
-        let last_work_end = timeline
-            .iter()
-            .rposition(|item| {
-                matches!(
-                    item,
-                    agent::TimelineItem::Compaction(_)
-                        | agent::TimelineItem::LegacyCompaction(_)
-                        | agent::TimelineItem::Thought(_)
-                        | agent::TimelineItem::InspectViewer(..)
-                        | agent::TimelineItem::Recording(..)
-                        | agent::TimelineItem::GeneratedImage(_)
-                        | agent::TimelineItem::WorkBurst { .. }
-                        | agent::TimelineItem::Subagent(_)
-                )
-            })
-            .map_or(0, |pos| pos + 1);
-        let has_trailing_answer = timeline[last_work_end..]
-            .iter()
-            .any(|item| matches!(item, agent::TimelineItem::Prose(text) if !text.trim().is_empty()));
+        let last_work_end = work_end(timeline);
+        let has_trailing_answer = has_prose(&timeline[last_work_end..]);
         let completed_reply = matches!(turn.state, agent::TurnState::Done) && turn.ended.is_some();
         let last_prose = timeline
             .iter()
@@ -2139,58 +2319,7 @@ impl AgentSurface {
             if item_ix == last_work_end {
                 turn_col = emit_requests_and_answer_heading(turn_col, cx);
             }
-            turn_col = turn_col.child(match item {
-                agent::TimelineItem::Compaction(c) => {
-                    if c.state == CompactionState::InProgress {
-                        live_compaction_row(
-                            &self.frame,
-                            format!("compaction:{}", c.id),
-                            agent::LiveCompaction::Structured(c).label(now),
-                            shimmer_phase,
-                            p,
-                        )
-                        .into_any_element()
-                    } else {
-                        compaction_row(&c.state, p).into_any_element()
-                    }
-                }
-                agent::TimelineItem::LegacyCompaction(a) => {
-                    let comp_state = agent::compaction_state_for_legacy_act(&turn.state, a);
-                    if comp_state == CompactionState::InProgress {
-                        live_compaction_row(
-                            &self.frame,
-                            format!("compaction:{}", a.id),
-                            agent::LiveCompaction::Legacy(a).label(now),
-                            shimmer_phase,
-                            p,
-                        )
-                        .into_any_element()
-                    } else {
-                        compaction_row(&comp_state, p).into_any_element()
-                    }
-                }
-                agent::TimelineItem::InspectViewer(id, presentation) => self
-                    .viewer_offer(id, presentation.clone(), &reading.handle, p, window, cx)
-                    .into_any_element(),
-                agent::TimelineItem::Recording(id, recording) => self
-                    .recording_offer(id, recording, &reading.handle, p, window, cx)
-                    .into_any_element(),
-                agent::TimelineItem::GeneratedImage(card) => self
-                    .generated_image(
-                        self.connected_thread(&controller.state),
-                        card,
-                        &reading.handle,
-                        p,
-                        window,
-                        cx,
-                    )
-                    .into_any_element(),
-                agent::TimelineItem::Thought(thought) => self
-                    .thought_row(controller, turn.turn, thought, view, cx)
-                    .into_any_element(),
-                agent::TimelineItem::WorkBurst { key, entries } => self
-                    .work_burst_row(controller, turn, (key, entries), view, window, cx)
-                    .into_any_element(),
+            let row = match item {
                 agent::TimelineItem::Subagent(sub) => div()
                     .w_full()
                     .child(self.inline_subagent_row(controller, turn, sub, view, cx))
@@ -2222,7 +2351,12 @@ impl AgentSurface {
                 agent::TimelineItem::Steer(steer) => {
                     steer_row(&format!("turn-steer-{}-{item_ix}", turn.turn), steer, window, cx).into_any_element()
                 }
-            });
+                work => match self.work_item(controller, work_scope, work, view, window, cx) {
+                    Some(row) => row,
+                    None => continue,
+                },
+            };
+            turn_col = turn_col.child(row);
         }
         if last_work_end == timeline.len() {
             turn_col = emit_requests_and_answer_heading(turn_col, cx);
@@ -2333,17 +2467,16 @@ impl AgentSurface {
             footer.act = footer
                 .act
                 .filter(|act| requested.is_none_or(|shown| shown.id != act.id));
-            let mut progress = LiveProgress {
+            let progress = LiveProgress {
                 replying: has_trailing_answer && footer.held.is_empty(),
                 footer,
                 other_commands,
-                room: 0,
             };
             let shown = progress.rows();
-            let room = self.live_rows().borrow_mut().room(turn, shown, progress.replying);
-            progress.room = room;
+            let room = self.live_rows().borrow_mut().room(turn, None, shown, progress.replying);
             if ask.is_none() || shown > 0 {
-                turn_col = turn_col.child(self.live_active_turn_footer(controller, turn, progress, view, window, cx));
+                turn_col =
+                    turn_col.child(self.live_active_footer(controller, work_scope, (progress, room), view, window, cx));
             } else if self.reachable
                 && !short
                 && turn.requests.iter().any(|req| {

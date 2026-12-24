@@ -50,17 +50,14 @@ fn prose(turn: &Turn) -> Vec<&str> {
         .collect()
 }
 
-fn said(sub: &Subagent) -> Vec<&str> {
-    let parts = sub.parts();
-    let work = parts.work.into_iter().filter_map(|part| match part {
-        WorkPart::Said(text) => Some(text),
-        _ => None,
-    });
-    let answer = parts.answer.into_iter().filter_map(|part| match part {
-        AnswerPart::Text(text) => Some(text),
-        AnswerPart::Steered(_) => None,
-    });
-    work.chain(answer).collect()
+fn said<'a>(turn: &Turn, sub: &'a Subagent) -> Vec<&'a str> {
+    sub.timeline_settled(turn, None)
+        .into_iter()
+        .filter_map(|item| match item {
+            TimelineItem::Prose(text) => Some(text),
+            _ => None,
+        })
+        .collect()
 }
 
 fn opened(turns: &Value) -> AgentController {
@@ -88,7 +85,7 @@ fn a_video_shows_at_its_embed_live_as_on_resume_and_its_still_is_not_copied_with
             .collect();
         let sub = &turn.subagents[0];
         let mut all = shown(&turn.reply_videos(), &prose(turn));
-        all.extend(shown(&sub.reply_videos(), &said(sub)));
+        all.extend(shown(&sub.reply_videos(), &said(turn, sub)));
         assert_eq!(all, expected);
         assert!(!serde_json::to_string(turn).unwrap().contains("cG5n"));
     };

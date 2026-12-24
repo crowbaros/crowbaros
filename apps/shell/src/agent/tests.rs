@@ -6276,63 +6276,152 @@ fn what_a_subagent_says_before_an_act_is_work_and_after_its_last_act_its_answer(
     .unwrap();
     let sub = &rec.subagents[0];
     assert_eq!(sub.answered_len(), 40, "its prompts are none of what it answered");
-    let parts = sub.parts();
+    let shown = |sub: &Subagent| subagent_timeline(&rec, sub, None);
     assert_eq!(
-        parts.work,
-        vec![
-            WorkPart::Act(&sub.acts[0]),
-            WorkPart::Said("I'll read it."),
-            WorkPart::Act(&sub.acts[1]),
-            WorkPart::Said("Found two files."),
-            WorkPart::Act(&sub.acts[2]),
+        shown(sub),
+        [
+            "prompt 0: Check the layout",
+            "acts: act-0",
+            "said: I'll read it.",
+            "acts: act-1",
+            "said: Found two files.",
+            "prompt 2: And the docs",
+            "acts: act-2",
+            "said: Né docs."
         ],
-        "an act's place counts over all the subagent answered"
-    );
-    assert_eq!(parts.answer, vec![AnswerPart::Text("Né docs.")]);
-
-    let mut working = sub.clone();
-    working.state = SubagentState::Working;
-    working.messages.truncate(2);
-    working.acts.truncate(2);
-    assert_eq!(working.parts().answer, vec![AnswerPart::Text("Found two files.")]);
-    working.acts = sub.acts.clone();
-    assert!(working.parts().answer.is_empty());
-    working.state = SubagentState::Stopped;
-    let parts = working.parts();
-    assert_eq!(parts.answer, vec![AnswerPart::Text("Found two files.")]);
-    assert_eq!(
-        parts.work[2..],
-        [WorkPart::Act(&working.acts[1]), WorkPart::Act(&working.acts[2])]
+        "an act's place counts over all the subagent answered, and one that falls where a prompt does follows it"
     );
 
     let mut odd = sub.clone();
     odd.acts[1].at = Some(33);
     odd.acts[2].at = Some(400);
-    let parts = odd.parts();
     assert_eq!(
-        parts.work,
-        vec![
-            WorkPart::Act(&odd.acts[0]),
-            WorkPart::Act(&odd.acts[1]),
-            WorkPart::Said("I'll read it.\n\nFound two files."),
-            WorkPart::Act(&odd.acts[2])
+        shown(&odd),
+        [
+            "prompt 0: Check the layout",
+            "acts: act-0,act-1",
+            "said: I'll read it.\n\nFound two files.",
+            "prompt 2: And the docs",
+            "said: Né docs.",
+            "acts: act-2"
         ],
+        "an act never falls within a character or past the end"
     );
-    assert_eq!(parts.answer, vec![AnswerPart::Text("Né docs.")]);
 
     let mut old = sub.clone();
     for act in &mut old.acts {
         act.at = None;
     }
-    let parts = old.parts();
-    assert_eq!(parts.work, old.acts.iter().map(WorkPart::Act).collect::<Vec<_>>());
     assert_eq!(
-        parts.answer,
-        vec![
-            AnswerPart::Text("I'll read it.\n\nFound two files."),
-            AnswerPart::Text("Né docs.")
-        ]
+        shown(&old),
+        [
+            "prompt 0: Check the layout",
+            "acts: act-0,act-1,act-2",
+            "said: I'll read it.\n\nFound two files.",
+            "prompt 2: And the docs",
+            "said: Né docs."
+        ],
+        "acts from a record that kept no places come before the answer"
     );
+}
+
+fn subagent_timeline(turn: &Turn, sub: &Subagent, live: Option<&LiveFooter<'_>>) -> Vec<String> {
+    sub.timeline_settled(turn, live)
+        .into_iter()
+        .map(|item| match item {
+            TimelineItem::Prompt { message, text } => format!("prompt {message}: {text}"),
+            TimelineItem::Prose(text) => format!("said: {text}"),
+            TimelineItem::WorkBurst { key, entries } => {
+                let ids: Vec<_> = entries
+                    .iter()
+                    .filter_map(|entry| entry.act())
+                    .map(|act| act.id.as_str())
+                    .collect();
+                assert_eq!(key, format!("burst:{}", ids[0]));
+                format!("acts: {}", ids.join(","))
+            }
+            TimelineItem::GeneratedImage(card) => format!("image: {}", card.image.id),
+            TimelineItem::Recording(id, _) => format!("recording: {id}"),
+            TimelineItem::InspectViewer(id, _) => format!("viewer: {id}"),
+            TimelineItem::LegacyCompaction(act) => format!("compaction: {}", act.id),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_subagents_prompts_words_and_acts_all_show_once_and_in_order(
+        texts in proptest::collection::vec("[aé \n]{0,12}", 0..6),
+        acts in proptest::collection::vec((proptest::option::of(0usize..80), 0usize..4), 0..8),
+        working: bool,
+    ) {
+        let states = ["pending", "working", "done", "failed"];
+        let messages: Vec<_> = texts
+            .iter()
+            .enumerate()
+            .map(|(n, text)| serde_json::json!({"role": if n % 2 == 0 {"prompt"} else {"answer"}, "text": text}))
+            .collect();
+        let acts: Vec<_> = acts
+            .iter()
+            .enumerate()
+            .map(|(n, (at, state))| serde_json::json!({
+                "act": format!("act-{n}"), "kind": "read", "title": "file", "state": states[*state], "at": at
+            }))
+            .collect();
+        let turn = parse_turn(&serde_json::json!({
+            "turn": 1, "message": "Look", "answer": "", "state": "working",
+            "subagents": [{"subagent": "sub-1", "title": "Helper", "state": if working {"working"} else {"done"},
+                "messages": messages, "acts": acts}]
+        }))
+        .unwrap();
+        let sub = &turn.subagents[0];
+        let live = sub.live_footer(&turn);
+        proptest::prop_assert_eq!(live.is_some(), working);
+        let (mut prompts, mut said, mut shown) = (Vec::new(), String::new(), Vec::new());
+        for item in sub.timeline_settled(&turn, live.as_ref()) {
+            match item {
+                TimelineItem::Prompt { message, text } => {
+                    proptest::prop_assert_eq!(text, &sub.messages[message].text);
+                    prompts.push(message);
+                }
+                TimelineItem::Prose(text) => said.push_str(text),
+                TimelineItem::WorkBurst { entries, .. } => {
+                    shown.extend(entries.iter().filter_map(|entry| entry.act()).map(|act| act.id.clone()));
+                }
+                other => proptest::prop_assert!(false, "{:?}", other),
+            }
+        }
+        shown.extend(live.as_ref().and_then(|footer| footer.act).map(|act| act.id.clone()));
+        shown.sort_unstable();
+        let every: Vec<_> = sub.acts.iter().map(|act| act.id.clone()).collect();
+        proptest::prop_assert_eq!(shown, every);
+        let asked: Vec<_> = (0..texts.len()).step_by(2).filter(|n| !texts[*n].trim().is_empty()).collect();
+        proptest::prop_assert_eq!(prompts, asked);
+        let letters = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let answered: String = texts.iter().skip(1).step_by(2).map(String::as_str).collect();
+        proptest::prop_assert_eq!(letters(&said), letters(&answered));
+    }
+
+    #[test]
+    fn the_start_of_a_brief_is_short_whole_words_of_it(
+        raw in "([a-z]{1,12}|\\[a b\\]\\(https://example\\.org/x\\)|é|\n|\n\n| ){0,400}",
+    ) {
+        let text = raw.trim();
+        let long = text.lines().count() > 12 || text.chars().count() > 800;
+        match brief_start(&raw) {
+            None => proptest::prop_assert!(!long || !text.contains(char::is_whitespace), "{}", text),
+            Some(start) => {
+                proptest::prop_assert!(long);
+                let start = start.strip_suffix('…').unwrap().trim_end();
+                let rest = text.strip_prefix(start).unwrap();
+                proptest::prop_assert!(rest.starts_with(char::is_whitespace));
+                proptest::prop_assert!(start.lines().count() <= 12);
+                let first = text.split_whitespace().next().unwrap();
+                proptest::prop_assert!(start.chars().count() <= 800.max(first.chars().count()));
+            }
+        }
+    }
 }
 
 #[test]
@@ -6376,16 +6465,19 @@ fn a_subagents_act_falls_where_its_answer_had_come_to_and_an_update_leaves_it_th
         sub.acts.iter().map(|act| act.at).collect::<Vec<_>>(),
         vec![Some(11), Some(11)]
     );
-    let parts = sub.parts();
+    let turn = &state.turns()[0];
     assert_eq!(
-        parts.work,
-        vec![
-            WorkPart::Said("Reading it."),
-            WorkPart::Act(&sub.acts[0]),
-            WorkPart::Act(&sub.acts[1])
+        subagent_timeline(turn, sub, None),
+        [
+            "prompt 0: Check the layout",
+            "said: Reading it.",
+            "acts: act-a,act-b",
+            "said: Found two files."
         ]
     );
-    assert_eq!(parts.answer, vec![AnswerPart::Text("Found two files.")]);
+    let live = sub.live_footer(turn).unwrap();
+    assert_eq!(live.act.map(|act| act.id.as_str()), Some("act-a"));
+    assert_eq!(subagent_timeline(turn, sub, Some(&live))[2], "acts: act-b");
 }
 
 #[test]
@@ -9323,6 +9415,7 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                         }
                                     }
                                 }
+                                TimelineItem::Prompt { .. } => unreachable!("a turn has no prompt of a subagent"),
                                 TimelineItem::Subagent(_) => seen_subs += 1,
                                 TimelineItem::TaskGroup(g) => seen_tasks += g.len(),
                                 TimelineItem::Prose(p) => {
@@ -9737,7 +9830,7 @@ fn only_an_approved_or_unrelated_wait_command_enters_the_waiting_bar() {
             turn.requests[0].subagent = subagent.map(str::to_owned);
             let expected = label.filter(|_| id == "timer" && subagent.is_none());
             let footer = turn.live_footer().unwrap();
-            assert_eq!(turn.approval_label(&turn.acts[0]).as_deref(), expected);
+            assert_eq!(turn.approval_label(&turn.acts[0], None).as_deref(), expected);
             assert_eq!(
                 turn.unconfirmed_command(&turn.acts[0], None),
                 expected.map(|_| "sleep 4")
