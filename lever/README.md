@@ -3839,9 +3839,10 @@ What follows is about a delegate with its parent's access:
 For every delegate:
 
 - **No further delegation.** The child can't give tasks, launch, message, stop
-  or read other threads or change its project. Lever refuses those tools and
-  the same requests from a terminal in the thread. The exception is
-  [task messages](#task-messages) in a group that exchanges them. The harness's
+  or read other threads, change its project's settings or run the project's
+  actions. Lever refuses those tools and the same requests from a terminal in
+  the thread. The exception is [task messages](#task-messages) in a group that
+  exchanges them. The harness's
   own helpers run inside the child's session and access.
 - **Stop.** Stop on the parent, on the child and Super+Escape end the work.
   Files already changed stay as they are.
@@ -3851,8 +3852,8 @@ For every delegate:
   when they [differ in when they ask the person](#set-mode), the child
   asks first from then on. A Codex child then also only reads, until the person
   picks another mode. A read-only child stays read-only. A thread that began as a child still can't
-  give work to other threads, message, stop or read them, change its project or
-  run the project's actions.
+  give work to other threads, message, stop or read them, change its project's
+  settings or run the project's actions.
 
 ##### Files that changed
 

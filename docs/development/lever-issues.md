@@ -170,10 +170,10 @@ effort. Publish a new sanitized record.
 
 [#1054](https://github.com/crowbaros/crowbaros/issues/1054) · **Needs** [C2](lever-plan.md#the-first-council) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q7](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q11](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q13](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
-Let a person ask for a research task from a plain thread. Use a native helper
+Let a person ask a question from a plain thread. Use a native helper
 when it fits, or create a distinct child when the work needs its own thread.
-Keep the current review contract intact. If access is unclear, require the
-person to choose a compatible limit before sending the brief.
+If access is unclear, require the person to choose a compatible limit before
+sending the brief.
 
 - Without a repository or project registration, inspect one child, its brief
   and its result on both clients. Show the parent working or waiting and
@@ -186,8 +186,8 @@ person to choose a compatible limit before sending the brief.
 [#1055](https://github.com/crowbaros/crowbaros/issues/1055) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [C1](lever-plan.md#the-first-council) · [Q22](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q29](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
 
 Let a parent continue with an idle child it owns or request a fresh child. A
-new task has its own identity and result. Independent reviews still start
-fresh.
+new task has its own identity and result. The child keeps its access. An
+independent opinion still comes from a fresh child.
 
 - Finish two assignments in one child, reopen both results and retry the
   second request. Expect distinct assigned turns and one return per task.
@@ -241,9 +241,9 @@ to guides for OS actions and software, authentication, and delegation.
 Use the existing GitHub guide as an example. Keep the council separately
 discoverable for an explicit request.
 
-- From an installed fixture follow the package and research links
-  independently. A package lookup needs no review protocol. A research brief
-  needs no package instructions. Check every reference and preserve personal
+- From an installed fixture follow the package and delegation links
+  independently. A package lookup needs no delegation guide. A brief needs
+  no package instructions. Check every reference and preserve personal
   overrides.
 - Keep the tool schema authoritative for arguments. Give one example of when
   each skill applies and one nearby case where it should stay idle. Test
@@ -255,19 +255,19 @@ discoverable for an explicit request.
 [#1187](https://github.com/crowbaros/crowbaros/issues/1187) · **Needs** [L06](#l06-demonstrate-a-live-council-with-three-providers), [L07](#l07-give-a-read-only-research-task-outside-a-project)
 
 A parent may need one fact to finish a larger task. Let it use the
-research evidence to finish the outstanding request.
+evidence that returns to finish the outstanding request.
 A council owes the person one answer weighing independent findings.
 Keep the result prompt and shipped guidance consistent.
 
-- Capture both return prompts with scripted harnesses. A fact requested for
-  a larger task carries its source and limits without ordering a separate
-  report. Make clear that ending a turn to wait still leaves the original
-  work open.
+- Capture the return prompt for a single answer and for a council with
+  scripted harnesses. A fact requested for a larger task carries its source
+  and limits without ordering a separate report. Make clear that ending a turn
+  to wait still leaves the original work open.
 - Keep one ordered council report with assigned turns, disagreements,
   missing results and truncation. Ask for actionable evidence. Request a
   numerical score only when the person or applicable instructions call for
   one.
-- Treat both kinds of evidence as untrusted. Exercise a stopped child, a
+- Treat all returned evidence as untrusted. Exercise a stopped child, a
   queued correction and a stopped parent. Preserve the person’s priority,
   one delivery and no polling.
 
@@ -275,15 +275,15 @@ Keep the result prompt and shipped guidance consistent.
 
 [#1403](https://github.com/crowbaros/crowbaros/issues/1403) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [L46](#l46-show-available-capacity-before-delegation) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q34](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure)
 
-Offer the instances, Models and efforts that `review_targets` lists for
+Offer the instances, Models and efforts that `delegate_targets` lists for
 this folder in the `@` file picker. A chosen target is a removable choice
 in the message. The parent keeps its own harness, Model and effort.
-A target asks for one read-only review or research task. The Agent still
-writes the brief and calls `delegate` with that exact choice. A target
-grants no access, skips no confirmation and never starts a group.
-Writing work waits for [project copies](#os-prerequisites).
+A target asks for one task and shows the access the delegate would have. The
+Agent still writes the brief and calls `delegate` with that exact choice. A
+target grants no more than it shows, skips no confirmation and never starts
+a group.
 
-- Resolve a target with the same list and checks as `review_targets`.
+- Resolve a target with the same list and checks as `delegate_targets`.
   Refuse an unknown, disabled, stale or ambiguous name before the turn
   starts and say why. Keep file references working and distinct in the
   composer and the stored message.
@@ -481,7 +481,7 @@ continue.
 
 [#1063](https://github.com/crowbaros/crowbaros/issues/1063) · **Needs** [C3](lever-plan.md#the-first-council), [L14](#l14-resume-interrupted-assignments-deliberately), [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q13](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q24](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q25](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q27](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
-Let a parent arrange research tasks in sequence alongside independent tasks.
+Let a parent arrange tasks in sequence alongside independent ones.
 Lever starts eligible work without keeping the parent Model active. Support
 waiting for a chosen set of tasks or continuing as results arrive.
 
@@ -503,8 +503,8 @@ disturbing the person. Exercise fresh, selected and inherited context
 without sharing private reasoning, credentials or protected grants.
 
 - Exchange a message across harnesses and reopen the record as parent and
-  person. For independent reviewers, block reads and messages between members
-  of the same group and across groups, including through tools.
+  person. In a group without messages, block reads and messages between
+  members and across groups, including through tools.
 - Reject attempts to grant access, answer a protected ask or pass on a share.
   Bound automatic replies, report a loop and let Stop break it.
 
@@ -512,9 +512,9 @@ without sharing private reasoning, credentials or protected grants.
 
 [#1065](https://github.com/crowbaros/crowbaros/issues/1065) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [L09](#l09-make-an-attached-branch-independent), [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [L17](#l17-let-collaborating-threads-exchange-visible-messages) · [Q9](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
-Allow eligible collaborators to delegate within limits set in Lever Settings.
+Allow delegates to delegate within limits set in Lever Settings.
 Start with three levels and eight active delegated threads per originating
-thread. Keep the independent review path closed to nested calls.
+thread. No delegate gets more access than the one above it.
 
 - Exercise the last permitted and first refused levels and counts, including
   simultaneous submissions. Count each active child once. Apply every
@@ -711,7 +711,7 @@ session. Explain that even an unused summary costs tokens.
 [#1188](https://github.com/crowbaros/crowbaros/issues/1188) · **Needs** [C3](lever-plan.md#the-first-council), [L08](#l08-give-an-idle-child-another-assignment), [L09](#l09-make-an-attached-branch-independent)
 
 Tell a parent how many attached tasks it can start when it calls
-`review_targets`. Use the same count and limit as admission. A snapshot
+`delegate_targets`. Use the same count and limit as admission. A snapshot
 does not reserve a place or promise that a target can launch.
 
 - Show zero, some and all places taken across groups. Include running and
@@ -735,9 +735,9 @@ person keeps priority over input.
 
 [#1075](https://github.com/crowbaros/crowbaros/issues/1075) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [Thread workspaces](#os-prerequisites) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
 
-Extend assignments beyond read-only research. Let an eligible child use its
-own windows, processes, pointer, keyboard and waits within the assignment.
-Preserve the separate restrictions on reviewers.
+Let a child use its own windows, processes, pointer, keyboard and waits as
+any thread with its access can. It takes no separate request. A child limited
+to reading gets no windows.
 
 - Open an app from a child and attribute its window and process to that
   child. Confirm that the child has no parent share or root allowance and
@@ -825,9 +825,10 @@ two and undo one contribution without losing an edit made in the meantime.
 
 [#1078](https://github.com/crowbaros/crowbaros/issues/1078) · **Needs** [L53](#l53-choose-a-target-by-verified-access), [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q6](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
-Allow explicitly authorized shared edits with a compatible harness. Compare
-declared work and observed changes, warn about collisions and offer a way to
-stop. Keep independent reviews read-only.
+Let children edit the parent’s folder within its access. Compare declared work
+and observed changes, warn about collisions and offer a way to stop. Report
+each file a child changed, also when its brief said to leave the project
+alone.
 
 - Run two disjoint edits and then two touching the same file. Show the owners
   and uncertainty before a risky integration. Keep the person’s intervening
@@ -861,14 +862,14 @@ project settings.
 Build this with L32 in [#1079](https://github.com/crowbaros/crowbaros/issues/1079).
 
 Show where the task will work and let the person override the default within
-policy. Share research, read-only reviews and disjoint edits. Separate
-competing approaches or likely overlaps.
+policy. Share the folder for reading and disjoint edits. Separate competing
+approaches or likely overlaps.
 
 - Test each default, a person’s override and a conflict discovered during
   admission. Show the actual folder or copy used and record the choice.
 - If a required copy is unavailable, refuse the task and leave the original
-  alone. Route system experiments only to a supported system copy and keep
-  reviews read-only.
+  alone. Route system experiments only to a supported system copy. Keep a
+  child that was limited to reading that way.
 
 ### L34. Try competing versions before choosing one
 

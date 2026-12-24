@@ -1127,7 +1127,7 @@ the lock or suspend deadline. Only the shell can draw the lock screen.
 ### External credentials
 
 A writable turn or one of its native subagents can use `request_secret`
-on Lever's Crowbar bridge. A read-only review or research thread cannot.
+on Lever's Crowbar bridge. A delegate limited to reading cannot.
 The tool asks for external credentials only. Local acts as root still use
 `run_as_root` or `run_as_root_in_order` and Fulcrum's protected ask.
 
@@ -1928,10 +1928,11 @@ state kept inside its part.
   owns authentication and every Model call. For ordinary sessions an
   instance supplies the same launch arguments to ACP and terminal login,
   with `--login` appended for sign-in. The session's mode selector must
-  confirm the requested mode before Lever sends a prompt. A reviewer
-  runs with a private home and agent, inherited customizations disabled
-  and only `read_file` enabled. Before sharing each review message,
-  Lever matches a fresh check to the [CLI's local session record](development/lever-council-isolation-2026-12-14.md).
+  confirm the requested mode before Lever sends a prompt. A delegate
+  limited to reading runs with a private home and agent, inherited
+  customizations disabled and only `read_file` enabled. Before sharing each
+  message with it, Lever matches a fresh check to the
+  [CLI's local session record](development/lever-council-isolation-2026-12-14.md).
   For delegation, the bridge reads who called from the IDs the CLI puts in
   `_meta`. Only a conversation that is its own root and has no parent can
   stand for the thread, and only while it is the thread's session. Any other
@@ -1948,8 +1949,9 @@ state kept inside its part.
   The adapter identifies its tools by the CLI's structured call and a server
   name for that thread, never by the title. A tool that the CLI's own `deny` or
   `ask` rules name still waits for the person. A mode the CLI changes itself
-  ends Full access until the person chooses it again. Full access that Lever provides
-  does not qualify a parent for desktop tasks.
+  ends Full access until the person chooses it again. For
+  [giving work](#delegation-between-threads) it is Full access like any
+  other harness's.
   Lever scopes continuation to the instance and folder.
   Neither identifies an account. Separate settings folders can use the
   same sign-in through the desktop keyring.
@@ -2025,7 +2027,7 @@ today from the deliveries that establish these guarantees.
 - **Project notes live beside the threads they come from.** Lever keeps
   them in its own database, so forgetting one deletes it at once. A thread
   finds the notes of its own project alone, where it can read that
-  project's threads or does work that changes files for one of them. Both
+  project's threads or works for one of them with its parent's access. Both
   tools ask one rule, which opens no thread to such a child. A child can
   suggest a note only in a turn the person starts there or in work that
   such a turn gave it, so no automatic turn reaches the person through it.
@@ -2443,7 +2445,7 @@ today from the deliveries that establish these guarantees.
 
 Design for [threads working together](VISION.md#when-threads-work-together).
 The [Lever plan](development/lever-plan.md) separates the proposed work
-from what [Lever supports today](../lever/README.md#review).
+from what [Lever supports today](../lever/README.md#delegate).
 
 - **Lever owns the assignment.** A task connects a particular parent turn
   to work in an ordinary child thread. The child has its own record, harness
@@ -2469,81 +2471,103 @@ from what [Lever supports today](../lever/README.md#review).
   changes. An automatic turn cannot choose access, lift a Stop, change the
   person's defaults or carry another thread's allowances. The
   [trust model](#what-is-not-separated) still applies.
-- **Check effects separately.** The parent can narrow its standing authority
-  for each assignment. Check file visibility, changes to the original or a
-  copy, temporary writes, command execution and network access independently.
-  A harness connection to a Model gives commands no network access. Enforce
-  the boundaries on the process and its descendants through OS isolation and
-  the adapter's verified settings. Keep ordinary thread launches separate.
-  Discovery describes what can be verified. Reject a missing requirement
-  before sending text, including after a restart or change of settings.
-  A file-only reviewer can still take work that requires only reading.
-- **Bind the tools to the child.** The adapter factory reports a
-  [reviewer's capabilities](../lever/README.md#review-tools) for the
-  checked folder. Resolve a named target once, including the tools in
-  the person's selection. Carry that choice through the queue. Record
-  the effective tools with the child in the assignment transaction.
-  A reused child keeps its tools. Older records without a selection
-  retain the adapter's original limits. Recheck the offer and verify
-  the live session separately. Discovery starts no harness.
-- **Isolate Claude Code commands.** The [Claude adapter](../lever/src/claude/sandbox.rs)
-  starts the trusted CLI through Bubblewrap with a read-only working
-  folder, private temporary storage, process and IPC namespaces and
-  a fresh environment. It exposes the CLI's account for session data.
-  The CLI retains its provider connection. Its own Linux sandbox
-  isolates Bash and its descendants, denies network access and hides
-  the account and provider variables. The adapter verifies the live
-  sandbox, settings and exact tool list before releasing a message.
-  It refuses contradictory evidence, including a change during work.
-  Background commands are off, and a report of running work counts only
-  when it matches a tool call the session is waiting for.
-  The outer process dies with its parent. Scratch files live only
-  for that process. Keep ordinary sessions on their existing launch path.
-- **Coordination carries no authority.** A collaborator can ask the parent
-  for context and engineering decisions. Keep independent reviews fresh.
-  Sharing context never transfers a protected decision, a credential, a share
-  or private reasoning. A parent can replace an automatic choice within the
-  same limits. Preserve a person's explicit instance, Model and effort.
-- **Work runs in an ordinary session under the parent's access.** A [work
-  task](../lever/README.md#work) is chosen for each assignment, never
-  inferred. Its child takes the ordinary turn, approval and Stop paths. It
-  shares one rule with Side, held in [one
+- **Check effects separately for a delegate given less access.** The parent
+  can narrow its standing authority for each assignment. Check file
+  visibility, changes to the original or a copy, temporary writes, command
+  execution and network access independently. A harness connection to a Model
+  gives commands no network access. Enforce the boundaries on the process and
+  its descendants through OS isolation and the adapter's verified settings.
+  Keep ordinary thread launches separate. Discovery describes what can be
+  verified. Reject a missing requirement before sending text, including after
+  a restart or change of settings. Give exactly the limit that was asked for
+  or refuse it. Add nothing to these restricted sessions that a delegate with
+  its parent's access already has.
+- **Bind the access to the child.** Record with each task whether its
+  delegate has the parent's access or which limit it has, in the assignment
+  transaction. That record alone decides which session opens. A value Lever
+  can't read opens none. The adapter factory reports [what a restricted
+  session offers](../lever/README.md#access-of-a-delegate) in the checked
+  folder. Resolve a named target once, including the access the person saw.
+  Carry that choice through the queue. A continued child keeps its access.
+  Older records that named no tools retain the adapter's original limits.
+  Recheck the offer and verify the live session separately. Discovery starts
+  no harness.
+- **Isolate Claude Code commands.** The [Claude
+  adapter](../lever/src/claude/sandbox.rs) starts the trusted CLI for a
+  delegate limited to reading through Bubblewrap with a read-only working
+  folder, private temporary storage, process and IPC namespaces and a fresh
+  environment. It exposes the CLI's account for session data. The CLI retains
+  its provider connection. Its own Linux sandbox isolates Bash and its
+  descendants, denies network access and hides the account and provider
+  variables. The adapter verifies the live sandbox, settings and exact tool
+  list before releasing a message. It refuses contradictory evidence,
+  including a change during work. Background commands are off, and a report of
+  running work counts only when it matches a tool call the session is waiting
+  for. The outer process dies with its parent. Scratch files live only for
+  that process. Keep ordinary sessions on their existing launch path.
+- **Coordination carries no authority.** A collaborator can ask the parent for
+  context and engineering decisions. Start a fresh child for an independent
+  opinion. Sharing context never transfers a protected decision, a credential,
+  a share or private reasoning. A parent can replace an automatic choice
+  within the same limits. Preserve a person's explicit instance, Model and
+  effort.
+- **A delegate runs in an ordinary session under the parent's access.** There
+  is one [delegate](../lever/README.md#delegate), whatever its brief asks for.
+  It takes the ordinary turn, approval and Stop paths, with the tools and MCP
+  servers its harness has in any thread. It opens and uses windows in its own
+  workspace. It shares one rule with Side, held in [one
   module](../lever/src/service/sides.rs): nothing it runs may exceed the
   parent's access now, planning included. Lever compares the live sessions
-  after every request and harness event and stops work that exceeds it.
-  Two harnesses compare only when they use the same kind of access, or
-  when the parent has Full access. Refuse any other pair. Check the
-  parent, folder, project limits, access and Model again right before
+  after every request and harness event and stops work that exceeds it. Check
+  the parent, folder, project limits, access and Model again right before
   sending the brief. Refuse the child's calls that would delegate, launch,
-  message or read another thread or change the project. It can look up the
-  project's notes and suggest one. Leave out the parent's shares and root
-  allowances. The answer returns even if the parent has less access by then,
-  since the work used the parent's own. After an interruption, never offer
-  to send the brief again. The parent checks the folder and gives what
-  remains. Reviews and research keep their restricted sessions, and a child
-  never changes from one kind to the other.
+  read or send to another thread, change the project's settings or run its
+  actions. Only [messages in its own group](../lever/README.md#task-messages)
+  are left open. It can look up the project's notes and suggest one. Leave out
+  the parent's shares and root allowances. The child asks for its own. The
+  answer returns even if the parent has less access by then, since the work
+  used the parent's own.
+- **A child never stops asking because its parent changed.** A mode the person
+  picks in a child or a Side holds beside the parent's limit. Two modes can
+  differ in when they ask the person, so that no mode keeps to both. Keep that
+  child idle and refuse its next message with the reason. Made independent, it
+  only reads and still asks.
+- **One rule decides a delegate's access.** It is [a pure
+  function](../lever/src/service/delegate_access.rs) of the parent's confirmed
+  mode, the two harnesses and the access asked for, and the target list, the
+  person's card and the launch all use it. A delegate on the parent's own
+  harness gets the parent's exact mode. On another harness it gets Full access
+  from a parent with Full access. Lever can't compare any other pair of modes,
+  so that delegate gets a restricted session that can only read, or a refusal
+  where the harness has none. Two generic ACP programs don't share modes, so
+  there only the same instance counts as the same harness. For now a delegate
+  of a parent in a managed project copy can only read too. An assignment that
+  says it needs the parent's access is refused instead of getting less. A
+  restricted session is the floor. It fits under every mode Lever knows, and
+  nothing fits under one it doesn't. Rules in a harness's own settings limit
+  that harness alone.
+- **Say what a delegate will have before it gets the brief.** Whoever gives the
+  work sees the access of each target and, when it is less than the parent's,
+  the reason. Lever asks the person first when a delegate would have less and
+  nobody asked for that, and when the parent must ask before it acts and the
+  delegate would get the parent's access or run commands. The answer covers
+  the access and the work it showed and nothing else. The person's choice of
+  when the Agent may delegate still applies. Tell the delegate its own limits
+  with the brief, so that it doesn't take a blocked network for a broken one.
 - **An overlap is a warning, with its evidence.** Threads that work together
-  share a folder with no lock. [One module](../lever/src/store/turns/overlap.rs)
-  finds the files that a work child and a related thread both touched while
-  both worked. Keep its three sources apart: what the parent expected, what a
+  share a folder with no lock. [One
+  module](../lever/src/store/turns/overlap.rs) finds the files that a delegate
+  with its parent's access and a related thread both touched while both
+  worked. Keep its three sources apart: what the parent expected, what a
   harness reported, and what differs with nobody to account for it. A harness
-  names each file it finished changing in one event, whatever its own
-  protocol calls that. Never guess an author from the comparison alone, and
-  never hold back or undo a write because of a warning.
-- **Desktop access belongs to one assigned turn.** A [desktop task](../lever/README.md#desktop)
-  needs a fresh attached child, confirmed Full access in the parent
-  and a verified restricted session in the child. Keep commands read-only.
-  Only that session gets the limited Crowbar bridge. Codex approves its
-  calls without asking, so Lever's own checks are the only gate. Reviews
-  and research get no desktop access. Check the assignment, caller, session, workspace
-  and current permissions again on calls and after confirmation. Launch
-  an approved app with the child's own control group and Wayland socket.
-  Refuse a missing placement. Use Fulcrum's thread ownership and input
-  rules for the child's windows, including while locked. Keep the parent's
-  shares, clipboard tools and root allowances out of the assignment.
-  End that access on Stop, detachment, loss of the workspace or authority,
-  or the end of the turn. Apps still run as the same user and their
-  effects can outlast the turn.
+  names each file it finished changing in one event, whatever its own protocol
+  calls that. Never guess an author from the comparison alone, and never hold
+  back or undo a write because of a warning.
+- **A brief is text, and a change is a fact.** Lever doesn't read a brief to
+  learn which files a delegate should leave alone. It reports to the parent and
+  the person every file a delegate changed, and each one that changed meanwhile
+  with nobody to account for it. A file that a related thread reported belongs
+  to that thread's report. Say when the comparison is partial or missing.
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
@@ -2556,21 +2580,22 @@ from what [Lever supports today](../lever/README.md#review).
   restart cannot release queued messages when it holds a report.
   A request relayed by another thread keeps its origin. The thread that
   relays it cannot answer for the person.
-- **Messages follow an assignment.** Independent work has no discussion.
-  Only a research group that explicitly enables [task messages](../lever/README.md#task-messages)
-  can use them. Keep a child's restricted tool configuration with its
-  session. Verify membership separately on each read and send, including
-  after a wait. Require the active attached turn and its live main session,
-  the saved folder identity and compatible access. Promotion ends membership.
-  The verified parent and the person can reopen the discussion. A child sees
-  group messages and its own direct exchanges. Keep the sender, original
-  requester and their turns with every relay. Messages are evidence only.
-  Keep protected decisions, shares and allowances with their owner.
-  Bound the size, count, reply depth and wait. Stop ends pending waits.
-  A message starts no turn and never bypasses the single writer.
-  Publish one versioned record per group in parent task summaries. Keep
-  it out of automatic reports and handoffs. Deleting a participant removes
-  its direct exchanges, its own messages and replies that depend on them.
+- **Messages follow an assignment.** Independent work has no discussion. Any
+  group can ask for [task messages](../lever/README.md#task-messages) when it
+  is given, and only its members and the parent can use them. A delegate
+  limited to reading keeps its restricted tools. Verify membership separately
+  on each read and send, including after a wait. Require the active attached
+  turn and its live main session, the saved folder identity and compatible
+  access. Promotion ends membership. The verified parent and the person can
+  reopen the discussion. A child sees group messages and its own direct
+  exchanges. Keep the sender, original requester and their turns with every
+  relay. Messages are evidence only. Keep protected decisions, shares and
+  allowances with their owner. Bound the size, count, reply depth and wait.
+  Stop ends pending waits. A message starts no turn and never bypasses the
+  single writer. Publish one versioned record per group in parent task
+  summaries. Keep it out of automatic reports and handoffs. Deleting a
+  participant removes its direct exchanges, its own messages and replies that
+  depend on them.
 - **The record determines delivery.** Lever commits the task and child
   turn together before sending a prompt. It commits the claim on the
   results and the parent's return turn together. A return turn has its
@@ -2580,7 +2605,7 @@ from what [Lever supports today](../lever/README.md#review).
   decides whether a result has arrived, goes in the next report, comes later,
   waits on hold or never comes. Reports, notices, handoffs and what the clients
   show all read it. A target the person chose
-  [stands until the outcome was reported or read](../lever/README.md#review)
+  [stands until the outcome was reported or read](../lever/README.md#delegate)
   and the person wrote since. Each turn records whether the person wrote its
   message, set where the message arrives. Never infer that from a missing origin
   or sender: Lever's own messages can lack both. Don't end the choice because of
@@ -2613,15 +2638,18 @@ from what [Lever supports today](../lever/README.md#review).
   or a restart holds an unclaimed group. Interrupted work wakes no parent.
   In a group that reports each result, the others still return while Lever
   runs. Silence alone leaves a command or request
-  active. The [recovery operation](../lever/README.md#recover-tasks)
+  active. Only a delegate that was limited to reading can be resumed or sent
+  its brief again. Lever can't know which effects one with its parent's access
+  had, so it offers the saved results, and the parent checks the folder and
+  gives what remains. The [recovery operation](../lever/README.md#recover-tasks)
   checks the held revision and current ownership, session, folder,
   capacity and access. The store records all selected turns and the
   group's delivery decision in one transaction. Preserve every earlier
   turn, task ID, brief and condition. Only the assigned turn can advance,
   on the same attached child with no later work. Keep completed answers
   fixed. Check the live restricted session before each dispatch.
-  Once a new Codex assignment passes its policy and capacity checks,
-  check the chosen account, workspace and store on the background
+  Once a Codex assignment limited to reading passes its policy and capacity
+  checks, check the chosen account, workspace and store on the background
   worker. Allow time for the version and account checks on each distinct
   instance in addition to the folder check. Save the opaque continuation
   key with the child before opening its first session. If the check
@@ -2638,9 +2666,9 @@ from what [Lever supports today](../lever/README.md#review).
   attempt and hold the group for a fresh decision. Preserve uncertainty
   about earlier attempts. A confirmed mismatch fails the attempt without
   sending the prompt.
-  For Claude Code, bind each new assignment to the effective session
-  folder before opening the reviewer. Resolve links on the worker at
-  admission, recovery and dispatch. Compare that key with the saved
+  For Claude Code, bind each new assignment limited to reading to the
+  effective session folder before opening its session. Resolve links on the
+  worker at admission, recovery and dispatch. Compare that key with the saved
   binding and the live adapter. Keep a fingerprint when the keyring
   supplies the folder. An instance ID alone cannot identify the folder,
   and a display name cannot identify a sign-in within it.
@@ -2765,8 +2793,8 @@ proposed work from what Lever supports today.
   for a wallpaper offer and keeps the full settings private.
   `generate_image` stays out of `AUTO_ALLOWED_BUILTIN_TOOLS` so `ask-first`
   and `accept-edits` show the Provider/Harness, Model, prompt, any
-  `reference_images` and output path before running; read-only, review and
-  `plan` threads are refused. Thread Stop, `Super+Escape` and caller
+  `reference_images` and output path before running; read-only and `plan`
+  threads are refused. Thread Stop, `Super+Escape` and caller
   cancel abort in-flight work and discard late results.
 - **Shell isolation for inline previews.** Lever generates bounded PNG
   thumbnails (≤240 px) and sends them over the surface socket on the thread

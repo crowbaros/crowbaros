@@ -31,14 +31,17 @@ caller, a broken contract and a correct change before trusting it.
 ## Repeat the return instructions in the skill?
 
 Use the current [delegation reference](../../base/desktop/skills/crowbaros/delegation.md).
-In the shorter version omit only the paragraph beginning “Use research
-for any remaining work” under “Following work”. The same guidance still
-arrives [with each result](../../lever/src/service/delegation.rs).
+In the shorter version omit only three paragraphs under “Following work”.
+They run from “Use the results for any remaining work” through “Never infer
+which tool failed from the outcome alone.” They cover using the results,
+checking changed files, and failed or interrupted tasks. The same guidance
+still arrives [with the results it applies
+to](../../lever/src/service/delegation.rs).
 Keep the tool descriptions, trust boundary, Stop, access and evidence
 retrieval guidance identical. Record whether the reference was available
 and read. Include every assigned trial in the comparison.
 
-Use a queued correction while research runs, an interrupted parent move,
+Use a queued correction while a delegate works, an interrupted parent move,
 a review with conflicting findings and a decisive fact beyond a truncated
 excerpt. Include a complete short answer as a control. Check the
 [return order](../../lever/tests/in_process/service_in_process/review_returns/README.md)

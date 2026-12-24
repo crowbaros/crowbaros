@@ -11,7 +11,7 @@ the software guide. Editing a project's dependency list needs no OS guide.
 - [System](system.md) — check visible work, discover actions, try a system change in a copy and apply it, inspect files in Viewer, generate or edit images, request artwork, design or import a theme, find settings, logs and installed tools.
 - [Software](software.md) — find, install or remove packages and vendor apps.
 - [GitHub](github.md) — check sign-in, keyring state and Git credentials.
-- [Delegation](delegation.md) — find a project, prepare or run its named actions, start or follow an independent thread, look up or suggest project notes, read a thread the person means, or give read-only research and reviews.
+- [Delegation](delegation.md) — find a project, prepare or run its named actions, start or follow an independent thread, look up or suggest project notes, read a thread the person means, or give work to another thread.
 
 Use `request_secret` for a passphrase, token or code for an external
 service. Keep it out of chat. Read the System guide for file delivery.
@@ -23,8 +23,8 @@ When the person names a provider, Model or effort, use
 exact choices in this thread's folder. Ask when several fit. For
 delegated work — including a single delegation target attached with `@` in the
 composer — check eligibility and follow the rules in the Delegation guide.
-Keep `@` delegation targets separate from file references, leave edits and
-councils alone, and leave which Model reviews best to Hone.
+Keep `@` delegation targets separate from file references, leave councils
+alone, and leave which Model reviews best to Hone.
 
 For “Run the council”, use the person's `council` skill if present,
 otherwise the shipped `council` skill.
