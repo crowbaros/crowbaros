@@ -98,14 +98,7 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
     );
     assert_ne!(kids[0], kids[1]);
 
-    let steer_reply = ask_lever(
-        &mut admin,
-        json!({ "op": "send", "thread": thread_a, "text": "focus-a" }),
-    );
-    assert_eq!(
-        steer_reply,
-        json!({ "reply": "steered", "thread": thread_a, "turn": turn_a1 })
-    );
+    assert_eq!(steer(&mut admin, &thread_a, "focus-a")["turn"], turn_a1);
     let a_events = turn_events(&mut peer_a, &thread_a, turn_a1);
     assert_eq!(text_of(&a_events), "A-steered:focus-a");
     assert_eq!(a_events.last().unwrap()["event"], "done");

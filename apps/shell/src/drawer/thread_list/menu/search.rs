@@ -389,7 +389,7 @@ impl AgentSurface {
         let agent = &self.model.read(cx).agent;
         let state = agent.state();
         if agent.project_form_open()
-            || state.is_busy()
+            || !state.may_leave()
             || agent.fork_folders_open()
             || agent.confirm_delete()
             || agent.confirm_promotion()

@@ -428,7 +428,7 @@ impl AgentSurface {
                         "all-projects",
                         "",
                         ThreadAction::FocusProject(None),
-                        !controller.state.is_busy() && !controller.project.saving,
+                        controller.state.may_leave() && !controller.project.saving,
                         p,
                         cx,
                     )
@@ -761,7 +761,7 @@ impl AgentSurface {
             keys,
         } = meta;
         let state = &controller.state;
-        let free = !state.is_busy() && !controller.project.saving;
+        let free = state.may_leave() && !controller.project.saving;
         let back_to = state
             .beside_parent()
             .filter(|_| view == View::Thread)
@@ -1562,7 +1562,7 @@ impl AgentSurface {
     ) -> Div {
         let gutter = 12.;
         let state = &controller.state;
-        let free = !state.is_busy() && !controller.project.saving;
+        let free = state.may_leave() && !controller.project.saving;
         let fill = if p.is_dark() {
             style::mix(p.canvas, p.surface, 0.3)
         } else {

@@ -406,7 +406,13 @@ fn full_state() -> AgentState {
         models_chosen: true,
         no_harness: true,
         sending: Outgoing {
-            message: Some("not exposed".into()),
+            sent: 1,
+            opening: Vec::new(),
+            unanswered: vec![super::UnansweredSend {
+                key: "not exposed".into(),
+                thread: None,
+                message: "not exposed".into(),
+            }],
             answered: None,
         },
         model: text("m-1"),

@@ -92,6 +92,7 @@ pub(crate) enum Event {
     /// A send never reached Lever: a Stop came first, or Fulcrum would not
     /// give the Agent's hands back.
     SendNotSent {
+        thread: Option<String>,
         draft_key: Option<String>,
         message: String,
     },

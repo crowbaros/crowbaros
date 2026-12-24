@@ -110,6 +110,7 @@ impl SendRequest {
     ) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
             draft_key: None,
+            request: None,
             thread: None,
             retry: None,
             expected_start: None,
@@ -136,6 +137,7 @@ impl SendRequest {
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
             draft_key: None,
+            request: None,
             expected_start: None,
             project: None,
             thread: Some(thread.to_string()),
@@ -201,6 +203,7 @@ impl From<SendRequest> for ClientRequest {
     fn from(request: SendRequest) -> Self {
         Self::Send {
             draft_key: request.draft_key,
+            request: None,
             expected_start: request.expected_start,
             project: match request.project {
                 Some(crate::store::ThreadProject::Chosen(id)) => Some(id),
@@ -817,7 +820,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             if value.as_object().is_none_or(|fields| {
                 fields
                     .keys()
-                    .any(|name| !matches!(name.as_str(), "op" | "thread" | "task" | "text"))
+                    .any(|name| !matches!(name.as_str(), "op" | "thread" | "task" | "text" | "request"))
             }) {
                 return refused("Send text only for a recheck.");
             }
@@ -825,6 +828,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 thread: thread(value)?,
                 task: task.into(),
                 text: text.into(),
+                request: request_key(value)?,
             }
         }
         "tasks" => ClientRequest::Tasks {
@@ -871,7 +875,14 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "resolve-draft" => ClientRequest::ResolveDraft {
             key: draft_key(&value["key"])?,
         },
-        "send" => send(value)?.into(),
+        "send" => {
+            let key = request_key(value)?;
+            let mut request = ClientRequest::from(send(value)?);
+            if let ClientRequest::Send { request, .. } = &mut request {
+                *request = key;
+            }
+            request
+        }
         "stop-group" => {
             let Some(group) = filled(value, "group").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
                 return refused("Choose one group ID and its parent thread.");
@@ -1623,6 +1634,16 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     })
 }
 
+const MAX_REQUEST_KEY_BYTES: usize = 128;
+
+fn request_key(value: &Value) -> Decoded<Option<String>> {
+    let key = optional_filled(value, "request", "Expected request to be a non-empty string or null.")?;
+    if key.as_ref().is_some_and(|key| key.len() > MAX_REQUEST_KEY_BYTES) {
+        return refused("Expected a request ID of at most 128 bytes.");
+    }
+    Ok(key)
+}
+
 fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
     let Some(raw) = value.get("delegate") else {
         return Ok(None);
@@ -1847,6 +1868,7 @@ mod tests {
                 thread: thread(),
                 task: "task".into(),
                 text: "Check the fix".into(),
+                request: some("send-2"),
             },
             ClientRequest::Tasks {
                 thread: thread(),
@@ -1912,6 +1934,7 @@ mod tests {
             },
             ClientRequest::Send {
                 draft_key: None,
+                request: some("send-1"),
                 expected_start: None,
                 project: None,
                 thread: some("t-1"),
@@ -1973,6 +1996,7 @@ mod tests {
             ClientRequest::ResolveDraft { key: "a".repeat(32) },
             ClientRequest::Send {
                 draft_key: Some("a".repeat(32)),
+                request: None,
                 expected_start: None,
                 project: some("p-book"),
                 thread: None,

@@ -21,6 +21,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Antigravity Full access](antigravity-full-access-2026-12-23.md) | What a tool request says, the reported modes, the terminal sandbox and Full access through Lever |
 | [Installing Antigravity](antigravity-install-2026-12-12.md) | Lever Settings, the official CLI download, restart, existing programs and install conflicts |
 | [Messages without an answer](lever-unanswered-turns-2026-12-23.md) | What Codex, Claude Code, OpenCode and Antigravity report with no network, a lost connection, no sign-in and a limit, and what Lever makes of it |
+| [A follow-up while a command runs](lever-claude-follow-ups-2026-12-24.md) | How long Claude Code, Codex and OpenCode hold a message during a command, what `send_now` and `background_tasks` do, and both through Lever |
 | [Antigravity sign-in recovery](antigravity-sign-in-2026-12-12.md) | Per-instance login guidance and retrying a failed turn after the CLI regains access to a sign-in |
 | [Antigravity sign-in status](antigravity-sign-in-status-2026-12-23.md) | What `agy login --status` answers when signed in, without a keyring and for separate folders |
 | [Antigravity questions](antigravity-questions-2026-12-12.md) | Single and multiple choices, custom answers, Skip and Stop through the official CLI |

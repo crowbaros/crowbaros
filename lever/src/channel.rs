@@ -220,6 +220,7 @@ pub struct Peer {
     /// harness (such as `models` or `set-model`). Further requests from this
     /// peer stay buffered until that reply is delivered.
     waiting_reply: bool,
+    refusal_key: Option<String>,
     pending_search: Option<u64>,
     /// The peer has closed its sending side. It is still owed the replies to
     /// what it sent.
@@ -268,6 +269,7 @@ impl Peer {
             parting: false,
             held: false,
             waiting_reply: false,
+            refusal_key: None,
             pending_search: None,
             input_ended: false,
             lost: false,
@@ -339,7 +341,10 @@ impl Peer {
         if let Some(thread_id) = subscribe {
             self.subscriptions.insert(thread_id);
         }
-        self.queue(msg);
+        match self.refusal_key.take().filter(|_| msg.names_no_request()) {
+            Some(key) => self.queue(&msg.clone().for_request(key)),
+            None => self.queue(msg),
+        };
         if !self.closing {
             self.held = true;
         }
@@ -781,7 +786,8 @@ impl Peer {
             return;
         };
 
-        let outcome = service.dispatch_request(self.id, self.channel, self.process, &value, log);
+        let mut outcome = service.dispatch_request(self.id, self.channel, self.process, &value, log);
+        let refusal_key = refusal_key(&value);
         if value.get("op").and_then(Value::as_str) == Some("answer-secret")
             && let Some(fields) = value.get_mut("values").and_then(Value::as_object_mut)
         {
@@ -790,6 +796,11 @@ impl Peer {
                     drop(wire::SecretValue::new(text));
                 }
             }
+        }
+        if let Some(key) = &refusal_key
+            && outcome.reply.as_ref().is_some_and(ReplyFrame::names_no_request)
+        {
+            outcome.reply = outcome.reply.map(|reply| reply.for_request(key.clone()));
         }
         match outcome.reply {
             Some(reply) => {
@@ -813,6 +824,7 @@ impl Peer {
                     self.pending_search = Some(request);
                 } else {
                     self.waiting_reply = true;
+                    self.refusal_key = refusal_key;
                 }
             }
         }
@@ -821,6 +833,15 @@ impl Peer {
         }
         broadcasts.extend(outcome.broadcasts);
     }
+}
+
+fn refusal_key(request: &Value) -> Option<String> {
+    let field = match request["op"].as_str()? {
+        "send" | "recheck" => "request",
+        "resume" => "thread",
+        _ => return None,
+    };
+    request[field].as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -834,6 +855,7 @@ mod tests {
     struct FakeDispatcher {
         seen: Vec<Value>,
         reply_payload: ReplyFrame,
+        answers_later: bool,
     }
 
     impl RequestDispatcher for FakeDispatcher {
@@ -851,6 +873,7 @@ mod tests {
             DispatchResult {
                 reply: match request["op"].as_str() {
                     Some("search-history" | "models") => None,
+                    _ if self.answers_later => None,
                     _ => Some(self.reply_payload.clone()),
                 },
                 subscribe: None,
@@ -885,6 +908,7 @@ mod tests {
         let mut dispatcher = FakeDispatcher {
             seen: Vec::new(),
             reply_payload: wire::Reply::Ok.into(),
+            answers_later: false,
         };
         let (mut log, dir) = test_log("handshake");
 
@@ -983,6 +1007,7 @@ mod tests {
         let mut dispatcher = FakeDispatcher {
             seen: Vec::new(),
             reply_payload: wire::Reply::Ok.into(),
+            answers_later: false,
         };
         peer.finish_requests(&mut dispatcher, &mut log);
         let closed = EventFrame::from(wire::Event::Closed {
@@ -1076,6 +1101,61 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_refusal_says_which_message_or_thread_it_refuses_whenever_it_comes() {
+        let refused = |thread: Option<&str>| -> ReplyFrame {
+            wire::Reply::Error {
+                code: wire::ErrorCode::StorageError,
+                message: "The disk is full.".into(),
+                request: None,
+                thread: thread.map(str::to_owned),
+            }
+            .into()
+        };
+        for (request, key) in [
+            (
+                json!({"op":"send","thread":"t-1","text":"go","request":"send-1"}),
+                json!("send-1"),
+            ),
+            (
+                json!({"op":"recheck","thread":"t-1","request":"send-2"}),
+                json!("send-2"),
+            ),
+            (json!({"op":"send","thread":"t-1","text":"go"}), Value::Null),
+            (json!({"op":"resume","thread":"t-1"}), json!("t-1")),
+            (json!({"op":"set-model","thread":"t-1","model":"m"}), Value::Null),
+        ] {
+            for later in [false, true] {
+                let (mut peer, mut client, mut dispatcher) = versioned_peer(40);
+                let (mut log, dir) = test_log("refusal-key");
+                dispatcher.reply_payload = refused(None);
+                dispatcher.answers_later = later;
+                client.write_all(&frames::encode_frame(&request)).unwrap();
+                assert!(peer.on_readable(&mut dispatcher, &mut log).0);
+                if later {
+                    peer.deliver_reply(&refused(None), None);
+                }
+                assert!(peer.on_writable());
+                let reply: Value = frames::read_frame(&mut client, SURFACE_MAX_FRAME).unwrap();
+                assert_eq!(reply["request"], key, "{request} later: {later}");
+
+                dispatcher.answers_later = false;
+                dispatcher.reply_payload = refused(None);
+                client
+                    .write_all(&frames::encode_frame(&json!({"op":"status"})))
+                    .unwrap();
+                peer.dispatch(&mut dispatcher, &mut log);
+                assert!(peer.on_readable(&mut dispatcher, &mut log).0);
+                assert!(peer.on_writable());
+                let next: Value = frames::read_frame(&mut client, SURFACE_MAX_FRAME).unwrap();
+                assert_eq!(next["request"], Value::Null, "the next refusal is about something else");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+        let named = refused(Some("t-2"));
+        assert!(!named.names_no_request());
+    }
+
     fn versioned_peer(id: u64) -> (Peer, UnixStream, FakeDispatcher) {
         let (server, mut client) = UnixStream::pair().unwrap();
         server.set_nonblocking(true).unwrap();
@@ -1083,6 +1163,7 @@ mod tests {
         let mut dispatcher = FakeDispatcher {
             seen: Vec::new(),
             reply_payload: wire::Reply::Ok.into(),
+            answers_later: false,
         };
         client
             .write_all(&frames::encode_frame(&json!({ "version": PROTOCOL_VERSION })))
@@ -1480,6 +1561,7 @@ mod tests {
             WireEvent::Steered {
                 thread: "t-1".into(),
                 turn: 1,
+                queued: None,
                 steer: crowbar_protocol::lever::SteerWire {
                     text: "Switch approach".into(),
                     at: None,

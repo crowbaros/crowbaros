@@ -538,13 +538,8 @@ fn the_persons_message_goes_before_a_notice_and_both_are_kept() {
     let child = scene.children[0].clone();
     finish_turn(&mut scene.svc, &scene.handle, &mut scene.log, &child, 1);
     let send = json!({"op":"send","thread":"parent","text":"Use the second draft"});
-    assert!(
-        scene
-            .svc
-            .handle_request(1, true, false, &send, &mut scene.log)
-            .reply
-            .is_none()
-    );
+    let sent = scene.svc.handle_request(1, true, false, &send, &mut scene.log).reply;
+    assert_eq!(sent.unwrap()["state"], "steering");
     scene.wake();
     let steers = scene.steers();
     assert_eq!(steers.len(), 1);

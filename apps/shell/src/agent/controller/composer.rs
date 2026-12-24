@@ -45,7 +45,7 @@ pub(super) struct Composer {
     pub(super) delegates: HashMap<String, TurnDelegate>,
     pub(super) notices: IntakeNotices,
     pub(super) current_draft: String,
-    pub(super) submitted: Option<Submission>,
+    pub(super) submitted: Vec<Submission>,
     pub(super) waiting_for_save: Option<AgentEffect>,
     pub(super) checking_receipt: bool,
     pub(super) save_failed: bool,
@@ -82,7 +82,7 @@ impl Composer {
             delegates: HashMap::new(),
             notices: IntakeNotices::default(),
             current_draft: String::new(),
-            submitted: None,
+            submitted: Vec::new(),
             waiting_for_save: None,
             checking_receipt: false,
             save_failed: false,
@@ -962,9 +962,11 @@ impl Composer {
         before != self.unsent_threads.len() || was_active
     }
 
-    pub(super) fn acknowledge(&mut self, thread: &str, open: bool) -> Option<String> {
-        let sent = self.submitted.take()?;
-        self.checking_receipt = false;
+    pub(super) fn acknowledge(&mut self, from: Option<&str>, thread: &str, open: bool) -> Option<String> {
+        let sent = self.forget_submission(from)?;
+        if sent.key.is_some() {
+            self.checking_receipt = false;
+        }
         let owner = sent.owner;
         self.rechecks.remove(&owner);
         self.ignored.remove(&owner);

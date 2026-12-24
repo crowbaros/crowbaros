@@ -3756,9 +3756,9 @@ fn only_queued_messages_that_need_a_live_caller_are_withdrawn_on_recovery() {
         );
         for (id, expected) in [
             ("person", "queued"),
-            ("ordinary", "queued"),
+            ("ordinary", "uncertain"),
             ("sent", "dropped"),
-            ("steer", "dropped"),
+            ("steer", "uncertain"),
             ("maybe", "uncertain"),
         ] {
             let state: String = store

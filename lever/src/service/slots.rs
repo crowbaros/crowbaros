@@ -1941,6 +1941,10 @@ impl Service {
 
     pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {
         self.forget_hold(key);
+        if let Some(thread) = key.thread_id() {
+            let ended = self.record().end_moved_commands(thread, log);
+            self.defer_broadcasts(ended);
+        }
         self.resolve_pending_fork_discard_for_stop(key);
         if let Some(harness) = self.harnesses.harness_mut(key) {
             harness.prepare_stop();

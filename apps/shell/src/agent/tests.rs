@@ -3164,7 +3164,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
     );
     assert_eq!(s.mark(), Mark::Working);
     assert!(s.can_send(), "terminal work must not prevent a second thread");
-    assert!(s.select_thread(None));
+    s.select_thread(None);
     s.apply(
         AgentEvent::Message {
             thread: "old-subscription".into(),
@@ -3229,10 +3229,8 @@ fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark
     s.on_drawer_closed();
     assert!(s.list_view());
     s.select_thread(Some("new".into()));
-    assert!(
-        !s.select_thread(Some("old".into())),
-        "a pending history read must not land in another thread"
-    );
+    s.select_thread(Some("old".into()));
+    assert!(s.loading(), "it waits for the history of the thread it shows now");
     s.on_drawer_closed();
     s.on_drawer_opened();
     assert!(!s.list_view());
@@ -3280,7 +3278,6 @@ fn a_background_archive_does_not_unlock_a_pending_history_read() {
         true,
     );
     assert!(s.loading());
-    assert!(!s.select_thread(Some("another".into())));
     assert_eq!(s.thread(), Some("selected"));
 }
 
@@ -3294,7 +3291,7 @@ fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
     state.set_pending_mode_for_test(Some("plan".into()));
     state.set_default_mode_for_test(Some("ask-first".into()));
     state.apply(activity(&["working"], &["waiting"]), false);
-    assert!(state.select_thread(None));
+    state.select_thread(None);
     assert!(state.can_send());
     assert!(!state.can_stop());
     assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
@@ -3962,7 +3959,7 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
         },
         true,
     );
-    assert!(state.select_thread(None));
+    state.select_thread(None);
     assert_eq!(
         (state.shown_model().as_deref(), state.shown_effort().as_deref()),
         (Some("other/tiny"), Some("high"))
@@ -4215,7 +4212,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
         },
         true,
     );
-    assert!(state.select_thread(None));
+    state.select_thread(None);
     assert_eq!(state.harness_commands(), [named("review")]);
 }
 
@@ -4564,6 +4561,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
     });
     sender.dispatch(AgentCommand::Send {
         draft_key: None,
+        request: None,
         project: Some(Box::new(crowbar_protocol::lever::ProjectSummary {
             archive: None,
             start: Default::default(),
@@ -5043,7 +5041,7 @@ fn transient_resume_recovery(leave_thread: bool, returned: bool) {
             sender.send_message(state.thread().map(str::to_string), "continue".into(), None);
         }
         if busy && leave_thread {
-            assert!(state.select_thread(None));
+            state.select_thread(None);
             sender.select(None);
             sender.dispatch(AgentCommand::RefreshStatus);
         }
@@ -5132,7 +5130,7 @@ fn a_failed_writer_clone_keeps_first_connection_thread_discovery() {
 fn queued_recovery_keeps_the_new_composer_selected() {
     let mut state = connected_state(false);
     state.set_thread_for_test(Some("old".into()));
-    assert!(state.select_thread(None));
+    state.select_thread(None);
     assert!(!state.apply(
         AgentEvent::Recovered(ResumedThread {
             needs_history: false,
@@ -5407,7 +5405,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     assert_eq!(sub.acts.len(), 1);
 }
 
-fn lever_event(value: serde_json::Value) -> AgentEvent {
+pub(super) fn lever_event(value: serde_json::Value) -> AgentEvent {
     parse_agent_event(&value).unwrap()
 }
 
@@ -5531,23 +5529,19 @@ fn a_reconnect_that_cannot_resume_leaves_no_cached_subagent_working_or_its_reque
 
 #[test]
 fn only_a_new_turn_receipt_uses_the_outgoing_message_and_the_echo_has_the_last_word() {
-    for event in ["sent", "queued", "steered", "error", "disconnected", "other thread"] {
+    for event in ["sent", "queued", "error", "disconnected", "other thread"] {
         let mut state = connected_state(true);
         state.select_thread(Some("bay".into()));
-        state.begin_sending("Follow up");
+        let key = state.begin_sending("Follow up", None);
         let received = match event {
-            "queued" => AgentEvent::QueueTaken {
-                thread: "bay".into(),
-                turn: 1,
-            },
-            "steered" => AgentEvent::SteerTaken {
+            "queued" => AgentEvent::MessageSaved {
                 thread: "bay".into(),
                 turn: 1,
             },
             "error" => AgentEvent::Error {
                 code: ErrorCode::Working,
                 message: "Busy".into(),
-                request: None,
+                request: Some(key),
             },
             "disconnected" => AgentEvent::Disconnected,
             "other thread" => AgentEvent::Sent {
@@ -5660,13 +5654,32 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
     assert!(state.steering());
     state.set_sending_for_test(true);
     state.apply(
-        lever_event(serde_json::json!({ "reply": "steered", "thread": "t-1", "turn": 1 })),
+        lever_event(serde_json::json!({
+            "reply": "queued", "thread": "t-1", "turn": 1, "queued": "q-2", "state": "steering"
+        })),
         true,
     );
     assert!(!state.sending(), "the reply ends the sending");
     state.apply(
-        lever_event(serde_json::json!({ "event": "steered", "thread": "t-1", "turn": 1, "text": "Also the docs" })),
+        lever_event(serde_json::json!({
+            "event": "queued", "thread": "t-1", "turn": 1, "queued": "q-2", "text": "Also the docs", "state": "steering"
+        })),
         true,
+    );
+    assert_eq!(state.turns()[0].queued.len(), 1);
+    assert!(
+        !state.has_pending_follow_up(),
+        "the harness has it, so the next one follows it"
+    );
+    state.apply(
+        lever_event(serde_json::json!({
+            "event": "steered", "thread": "t-1", "turn": 1, "queued": "q-2", "text": "Also the docs"
+        })),
+        true,
+    );
+    assert!(
+        state.turns()[0].queued.is_empty(),
+        "it shows once, at its place in the turn"
     );
     state.apply(
         lever_event(serde_json::json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "Took it." })),

@@ -657,12 +657,15 @@ impl<'a> Recorded<'a> {
 
     /// Whether something of a thread waits or is on its way besides a turn:
     /// a queued message, a steered message the harness has yet to answer, a
-    /// request, or a subagent that works.
+    /// request, a subagent that works, or a command in the background.
     pub(super) fn holds_work(&self, thread_id: &str) -> bool {
+        self.holds_a_message_back(thread_id) || self.turns.has_work_beside_a_turn(thread_id)
+    }
+
+    pub(super) fn holds_a_message_back(&self, thread_id: &str) -> bool {
         self.has_queued(thread_id)
             || self.turns.has_pending_steer(thread_id)
             || self.turns.has_waiting_request(thread_id)
-            || self.turns.has_working_subagent(thread_id)
     }
 
     /// Whether the person's Stop of a thread stands: it holds until their
@@ -753,9 +756,8 @@ impl<'a> Recorded<'a> {
             .map(|sub| sub.thread_id.clone())
     }
 
-    /// Whether a subagent of a thread works.
-    pub(super) fn has_working_subagent(&self, thread_id: &str) -> bool {
-        self.turns.has_working_subagent(thread_id)
+    pub(super) fn has_work_beside_a_turn(&self, thread_id: &str) -> bool {
+        self.turns.has_work_beside_a_turn(thread_id)
     }
 
     /// A subagent that works, by Lever's ID for it.
@@ -794,11 +796,6 @@ impl<'a> Recorded<'a> {
     /// Whether a request of one of the thread's subagents waits.
     pub(super) fn subagent_request_waits(&self, thread_id: &str) -> bool {
         self.turns.has_waiting_subagent_request(thread_id)
-    }
-
-    /// Whether neither a turn nor a subagent of a thread works.
-    pub(super) fn nothing_works_for(&self, thread_id: &str) -> bool {
-        self.turns.nothing_works_for(thread_id)
     }
 
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
@@ -1537,10 +1534,10 @@ impl<'a> Recorded<'a> {
                 parent.activity = self.parent_activity(&parent.thread);
             }
             let has_working_turn = self.turns.has_working_turn(&thread.id);
-            let has_working_subagent = self.turns.has_working_subagent(&thread.id);
+            let works_beside_a_turn = self.turns.has_work_beside_a_turn(&thread.id);
             let has_waiting_request = self.waiting_on_person(&thread.id);
             self.journal
-                .overlay_thread_summary(thread, has_working_turn, has_working_subagent, has_waiting_request);
+                .overlay_thread_summary(thread, has_working_turn, works_beside_a_turn, has_waiting_request);
         }
         Ok(threads)
     }
@@ -1559,6 +1556,11 @@ impl<'a> Recorded<'a> {
         let mut record = self.store.get_thread_turns(thread_id, first, last)?;
         if let Some(record) = record.as_mut() {
             self.journal.overlay_thread_record(thread_id, record);
+            for queued in record.turns.iter_mut().flat_map(|turn| &mut turn.queued) {
+                if queued.state.awaits_harness() && !self.turns.steer_is_pending(&queued.id) {
+                    queued.state = QueuedState::Uncertain;
+                }
+            }
         }
         Ok(record)
     }
@@ -3338,6 +3340,33 @@ impl<'a> Recorder<'a> {
                 None
             }
         }
+    }
+
+    pub(super) fn end_moved_commands(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        for (call_id, turn, stop_asked) in self.turns.take_moved_commands(thread_id) {
+            let why = if stop_asked {
+                "Stopped."
+            } else {
+                "The harness ended before the command did."
+            };
+            let ended = ActPatch {
+                thread_id,
+                turn_number: turn,
+                harness_call_id: &call_id,
+                is_new: false,
+                kind: None,
+                title: None,
+                state: Some(&ActState::Failed),
+                detail: Some(why),
+                replace_detail: true,
+            };
+            broadcasts.extend(self.harness_act(&ended, log).map(|(_, event)| event));
+        }
+        if !broadcasts.is_empty() {
+            broadcasts.push(thread_updated(thread_id, ThreadChange::default()));
+        }
+        broadcasts
     }
 
     /// Writes an act the harness reports of a subagent in `turn`, and gives

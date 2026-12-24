@@ -1880,10 +1880,15 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
+        let moved = state.is_some_and(|state| self.turns.note_moved_command(thread_id, turn, harness_call_id, state));
         if let Some((act, event)) = self.record().harness_act(&patch, log) {
             broadcasts.push(event);
             self.show_capture_of_act(thread_id, harness_call_id, act);
             broadcasts.extend(self.record().child_task_activity(thread_id, log));
+        }
+        if moved {
+            broadcasts.push(thread_updated(thread_id, ThreadChange::default()));
+            self.work_beside_a_turn_ended(thread_id);
         }
         Effects {
             broadcasts,

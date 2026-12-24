@@ -590,9 +590,13 @@ impl Service {
     }
 
     pub(super) fn free_for_machine_turn(&self, thread_id: &str) -> bool {
+        self.free_for_thread_message(thread_id) && !self.recorded().has_work_beside_a_turn(thread_id)
+    }
+
+    pub(super) fn free_for_thread_message(&self, thread_id: &str) -> bool {
         !self.machine_turns_stopped(thread_id)
             && !self.thread_busy(thread_id)
-            && !self.recorded().holds_work(thread_id)
+            && !self.recorded().holds_a_message_back(thread_id)
             && !self.loading_history(thread_id)
             && !self.captures.has_work_for_thread(thread_id)
     }

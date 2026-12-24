@@ -26,7 +26,7 @@ impl ProjectFormState {
 
     fn move_request(&self, state: &AgentState, id: &str, to: Option<&str>) -> Option<MoveToProject> {
         let thread = state.movable_thread().filter(|thread| thread.thread == id)?;
-        if !state.connected() || state.is_busy() {
+        if !state.connected() || state.is_busy() || state.sending() {
             return None;
         }
         Some(MoveToProject {

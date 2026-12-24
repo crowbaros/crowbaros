@@ -588,6 +588,27 @@ pub(crate) fn read_until(peer: &mut UnixStream, mut found: impl FnMut(&Value) ->
     }
 }
 
+pub(crate) fn steer_ends(peer: &mut UnixStream, thread: &str, text: &str, state: &str) -> Value {
+    write_frame(peer, &json!({"op":"send","thread":thread,"text":text})).unwrap();
+    let saved = read_until(peer, |frame| frame.get("reply").is_some());
+    assert_eq!(saved["reply"], "queued", "{saved}");
+    assert!(
+        matches!(saved["state"].as_str(), Some("steering" | "confirming")),
+        "{saved}"
+    );
+    let ended = read_until(peer, |frame| {
+        frame["queued"] == saved["queued"]
+            && (frame["event"] == "steered" || !matches!(frame["state"].as_str(), Some("steering" | "confirming")))
+    });
+    let came_to = ended["state"].as_str().unwrap_or("steered");
+    assert_eq!(came_to, state, "{ended}");
+    ended
+}
+
+pub(crate) fn steer(peer: &mut UnixStream, thread: &str, text: &str) -> Value {
+    steer_ends(peer, thread, text, "steered")
+}
+
 /// Sends a message, to a thread or to begin one, and returns the thread and the turn.
 pub(crate) fn send(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, u64) {
     write_frame(

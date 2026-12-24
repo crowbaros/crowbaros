@@ -1,0 +1,213 @@
+//! The commands and subagents a step waits on, and those Lever had Claude Code
+//! move to the background so that the person's message is read sooner.
+
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+pub(super) const RUNS_ON: &str =
+    "Moved to the background so that the Agent could read your message. Its output shows here once it ends.";
+const OUTPUT_BYTES: u64 = 16 * 1024;
+
+#[derive(Default)]
+pub(super) struct StepWork {
+    waited_on: HashMap<String, String>,
+    moved: HashMap<String, Moved>,
+}
+
+struct Moved {
+    task_id: String,
+    stop_asked: bool,
+}
+
+pub(super) struct EndedCommand {
+    pub(super) call_id: String,
+    pub(super) done: bool,
+    pub(super) detail: String,
+}
+
+impl StepWork {
+    pub(super) fn started(&mut self, task: &Value) {
+        if task["is_backgrounded"] == false
+            && task["owned_by_subagent"] != true
+            && task["parent_task_id"].is_null()
+            && let (Some(call_id), Some(task_id)) = (task["tool_use_id"].as_str(), task["task_id"].as_str())
+            && !call_id.is_empty()
+            && !task_id.is_empty()
+        {
+            self.waited_on.insert(call_id.to_owned(), task_id.to_owned());
+        }
+    }
+
+    pub(super) fn answered(&mut self, call_id: &str) {
+        self.waited_on.remove(call_id);
+    }
+
+    pub(super) fn step_ended(&mut self) {
+        self.waited_on.clear();
+    }
+
+    pub(super) fn take_waited_on(&mut self) -> Vec<(String, String)> {
+        self.waited_on.drain().collect()
+    }
+
+    pub(super) fn moved(&mut self, call_id: String, task_id: String) {
+        let stop_asked = false;
+        self.moved.insert(call_id, Moved { task_id, stop_asked });
+    }
+
+    pub(super) fn runs_on(&self, call_id: &str) -> bool {
+        self.moved.contains_key(call_id)
+    }
+
+    pub(super) fn take_to_stop(&mut self, only: Option<&str>) -> Vec<String> {
+        self.moved
+            .iter_mut()
+            .filter(|(call_id, _)| only.is_none_or(|only| only == call_id.as_str()))
+            .filter_map(|(_, moved)| (!std::mem::replace(&mut moved.stop_asked, true)).then(|| moved.task_id.clone()))
+            .collect()
+    }
+
+    pub(super) fn ended(&mut self, notification: &Value) -> Option<EndedCommand> {
+        let task_id = notification["task_id"].as_str()?;
+        let call_id = self
+            .moved
+            .iter()
+            .find_map(|(call_id, moved)| (moved.task_id == task_id).then(|| call_id.clone()))?;
+        self.moved.remove(&call_id);
+        let output = notification["output_file"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .and_then(|path| end_of_output(Path::new(path)));
+        let status = notification["status"].as_str().unwrap_or("completed");
+        let why = match status {
+            "completed" => None,
+            "stopped" => Some("Stopped."),
+            _ => Some(notification["summary"].as_str().unwrap_or("The command failed.").trim()),
+        };
+        let detail = [output.as_deref(), why]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(EndedCommand {
+            call_id,
+            done: status == "completed",
+            detail: if detail.is_empty() {
+                "It ended with no output.".to_owned()
+            } else {
+                detail
+            },
+        })
+    }
+}
+
+fn end_of_output(path: &Path) -> Option<String> {
+    let (mut file, meta) = crowbar_fs::open_regular_nonblock(path, None).ok()?;
+    let from = meta.len().saturating_sub(OUTPUT_BYTES);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(OUTPUT_BYTES).read_to_end(&mut bytes).ok()?;
+    let read = String::from_utf8_lossy(&bytes);
+    let text = if from == 0 {
+        read.trim().to_owned()
+    } else {
+        let whole_lines = read.split_once('\n').map_or(&*read, |(_, rest)| rest);
+        format!("…\n{}", whole_lines.trim())
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    fn started(call_id: &str, task_id: &str) -> Value {
+        json!({"tool_use_id": call_id, "task_id": task_id, "is_backgrounded": false})
+    }
+
+    fn scratch() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("lever-output-{}", crate::sys::random_hex(6)))
+    }
+
+    #[test]
+    fn only_what_the_main_session_waits_on_can_be_moved() {
+        for (field, value) in [
+            ("is_backgrounded", json!(true)),
+            ("is_backgrounded", Value::Null),
+            ("owned_by_subagent", json!(true)),
+            ("parent_task_id", json!("agent")),
+            ("tool_use_id", json!("")),
+            ("task_id", json!("")),
+        ] {
+            let mut work = StepWork::default();
+            let mut task = started("call", "task");
+            task[field] = value;
+            work.started(&task);
+            assert_eq!(work.take_waited_on(), [], "{task}");
+        }
+        let mut work = StepWork::default();
+        work.started(&started("over", "gone"));
+        work.started(&started("call", "task"));
+        work.answered("over");
+        assert_eq!(work.take_waited_on(), [("call".into(), "task".into())]);
+        assert_eq!(work.take_waited_on(), [], "it is asked for once");
+    }
+
+    #[test]
+    fn a_moved_command_ends_once_with_its_output_and_why_it_ended() {
+        let file = scratch();
+        std::fs::write(&file, "one\ntwo\n").unwrap();
+        for (status, output, done, detail) in [
+            ("completed", file.to_str(), true, "one\ntwo"),
+            ("completed", None, true, "It ended with no output."),
+            (
+                "completed",
+                Some("/nonexistent/output"),
+                true,
+                "It ended with no output.",
+            ),
+            ("failed", file.to_str(), false, "one\ntwo\nfailed with exit code 3"),
+            ("stopped", None, false, "Stopped."),
+        ] {
+            let mut work = StepWork::default();
+            work.moved("call".into(), "task".into());
+            let mut told = json!({"task_id":"task","status":status,"summary":"failed with exit code 3"});
+            told["output_file"] = json!(output);
+            assert!(work.ended(&json!({"task_id":"other"})).is_none());
+            let ended = work.ended(&told).unwrap();
+            assert_eq!(
+                (ended.call_id.as_str(), ended.done, ended.detail.as_str()),
+                ("call", done, detail)
+            );
+            assert!(work.ended(&told).is_none());
+            assert!(!work.runs_on("call"));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn long_output_keeps_its_end_in_whole_lines(lines in prop::collection::vec("[a-zé]{0,300}", 0..200)) {
+            let file = scratch();
+            let written = lines.join("\n");
+            std::fs::write(&file, &written).unwrap();
+            let read = end_of_output(&file).unwrap_or_default();
+            std::fs::remove_file(&file).unwrap();
+            prop_assert!(read.len() as u64 <= OUTPUT_BYTES + "…\n".len() as u64);
+            match read.strip_prefix("…\n") {
+                None => prop_assert_eq!(read, written.trim()),
+                Some(end) => {
+                    prop_assert!(written.trim_end().ends_with(end));
+                    let before = &written.trim_end()[..written.trim_end().len() - end.len()];
+                    prop_assert!(before.trim_end_matches(' ').ends_with('\n') || end.is_empty(), "a line was cut");
+                }
+            }
+        }
+    }
+}
