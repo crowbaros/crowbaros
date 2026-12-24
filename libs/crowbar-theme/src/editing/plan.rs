@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Group, Role, formats::retone};
-use crate::extract::Study;
-use crate::{Appearance, ThemeColors, color::Rgb, contrast_ratio, ensure_contrast, mix};
+use crate::{Appearance, ThemeColors, accessibility, color::Rgb, contrast_ratio, ensure_contrast, extract::Study, mix};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Link {
     Linked,
     Custom,
-    Locked,
 }
 
 impl Link {
@@ -19,18 +17,15 @@ impl Link {
         match self {
             Self::Linked => "Linked",
             Self::Custom => "Custom",
-            Self::Locked => "Locked",
         }
     }
 }
 
-/// Each tone keeps its own edits underneath the shared locks.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// The colors chosen by hand. Every other role follows the palette it is resolved against.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ColorPlan {
-    custom: BTreeMap<Appearance, BTreeMap<Role, Rgb>>,
-    locked: BTreeMap<Role, Rgb>,
-    primary: Option<Appearance>,
+    custom: BTreeMap<Role, Rgb>,
+    opened: BTreeSet<Role>,
 }
 
 pub(super) fn on_accent(accent: u32) -> u32 {
@@ -40,232 +35,179 @@ pub(super) fn on_accent(accent: u32) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LinkedFocus {
     accent: u32,
+    text: u32,
     line: u32,
     surfaces: [u32; 3],
     selection: Option<Rgb>,
-    fallback: u32,
 }
 
 impl LinkedFocus {
-    pub(super) fn new(colors: &ThemeColors, fallback: u32) -> Self {
+    pub(super) fn of(colors: &ThemeColors) -> Self {
         Self {
             accent: colors.accent,
+            text: colors.text,
             line: colors.line,
             surfaces: [colors.canvas, colors.surface, colors.surface_elevated],
             selection: colors.details.selection,
-            fallback,
         }
     }
 
-    pub(super) fn initial(&self, text: u32) -> u32 {
-        mix(self.accent, text, 0.2)
+    pub(super) fn tint(&self, base: &ThemeColors) -> u32 {
+        if base.focus == base.accent {
+            self.accent
+        } else {
+            mix(self.accent, self.text, 0.2)
+        }
     }
 
-    pub(super) fn resolve(&self, initial: u32) -> u32 {
-        crate::accessibility::focus_ink(ensure_contrast(initial, self.line, 3.), &self.surfaces, self.selection)
-            .unwrap_or(self.fallback)
-    }
-}
-
-fn opposite(tone: Appearance) -> Appearance {
-    if tone.is_dark() {
-        Appearance::Light
-    } else {
-        Appearance::Dark
+    pub(super) fn resolve(&self, tint: u32, fallback: u32) -> u32 {
+        accessibility::focus_ink(ensure_contrast(tint, self.line, 3.), &self.surfaces, self.selection)
+            .unwrap_or(fallback)
     }
 }
 
 impl ColorPlan {
-    /// Keep a duplicate's explicit details editable, so relinking can reveal their sources.
-    pub fn from_palette(tone: Appearance, colors: &mut ThemeColors) -> Self {
+    /// Keep a theme's explicit details, and every color that is not the one its link would give, as
+    /// choices. The palette is left with the linked colors beneath them, which relinking reveals.
+    pub fn from_palette(colors: &mut ThemeColors) -> Self {
+        let authored = colors.clone();
+        let mut custom: BTreeMap<Role, Rgb> = Role::ALL
+            .iter()
+            .filter_map(|&role| Some((role, role.take_detail(colors)?)))
+            .collect();
+        for role in derived() {
+            if let Some(linked) = replaced_link(role, &authored) {
+                custom.insert(role, Rgb::from_color(role.rgb(&authored)));
+                role.write(colors, Rgb::from_color(linked));
+            }
+        }
+        let mut plan = Self {
+            custom,
+            opened: BTreeSet::new(),
+        };
+        let shown = plan.resolve(colors);
+        for role in derived() {
+            let color = role.rgb(&authored);
+            if role.rgb(&shown) != color {
+                plan.custom.insert(role, Rgb::from_color(color));
+            }
+        }
+        plan.opened = plan.custom.keys().copied().collect();
+        plan
+    }
+
+    /// Only the colors chosen since the palette was opened, for a base in the other tone.
+    pub fn since_opened(&self) -> Self {
         let mut plan = Self::default();
-        for &role in Role::ALL {
-            if let Some(value) = role.take_detail(colors) {
-                plan.custom.entry(tone).or_default().insert(role, value);
+        for (&role, &color) in &self.custom {
+            if !self.opened.contains(&role) {
+                plan.set(role, color);
             }
         }
         plan
     }
 
     pub fn is_empty(&self) -> bool {
-        self.primary.is_none() && self.custom.is_empty() && self.locked.is_empty()
+        self.custom.is_empty()
     }
 
-    /// The source tone and its linked companion, in that order.
-    pub fn pair(&self) -> Option<(Appearance, Appearance)> {
-        self.primary.map(|source| (source, opposite(source)))
-    }
-
-    pub fn partner(&self, tone: Appearance) -> Option<Appearance> {
-        let (primary, other) = self.pair()?;
-        if tone == primary {
-            Some(other)
-        } else if tone == other {
-            Some(primary)
-        } else {
-            None
-        }
-    }
-
-    /// Pair this tone with its opposite, or switch sides of an existing pair.
-    pub fn companion(&mut self, tone: Appearance) -> Appearance {
-        if let Some(other) = self.partner(tone) {
-            return other;
-        }
-        self.primary = Some(tone);
-        opposite(tone)
-    }
-
-    /// Resolve the source first. A companion borrows its hues at the destination tone.
-    pub fn palette(
-        &self,
-        tone: Appearance,
-        study: Study,
-        sample: Rgb,
-        original: Option<(Appearance, &ThemeColors)>,
-    ) -> ThemeColors {
-        self.with_base(tone, study, sample, original, |plan, base| plan.resolve(tone, base))
-    }
-
-    pub(super) fn with_base<T>(
-        &self,
-        tone: Appearance,
-        study: Study,
-        sample: Rgb,
-        original: Option<(Appearance, &ThemeColors)>,
-        resolve: impl FnOnce(&Self, ThemeColors) -> T,
-    ) -> T {
-        let base = |variant| {
-            if let Some((source, colors)) = original
-                && study == Study::Natural
-                && variant == source
-                && sample.rgb() == colors.accent
-            {
-                return colors.clone();
-            }
-            study.palette(sample.rgb(), variant)
-        };
-        let Some(primary) = self.primary.filter(|&source| tone == opposite(source)) else {
-            return resolve(self, base(tone));
-        };
-        let source = self.resolve(primary, base(primary));
-        let target = study.palette(source.accent, tone);
-        let mut effective = self.clone();
-        for (&role, &color) in self.custom.get(&primary).into_iter().flatten() {
-            if role != Role::Accent && self.link(tone, role) == Link::Linked {
-                let paired = retone(color.rgb(), role.rgb(&target));
-                effective.custom.entry(tone).or_default().insert(role, paired);
-            }
-        }
-        resolve(&effective, target)
-    }
-
-    pub fn link(&self, tone: Appearance, role: Role) -> Link {
-        if self.locked.contains_key(&role) {
-            Link::Locked
-        } else if self.custom.get(&tone).is_some_and(|row| row.contains_key(&role)) {
+    pub fn link(&self, role: Role) -> Link {
+        if self.custom.contains_key(&role) {
             Link::Custom
         } else {
             Link::Linked
         }
     }
 
-    fn companion_source(&self, tone: Appearance, role: Role) -> Option<Appearance> {
-        let (primary, companion) = self.pair()?;
-        (tone == companion && (role == Role::Accent || self.link(primary, role) == Link::Custom)).then_some(primary)
+    /// The role that an automatic color follows.
+    pub fn follows(&self, role: Role) -> Option<Role> {
+        source(role).filter(|_| self.link(role) == Link::Linked)
     }
 
-    /// The role or companion source that an automatic color follows.
-    pub fn follows(&self, tone: Appearance, role: Role) -> Option<&'static str> {
-        if self.link(tone, role) != Link::Linked {
-            return None;
-        }
-        if let Some(primary) = self.companion_source(tone, role) {
-            return Some(primary.label());
-        }
-        Self::source(role).map(Role::label)
+    pub fn set(&mut self, role: Role, color: Rgb) {
+        self.custom.insert(role, color);
+        self.opened.remove(&role);
     }
 
-    fn source(role: Role) -> Option<Role> {
-        Some(match role {
-            Role::OnAccent | Role::Focus | Role::Hover | Role::Pressed | Role::Ansi6 | Role::Ansi14 => Role::Accent,
-            Role::Keyword | Role::Selection => Role::Focus,
-            Role::Comment | Role::Punctuation | Role::Ansi8 => Role::Muted,
-            Role::String | Role::Ansi2 | Role::Ansi10 => Role::Success,
-            Role::Number | Role::Ansi3 | Role::Ansi11 => Role::Warning,
-            Role::Ansi1 | Role::Ansi9 => Role::Danger,
-            Role::Ansi7 | Role::Ansi15 => Role::Text,
-            _ => return None,
-        })
+    pub fn relink(&mut self, role: Role) {
+        self.custom.remove(&role);
+        self.opened.remove(&role);
     }
 
-    pub(super) fn terminal_ink(
-        &self,
-        tone: Appearance,
-        colors: &ThemeColors,
-        base: &ThemeColors,
-        slot: Role,
-    ) -> Option<u32> {
-        let source = Self::source(slot)?;
-        let ink = source.rgb(colors);
-        (ink != source.rgb(base) && self.link(tone, slot) == Link::Linked).then_some(ink)
-    }
-
-    fn editable(&self, role: Role) -> Result<(), &'static str> {
-        if self.locked.contains_key(&role) {
-            return Err("Unlock this color before editing it.");
-        }
-        Ok(())
-    }
-
-    pub fn set(&mut self, tone: Appearance, role: Role, color: Rgb) -> Result<(), &'static str> {
-        self.editable(role)?;
-        self.custom.entry(tone).or_default().insert(role, color);
-        Ok(())
-    }
-
-    pub fn relink(&mut self, tone: Appearance, role: Role) -> Result<(), &'static str> {
-        self.editable(role)?;
-        if let Some(row) = self.custom.get_mut(&tone) {
-            row.remove(&role);
-            if row.is_empty() {
-                self.custom.remove(&tone);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn lock(&mut self, role: Role, colors: &ThemeColors) {
-        self.locked
-            .entry(role)
-            .or_insert_with(|| Rgb::from_color(role.rgb(colors)));
-    }
-
-    pub fn unlock(&mut self, role: Role) {
-        self.locked.remove(&role);
-    }
-
-    pub fn resolve(&self, tone: Appearance, base: ThemeColors) -> ThemeColors {
+    pub fn resolve(&self, base: &ThemeColors) -> ThemeColors {
         let mut colors = base.clone();
-        for (&role, &value) in self.custom.get(&tone).into_iter().flatten().chain(&self.locked) {
+        for (&role, &value) in &self.custom {
             role.write(&mut colors, value);
         }
-        let linked = |role| self.link(tone, role) == Link::Linked;
-        if colors.accent != base.accent {
-            if linked(Role::OnAccent) {
-                colors.on_accent = on_accent(colors.accent);
-            }
-            if linked(Role::Focus) {
-                let focus = LinkedFocus::new(&colors, base.focus);
-                colors.focus = focus.resolve(focus.initial(colors.text));
-            }
+        if colors.accent != base.accent && self.link(Role::OnAccent) == Link::Linked {
+            colors.on_accent = on_accent(colors.accent);
+        }
+        let focus = LinkedFocus::of(&colors);
+        if focus != LinkedFocus::of(base) && self.link(Role::Focus) == Link::Linked {
+            colors.focus = focus.resolve(focus.tint(base), base.focus);
         }
         for slot in Group::Terminal.roles() {
-            if let Some(ink) = self.terminal_ink(tone, &colors, &base, slot) {
-                let value = Rgb::from_color(ensure_contrast(ink, colors.canvas, 4.5));
-                slot.write(&mut colors, value);
+            if let Some(source) = self.follows(slot) {
+                let ink = source.rgb(&colors);
+                if ink != source.rgb(base) || colors.canvas != base.canvas {
+                    let ink = Rgb::from_color(terminal_ink(ink, colors.canvas));
+                    slot.write(&mut colors, ink);
+                }
             }
         }
         colors
     }
+}
+
+pub(super) fn terminal_ink(ink: u32, canvas: u32) -> u32 {
+    ensure_contrast(ink, canvas, 4.5)
+}
+
+fn derived() -> impl Iterator<Item = Role> {
+    Group::Terminal.roles().chain([Role::OnAccent, Role::Focus])
+}
+
+fn source(role: Role) -> Option<Role> {
+    Some(match role {
+        Role::OnAccent | Role::Focus | Role::Hover | Role::Pressed | Role::Ansi6 | Role::Ansi14 => Role::Accent,
+        Role::Keyword | Role::Selection => Role::Focus,
+        Role::Comment | Role::Punctuation | Role::Ansi8 => Role::Muted,
+        Role::String | Role::Ansi2 | Role::Ansi10 => Role::Success,
+        Role::Number | Role::Ansi3 | Role::Ansi11 => Role::Warning,
+        Role::Ansi1 | Role::Ansi9 => Role::Danger,
+        Role::Ansi7 | Role::Ansi15 => Role::Text,
+        _ => return None,
+    })
+}
+
+fn replaced_link(role: Role, colors: &ThemeColors) -> Option<u32> {
+    let color = role.rgb(colors);
+    let (linked, copied) = match role {
+        Role::OnAccent => (on_accent(colors.accent), false),
+        Role::Focus => {
+            let focus = LinkedFocus::of(colors);
+            let from = |tint| focus.resolve(tint, color);
+            let linked = from(mix(colors.accent, colors.text, 0.2));
+            (linked, color == colors.accent || color == from(colors.accent))
+        }
+        _ => {
+            let ink = source(role)?.rgb(colors);
+            (terminal_ink(ink, colors.canvas), color == ink)
+        }
+    };
+    (color != linked && !copied).then_some(linked)
+}
+
+/// The same design in the opposite tone: its hues at the lightness that tone needs, and readable.
+pub fn counterpart(colors: &ThemeColors, from: Appearance) -> ThemeColors {
+    let tone = from.opposite();
+    let target = Study::Natural.palette(colors.accent, tone);
+    let mut plan = ColorPlan::default();
+    for &role in Role::ALL {
+        let follows = role == Role::Accent || role == Role::OnAccent || role.detail(colors) == Some(None);
+        if !follows {
+            plan.set(role, retone(role.rgb(colors), role.rgb(&target)));
+        }
+    }
+    accessibility::display_colors(tone, &plan.resolve(&target)).colors
 }

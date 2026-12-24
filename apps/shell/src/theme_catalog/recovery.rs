@@ -99,7 +99,7 @@ impl Recovery {
         {
             return saved.clone();
         }
-        let mut safe = embedded(preferences, preferences.studio, catalog);
+        let mut safe = reset(preferences, catalog);
         safe.saved.revision = revision;
         safe.saved.catalog.shipped_backgrounds.clear();
         safe
@@ -251,18 +251,15 @@ pub(crate) fn fallback(reduced_motion: bool, catalog: Option<&ThemeCatalog>) -> 
     )
 }
 
-pub(crate) fn reset(current: &Preferences, catalog: Option<&ThemeCatalog>) -> Update {
-    embedded(current, false, catalog)
+#[cfg(test)]
+pub(crate) fn showing(theme: &crowbar_theme::Theme) -> ThemeCatalog {
+    let mut catalog = fallback(true, None).saved.catalog;
+    catalog.active = ActiveTheme::from_theme(theme, None);
+    catalog
 }
 
-fn embedded(current: &Preferences, studio: bool, catalog: Option<&ThemeCatalog>) -> Update {
-    let preferences = Preferences {
-        studio,
-        reduced_motion: current.reduced_motion,
-        high_contrast: current.high_contrast,
-        ..Preferences::default()
-    };
-    let active = crate::theme::embedded(&preferences);
+pub(crate) fn reset(current: &Preferences, catalog: Option<&ThemeCatalog>) -> Update {
+    let active = ActiveTheme::fallback();
     Update {
         saved: Appearance {
             revision: 0,
@@ -271,12 +268,15 @@ fn embedded(current: &Preferences, studio: bool, catalog: Option<&ThemeCatalog>)
             wallpaper: None,
             catalog: ThemeCatalog {
                 active_in_catalog: false,
+                shipped_backgrounds: vec![active.builtin_wallpaper.background_filename().to_owned()],
                 active,
-                shipped_backgrounds: vec![preferences.wallpaper.background_filename().to_owned()],
                 original_family: None,
                 themes: catalog.map_or_default(|current| current.themes.clone()),
             },
-            preferences,
+            preferences: Preferences {
+                reduced_motion: current.reduced_motion,
+                ..Preferences::default()
+            },
         },
         image: None,
     }

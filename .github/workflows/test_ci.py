@@ -1759,8 +1759,8 @@ class SuiteTimes(unittest.TestCase):
         self.assertNotIn('Flaky', summary)
         self.assertEqual(self.lever(two_tests, passed[1], suite='Lever 2 of 2')[1], [asked_first[0], asked_first[2]])
 
-        names = [f'm::t{n}' for n in range(9)]
-        for failing, again in ((2, True), (3, False)):
+        names = [f'm::t{n}' for n in range(21)]
+        for failing, again in ((lever_tests.RETRIES, True), (lever_tests.RETRIES + 1, False)):
             mine = names[::3]
             runs = [self.lever_listing([(suite, name) for name in names]),
                     self.lever_program(suite, passed=mine[failing:], failed=mine[:failing])]

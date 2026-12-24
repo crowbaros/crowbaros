@@ -83,9 +83,6 @@ pub(crate) enum SearchLaunch {
     ProjectSettings(String),
 }
 
-/// Base's desktop entry for Theme Studio.
-pub(crate) const THEME_STUDIO_DESKTOP: &str = "/usr/share/applications/com.crowbaros.ThemeStudio.desktop";
-
 /// Each icon the launcher service draws is a square this many pixels on a
 /// side.
 pub(crate) const ICON_EDGE: usize = crowbar_protocol::launcher::ICON_EDGE as usize;
@@ -339,9 +336,7 @@ impl LauncherClient {
 
     pub(crate) fn appearance(&self) -> Result<Appearance> {
         let snapshot: Appearance = self.request_bounded(&Request::Appearance {}, MAX_APPEARANCE_REPLY_BYTES)?;
-        if snapshot.preferences.schema_version != crowbar_theme::SCHEMA_VERSION
-            || snapshot.catalog.active.schema_version != crowbar_theme::SCHEMA_VERSION
-        {
+        if snapshot.catalog.active.schema_version != crowbar_theme::SCHEMA_VERSION {
             bail!("Unsupported appearance version");
         }
         Ok(snapshot)
@@ -461,9 +456,14 @@ impl LauncherClient {
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
     /// service via `crowbar-actions`.
-    pub(crate) fn launch_desktop_sync(&self, desktop: &str, compositor: &CompositorClient) -> Result<()> {
+    pub(crate) fn launch_desktop_sync(
+        &self,
+        desktop: &str,
+        args: &[String],
+        compositor: &CompositorClient,
+    ) -> Result<()> {
         let socket = self.socket.as_deref().context("No launcher service")?;
-        crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[], activation_token(compositor))
+        crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), args, activation_token(compositor))
             .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
     }
 
@@ -824,8 +824,8 @@ mod tests {
             json!({"op":"open_folder","folder":folder}),
             json!({"op":"open_terminal"}),
             json!({"op":"open_browser"}),
-            json!({"op":"customize_theme","trial_id":"1"}),
-            json!({"op":"launch","desktop":crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP}),
+            json!({"op":"launch","desktop":wire::THEME_STUDIO_DESKTOP,"args":["crowbar-theme-studio://nord"]}),
+            json!({"op":"launch","desktop":wire::THEME_STUDIO_DESKTOP}),
         ];
         for (replies, token) in [(TOLD, Some("0123456789abcdef")), (REFUSED, None)] {
             if let Some(token) = token {
@@ -868,8 +868,8 @@ mod tests {
             assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
             client.open_browser(compositor.clone(), tx);
             assert!(matches!(rx.recv_blocking(), Ok(Event::BrowserLaunch(Ok(())))));
-            client.customize(Some("1".into()), &compositor).unwrap();
-            client.customize(None, &compositor).unwrap();
+            client.launch_theme_studio(Some("nord"), &compositor).unwrap();
+            client.launch_theme_studio(None, &compositor).unwrap();
             service.join().unwrap();
             fulcrum.join().unwrap();
         }
@@ -1305,7 +1305,7 @@ mod tests {
         });
         let valid = json!({
             "id":"nord","design":key.design,"favorite":true,"recent_rank":1,
-            "personal_theme":false,"background":"coast.png"
+            "background":"coast.png"
         });
         let bad_pictures = [
             ("width", json!(385)),
@@ -1650,6 +1650,8 @@ mod tests {
     #[test]
     fn saved_preferences_and_places_come_back_as_the_reply_holds_them() {
         let saved = json!({"schema_version": 1, "layout": "gb", "repeat": {"delay": 250.5}});
+        let mut other_version = snapshot(json!({}), Value::Null);
+        other_version["active"]["schema_version"] = json!(2);
         let replies = vec![
             line(json!({"ok": true, "preferences": saved})),
             line(json!({"ok": true, "preferences": null})),
@@ -1663,17 +1665,11 @@ mod tests {
             line(json!({"ok": true, "pins": null})),
             line(json!({"ok": true})),
             line(json!({"ok": true, "pins": "foot.desktop"})),
-            line(snapshot(
-                json!({"schema_version": 1, "theme": "light", "wallpaper": "nightwatch", "studio": true, "reduced_motion": false}),
-                Value::Null,
-            )),
-            line(snapshot(
-                json!({"schema_version": 2, "theme": "light", "wallpaper": "nightwatch", "studio": true, "reduced_motion": false}),
-                Value::Null,
-            )),
+            line(snapshot(json!({"reduced_motion": false}), Value::Null)),
+            line(other_version),
             line(snapshot(Value::Null, Value::Null)),
             line(json!({"ok": true})),
-            line(snapshot(json!({"theme": "light"}), Value::Null)),
+            line(snapshot(json!({"reduced_motion": "no"}), Value::Null)),
             line(json!({"ok": false, "error": "no"})),
         ];
         let (client, asked) = answering(replies);
@@ -1702,9 +1698,6 @@ mod tests {
         assert_eq!(
             client.appearance().unwrap().preferences,
             Preferences {
-                theme: crate::theme::Theme::Light,
-                wallpaper: crate::theme::Wallpaper::Nightwatch,
-                studio: true,
                 reduced_motion: false,
                 ..Preferences::default()
             }
@@ -1723,7 +1716,7 @@ mod tests {
     #[test]
     fn entries_themes_and_wallpaper_are_refused_where_a_reply_lacks_what_they_need() {
         let nord = crowbar_theme::builtin::nord();
-        let active = crowbar_theme::ActiveTheme::from_theme(nord.clone(), false, None);
+        let active = crowbar_theme::ActiveTheme::from_theme(&nord, None);
         let icon = json!({"width": 48, "height": 48, "rgba": ""});
         let info = json!({"revision": "ab".repeat(16), "width": 2, "height": 1});
         let appearance = |fields: Value| {
@@ -2041,10 +2034,9 @@ mod tests {
             }))]);
             let saved = client.appearance().unwrap();
             let catalog = saved.catalog;
-            let identity =
-                saved
-                    .preferences
-                    .identity(&catalog.active, saved.wallpaper.as_ref(), &catalog.shipped_backgrounds);
+            let identity = catalog
+                .active
+                .identity(saved.wallpaper.as_ref(), &catalog.shipped_backgrounds);
             assert_eq!(identity, case.expected, "{}", case.name);
             assert_eq!(identity.selected_background(), case.selected, "{}", case.name);
             let requests = asked.join().unwrap();
@@ -2053,13 +2045,13 @@ mod tests {
     }
 
     #[test]
-    fn malformed_appearance_replies_leave_the_shell_with_fresh_defaults_at_startup() {
+    fn malformed_appearance_replies_are_refused() {
         let invalid = [
-            json!([1, "light", "quiet-signal", true, false]),
-            json!([1, "light", true, false, "quiet-signal"]),
-            json!({"schema_version": 1, "theme": "light", "studio": true, "reduced_motion": false}),
-            json!({"schema_version": 1, "theme": "light", "studio": true, "reduced_motion": false, "wallpaper": "unknown"}),
-            json!({"schema_version": 1, "theme": "light", "studio": true, "reduced_motion": false, "wallpaper": "nightwatch", "extra": true}),
+            json!([]),
+            json!("dark"),
+            json!({"reduced_motion": "yes"}),
+            json!({"text_size": 900}),
+            json!({"icons": {"treatment": "unknown"}}),
         ];
         let replies = invalid
             .iter()
@@ -2067,12 +2059,7 @@ mod tests {
             .collect();
         let (client, asked) = answering(replies);
         for value in invalid {
-            let prefs = client.appearance().ok().map(|s| s.preferences);
-            assert!(prefs.is_none(), "{value}");
-            assert_eq!(
-                prefs.unwrap_or_else(crate::theme::before_any_is_read),
-                Preferences::default()
-            );
+            assert!(client.appearance().is_err(), "{value}");
         }
         asked.join().unwrap();
     }

@@ -47,7 +47,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let paths = AppearancePaths::in_dir(root.path().join("crowbaros"), root.path().join("themes"))
             .with_session_bus(format!("unix:path={}", root.path().join("missing").display()));
-        paths.theme_store().apply_theme("nord", None, None).unwrap();
+        paths.theme_store().apply_theme("nord", None).unwrap();
         std::fs::create_dir(root.path().join("ghostty")).unwrap();
         let config = root.path().join("ghostty/config");
         let mine = "# config-file = ../crowbaros/ghostty.conf\nfont-size = 15\n";
@@ -59,12 +59,12 @@ mod tests {
 
     #[test]
     fn a_text_size_change_rewrites_the_linked_palette_with_a_font_size_and_asks_for_a_reload() {
-        use crate::appearance::{AppearanceSetArgs, NoAnimations, TextSize, set_with_motion};
+        use crate::appearance::{AppearanceSetArgs, TextSize, apply};
 
         let root = tempfile::tempdir().unwrap();
         let paths = AppearancePaths::in_dir(root.path().join("crowbaros"), root.path().join("themes"))
             .with_session_bus(format!("unix:path={}", root.path().join("missing").display()));
-        paths.theme_store().apply_theme("nord", None, None).unwrap();
+        paths.theme_store().apply_theme("nord", None).unwrap();
         std::fs::create_dir(root.path().join("ghostty")).unwrap();
         let config = "config-file = ../crowbaros/ghostty.conf\nfont-size = 10\n";
         std::fs::write(root.path().join("ghostty/config"), config).unwrap();
@@ -77,8 +77,8 @@ mod tests {
                 text_size: TextSize::new(px),
                 ..Default::default()
             };
-            let saved = set_with_motion(&paths, &changes, &NoAnimations).unwrap();
-            assert_eq!(saved.applications.unwrap().ghostty, AppStatus::ReloadFailed, "{px}");
+            let saved = apply(&paths, &changes.into()).unwrap();
+            assert_eq!(saved.applications.ghostty, AppStatus::ReloadFailed, "{px}");
             let expected = format!("{colors}{}", line.unwrap_or_default());
             assert_eq!(std::fs::read_to_string(&palette).unwrap(), expected, "{px}");
         }
@@ -93,7 +93,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let paths = AppearancePaths::in_dir(root.path().join("crowbaros"), root.path().join("themes"))
             .with_session_bus(format!("unix:path={}", root.path().join("missing").display()));
-        paths.theme_store().apply_theme("nord", None, None).unwrap();
+        paths.theme_store().apply_theme("nord", None).unwrap();
         let sync = || crate::appearance::sync_apps(&paths).unwrap().ghostty;
         let dir = root.path().join("ghostty");
         std::fs::create_dir(&dir).unwrap();

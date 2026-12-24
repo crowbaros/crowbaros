@@ -65,7 +65,7 @@ identical SHA-256 digests. Other encoder versions may change file sizes.
 
 Run `cargo test --locked --all-features -p crowbar-theme --test families bundles::graphite::`.
 Both variants resolved with an empty catalog and no contrast warnings.
-All 76 shared review pairs per variant passed, including all 16 ANSI inks,
+All 70 shared review pairs per variant passed, including all 16 ANSI inks,
 syntax, statuses, focus, selection and overlay fallbacks. The lowest text
 ratios were 4.590:1 in Dark and 4.622:1 in Daylight, both on the terminal
 selection. The lowest control boundary ratios were 3.217:1 on Dark's

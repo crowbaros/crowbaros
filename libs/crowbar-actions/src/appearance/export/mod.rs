@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! Review and export an independent theme without reading desktop preferences.
+//! Review and export a theme without reading desktop preferences.
 
 mod destination;
 mod source;
 #[cfg(test)]
 mod tests;
 
-use super::{AppearancePaths, drafts::DraftSummary};
+use super::AppearancePaths;
 use crate::ActionError;
 use crowbar_theme::validation::{Attribution, Exclusion, PortableBundle, WallpaperChoice};
 use destination::Destination;
@@ -29,13 +29,11 @@ pub struct ThemeExportArgs {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum ExportSource {
-    Draft {
-        draft: String,
-        expected_revision: u64,
+    Theme {
+        theme: String,
+        expected_version: String,
         author: String,
         license: String,
-        #[serde(default)]
-        include_generated: bool,
     },
     Bundle {
         bundle: PathBuf,
@@ -54,7 +52,7 @@ pub enum ExportSource {
 fn source_object<'de, D: Deserializer<'de>>(d: D) -> Result<ExportSource, D::Error> {
     let fields = Map::<String, Value>::deserialize(d)?;
     ExportSource::deserialize(Value::Object(fields)).map_err(|_| {
-        de::Error::custom("Choose a saved draft with revision, public author and license, or a local bundle.")
+        de::Error::custom("Choose a theme with its version, public author and license, or a local bundle.")
     })
 }
 
@@ -137,35 +135,15 @@ impl ExportReport {
 
 /// Preview the choices, or write a new folder if the supplied review still matches.
 pub fn export(paths: &AppearancePaths, args: &ThemeExportArgs) -> Result<ExportReport, ActionError> {
-    run(paths, args, None)
-}
-
-/// Bind a Studio export to the exact design last opened or saved by this window.
-pub fn export_saved(
-    paths: &AppearancePaths,
-    args: &ThemeExportArgs,
-    opened: &DraftSummary,
-) -> Result<ExportReport, ActionError> {
-    if !matches!(args.source, ExportSource::Draft { .. }) {
-        return Err(ActionError::invalid_input("Choose the open draft."));
-    }
-    run(paths, args, Some(opened))
-}
-
-fn run(
-    paths: &AppearancePaths,
-    args: &ThemeExportArgs,
-    opened: Option<&DraftSummary>,
-) -> Result<ExportReport, ActionError> {
     if let Some(key) = &args.confirm
         && !super::hex(key, 64)
     {
         return Err(ActionError::invalid_input("Use the review code from theme export."));
     }
     let destination = Destination::inspect(paths, &args.destination, &args.source)?;
-    let mut digest = Sha256::new();
-    let mut copy = args.source.prepare(paths, opened, &mut digest)?;
+    let mut copy = args.source.prepare(paths)?;
     let mut report = ExportReport::new(&mut copy)?;
+    let mut digest = Sha256::new();
     let inputs = (
         &args.source,
         &args.destination,

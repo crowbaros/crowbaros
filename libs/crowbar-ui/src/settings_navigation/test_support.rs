@@ -57,7 +57,6 @@ pub fn assert_forwarding(
                     serde_json::from_str::<ControlRequest>(&line)?,
                     ControlRequest::Navigate {
                         target: Some(format!("{}{page}", destination.uri_prefix())),
-                        trial_invitation: None,
                     }
                 );
                 peer.write_all(reply.as_bytes())?;

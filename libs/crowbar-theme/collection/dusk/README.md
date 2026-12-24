@@ -78,7 +78,7 @@ to check the filenames, landmarks, crops, size limits and cancellation.
 ## Review
 
 Both variants resolved in an empty catalog without warnings or export
-restrictions. Each passed all 76 [shared checks](../../src/review/mod.rs),
+restrictions. Each passed all 70 [shared checks](../../src/review/mod.rs),
 including the 16 ANSI inks, status, focus and overlay fallbacks. The Dusk
 test also checks selected syntax on all three surfaces and keeps the
 accent, focus and three status hues at least 30° apart in HSL.

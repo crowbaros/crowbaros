@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Action, Command, Control, Draft, Group, Link, Page, Studio, Workspace};
+use super::{Action, Command, Control, Group, Link, Page, Studio, WorkingTheme, Workspace};
 use crate::ui::toggled;
 use crowbar_theme::{
     editing::{ColorFormat, ramp},
@@ -14,11 +14,11 @@ fn small_entry(w: &Window) -> bool {
 }
 
 impl super::Editor<'_> {
-    fn color_toolbar(&mut self, draft: &Draft, w: &Window, cx: &mut Context<Studio>) -> Div {
+    fn color_toolbar(&mut self, theme: &WorkingTheme, w: &Window, cx: &mut Context<Studio>) -> Div {
         let compact = w.viewport_size().width < px(560.);
         let cancel =
             self.colors.pending(cx) || self.colors.role_list(w) || self.colors.sampling() || self.colors.correcting();
-        let text = if cancel { "Cancel" } else { "Back to draft" };
+        let text = if cancel { "Cancel" } else { "Back to theme" };
         let label = if compact {
             ButtonLabel::icon(Icon::ArrowLeft, text)
         } else {
@@ -33,10 +33,8 @@ impl super::Editor<'_> {
             return bar;
         }
         if !self.colors.role_list(w) {
-            let contrast = self.samples.draft(self.palette, draft).contrast;
-            if let Some(label) = self.samples.notice(contrast) {
-                let tiny = w.viewport_size().width < px(340.);
-                let short = crate::ui::Samples::short_notice(label, tiny);
+            let tiny = w.viewport_size().width < px(340.);
+            if let Some(label) = crate::ui::display(theme).contrast.notice() {
                 let p = self.palette;
                 bar = bar.child(
                     div()
@@ -44,12 +42,12 @@ impl super::Editor<'_> {
                         .role(Role::Status)
                         .aria_label(label)
                         .aria_description(
-                            "The working preview follows display settings. Swatches and measurements use the design.",
+                            "The working preview shows more readable colors. Swatches and measurements use the theme's own.",
                         )
                         .text_color(rgb(p.muted))
                         .text_size(p.interface.px(if tiny { 11. } else { 12. }))
                         .when(tiny, |d| d.line_height(p.interface.line(14.)).text_center())
-                        .child(short),
+                        .child(if tiny { "Safer\ncolors" } else { label }),
                 );
             }
         }
@@ -78,9 +76,9 @@ impl super::Editor<'_> {
         bar
     }
 
-    fn color_roles(&mut self, draft: &Draft, w: &Window, cx: &mut Context<Studio>) -> impl IntoElement + use<> {
+    fn color_roles(&mut self, theme: &WorkingTheme, w: &Window, cx: &mut Context<Studio>) -> impl IntoElement + use<> {
         let p = self.palette;
-        let colors = draft.colors();
+        let colors = theme.colors();
         let mut rows = div().flex().flex_col().px(px(8.)).pb(px(12.));
         for group in Group::ALL {
             rows = rows.child(
@@ -99,7 +97,7 @@ impl super::Editor<'_> {
                 let h = self.controls.handle(Control::Color(command), cx).tab_stop(active);
                 let focused = h.is_focused(w);
                 let color = role.rgb(&colors);
-                let link = draft.plan.link(draft.variant, role);
+                let link = theme.link(role);
                 let tile = div()
                     .id(format!("ink-{role:?}"))
                     .role(Role::Button)
@@ -133,9 +131,6 @@ impl super::Editor<'_> {
                             .flex_none(),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(role.label()))
-                    .when(link == Link::Locked, |d| {
-                        d.child(p.icon(Icon::Lock, p.text, 14.).flex_none())
-                    })
                     .when(link == Link::Custom, |d| {
                         d.child(p.icon(Icon::Pencil, p.text, 13.).flex_none())
                     })
@@ -307,7 +302,7 @@ impl super::Editor<'_> {
                 self.color_button(Command::Pick, ButtonLabel::icon(Icon::Sample, "Eyedropper"), w, cx)
                     .w(px(30.))
                     .px_0()
-                    .tooltip(|w, cx| Tooltip::new("Sample the draft wallpaper or palette").build(w, cx)),
+                    .tooltip(|w, cx| Tooltip::new("Sample the theme wallpaper or palette").build(w, cx)),
             )
             .child(
                 self.color_button(Command::Set, set, w, cx)
@@ -367,14 +362,13 @@ impl super::Editor<'_> {
             .children(under_ramp)
     }
 
-    fn color_detail(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
+    fn color_detail(&mut self, theme: &WorkingTheme, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let role = self.colors.role;
-        let color = role.rgb(&draft.colors());
-        let link = draft.plan.link(draft.variant, role);
-        let locked = link == Link::Locked;
+        let color = role.rgb(&theme.colors());
+        let link = theme.link(role);
         let compact = width < 360.;
-        let tight = small_entry(w) && !locked;
+        let tight = small_entry(w);
         let heading = div()
             .flex()
             .items_center()
@@ -420,10 +414,10 @@ impl super::Editor<'_> {
                     .tooltip(|w, cx| Tooltip::new("Choose role · Ctrl+G").build(w, cx)),
                 )
             });
-        let state = draft
-            .plan
-            .follows(draft.variant, role)
-            .map_or_else(|| link.label().to_owned(), |source| format!("Linked to {source}"));
+        let state = theme.follows(role).map_or_else(
+            || link.label().to_owned(),
+            |source| format!("Linked to {}", source.label()),
+        );
         let states = div()
             .flex()
             .items_center()
@@ -442,101 +436,36 @@ impl super::Editor<'_> {
             .child(div().flex_1())
             .when(link == Link::Custom, |d| {
                 d.child(self.color_button(Command::Relink, "Relink", w, cx).px(px(4.)))
-            })
-            .child(
-                self.color_button(Command::Lock, if locked { "Unlock" } else { "Lock" }, w, cx)
-                    .px(px(4.))
-                    .tooltip(|w, cx| Tooltip::new("A lock holds this color in every tone.").build(w, cx)),
-            );
-        let partner = draft.plan.partner(draft.variant);
-        let replaces = draft.plan.pair().filter(|_| partner.is_none());
-        let companion = if let Some(other) = partner {
-            format!("View {}", other.label().to_lowercase())
-        } else if draft.variant.is_dark() {
-            "Generate light".into()
-        } else {
-            "Generate dark".into()
-        };
+            });
         let detail = div().flex().flex_col().w(px(width)).gap(px(8.));
         let detail = if tight {
             detail.child(self.color_entry(color, width, w, cx)).child(states)
-        } else if locked {
-            let focused = self
-                .controls
-                .get(&Control::Color(Command::Lock))
-                .is_some_and(|h| h.is_focused(w));
-            detail
-                .child(scroll::target(
-                    div().flex().flex_col().gap(px(4.)).child(heading).child(states),
-                    focused,
-                ))
-                .child(self.color_usage())
         } else {
             detail
                 .child(heading)
                 .child(states)
                 .child(self.color_entry(color, width, w, cx))
         };
-        detail
-            .when(!locked, |d| {
-                let targets = draft.contrast_targets(role, self.colors.session.vision);
-                d.child(
-                    self.colors
-                        .picker
-                        .inline(color, targets, p, w, cx.listener(Studio::pick_color)),
-                )
-            })
-            .when(locked, |d| {
-                d.child(
-                    div()
-                        .text_color(rgb(p.muted))
-                        .child("Held in every tone. Unlock to edit."),
-                )
-            })
-            .when_some(replaces, |d, (source, other)| {
-                let notice = format!(
-                    "Generating a companion replaces the {} and {} link. Your custom colors stay.",
-                    source.label(),
-                    other.label()
-                );
-                d.child(
-                    div()
-                        .id("replace-pair")
-                        .role(Role::Status)
-                        .aria_label(notice.clone())
-                        .text_size(p.interface.px(12.))
-                        .text_color(rgb(p.muted))
-                        .child(notice),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .child(div().font_weight(p.interface.emphasis()).child(draft.variant.label()))
-                    .child(
-                        self.color_button(Command::Companion, companion, w, cx)
-                            .px(px(4.))
-                            .tooltip(|w, cx| Tooltip::new("Open the linked companion tone · Ctrl+L").build(w, cx)),
-                    ),
-            )
+        detail.child({
+            let targets = theme.contrast_targets(role, self.colors.session.vision);
+            self.colors
+                .picker
+                .inline(color, targets, p, w, cx.listener(Studio::pick_color))
+        })
     }
 
     pub(in crate::ui) fn color_workspace(&mut self, w: &Window, cx: &mut Context<Studio>) -> (Div, Div) {
-        let draft = self.colors.preview(self.draft, cx);
-        let toolbar = self.color_toolbar(&draft, w, cx);
+        let theme = self.colors.preview(self.theme, cx);
+        let toolbar = self.color_toolbar(&theme, w, cx);
         if let Page::Sample(picker) = self.colors.session.page {
-            return (toolbar, picker.view(self, &draft, w, cx));
+            return (toolbar, picker.view(self, &theme, w, cx));
         }
         let correcting = self.colors.correcting();
         let wide = Workspace::wide(w) && !correcting;
         let list = self.colors.role_list(w);
         let mut body = div().flex_1().min_h_0().flex();
         if wide || list {
-            body = body.child(self.color_roles(&draft, w, cx));
+            body = body.child(self.color_roles(&theme, w, cx));
         }
         if !list {
             let room = f32::from(w.viewport_size().width) - if wide { 222. } else { 0. };
@@ -544,12 +473,12 @@ impl super::Editor<'_> {
             let split = width >= self.palette.text_size().grow(660.);
             let column = if split { (width - 24.) * 0.5 } else { width.min(560.) };
             let detail = if correcting {
-                self.color_changes(&draft, column)
+                self.color_changes(&theme, column)
             } else {
-                self.color_detail(&draft, column, w, cx)
+                self.color_detail(&theme, column, w, cx)
             };
-            let proof = self.color_example(&draft, column, w, cx);
-            let checks = self.color_checks(&draft, if split { width } else { column }, w, cx);
+            let proof = self.color_example(&theme, column, w, cx);
+            let checks = self.color_checks(&theme, if split { width } else { column }, w, cx);
             let panel = div()
                 .flex()
                 .when(!split, Styled::flex_col)

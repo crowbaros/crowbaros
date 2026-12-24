@@ -108,9 +108,6 @@ def save_studio_palette(session, appearance, before):
     def native_palette(rows):
         return next((row for row in rows if row['id'] == 'native-palette'), None)
 
-    def draft():
-        return native_palette(json.loads(session.run(prefix + 'crowbar theme drafts --json'))['drafts'])
-
     def personal_theme():
         return native_palette(json.loads(session.run(prefix + 'crowbaros-theme-studio --list-themes')))
 
@@ -127,23 +124,12 @@ def save_studio_palette(session, appearance, before):
                   session.snapshot()['active'].get('class') == 'com.crowbaros.ThemeStudio')
     session.key('esc')
     session.key('ctrl', 's')
-    saved = session.wait('Theme Studio saves the private draft', draft)
-    session.check('the draft keeps both pictures, the selection and the chosen tone',
-                  saved['revision'] == 1 and saved['pictures'] == 2
-                  and saved['selected'] == 1 and saved['variant'] == appearance)
-    session.check('Save draft leaves the catalog and desktop unchanged',
-                  personal_theme() is None and session.published_theme() == before)
-    session.capture(f'themes-{appearance}-draft')
-    session.key('ctrl', 'shift', 's')
-    session.key('ret')
-    theme = session.wait('Theme Studio saves a personal theme', personal_theme)
-    session.check('the personal theme leads with the selected picture',
+    theme = session.wait('Theme Studio saves the theme', personal_theme)
+    session.check('the saved theme leads with the selected picture and keeps the chosen tone',
                   theme['backgrounds'] == ['nightwatch.png', 'wallpaper.png'] and theme['appearance'] == appearance)
-    session.check('Save as new theme leaves the desktop unchanged', session.published_theme() == before)
+    session.check('Save leaves the desktop unchanged', session.published_theme() == before)
     session.capture(f'themes-{appearance}-saved')
-    session.key('tab')
-    session.key('tab')
-    session.key('ret')
+    session.key('ctrl', 'shift', 'a')
     current = session.wait('Apply selects the personal theme', applied)
     session.check('Apply publishes the palette and selected picture in a new revision',
                   current['revision'] > before['revision'] and current['colors'] == theme['colors']
@@ -677,7 +663,7 @@ def launch_settings(session, theme, *, shortcut=False):
     else:
         session.click(720, 935)
     session.wait(f'Settings opens in {theme}',
-                 lambda: f'STUDIO event=opened theme={theme} ' in session.app_log()[offset:])
+                 lambda: f'STUDIO event=opened theme=nullkeel-{theme.lower()} ' in session.app_log()[offset:])
 
     def focused():
         active = session.snapshot()['active']
@@ -733,7 +719,7 @@ def studio_settings_appearance_flow(session, terminal):
     for _ in SETTINGS_PAGES:
         session.key('shift', 'tab')
     session.key('ret')
-    return appearance_drafts(session, settings)
+    return appearance_choices(session, settings)
 
 
 def appearance_frame(session, settings, stage, pane, bar, *, preview=None):
@@ -767,7 +753,7 @@ def appearance_frame(session, settings, stage, pane, bar, *, preview=None):
     return gallery
 
 
-def appearance_drafts(session, settings, *, review=False):
+def appearance_choices(session, settings, *, review=False):
     def capture(stage, pane, bar):
         if review:
             return appearance_frame(session, settings, stage, pane, bar)
@@ -776,30 +762,30 @@ def appearance_drafts(session, settings, *, review=False):
     session.key('ctrl', 'f')
     session.key('ret')
     shell_offset = len(session.shell_log())
-    settings_key(session, 'preview theme=Light ', 'right')
+    settings_key(session, 'preview theme=nullkeel-light ', 'right')
     session.wait('the shell previews Light with its wallpaper',
                  lambda: all(event in session.shell_log()[shell_offset:] for event in
-                             ('SHELL appearance theme=Light', 'SHELL wallpaper=custom')))
+                             ('SHELL theme=nullkeel-light', 'SHELL wallpaper=custom')))
     preview = capture('02-preview-light', 'light', 'light')
     session.check('preview has not written preferences', session.preferences() is None)
-    settings_key(session, 'saved theme=Light ', 'ctrl', 's')
+    settings_key(session, 'saved theme=nullkeel-light ', 'ctrl', 's')
     saved = session.wait('Settings Save', lambda: session.preferences())
     session.check('Save persists Light and its wallpaper',
-                  saved['theme'] == 'light' and saved['selected_background'] == 'hoarfrost.png')
+                  saved['theme_id'] == 'nullkeel-light' and saved['selected_background'] == 'hoarfrost.png')
     if review:
         appearance_frame(session, settings, '03-saved-light', 'light', 'light', preview=preview)
     else:
         session.capture('03-settings-saved')
     shell_offset = len(session.shell_log())
-    settings_key(session, 'preview theme=WarmPaper ', 'right')
-    session.wait('the shell previews Warm Paper',
-                 lambda: 'SHELL appearance theme=WarmPaper' in session.shell_log()[shell_offset:])
-    capture('04-preview-warm-paper', 'warm-paper', 'warm-paper')
-    session.check('Warm Paper preview leaves Light saved', session.preferences() == saved)
+    settings_key(session, 'preview theme=nullkeel-black ', 'right')
+    session.wait('the shell previews Black',
+                 lambda: 'SHELL theme=nullkeel-black' in session.shell_log()[shell_offset:])
+    capture('04-preview-black', 'black', 'black')
+    session.check('Black preview leaves Light saved', session.preferences() == saved)
     shell_offset = len(session.shell_log())
     settings_key(session, 'undo', 'ctrl', 'z')
     session.wait('Undo restores the Light desktop',
-                 lambda: 'SHELL appearance theme=Light' in session.shell_log()[shell_offset:])
+                 lambda: 'SHELL theme=nullkeel-light' in session.shell_log()[shell_offset:])
     capture('05-undo', 'light', 'light')
     session.check('Undo keeps saved preferences unchanged', session.preferences() == saved)
     session.key('ctrl', 'q')
@@ -809,79 +795,23 @@ def appearance_drafts(session, settings, *, review=False):
     capture('06-reopened', 'light', 'light')
     session.check('Settings relaunch restores saved appearance', session.preferences() == saved)
     if review:
-        session.key('ctrl', 'shift', 'a')
+        session.key('ctrl', 'f')
         session.key('ret')
-        session.key('down')
-        settings_key(session, 'preview theme=Light ', 'ret')
-        capture('07-editor-dark-draft', 'light', 'light')
-        session.check('Choosing Always dark for Editor leaves the saved appearance alone',
-                      session.preferences() == saved)
-        settings_key(session, 'saved theme=Light ', 'ctrl', 's')
-        capture('08-editor-dark-saved', 'light', 'light')
-        saved = session.preferences()
-        editor = saved['apps']['editor']
-        session.check('Editor uses Nullkeel Dark and the desktop keeps Nullkeel Light',
-                      saved['theme_id'] == 'nullkeel-light' and editor['choice'] == 'always-dark'
-                      and editor['available'] and editor['theme_id'] == 'nullkeel-dark')
-        saved = appearance_profiles(session, settings, saved)
+        settings_key(session, 'preview theme=nullkeel-black ', 'right')
+        settings_key(session, 'saved theme=nullkeel-black ', 'ctrl', 's')
+        capture('07-saved-black', 'black', 'black')
+        black = session.preferences()
+        session.check('Save replaces Light with Black in one revision',
+                      black['theme_id'] == 'nullkeel-black' and black['revision'] == saved['revision'] + 1
+                      and black['can_undo'])
+        settings_key(session, 'undone theme=nullkeel-light ', 'ctrl', 'z')
+        capture('08-undone', 'light', 'light')
+        undone = session.preferences()
+        session.check('Undo restores the theme and its wallpaper together',
+                      undone['theme_id'] == saved['theme_id'] and undone['revision'] == black['revision'] + 1
+                      and undone['selected_background'] == saved['selected_background'])
+        saved = undone
     return settings, saved
-
-
-def appearance_profiles(session, settings, light):
-    def save(name, count):
-        settings_key(session, f'profiles-ready count={count} named=false', 'ctrl', 'p')
-        session.type(name)
-        settings_key(session, f'profiles-ready count={count + 1} named=false', 'ret')
-        settings_key(session, 'profiles-closed', 'esc')
-
-    def compare():
-        settings_key(session, 'profiles-ready count=2 named=false', 'ctrl', 'p')
-        session.key('ret')
-        session.key('ret')
-        session.key('down')
-        settings_key(session, 'profiles-ready count=2 named=true', 'ret')
-
-    def choices(desktop):
-        return {key: value for key, value in desktop.items()
-                if key not in ('revision', 'background_revision', 'wallpaper_revision')}
-
-    def change(event, *keys):
-        offset = settings_key(session, event, *keys)
-        session.wait('Settings refreshes the comparison after ' + event,
-                     lambda: 'STUDIO event=profiles-ready count=2 named=true' in session.app_log()[offset:])
-        return session.preferences()
-
-    save('Day', 0)
-    session.check('Naming Day leaves the Light desktop unchanged', session.preferences() == light)
-    session.key('ctrl', 'f')
-    session.key('ret')
-    settings_key(session, 'preview theme=WarmPaper ', 'right')
-    settings_key(session, 'saved theme=WarmPaper ', 'ctrl', 's')
-    paper = session.preferences()
-    session.check('The second desktop uses Warm Paper and keeps the Editor preference',
-                  paper['theme'] == 'warm-paper' and paper['apps']['editor']['choice'] == 'always-dark')
-    save('Paper', 1)
-    compare()
-    preview = json.loads(session.run(session.crowbar_command('profile', 'compare', 'Paper', 'Day', '--json')))
-    session.check('The two saved profiles resolve to the same choices in Settings and crowbar',
-                  choices(preview['from']['appearance']) == choices(paper)
-                  and choices(preview['to']['appearance']) == choices(light)
-                  and any(diff['label'] == 'Theme' for diff in preview['differences']))
-    appearance_frame(session, settings, '09-profile-comparison', 'warm-paper', 'warm-paper')
-    settings_key(session, 'profiles-closed', 'esc')
-    session.check('Comparing and cancelling leave the desktop revision and choices untouched',
-                  session.preferences() == paper)
-    compare()
-    applied = change('profile-applied revision=', 'ctrl', 'ret')
-    session.check('Applying Day creates one revision with the reviewed choices',
-                  applied['revision'] == paper['revision'] + 1 and choices(applied) == choices(light))
-    appearance_frame(session, settings, '10-profile-applied', 'light', 'light')
-    undone = change('profile-undone', 'ctrl', 'z')
-    session.check('Undo restores the previous choices and wallpaper together',
-                  undone == dict(paper, revision=applied['revision'] + 1))
-    appearance_frame(session, settings, '11-profile-undone', 'warm-paper', 'warm-paper')
-    settings_key(session, 'profiles-closed', 'esc')
-    return undone
 
 
 def studio_settings_pages_flow(session, settings, built):

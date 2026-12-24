@@ -2,7 +2,6 @@
 
 mod edits;
 
-use crate::personalization::{Field, Resolved};
 pub use edits::{StyleEdits, StyleField};
 use serde::{Deserialize, Serialize};
 
@@ -11,11 +10,9 @@ use serde::{Deserialize, Serialize};
 pub enum Style {
     #[default]
     Crowbar,
-    Minimal,
-    Glass,
     Sharp,
     Soft,
-    Classic,
+    Minimal,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,25 +64,6 @@ pub enum Shadow {
     Deep,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Opacity {
-    #[default]
-    Inherit,
-    Opaque,
-    Tinted,
-    Glass,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Effects {
-    #[default]
-    Automatic,
-    Full,
-    Minimal,
-}
-
 impl Size {
     fn pixels(self, inherited: u8, sizes: [u8; 3]) -> u8 {
         match self {
@@ -97,9 +75,9 @@ impl Size {
     }
 }
 
-/// Desktop geometry and materials, independent of the selected palette.
+/// Desktop geometry, independent of the selected palette.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default)]
 pub struct StyleSettings {
     pub style: Style,
     pub density: Density,
@@ -108,18 +86,14 @@ pub struct StyleSettings {
     pub frame_border: Border,
     pub corners: Corners,
     pub shadow: Shadow,
-    pub opacity: Opacity,
-    #[serde(default)]
-    pub effects: Effects,
 }
 
-/// Logical pixels for ordinary desktop surfaces. Opacity is a percentage of the background fill.
+/// Logical pixels for ordinary desktop surfaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceStyle {
     pub frame_border: u8,
     pub corners: u8,
     pub shadow: u8,
-    pub opacity: Resolved<u8>,
     pub bar_height: u8,
     pub dock_icon: u8,
     pub gap: u8,
@@ -131,26 +105,17 @@ impl StyleSettings {
         *self == Self::default()
     }
 
-    pub fn resolve(self, translucent: bool) -> SurfaceStyle {
-        let effects = self.effects != Effects::Minimal;
-        let (frame_border, corners, shadow, opacity) = match self.style {
-            Style::Crowbar => (1, 8, 0, 100),
-            Style::Minimal => (0, 4, 0, 100),
-            Style::Glass => (1, 10, 8, 90),
-            Style::Sharp => (1, 0, 0, 100),
-            Style::Soft => (0, 14, 12, 100),
-            Style::Classic => (2, 2, 4, 100),
+    pub fn resolve(self) -> SurfaceStyle {
+        let (frame_border, corners, shadow) = match self.style {
+            Style::Crowbar => (1, 8, 0),
+            Style::Sharp => (1, 0, 0),
+            Style::Soft => (0, 14, 12),
+            Style::Minimal => (0, 4, 0),
         };
         let (gap, dock_icon, title_height, bar_height) = match self.density {
             Density::Compact => (2, 16, 24, 20),
             Density::Comfortable => (4, 20, 28, 24),
             Density::Spacious => (6, 24, 32, 24),
-        };
-        let locked = match self.opacity {
-            Opacity::Inherit => None,
-            Opacity::Opaque => Some(100),
-            Opacity::Tinted => Some(96),
-            Opacity::Glass => Some(90),
         };
         SurfaceStyle {
             frame_border: match self.frame_border {
@@ -166,19 +131,11 @@ impl StyleSettings {
                 Corners::Soft => 14,
             },
             shadow: match self.shadow {
-                _ if !effects => 0,
                 Shadow::Inherit => shadow,
                 Shadow::None => 0,
                 Shadow::Soft => 8,
                 Shadow::Deep => 12,
             },
-            opacity: Field {
-                locked,
-                style: Some(opacity),
-                fallback: (!(translucent && effects) && locked.unwrap_or(opacity) < 100).then_some(100),
-                ..Field::default()
-            }
-            .resolve(100),
             bar_height: self.bar_height.pixels(bar_height, [20, 22, 24]),
             dock_icon: self.dock_icons.pixels(dock_icon, [16, 20, 24]),
             gap,

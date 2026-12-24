@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crowbar_theme::{
-    Appearance, ThemeColors, builtin_theme, builtin_themes, contrast_ratio,
+    ThemeColors, builtin, builtin_theme, builtin_themes, contrast_ratio,
     editing::{oklch_to_rgb, rgb_to_oklch},
 };
 use proptest::prelude::*;
@@ -41,13 +41,6 @@ fn the_agents_color_is_readable_and_its_own_in_every_shipped_theme() {
         }
     }
     assert!(packages >= 15, "{packages}");
-    all.push(("studio".into(), ThemeColors::studio_neutral()));
-    for tone in Appearance::ALL {
-        for studio in [false, true] {
-            let colors = ThemeColors::high_contrast(tone, studio);
-            all.push((format!("high contrast {tone:?} {studio}"), colors));
-        }
-    }
     for (name, c) in all {
         let agent = c.agent();
         for (role, surface) in [
@@ -79,7 +72,6 @@ fn the_design_systems_palettes_have_the_agents_tokens_it_lists() {
         ("dark-agent", builtin_theme("nullkeel-dark").unwrap().colors),
         ("light-agent", builtin_theme("nullkeel-light").unwrap().colors),
         ("paper-agent", builtin_theme("warm-paper").unwrap().colors),
-        ("studio-agent", ThemeColors::studio_neutral()),
     ] {
         let line = format!("  {token}: \"#{:06X}\"\n", colors.agent());
         assert!(design.contains(&line), "{line}");
@@ -110,7 +102,7 @@ fn a_palette_with_no_clear_color_left_gets_the_readable_one_farthest_from_the_ot
         accent: 0x767676,
         focus: 0x7a7a7a,
         line: 0x7e7e7e,
-        ..ThemeColors::studio_neutral()
+        ..builtin::nullkeel_mono().colors
     };
     let agent = c.agent();
     assert!(readable(&c, agent), "{agent:06x}");
@@ -130,7 +122,7 @@ fn a_single_gray_that_meets_every_bound_is_found() {
             accent,
             focus: accent,
             line,
-            ..ThemeColors::studio_neutral()
+            ..builtin::nullkeel_mono().colors
         };
         assert_eq!(c.agent(), agent, "{:06x}", c.agent());
     }
@@ -191,7 +183,7 @@ proptest! {
         let [canvas, surface, surface_elevated] = grounds;
         let [accent, focus, line] = inks;
         let c = ThemeColors {
-            canvas, surface, surface_elevated, accent, focus, line, ..ThemeColors::studio_neutral()
+            canvas, surface, surface_elevated, accent, focus, line, ..builtin::nullkeel_mono().colors
         };
         let agent = c.agent();
         prop_assert!(contrast_ratio(agent, canvas) >= 4.5);

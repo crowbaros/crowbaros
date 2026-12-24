@@ -576,13 +576,6 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     {
         return false;
     }
-    if preferences_changed || current.themes.is_none() {
-        log::info!(
-            "SHELL appearance theme={:?} wallpaper={:?}",
-            saved.preferences.theme,
-            saved.preferences.wallpaper
-        );
-    }
     if catalog_changed {
         log::info!("SHELL theme={}", saved.catalog.active.theme_id);
     }
@@ -788,7 +781,6 @@ fn run() -> anyhow::Result<()> {
 
         let model = cx.new(|_| {
             Model::new(ModelInit {
-                preferences: theme::before_any_is_read(),
                 agent: agent_controller,
                 agent_tx,
                 agent_view,
@@ -949,7 +941,6 @@ mod tests {
         }));
         cx.new(|_| {
             Model::new(ModelInit {
-                preferences: theme::before_any_is_read(),
                 agent: controller,
                 agent_tx: None,
                 agent_view,
@@ -1121,19 +1112,19 @@ mod tests {
         let model = test_model(LauncherClient::with_socket(socket), cx);
 
         let updated = theme::Preferences {
-            theme: theme::Theme::Light,
-            wallpaper: theme::Wallpaper::Nightwatch,
-            ..theme::before_any_is_read()
+            reduced_motion: false,
+            ..Default::default()
         };
+        let light = crowbar_theme::builtin::nullkeel_light();
         let update = theme_catalog::Update {
             saved: theme::Appearance {
                 trial_sequence: None,
                 requires_receipt: false,
                 revision: 1,
-                preferences: updated.clone(),
+                preferences: updated,
                 catalog: theme::ThemeCatalog {
                     active_in_catalog: false,
-                    active: crowbar_theme::ActiveTheme::from_theme(updated.theme.builtin(), false, None),
+                    active: crowbar_theme::ActiveTheme::from_theme(&light, Some("nightwatch.png")),
                     themes: Vec::new(),
                     shipped_backgrounds: Vec::new(),
                     original_family: None,
@@ -1143,7 +1134,11 @@ mod tests {
             image: None,
         };
         assert!(cx.update(|cx| apply_appearance(&model, update.clone(), cx)));
-        assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), updated);
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.preferences, updated);
+            assert_eq!(m.builtin_wallpaper(), theme::Wallpaper::Nightwatch);
+            assert_eq!(m.palette().canvas, light.colors.canvas);
+        });
         assert!(!cx.update(|cx| apply_appearance(&model, update, cx)));
         assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
     }

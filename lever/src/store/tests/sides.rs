@@ -43,21 +43,6 @@ pub(super) fn project(store: &Store) {
         .unwrap();
 }
 
-#[test]
-fn a_v30_project_gains_side_without_exposing_it_to_automatic_discovery() {
-    check_side_upgrade(30);
-}
-
-#[test]
-fn a_v36_project_with_a_copy_and_actions_gains_side() {
-    check_side_upgrade(36);
-}
-
-#[test]
-fn a_v37_project_with_a_moved_thread_gains_side() {
-    check_side_upgrade(37);
-}
-
 const SCRIPTS: &str = r#"[{"name":"Build","command":"make"}]"#;
 const GRANTS: &str = r#"[{"command":"make setup"}]"#;
 
@@ -115,52 +100,27 @@ pub(super) fn check_moved_from(store: &Store) {
     assert_eq!(moved, ("/work/Old".to_owned(), MOVED_FROM));
 }
 
-fn check_side_upgrade(version: u32) {
-    let store = store_in_temp(&format!("side-migration-{version}"));
+#[test]
+fn a_side_in_a_project_stays_out_of_automatic_discovery_and_outlives_its_parent() {
+    let store = store_in_temp("side-project");
     project(&store);
     let path = store.path().to_owned();
     store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
-    if version >= 36 {
-        save_copy_and_actions(&store);
-    }
-    if version >= 37 {
-        store
-            .conn
-            .execute(
-                "UPDATE threads SET moved_from_cwd='/work/Old',moved_from_folder=?1 WHERE id='parent'",
-                [MOVED_FROM],
-            )
-            .unwrap();
-    }
-    store.conn.execute_batch("DROP TABLE thread_sides;").unwrap();
+    save_copy_and_actions(&store);
     store
         .conn
         .execute(
-            "UPDATE meta SET value=?1 WHERE key='schema_version'",
-            [version.to_string()],
+            "UPDATE threads SET moved_from_cwd='/work/Old',moved_from_folder=?1 WHERE id='parent'",
+            [MOVED_FROM],
         )
         .unwrap();
-    store.close().unwrap();
-    let store = Store::open(&path, 14).unwrap();
-    let upgraded: String = store
-        .conn
-        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(upgraded, schema::SCHEMA_VERSION.to_string());
-    assert!(schema::SCHEMA_VERSION > version);
-    if version >= 36 {
-        check_copy_and_actions(&store);
-    }
-    if version >= 37 {
-        check_moved_from(&store);
-    }
     assert!(store.get_thread("parent").unwrap().unwrap().side.is_none());
     open_side(&store, 1);
     assert_eq!(store.attached_children("parent", None).unwrap(), ["aside"]);
     assert_eq!(store.attached_children("parent", Some(1)).unwrap(), ["aside"]);
     assert!(store.attached_children("parent", Some(2)).unwrap().is_empty());
     let listed = store.list_threads().unwrap();
-    assert_eq!(listed.len(), 2 + usize::from(version >= 36));
+    assert_eq!(listed.len(), 3);
     let side = listed.iter().find(|t| t.id == "aside").unwrap();
     assert_eq!(side.project.as_deref(), Some("p-book"));
     assert_eq!(side.side.as_ref().unwrap().context, SideContext::Checking);
@@ -185,12 +145,8 @@ fn check_side_upgrade(version: u32) {
     let origin = store.get_thread("aside").unwrap().unwrap().side.unwrap();
     assert!(origin.independent);
     assert_eq!(origin.thread, "parent");
-    if version >= 36 {
-        check_copy_and_actions(&store);
-    }
-    if version >= 37 {
-        check_moved_from(&store);
-    }
+    check_copy_and_actions(&store);
+    check_moved_from(&store);
     store.delete_thread("parent", 21).unwrap();
     assert!(store.side_origin("aside").unwrap().is_some());
     store.delete_thread("aside", 22).unwrap();
@@ -266,7 +222,7 @@ fn a_long_unicode_answer_and_steers_fit_in_the_shared_handoff_budget() {
 }
 
 #[test]
-fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_its_mode() {
+fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
     let store = store_in_temp("side-read-only");
     project(&store);
     store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
@@ -277,15 +233,7 @@ fn a_side_saved_before_side_could_work_stays_read_only_until_the_person_changes_
         .execute_batch(
             "UPDATE threads SET mode='read-only+never',harness_session_id='restricted',needs_handoff=0,handoff_kind=NULL
                  WHERE id='aside';
-             ALTER TABLE thread_sides DROP COLUMN read_only;
-             ALTER TABLE thread_sides DROP COLUMN chosen;
-             ALTER TABLE threads DROP COLUMN planning_session;
-             ALTER TABLE turns DROP COLUMN sent_by;
-             ALTER TABLE turns DROP COLUMN prompted;
-             ALTER TABLE steers DROP COLUMN sent_by;
-             ALTER TABLE queued DROP COLUMN sent_by;
-             UPDATE thread_sides SET access='read-only+never';
-             UPDATE meta SET value='56' WHERE key='schema_version';",
+             UPDATE thread_sides SET access='read-only+never',read_only=1,chosen=NULL;",
         )
         .unwrap();
     store.close().unwrap();

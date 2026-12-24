@@ -4,14 +4,8 @@ use gpui::{prelude::*, *};
 
 use crate::{agent, model::Model, theme, ui::icon};
 
-pub(crate) fn bar_mark_asset(preferences: &theme::Preferences) -> &'static str {
-    if preferences.studio {
-        "mark-frost"
-    } else if matches!(preferences.theme, theme::Theme::Dark) {
-        "mark-micro"
-    } else {
-        "mark-dark"
-    }
+pub(crate) fn bar_mark_asset(p: theme::Palette) -> &'static str {
+    if p.is_dark() { "mark-micro" } else { "mark-dark" }
 }
 
 /// The height of the mark's chips: grown beside the person's text, inside the bar.
@@ -606,33 +600,18 @@ pub(crate) fn render_mark_stop(
 #[cfg(test)]
 mod tests {
     use super::bar_mark_asset;
-    use crate::theme::{Preferences, Theme};
+    use crate::theme::Palette;
 
     #[test]
-    fn bar_mark_matches_theme_and_studio_override() {
-        assert_eq!(bar_mark_asset(&Preferences::default()), "mark-micro");
-        assert_eq!(
-            bar_mark_asset(&Preferences {
-                theme: Theme::Light,
-                ..Default::default()
-            }),
-            "mark-dark"
-        );
-        assert_eq!(
-            bar_mark_asset(&Preferences {
-                theme: Theme::WarmPaper,
-                ..Default::default()
-            }),
-            "mark-dark"
-        );
-        assert_eq!(
-            bar_mark_asset(&Preferences {
-                theme: Theme::Light,
-                studio: true,
-                ..Default::default()
-            }),
-            "mark-frost"
-        );
+    fn bar_mark_follows_the_tone() {
+        for theme in crowbar_theme::builtin_themes() {
+            let mark = if theme.appearance.is_dark() {
+                "mark-micro"
+            } else {
+                "mark-dark"
+            };
+            assert_eq!(bar_mark_asset(Palette::from_theme(&theme)), mark, "{}", theme.id);
+        }
     }
 
     #[test]
@@ -687,13 +666,9 @@ mod tests {
         for sign in [crate::agent::RootSign::Yolo, crate::agent::RootSign::Allowance] {
             let _ = super::render_root_sign(sign, palette, None);
         }
-        for theme in [crate::theme::Theme::Dark, crate::theme::Theme::Light] {
-            let p = crate::theme::Palette::for_preferences(&crate::theme::Preferences {
-                theme,
-                ..Default::default()
-            });
+        for (name, p) in crate::theme::nullkeel_palettes() {
             let amber = crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0);
-            assert!(crowbar_theme::contrast_ratio(amber, p.canvas) >= 3.0, "{theme:?}");
+            assert!(crowbar_theme::contrast_ratio(amber, p.canvas) >= 3.0, "{name}");
         }
     }
 

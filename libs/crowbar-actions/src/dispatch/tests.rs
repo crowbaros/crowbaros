@@ -194,19 +194,20 @@ fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
 
     let (id, out) = run_json("appearance", "get", json!({}), &paths).unwrap();
     assert_eq!(id, ActionId::AppearanceGet);
-    assert_eq!(out["theme"], "dark");
-    assert!(format_human(id, &out).contains("theme: dark"));
+    assert_eq!(out["theme_id"], "nullkeel-dark");
+    assert!(format_human(id, &out).contains("theme: nullkeel-dark (Dark)"));
 
     let (id, out) = run_json(
         "appearance",
         "set",
-        json!({"theme": "warm-paper", "studio": true}),
+        json!({"theme": "warm-paper", "text_size": 15}),
         &paths,
     )
     .unwrap();
     assert_eq!(id, ActionId::AppearanceSet);
-    assert_eq!(out["theme"], "warm-paper");
-    assert_eq!(out["studio"], true);
+    assert_eq!(out["theme_id"], "warm-paper");
+    assert_eq!(out["appearance"], "light");
+    assert_eq!(out["text_size"], 15);
 
     let (id, out) = run_json("input", "get", json!({}), &paths).unwrap();
     assert_eq!(id, ActionId::InputGet);
@@ -294,7 +295,7 @@ fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
     let err = run_json("appearance", "set", json!({"theme": "neon"}), &paths).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
     let (_, after) = run_json("appearance", "get", json!({}), &paths).unwrap();
-    assert_eq!(after["theme"], "warm-paper");
+    assert_eq!(after["theme_id"], "warm-paper");
 
     let err = run_json("appearance", "set", json!({"unknown": 1}), &paths).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
@@ -672,13 +673,22 @@ fn post_commit_warnings_appear_in_json_and_human_output() {
     let (root, paths) = fixture("warnings");
     fs::create_dir_all(paths.xdg_config_dir().join("gtk-4.0/colors.css")).unwrap();
 
-    let (id, out) = run_json("appearance", "set", json!({"theme": "light"}), &paths).unwrap();
+    let (id, out) = run_json("appearance", "set", json!({"theme": "nullkeel-light"}), &paths).unwrap();
     assert_eq!(id, ActionId::AppearanceSet);
-    assert_eq!(out["theme"], "light");
+    assert_eq!(out["theme_id"], "nullkeel-light");
     let warnings = out["warnings"]
         .as_array()
         .expect("warnings array should be present when theme sync fails");
     assert!(!warnings.is_empty());
+    let human = format_human(id, &out);
+    assert!(human.contains("warning: Appearance saved"), "{human}");
+
+    let version = paths.theme_store().get_theme("nullkeel-light").unwrap().version();
+    let args = json!({"id":"nullkeel-light","expected_version":version});
+    let (id, out) = run_json("theme", "delete", args, &paths).unwrap();
+    assert_eq!(out["desktop_theme"], "nullkeel-light");
+    assert_eq!(out["applications"]["gtk4"], "write-failed");
+    assert_eq!(out["warnings"].as_array().unwrap().len(), 1);
     let human = format_human(id, &out);
     assert!(human.contains("warning: Appearance saved"), "{human}");
 
@@ -768,28 +778,22 @@ fn software_search_and_show_reject_bad_json_inputs_and_format_human_output() {
 }
 
 #[test]
-fn history_labels_the_time_and_next_page_and_escapes_terminal_controls() {
-    let (root, paths) = fixture("history");
-    run_json("appearance", "set", json!({"theme":"light"}), &paths).unwrap();
-    let (id, mut page) = run_json("appearance", "history", json!({}), &paths).unwrap();
-    page["next_before"] = json!(2);
-    page["entries"][0]["after"]["theme_id"] = json!("two\nlines\u{1b}[2J");
-    for (seconds, date) in [
-        (0, "1970-01-01 00:00:00 UTC"),
-        (951_868_799, "2000-02-29 23:59:59 UTC"),
-        (951_868_800, "2000-03-01 00:00:00 UTC"),
-    ] {
-        page["entries"][0]["unix_seconds"] = json!(seconds);
-        let human = format_human(id, &page);
-        assert!(human.contains(date), "{human}");
-        assert!(human.contains("two\\nlines\\u{1b}[2J"), "{human:?}");
-        assert!(human.contains("crowbar appearance history --before 2"), "{human}");
+fn names_in_a_theme_or_warning_cannot_redraw_the_terminal() {
+    let (root, paths) = fixture("terminal");
+    let (id, mut theme) = run_json("theme", "show", json!({"id":"nord"}), &paths).unwrap();
+    theme["name"] = json!("two\nlines\u{1b}[2J");
+    theme["author"] = json!("Tide\u{1b}[2J");
+    theme["backgrounds"] = json!(["sea\u{1b}[2J.png"]);
+    let human = format_human(id, &theme);
+    for text in ["two\\nlines\\u{1b}[2J", "Tide\\u{1b}[2J", "0  sea\\u{1b}[2J.png"] {
+        assert!(human.contains(text), "{human:?}");
     }
-    let (_, mut outcome) = run_json("theme", "undo", json!({}), &paths).unwrap();
-    outcome["warnings"] = json!(["sync\nfailed"]);
-    let human = format_human(ActionId::ThemeUndo, &outcome);
+    run_json("appearance", "set", json!({"theme":"nullkeel-light"}), &paths).unwrap();
+    let (id, mut undone) = run_json("appearance", "undo", json!({}), &paths).unwrap();
+    undone["warnings"] = json!(["sync\nfailed"]);
+    let human = format_human(id, &undone);
     assert!(
-        human.contains("revision 1") && human.contains("sync\\nfailed"),
+        human.contains("revision: 2") && human.contains("sync\\nfailed"),
         "{human}"
     );
     fs::remove_dir_all(root).unwrap();

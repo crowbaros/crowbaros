@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: MIT
 //! Integration tests running the real `crowbar` command against isolated XDG folders.
 
-mod applications;
 mod artwork;
 mod bluetooth;
+mod desktop;
 mod git;
 mod hidden_settings;
-mod history;
 mod imports;
+mod library;
 mod network;
 mod placement;
-mod profiles;
 mod record;
 mod releases;
 mod sound;
 mod spelling;
-mod suggestions;
 mod system_copy;
 mod theme;
 mod time_format;
@@ -239,9 +237,9 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
     let get_human = home.run(&["appearance", "get"], None);
     assert!(get_human.status.success());
     let text = String::from_utf8(get_human.stdout).unwrap();
-    assert!(text.contains("theme: dark"), "{text}");
+    assert!(text.contains("theme: nullkeel-dark (Dark)"), "{text}");
     assert!(text.contains("wallpaper: signal-feather"), "{text}");
-    assert!(text.contains("studio: false"), "{text}");
+    assert!(text.contains("can-undo: false"), "{text}");
     assert!(text.contains("reduced-motion: true"), "{text}");
     assert!(!home.xdg_config.exists());
 
@@ -250,11 +248,9 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
             "appearance",
             "set",
             "--theme",
-            "light",
+            "nullkeel-light",
             "--wallpaper",
-            "nightwatch",
-            "--studio",
-            "false",
+            "nightwatch.png",
             "--reduced-motion",
             "false",
             "--json",
@@ -267,11 +263,11 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
         String::from_utf8_lossy(&set_out.stderr)
     );
     let val: Value = serde_json::from_slice(&set_out.stdout).unwrap();
-    assert_eq!(val["theme"], "light");
-    assert_eq!(val["wallpaper"], "nightwatch");
-    assert_eq!(val["studio"], false);
+    assert_eq!(val["theme_id"], "nullkeel-light");
+    assert_eq!(val["appearance"], "light");
+    assert_eq!(val["selected_background"], "nightwatch.png");
+    assert_eq!(val["wallpaper_origin"], "bundled");
     assert_eq!(val["reduced_motion"], false);
-    assert_eq!(val["custom_wallpaper"], false);
 
     let store = home.appearance_paths().theme_store();
     let saved = store.saved_appearance().unwrap().unwrap();
@@ -284,7 +280,7 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
 
     let stdin_out = home.run(
         &["appearance", "set", "--json", "--input", "-"],
-        Some(r#"{"theme":"warm-paper","studio":true}"#),
+        Some(r#"{"theme":"warm-paper","text_size":15}"#),
     );
     assert!(
         stdin_out.status.success(),
@@ -292,9 +288,9 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
         String::from_utf8_lossy(&stdin_out.stderr)
     );
     let mut val2: Value = serde_json::from_slice(&stdin_out.stdout).unwrap();
-    assert_eq!(val2["theme"], "warm-paper");
-    assert_eq!(val2["wallpaper"], "nightwatch");
-    assert_eq!(val2["studio"], true);
+    assert_eq!(val2["theme_id"], "warm-paper");
+    assert_eq!(val2["selected_background"], "signal-feather.png");
+    assert_eq!(val2["text_size"], 15);
     assert_eq!(val2["reduced_motion"], false);
     let saved = store.saved_appearance().unwrap().unwrap();
     assert_eq!(saved.revision(), 2);
@@ -315,69 +311,60 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
 
 #[test]
 fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
-    use crowbar_actions::appearance::{apply_theme, load_for_edit, load_identity, set_personal_wallpaper};
+    use crowbar_actions::appearance::{load_for_edit, set_personal_wallpaper};
     let home = TempHome::new("catalog-motion");
     let paths = home.appearance_paths();
-    apply_theme(&paths, "nord", None).unwrap();
-    let (draft, _) = load_for_edit(&paths).unwrap();
-    set_personal_wallpaper(&paths, &draft, 1, 1, &[25, 50, 75, 255]).unwrap();
     let store = paths.theme_store();
-    let identity = load_identity(&paths).unwrap();
+    assert!(home.run(&["theme", "apply", "nord"], None).status.success());
+    let (shown, _) = load_for_edit(&paths).unwrap();
+    set_personal_wallpaper(&paths, &shown, 1, 1, &[25, 50, 75, 255]).unwrap();
+    let identity = store.load_identity().unwrap();
     let before = store.saved_appearance().unwrap().unwrap();
     let pixels = before.wallpaper_bytes(&store).unwrap().unwrap();
     let out = home.run(&["appearance", "set", "--reduced-motion", "false", "--json"], None);
     assert!(out.status.success(), "{out:?}");
     let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let following = |support: &str| {
-        serde_json::json!({
-            "choice": "follow-desktop", "theme_id": "nord", "available": true,
-            "dark_available": true, "light_available": false, "support": support
-        })
-    };
     assert_eq!(
         answer,
         serde_json::json!({
-            "apps": {"editor": following("live"), "foot": following("new-window"), "ghostty": following("not-configured")},
-            "revision": before.revision() + 1, "theme_id": "nord", "personal_theme": false,
-            "accent": {"source": "author", "choice_source":"author", "value": "#c2dfe7", "choice":"#c2dfe7"},
-            "theme_accent": null,
-            "cursor": {
-                "family": {"source":"default","choice_source":"default","choice":"outline","value":"outline"},
-                "size": {"source":"default","choice_source":"default","choice":24,"value":24},
-                "adjustment": {"family":null,"size":null}
-            },
-            "icons": {
-                "treatment": {"source":"default","choice_source":"default","choice":"outline","value":"outline"},
-                "folder": {"source":"default","choice_source":"default","choice":"accent","value":"accent"},
-                "adjustment": {"treatment":null,"folder":null}
-            },
-            "typography": {
-                "interface": { "family": "manrope", "weight": "regular", "source": "default", "adjustment": null },
-                "monospace": { "family": "ibm-plex-mono", "weight": "regular", "source": "default", "adjustment": null },
-            },
+            "revision": before.revision() + 1, "theme_id": "nord", "theme_name": "Nord", "appearance": "dark",
+            "theme_changed": false, "accent": "#c2dfe7", "contrast_adjusted": false,
+            "background": identity.background, "background_revision": identity.background_revision,
+            "selected_background": null, "wallpaper": "signal-feather", "wallpaper_origin": "personal",
+            "wallpaper_revision": before.wallpaper_info().unwrap().revision, "wallpaper_pinned": true,
+            "custom_wallpaper": true,
             "visuals": {
                 "style":"crowbar", "density":"comfortable", "bar_height":"inherit", "dock_icons":"inherit",
-                "frame_border":"inherit", "corners":"inherit", "shadow":"inherit", "opacity":"inherit", "effects":"automatic"
+                "frame_border":"inherit", "corners":"inherit", "shadow":"inherit"
             },
-            "background": identity.background, "background_revision": identity.background_revision,
-            "selected_background": null, "wallpaper_origin": "personal", "wallpaper_pinned":true,
-            "wallpaper_revision": before.wallpaper_info().unwrap().revision,
-            "theme": "dark", "wallpaper": "signal-feather", "studio": false,
-            "reduced_motion": false, "high_contrast": false, "text_size": 13, "contrast_adjusted": false, "custom_wallpaper": true, "automation_paused": false
+            "typography": {
+                "interface": {"family":"Manrope","weight":"regular"},
+                "monospace": {"family":"IBM Plex Mono","weight":"regular"}
+            },
+            "text_size": 13,
+            "icons": {"treatment":"outline","folder":"accent"},
+            "cursor": {"family":"outline","size":24},
+            "reduced_motion": false,
+            "apps": {"foot":"new-window","ghostty":"not-configured"},
+            "can_undo": true, "changed_by_agent": false, "automation_paused": false,
+            "applications": {
+                "revision": before.revision() + 1, "foot":"unchanged", "ghostty":"not-configured",
+                "gtk3":"unchanged", "gtk4":"unchanged"
+            }
         })
     );
     let after = store.saved_appearance().unwrap().unwrap();
     assert_eq!(after.revision(), before.revision() + 1);
     assert_eq!(after.theme_id(), "nord");
     assert_eq!(after.wallpaper_bytes(&store).unwrap(), Some(pixels));
-    assert_eq!(load_identity(&paths).unwrap(), identity);
+    assert_eq!(store.load_identity().unwrap(), identity);
 }
 
 #[test]
 fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing() {
     let home = TempHome::new("errors");
 
-    let ok = home.run(&["appearance", "set", "--theme", "light", "--json"], None);
+    let ok = home.run(&["appearance", "set", "--theme", "nullkeel-light", "--json"], None);
     assert!(ok.status.success());
     let head = home.appearance_paths().theme_store().active_path();
     let before = fs::read(&head).unwrap();
@@ -392,7 +379,7 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     assert_eq!(err_json["error"]["kind"], "invalid-input");
     assert_eq!(fs::read(&head).unwrap(), before);
 
-    let misplaced = home.run(&["--theme", "light", "appearance", "set", "--json"], None);
+    let misplaced = home.run(&["--theme", "nord", "appearance", "set", "--json"], None);
     assert_eq!(
         misplaced.status.code(),
         Some(i32::from(ErrorKind::InvalidInput.exit_code()))
@@ -432,7 +419,7 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     let err_json: Value = serde_json::from_slice(&corrupt.stderr).unwrap();
     assert_eq!(err_json["error"]["kind"], "corrupt-state");
     assert_eq!(fs::read(&head).unwrap(), b"{broken");
-    let refused = home.run(&["appearance", "set", "--theme", "dark", "--json"], None);
+    let refused = home.run(&["appearance", "set", "--theme", "nord", "--json"], None);
     assert_eq!(refused.status.code(), corrupt.status.code());
     assert_eq!(fs::read(&head).unwrap(), b"{broken");
 
@@ -1881,7 +1868,7 @@ fn appearance_sync_repairs_only_the_latest_choice_and_never_creates_a_revision()
     assert!(!home.xdg_config.exists());
     let css = home.xdg_config.join("gtk-4.0/colors.css");
     fs::create_dir_all(&css).unwrap();
-    for (revision, theme) in [(1, "light"), (2, "warm-paper")] {
+    for (revision, theme) in [(1, "nullkeel-light"), (2, "warm-paper")] {
         let out = home.run(&["appearance", "set", "--theme", theme, "--json"], None);
         assert!(out.status.success());
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();

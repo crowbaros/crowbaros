@@ -3,7 +3,7 @@
   "id": "nullkeel-paper",
   "name": "Nullkeel Paper",
   "author": "CrowbarOS",
-  "appearance": "warm-paper",
+  "appearance": "light",
   "colors": {
     "canvas": "#f6f3eb",
     "surface": "#e9e6db",

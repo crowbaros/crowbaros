@@ -8,6 +8,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use store::{DesktopChange, WallpaperEdit};
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -107,13 +108,15 @@ fn hex_and_contrast_helpers_work() {
     assert_eq!(contrast_fg(0x000000), 0xf4f7f9);
 }
 
-pub(super) const SHIPPED_V1_IDS: [&str; 6] = [
+pub(super) const SHIPPED_V1_IDS: [&str; 8] = [
     "nullkeel-dark",
     "nullkeel-light",
     "nullkeel-black",
     "nullkeel-paper",
     "nullkeel-mono",
     "warm-paper",
+    "high-contrast-dark",
+    "high-contrast-light",
 ];
 
 #[test]
@@ -187,21 +190,10 @@ fn builtin_themes_are_complete_and_match_repo_manifests() {
     assert_eq!(light.colors.focus, 0x003c48);
 
     let paper = fx.store.get_theme("warm-paper").unwrap();
-    assert_eq!(paper.appearance, Appearance::WarmPaper);
+    assert_eq!(paper.appearance, Appearance::Light);
     assert_eq!(paper.colors.canvas, 0xf7f2e8);
     assert_eq!(paper.colors.surface, 0xeae3d7);
     assert_eq!(paper.colors.focus, 0x243934);
-
-    let studio = ThemeColors::studio_neutral();
-    assert_eq!(studio.canvas, 0x111111);
-    assert_eq!(studio.surface, 0x212121);
-    assert_eq!(studio.surface_elevated, 0x2b2b2b);
-    assert_eq!(studio.text, 0xe5e5e5);
-    assert_eq!(studio.muted, 0xb8b8b8);
-    assert_eq!(studio.line, 0x767676);
-    assert_eq!(studio.accent, 0xe5e5e5);
-    assert_eq!(studio.on_accent, 0x111111);
-    assert_eq!(studio.focus, 0xe5e5e5);
 
     let json = serde_json::to_value(&dark).unwrap();
     assert_eq!(json["colors"]["canvas"], "#080d12");
@@ -254,9 +246,9 @@ fn embedded_art_resolves_and_shared_backgrounds_keep_the_settings_order() {
 }
 
 #[test]
-fn a_new_builtin_id_does_not_turn_a_personal_design_into_a_system_theme() {
+fn a_new_builtin_id_keeps_a_personal_design_of_that_name_on_screen() {
     let fx = TestFixture::new("personal-design");
-    for id in ["nullkeel-black", "nullkeel-paper", "nullkeel-mono"] {
+    for id in ["nullkeel-black", "nullkeel-paper", "high-contrast-dark"] {
         let original = builtin_theme(id).unwrap();
         let folder = fx.store.user_themes_dir().join(id);
         fs::create_dir_all(&folder).unwrap();
@@ -267,9 +259,10 @@ fn a_new_builtin_id_does_not_turn_a_personal_design_into_a_system_theme() {
         let selected = fx.store.get_theme(id).unwrap();
         assert!(!selected.builtin);
         assert_eq!(selected.colors, personal.colors);
-        fx.store.delete_custom_theme(id).unwrap();
-        assert_eq!(fx.store.get_theme(id), Some(original));
-        assert!(fx.store.delete_custom_theme(id).is_err());
+        let mut lock = fx.store.lock_appearance().unwrap();
+        lock.reset_theme(id, &selected.version()).unwrap();
+        assert_eq!(fx.store.get_theme(id), Some(original.clone()));
+        assert!(lock.reset_theme(id, &original.version()).is_err());
     }
 }
 
@@ -300,10 +293,9 @@ fn custom_theme_save_list_and_delete() {
     assert_eq!(all.len(), BUILTIN_THEME_IDS.len() + 1);
     assert_eq!(all[BUILTIN_THEME_IDS.len()].id, "ocean-signal");
 
-    assert!(fx.store.delete_custom_theme("nullkeel-dark").is_err());
-    assert!(fx.store.delete_custom_theme("nord").is_err());
-
-    fx.store.delete_custom_theme("ocean-signal").unwrap();
+    let mut lock = fx.store.lock_appearance().unwrap();
+    assert!(lock.delete_theme("ocean-signal", "0123456789abcdef").is_err());
+    assert!(!lock.delete_theme("ocean-signal", &saved.version()).unwrap().hidden);
     assert!(fx.store.get_theme("ocean-signal").is_none());
     assert_eq!(fx.store.list_themes().len(), BUILTIN_THEME_IDS.len());
 }
@@ -311,37 +303,32 @@ fn custom_theme_save_list_and_delete() {
 #[test]
 fn applying_a_design_keeps_motion_and_sets_the_active_palette_foot_and_gtk() {
     let fx = TestFixture::new("apply");
-    let initial = preferences::AppearancePreferences {
-        reduced_motion: false,
-        ..Default::default()
-    };
     assert_eq!(fx.store.active_fingerprint(), None);
     fx.store
         .lock_appearance()
         .unwrap()
-        .commit(&initial, None, store::WallpaperEdit::Keep)
+        .save_preferences(|choices| choices.reduced_motion = false)
         .unwrap();
     let before = fx.store.active_fingerprint().unwrap();
     let active = fx
         .store
-        .apply_theme("catppuccin-mocha", Some("nightwatch.png"), Some(false))
+        .apply_theme("catppuccin-mocha", Some("nightwatch.png"))
         .unwrap();
     assert_eq!(active.schema_version, 1);
     assert_eq!(active.theme_id, "catppuccin-mocha");
-    assert_eq!(active.generation, 1);
+    assert_eq!(active.generation, 2);
     assert_eq!(active.colors.canvas, 0x1e1e2e);
     assert_ne!(fx.store.active_fingerprint().unwrap(), before);
 
     let reloaded = fx.store.load_active();
     assert_eq!(reloaded.theme_id, "catppuccin-mocha");
-    assert_eq!(reloaded.generation, 1);
+    assert_eq!(reloaded.generation, 2);
     assert_eq!(reloaded.colors.accent, 0x89b4fa);
 
     let saved = fx.store.display_appearance().unwrap();
     assert_eq!(saved.revision(), 2);
-    assert_eq!(saved.preferences().theme, preferences::Theme::Dark);
-    assert_eq!(saved.preferences().wallpaper, preferences::Wallpaper::Nightwatch);
-    assert!(!saved.preferences().studio);
+    assert_eq!(saved.appearance(), Appearance::Dark);
+    assert_eq!(saved.builtin_wallpaper(), preferences::Wallpaper::Nightwatch);
     assert!(!saved.preferences().reduced_motion);
 
     let foot_path = fx.store.xdg_config_dir().join("foot/theme.ini");
@@ -367,36 +354,18 @@ fn applying_a_design_keeps_motion_and_sets_the_active_palette_foot_and_gtk() {
         assert!(css.contains("@define-color card_bg_color #181825;"));
         assert!(css.contains("@define-color borders #6c7086;"));
     }
-
-    let studio_active = fx.store.apply_theme("nullkeel-light", None, Some(true)).unwrap();
-    assert_eq!(studio_active.theme_id, "nullkeel-light");
-    assert_eq!(studio_active.appearance, Appearance::Light);
-    assert!(studio_active.studio);
-    assert_eq!(studio_active.colors, ThemeColors::studio_neutral());
-    assert_eq!(studio_active.generation, 2);
-    let foot_studio = fs::read_to_string(&foot_path).unwrap();
-    assert!(foot_studio.contains("initial-color-theme=dark"));
-    assert!(foot_studio.contains("background=111111"));
 }
 
 #[test]
 fn path_traversal_and_invalid_inputs_are_rejected() {
     let fx = TestFixture::new("security");
 
-    assert!(fx.store.apply_theme("../etc", None, None).is_err());
-    assert!(fx.store.apply_theme("a/b", None, None).is_err());
-    assert!(fx.store.apply_theme("", None, None).is_err());
-    assert!(
-        fx.store
-            .apply_theme("nullkeel-dark", Some("../secret.png"), None)
-            .is_err()
-    );
-    assert!(fx.store.apply_theme("nullkeel-dark", Some("sub/bg.png"), None).is_err());
-    assert!(
-        fx.store
-            .apply_theme("nullkeel-dark", Some(".hidden.png"), None)
-            .is_err()
-    );
+    assert!(fx.store.apply_theme("../etc", None).is_err());
+    assert!(fx.store.apply_theme("a/b", None).is_err());
+    assert!(fx.store.apply_theme("", None).is_err());
+    assert!(fx.store.apply_theme("nullkeel-dark", Some("../secret.png")).is_err());
+    assert!(fx.store.apply_theme("nullkeel-dark", Some("sub/bg.png")).is_err());
+    assert!(fx.store.apply_theme("nullkeel-dark", Some(".hidden.png")).is_err());
 
     assert!(
         fx.store
@@ -414,8 +383,13 @@ fn path_traversal_and_invalid_inputs_are_rejected() {
             .is_err()
     );
 
-    assert!(fx.store.delete_custom_theme("../nord").is_err());
-    assert!(fx.store.delete_custom_theme("a/b").is_err());
+    let mut lock = fx.store.lock_appearance().unwrap();
+    for id in ["../nord", "a/b"] {
+        assert!(lock.delete_theme(id, "").is_err());
+        assert!(lock.reset_theme(id, "").is_err());
+        assert!(fx.store.restore_theme(id).is_err());
+    }
+    drop(lock);
 
     let bad_file = fx.root.join("notes.txt");
     fs::write(&bad_file, b"hello").unwrap();
@@ -436,15 +410,12 @@ fn path_traversal_and_invalid_inputs_are_rejected() {
 #[test]
 fn system_and_user_overrides_keep_the_last_builtin_wallpaper_choice() {
     let fx = TestFixture::new("overrides");
-    fx.store
-        .apply_theme("warm-paper", Some("quiet-signal.png"), Some(true))
-        .unwrap();
+    fx.store.apply_theme("warm-paper", Some("quiet-signal.png")).unwrap();
     let active = fx.store.load_active();
     assert_eq!(active.theme_id, "warm-paper");
-    assert_eq!(active.appearance, Appearance::WarmPaper);
-    assert!(active.studio);
+    assert_eq!(active.appearance, Appearance::Light);
     assert_eq!(active.background.as_deref(), Some("quiet-signal.png"));
-    assert_eq!(active.colors, ThemeColors::studio_neutral());
+    assert_eq!(active.colors, builtin::warm_paper().colors);
 
     let mut sys_theme = builtin::nord();
     sys_theme.id = "solarized-dark".into();
@@ -483,14 +454,16 @@ fn system_and_user_overrides_keep_the_last_builtin_wallpaper_choice() {
             &[custom_bg],
         )
         .unwrap();
-    let applied = fx.store.apply_theme(&custom.id, None, Some(false)).unwrap();
+    let applied = fx.store.apply_theme(&custom.id, None).unwrap();
     assert_eq!(applied.background.as_deref(), Some("custom-art.png"));
     assert_eq!(
-        fx.store.display_appearance().unwrap().preferences().wallpaper,
+        fx.store.display_appearance().unwrap().builtin_wallpaper(),
         preferences::Wallpaper::QuietSignal
     );
 
-    fx.store.delete_custom_theme(&custom.id).unwrap();
+    let mut lock = fx.store.lock_appearance().unwrap();
+    lock.delete_theme(&custom.id, &custom.version()).unwrap();
+    drop(lock);
     assert_eq!(fx.store.load_active().theme_id, "nullkeel-dark");
 }
 
@@ -561,60 +534,19 @@ fn the_installed_theme_copy_of_shell_art_counts_but_a_personal_override_does_not
     fs::write(system.join("theme.json"), &manifest).unwrap();
     let source = store::builtin_background_path(filename, store::ShellAssetName::Shipped).unwrap();
     fs::copy(source, system.join("backgrounds").join(filename)).unwrap();
-    fx.store.apply_theme("nord", Some(filename), None).unwrap();
+    fx.store.apply_theme("nord", None).unwrap();
     assert_eq!(fx.store.load_identity().unwrap().selected_background(), Some(filename));
 
     let personal = fx.store.user_themes_dir().join(&theme.id);
     fs::create_dir_all(personal.join("backgrounds")).unwrap();
     fs::write(personal.join("theme.json"), manifest).unwrap();
     fs::write(personal.join("backgrounds").join(filename), b"personal artwork").unwrap();
-    let saved = fx.store.display_appearance().unwrap();
-    assert!(saved.selected_theme(&fx.store).unwrap().builtin);
-    assert!(saved.active(&fx.store).background_path.is_none());
     assert_eq!(fx.store.load_identity().unwrap().selected_background(), None);
 }
 
 #[test]
-fn invalid_design_ids_and_picture_bindings_leave_the_saved_revision_unchanged() {
-    let fx = TestFixture::new("identity-path");
-    fx.store.apply_theme("nord", None, None).unwrap();
-    let mut lock = fx.store.lock_appearance().unwrap();
-    let previous = lock.current().clone();
-    let mut active = previous.active(&fx.store);
-    active.background_path = Some(fx.root.join("private/photo.png"));
-    for (id, file, revision) in [
-        ("../private", Some("quiet-signal.png"), None),
-        ("nord", Some("private/photo.png"), None),
-        ("nord", None, Some("ab".repeat(16))),
-        ("nord", Some("quiet-signal.png"), Some("incorrect".to_owned())),
-    ] {
-        active.theme_id = id.into();
-        active.background = file.map(str::to_owned);
-        active.background_revision = revision;
-        assert!(
-            lock.commit(
-                &previous.preferences(),
-                Some(active.clone()),
-                store::WallpaperEdit::Keep
-            )
-            .is_err()
-        );
-        assert_eq!(lock.current(), &previous);
-        assert_eq!(fx.store.display_appearance().unwrap(), previous);
-    }
-}
-
-#[test]
-fn every_saved_theme_choice_stands_for_the_built_in_theme_it_names() {
-    use preferences::{Theme as Choice, Wallpaper};
-    for choice in Choice::ALL {
-        let theme = choice.builtin();
-        assert_eq!(theme.id, choice.theme_id());
-        assert_eq!(builtin_theme(choice.theme_id()), Some(theme.clone()));
-        assert_eq!(Choice::from(theme.appearance), choice);
-        assert_eq!(choice.slug(), theme.appearance.as_str());
-        assert_eq!(choice.slug().parse(), Ok(choice));
-    }
+fn a_built_in_wallpaper_is_known_by_its_slug_and_ships_with_nullkeel_dark() {
+    use preferences::Wallpaper;
     for wallpaper in Wallpaper::ALL {
         assert_eq!(wallpaper.slug().parse(), Ok(wallpaper));
         assert!(
@@ -625,12 +557,17 @@ fn every_saved_theme_choice_stands_for_the_built_in_theme_it_names() {
         );
     }
     assert_eq!(
-        "nord".parse::<Choice>().unwrap_err().to_string(),
-        "Invalid theme 'nord'. Expected one of: dark, light, warm-paper."
-    );
-    assert_eq!(
         "aurora".parse::<Wallpaper>().unwrap_err().to_string(),
         "Invalid wallpaper 'aurora'. Expected one of: signal-feather, nightwatch, quiet-signal."
+    );
+    for tone in Appearance::ALL {
+        assert_eq!(builtin::nullkeel(tone).appearance, tone);
+        assert_eq!(tone.opposite().opposite(), tone);
+        assert_eq!(serde_json::to_value(tone).unwrap(), tone.as_str());
+    }
+    assert_eq!(
+        serde_json::from_str::<Appearance>("\"warm-paper\"").unwrap(),
+        Appearance::Light
     );
 }
 
@@ -646,22 +583,16 @@ fn gtk_settings(fx: &TestFixture) -> String {
 fn apply_theme_sets_gtk_dark_preference_from_the_appearance() {
     let fx = TestFixture::new("gtk-prefer-dark");
 
-    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+    fx.store.apply_theme("nullkeel-dark", None).unwrap();
     assert_eq!(
         gtk_settings(&fx),
         "[Settings]\ngtk-application-prefer-dark-theme=true\n"
     );
 
-    fx.store.apply_theme("nullkeel-light", None, Some(false)).unwrap();
+    fx.store.apply_theme("nullkeel-light", None).unwrap();
     assert_eq!(
         gtk_settings(&fx),
         "[Settings]\ngtk-application-prefer-dark-theme=false\n"
-    );
-
-    fx.store.apply_theme("nullkeel-light", None, Some(true)).unwrap();
-    assert_eq!(
-        gtk_settings(&fx),
-        "[Settings]\ngtk-application-prefer-dark-theme=true\n"
     );
 }
 
@@ -678,7 +609,7 @@ fn apply_theme_keeps_the_persons_other_gtk_settings() {
 
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 
-    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+    fx.store.apply_theme("nullkeel-dark", None).unwrap();
 
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
     assert!(!fx.store.xdg_config_dir().join("gtk-4.0/settings.ini").exists());
@@ -724,7 +655,7 @@ fn apply_theme_leaves_a_linked_or_unreadable_gtk_settings_file_alone() {
     fs::write(&target, "[Settings]\ngtk-font-name=Inter 11\n").unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
 
-    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+    fx.store.apply_theme("nullkeel-dark", None).unwrap();
 
     assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
     assert_eq!(
@@ -735,7 +666,7 @@ fn apply_theme_leaves_a_linked_or_unreadable_gtk_settings_file_alone() {
     fs::remove_file(&path).unwrap();
     fs::write(&path, b"[Settings]\ngtk-font-name=Caf\xe9 11\n").unwrap();
 
-    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+    fx.store.apply_theme("nullkeel-dark", None).unwrap();
 
     assert_eq!(fs::read(&path).unwrap(), b"[Settings]\ngtk-font-name=Caf\xe9 11\n");
 
@@ -743,7 +674,7 @@ fn apply_theme_leaves_a_linked_or_unreadable_gtk_settings_file_alone() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
     let unreadable = fs::read(&path).is_err();
 
-    let applied = fx.store.apply_theme("nullkeel-light", None, Some(false));
+    let applied = fx.store.apply_theme("nullkeel-light", None);
 
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     applied.unwrap();
@@ -760,7 +691,7 @@ fn apply_theme_leaves_a_gtk_settings_file_over_the_limit_alone() {
     let large = format!("[Settings]\n{}", "#".repeat(256 * 1024));
     fs::write(&path, &large).unwrap();
 
-    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+    fx.store.apply_theme("nullkeel-dark", None).unwrap();
 
     assert_eq!(gtk_settings(&fx), large);
 }
@@ -779,25 +710,19 @@ fn ghostty_starts_with_nullkeel_and_only_its_palette_follows_theme_changes() {
     let palette = dir.join(include);
     let personal = format!("{defaults}\nfont-size = 13\n");
     fs::write(&config, &personal).unwrap();
-    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+    fx.store.apply_theme("nullkeel-dark", None).unwrap();
     assert_eq!(
         fs::read_to_string(&palette).unwrap(),
         include_str!("../../../base/desktop/ghostty/ghostty.conf")
     );
 
-    for studio in [false, true] {
-        let active = fx.store.apply_theme("nullkeel-light", None, Some(studio)).unwrap();
-        let colors = fs::read_to_string(&palette).unwrap();
-        assert!(colors.contains(if studio {
-            "background = #111111"
-        } else {
-            "background = #f4f7f9"
-        }));
-        for (index, color) in active.colors.ansi.iter().enumerate() {
-            assert!(colors.contains(&format!("palette = {index}={}\n", hex(*color))));
-        }
-        assert_eq!(fs::read_to_string(&config).unwrap(), personal);
+    let active = fx.store.apply_theme("nullkeel-light", None).unwrap();
+    let colors = fs::read_to_string(&palette).unwrap();
+    assert!(colors.contains("background = #f4f7f9"));
+    for (index, color) in active.colors.ansi.iter().enumerate() {
+        assert!(colors.contains(&format!("palette = {index}={}\n", hex(*color))));
     }
+    assert_eq!(fs::read_to_string(&config).unwrap(), personal);
 }
 
 #[test]
@@ -823,11 +748,7 @@ fn ghostty_scales_the_font_size_its_own_configuration_sets_and_keeps_it_at_the_d
         let mut previous = 0.;
         for size in TextSize::STOPS {
             let mut writer = fx.store.lock_appearance().unwrap();
-            let prefs = preferences::AppearancePreferences {
-                text_size: size,
-                ..writer.current().preferences()
-            };
-            writer.commit(&prefs, None, store::WallpaperEdit::Keep).unwrap();
+            writer.save_preferences(|choices| choices.text_size = size).unwrap();
             writer.project_app_files();
             drop(writer);
             let written = fs::read_to_string(&palette).unwrap();
@@ -864,11 +785,9 @@ fn foot_and_an_unlinked_ghostty_take_no_ghostty_font_size() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("config"), "font-size = 13\n").unwrap();
     let mut writer = fx.store.lock_appearance().unwrap();
-    let prefs = preferences::AppearancePreferences {
-        text_size: TextSize::new(20).unwrap(),
-        ..writer.current().preferences()
-    };
-    writer.commit(&prefs, None, store::WallpaperEdit::Keep).unwrap();
+    writer
+        .save_preferences(|choices| choices.text_size = TextSize::new(20).unwrap())
+        .unwrap();
     writer.project_app_files();
     drop(writer);
     assert!(!fx.store.config_dir().join("ghostty.conf").exists());
@@ -887,13 +806,13 @@ fn changing_generated_files_cannot_replace_the_saved_design_or_pixels() {
     store
         .lock_appearance()
         .unwrap()
-        .commit(
-            &preferences::AppearancePreferences::default(),
-            None,
-            store::WallpaperEdit::Replace(&original),
-        )
+        .publish(DesktopChange {
+            theme: Some(&builtin::nord()),
+            wallpaper: WallpaperEdit::Personal(&original),
+            preferences: None,
+        })
         .unwrap();
-    let active = store.apply_theme("nord", Some("quiet-signal.png"), Some(true)).unwrap();
+    let active = store.apply_theme("nord", None).unwrap();
     let identity = store.load_identity().unwrap();
     let fingerprint = store.active_fingerprint();
     fs::write(store.xdg_config_dir().join("foot/theme.ini"), b"partial").unwrap();
@@ -915,7 +834,7 @@ fn a_failed_app_does_not_hide_the_commit_or_skip_other_apps() {
     fs::create_dir_all(xdg.join("foot/theme.ini")).unwrap();
     fs::create_dir_all(xdg.join("gtk-3.0/colors.css")).unwrap();
 
-    let warning = store.apply_theme("nullkeel-light", None, None).unwrap_err();
+    let warning = store.apply_theme("nullkeel-light", None).unwrap_err();
     let saved = store.display_appearance().unwrap();
     assert_eq!(saved.revision(), 1);
     assert_eq!(saved.theme_id(), "nullkeel-light");
@@ -941,7 +860,7 @@ fn a_dangling_personal_include_is_never_replaced() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink("personal", &path).unwrap();
     }
-    let _ = fx.store.apply_theme("nullkeel-light", None, None);
+    let _ = fx.store.apply_theme("nullkeel-light", None);
     for file in ["foot/foot.ini", "gtk-3.0/gtk.css", "gtk-4.0/gtk.css"] {
         assert_eq!(fs::read_link(xdg.join(file)).unwrap(), Path::new("personal"));
     }

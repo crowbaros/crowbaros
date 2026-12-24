@@ -112,11 +112,7 @@ fn embedded_gruvbox_dark_uses_the_reviewed_palette_with_both_shell_backgrounds()
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
     for background in &builtin.backgrounds {
-        store.apply_theme(&builtin.id, Some(background), Some(false)).unwrap();
-        let studio = store.apply_theme(&builtin.id, None, Some(true)).unwrap();
-        assert!(studio.studio);
-        assert_eq!(studio.background.as_deref(), Some(background.as_str()));
-        store.apply_theme(&builtin.id, None, Some(false)).unwrap();
+        store.apply_theme(&builtin.id, Some(background)).unwrap();
         let saved = store.load_identity().unwrap();
         assert_eq!(saved.theme_id, "gruvbox-dark");
         assert_eq!(saved.selected_background(), Some(background.as_str()));
@@ -129,7 +125,7 @@ fn six_palettes_pass_the_review_scenes_and_selected_syntax() {
     for (id, variant) in &GRUVBOX.as_ref().unwrap().variants {
         let c = &variant.colors;
         let checks = review::checks(c);
-        assert_eq!(checks.len(), 76);
+        assert_eq!(checks.len(), 70);
         for pair in checks {
             assert!(pair.passes(), "Gruvbox {id} · {pair}");
         }

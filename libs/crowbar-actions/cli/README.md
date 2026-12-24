@@ -87,41 +87,38 @@ crowbar theme create "Bebop" --import omarchy https://github.com/dalejandrot/oma
 Review `import` for credits, inferred roles, skipped fields and export
 limits. Base24 and Ghostty include desktop and terminal mappings.
 Append `/tree/REF` to select a branch, tag or commit. Check the commit in
-`import.source`. Omarchy drafts include up to 16 private wallpapers and
+`import.source`. Omarchy themes include up to 16 private wallpapers and
 report the supplied v4 roles. The reader leaves scripts and app settings alone.
 
-[Draft commands](../README.md#editable-theme-drafts) share private designs
-with Theme Studio. Use `crowbar theme drafts --json` to read the ID and
-revision for the next edit or catalog save. `crowbar theme drafts
---colors ID --json` shows the [role values, links and correction preview](../README.md#inspect-and-edit-the-palette).
-Pass one color operation to `theme edit` with the reviewed revision, or
-repeat `--color ROLE=#rrggbb` to set several roles at once. `theme create`
-takes the same flag. Both report the contrast pairs below target.
-Creating a companion or correcting colors affects only the draft.
-[Generate a wallpaper](../README.md#generate-a-wallpaper) with
-`theme edit ID --expected-revision N --generate landscape --seed 37`.
-Use `theme drafts --wallpapers ID --json` to inspect the saved settings.
-Use [`crowbar theme preview --draft ID --expected-revision N`](../README.md#preview-a-saved-draft)
-to try it on the desktop for up to 30 seconds. Add `--variant light` to
-try another tone. Cancel in the same terminal with the trial ID from
-the receipt.
+[Theme commands](../README.md#make-and-edit-themes) edit any theme of the
+library in its place, including the ones CrowbarOS ships. `crowbar theme
+show ID --json` gives its version, [role values, links and correction
+preview](../README.md#inspect-and-edit-the-palette). Pass the version as
+`--expected-version` to `theme edit` with one color operation, or repeat
+`--color ROLE=#rrggbb` to set several roles at once. `theme create` takes
+the same flag. Both report the contrast pairs below target and the new
+version. [Generate a wallpaper](../README.md#generate-a-wallpaper) with
+`theme edit ID --expected-version V --generate landscape --seed 37`.
+[`theme reset`, `theme delete` and `theme restore`](../README.md#reset-delete-and-restore)
+bring back an original, remove a theme or list a deleted one again.
 
-[`crowbar theme suggest --from nord --json`](../README.md#warmer-suggestions)
-prepares three editable designs and reports the colors that differ.
-Omit `--from nord` for the current design. Use `theme suggest --cancel REQUEST`
-to dismiss the temporary choices. After choosing one, end any preview and
-use [`theme apply --draft ID --expected-revision N --expected-appearance M`](../README.md#apply-a-draft)
-to add and select it in one reversible desktop change.
+None of these changes the desktop. Use
+[`crowbar theme preview ID`](../README.md#desktop-previews) to try a theme
+for up to 30 seconds and cancel in the same terminal with the trial ID
+from the receipt. `crowbar theme apply ID` puts it on the desktop.
+[`crowbar appearance set`](../README.md#change-settings-together) changes
+the style, fonts, icons, cursor and text size for every theme.
+[`crowbar appearance undo`](../README.md#undo) takes back the last change
+to the desktop.
 
 [`crowbar theme artwork --json`](../README.md#agent-artwork) checks Lever's
 image generation capability. Review the Provider or Harness and Model, then use
 `crowbar theme artwork --offer "$offer" --prompt "$prompt"` with an optional
 `--reference "$picture"` for one 16:9 wallpaper. Ctrl+C stops the request.
 In an Agent thread, use `generate_image` and return its result with
-`--offer "$offer" --image "$picture"`. Review the private draft in Theme
-Studio. Use `theme artwork --keep ID` to save the design or
-`theme artwork --cancel ID` to discard it. Both work offline and leave
-the desktop alone.
+`--offer "$offer" --image "$picture"`. The picture becomes a new theme.
+Look at it in Theme Studio and remove it with `theme delete` if it is not
+wanted.
 
 ## Build and test
 
@@ -133,11 +130,11 @@ cargo test --locked --all-features
 
 The tests run the built `crowbar` against homes, sockets, and a stand-in for
 Fulcrum of their own (`tests/suite/cli.rs`, `tests/suite/windows.rs`, and
-`tests/suite/vendor_apps_actions.rs`). The [history tests](tests/suite/cli/history.rs)
-exercise [appearance commands](../README.md#history-and-undo) with
-terminal arguments and JSON input, including removal of a reviewed entry.
-They also compare [personal accents](../README.md#personal-accents) in
-the terminal and action replies, including a local edit under a lock.
+`tests/suite/vendor_apps_actions.rs`). The [desktop tests](tests/suite/cli/desktop.rs)
+and [library tests](tests/suite/cli/library.rs) exercise the
+[appearance](../README.md#the-saved-desktop) and
+[theme](../README.md#make-and-edit-themes) commands with terminal arguments
+and JSON input.
 
 The [hidden settings tests](tests/suite/cli/hidden_settings.rs) run the command
 under `bwrap` with `~/.config` covered. Where the account has no user

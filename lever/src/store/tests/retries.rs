@@ -145,18 +145,11 @@ fn a_restart_holds_a_waiting_start_for_the_person() {
 }
 
 #[test]
-fn a_store_from_before_retries_keeps_its_tasks() {
-    let store = assigned("retry-upgrade");
+fn an_interrupted_task_with_no_failed_start_offers_no_retry() {
+    let store = assigned("retry-none");
     let path = store.path().to_owned();
+    store.conn.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();
     store.close().unwrap();
-    let old = Connection::open(&path).unwrap();
-    old.execute_batch(
-        "ALTER TABLE tasks DROP COLUMN starts; ALTER TABLE tasks DROP COLUMN start_failure;
-         ALTER TABLE tasks DROP COLUMN last_start_failed; ALTER TABLE tasks DROP COLUMN person_chose;
-         UPDATE meta SET value='64' WHERE key='schema_version';",
-    )
-    .unwrap();
-    drop(old);
     let task = summary(&Store::open(&path, 30).unwrap());
     assert_eq!((task.state, task.retry), (TaskState::Interrupted, None));
 }

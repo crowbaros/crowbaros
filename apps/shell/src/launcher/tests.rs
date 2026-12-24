@@ -17,7 +17,6 @@ use crate::{
     events,
     launcher_client::LauncherClient,
     model::{Model, ModelInit},
-    theme,
     unlock::UnlockClient,
 };
 
@@ -30,7 +29,6 @@ fn test_model(apps: Vec<AppEntry>, cx: &mut gpui::TestAppContext) -> Entity<Mode
     }));
     cx.new(|_| {
         let mut model = Model::new(ModelInit {
-            preferences: theme::before_any_is_read(),
             agent: controller,
             agent_tx: None,
             agent_view,

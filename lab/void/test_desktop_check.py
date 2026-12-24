@@ -1,6 +1,5 @@
 """Tests for DesktopSession, shared evidence/config-backup/framed-socket seams,
 scenario modules, and the desktop_check CLI orchestrator."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -188,7 +187,7 @@ class StudioSettingsNavigation(unittest.TestCase):
         self.session.person.return_value = ('person', '/home/person')
         self.session.run.return_value = ''
         self.session.wait.return_value = {
-            'class': 'com.crowbaros.StudioSettings', 'theme': 'light', 'selected_background': 'hoarfrost.png',
+            'class': 'com.crowbaros.StudioSettings', 'theme_id': 'nullkeel-light', 'selected_background': 'hoarfrost.png',
         }
 
     def visits(self, theme):
@@ -235,14 +234,14 @@ class StudioSettingsNavigation(unittest.TestCase):
 
     def test_launch_waits_for_a_fresh_theme_and_the_focused_settings_window(self):
         active = {'class': 'com.crowbaros.StudioSettings', 'address': 'settings'}
-        self.session.app_log.return_value = 'STUDIO event=opened theme=Dark studio=false\n'
+        self.session.app_log.return_value = 'STUDIO event=opened theme=nullkeel-dark reduced_motion=true\n'
 
         def wait(name, probe):
             self.assertFalse(probe(), name)
             if self.session.wait.call_count == 1:
-                self.session.app_log.return_value += 'STUDIO event=opened theme=Light studio=false\n'
+                self.session.app_log.return_value += 'STUDIO event=opened theme=nullkeel-light reduced_motion=true\n'
                 self.assertFalse(probe(), name)
-                self.session.app_log.return_value += 'STUDIO event=opened theme=Dark studio=false\n'
+                self.session.app_log.return_value += 'STUDIO event=opened theme=nullkeel-dark reduced_motion=true\n'
             else:
                 self.session.snapshot.return_value = {'active': active}
             result = probe()
@@ -255,7 +254,7 @@ class StudioSettingsNavigation(unittest.TestCase):
 
     def test_the_light_pass_gets_back_to_the_sidebar_from_mute_before_bluetooth(self):
         events = iter([
-            'opened theme=Light studio=false', 'displays-loaded count=1', 'windows-loaded live=true',
+            'opened theme=nullkeel-light reduced_motion=true', 'displays-loaded count=1', 'windows-loaded live=true',
             'network-loaded ethernet=1 wifi=unavailable', 'sound-loaded sinks=1 sources=0',
             'sound-synced sinks=1 sources=0', 'sound-updated id=1 op=volume', 'sound-updated id=1 op=mute',
             'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',
@@ -283,13 +282,13 @@ class StudioSettingsNavigation(unittest.TestCase):
     def test_save_and_undo_wait_for_fresh_events_in_the_active_session(self):
         settings = {'class': 'com.crowbaros.StudioSettings', 'address': 'settings'}
         terminal = {'class': 'foot', 'address': 'terminal'}
-        saved = {'theme': 'light', 'selected_background': 'hoarfrost.png'}
+        saved = {'theme_id': 'nullkeel-light', 'selected_background': 'hoarfrost.png'}
         events = [
-            'preview theme=Light studio=false', 'saved theme=Light studio=false',
-            'preview theme=WarmPaper studio=false', 'undo',
+            'preview theme=nullkeel-light reduced_motion=true', 'saved theme=nullkeel-light reduced_motion=true',
+            'preview theme=nullkeel-black reduced_motion=true', 'undo',
         ]
         self.session.app_log.return_value = ''.join(f'STUDIO event={event}\n' for event in events)
-        self.session.shell_log.return_value = 'SHELL appearance theme=Light\n'
+        self.session.shell_log.return_value = 'SHELL theme=nullkeel-light\n'
         self.session.preferences.return_value = None
         self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
 
@@ -307,10 +306,10 @@ class StudioSettingsNavigation(unittest.TestCase):
                 result = probe()
                 if event.startswith('saved '):
                     self.session.preferences.return_value = saved
-                elif event.startswith('preview theme=Light') or event == 'undo':
-                    self.session.shell_log.return_value += 'SHELL appearance theme=Light\nSHELL wallpaper=custom\n'
+                elif event.startswith('preview theme=nullkeel-light') or event == 'undo':
+                    self.session.shell_log.return_value += 'SHELL theme=nullkeel-light\nSHELL wallpaper=custom\n'
                 else:
-                    self.session.shell_log.return_value += 'SHELL appearance theme=WarmPaper\n'
+                    self.session.shell_log.return_value += 'SHELL theme=nullkeel-black\n'
             self.assertTrue(result, name)
             return result
 
@@ -335,33 +334,22 @@ class StudioSettingsNavigation(unittest.TestCase):
     def test_gallery_arrows_press_and_release_in_one_guest_command(self):
         self.session.qmp = Mock()
         self.session.tap.side_effect = lambda key: desktop_session.DesktopSession.tap(self.session, key)
-        apps.settings_key(self.session, 'preview theme=Light ', 'right')
+        apps.settings_key(self.session, 'preview theme=nullkeel-light ', 'right')
         self.session.qmp.command.assert_called_once_with('input-send-event', events=[
             {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'right'}}}
             for down in (True, False)])
         self.session.key.assert_not_called()
 
-    def test_appearance_alone_visits_eleven_states_by_keyboard(self):
+    def test_appearance_alone_visits_eight_states_by_keyboard(self):
         programs = ['crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher', 'crowbar']
         built = {name: f'digest-{name}' for name in programs}
         self.session.run.return_value = '\n'.join(f'{built[name]}  /usr/local/bin/{name}' for name in programs)
         opened = {'address': 'first', 'class': 'com.crowbaros.StudioSettings'}
         reopened = dict(opened, address='second')
-        saved = {'theme': 'light', 'selected_background': 'hoarfrost.png'}
-        changed = dict(saved, theme_id='nullkeel-light', apps={
-            'editor': {'choice': 'always-dark', 'theme_id': 'nullkeel-dark', 'available': True},
-        })
-        changed['revision'] = 2
-        paper = dict(changed, theme='warm-paper', theme_id='warm-paper', revision=3,
-                     selected_background='paper.png', wallpaper_revision='paper')
-        applied = dict(changed, revision=4, wallpaper_revision='light')
-        undone = dict(paper, revision=5)
-        self.session.preferences.side_effect = [
-            None, saved, saved, saved, saved, saved, changed, changed, paper, paper, applied, undone,
-        ]
-        preview = {'from': {'appearance': paper}, 'to': {'appearance': changed}, 'differences': [{'label': 'Theme'}]}
-        self.session.run.side_effect = [self.session.run.return_value, json.dumps(preview)]
-        self.session.type.side_effect = lambda name: self.actions.append('type ' + name)
+        saved = {'theme_id': 'nullkeel-light', 'selected_background': 'hoarfrost.png', 'revision': 1}
+        black = dict(saved, theme_id='nullkeel-black', selected_background='black.png', revision=2, can_undo=True)
+        undone = dict(saved, revision=3)
+        self.session.preferences.side_effect = [None, saved, saved, saved, saved, black, undone]
         self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
         windows = iter([opened, reopened])
 
@@ -382,21 +370,15 @@ class StudioSettingsNavigation(unittest.TestCase):
         with patch.object(desktop_check, 'unlock_desktop') as unlock, patch.object(apps, 'appearance_frame', frame):
             desktop_check.ONLY['appearance'](self.session, built)
         unlock.assert_called_once_with(self.session)
-        self.session.crowbar_command.assert_called_once_with('profile', 'compare', 'Paper', 'Day', '--json')
         self.assertEqual(self.actions, [
             'meta_l+shift+a', ('01-dark', 'dark', 'dark'),
             'ctrl+f', 'ret', 'tap right', ('02-preview-light', 'light', 'light'),
             'ctrl+s', ('03-saved-light', 'light', 'light'),
-            'tap right', ('04-preview-warm-paper', 'warm-paper', 'warm-paper'),
+            'tap right', ('04-preview-black', 'black', 'black'),
             'ctrl+z', ('05-undo', 'light', 'light'),
             'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
-            'ctrl+shift+a', 'ret', 'down', 'ret', ('07-editor-dark-draft', 'light', 'light'),
-            'ctrl+s', ('08-editor-dark-saved', 'light', 'light'),
-            'ctrl+p', 'type Day', 'ret', 'esc', 'ctrl+f', 'ret', 'tap right', 'ctrl+s',
-            'ctrl+p', 'type Paper', 'ret', 'esc',
-            'ctrl+p', 'ret', 'ret', 'down', 'ret', ('09-profile-comparison', 'warm-paper', 'warm-paper'), 'esc',
-            'ctrl+p', 'ret', 'ret', 'down', 'ret', 'ctrl+ret', ('10-profile-applied', 'light', 'light'),
-            'ctrl+z', ('11-profile-undone', 'warm-paper', 'warm-paper'), 'esc',
+            'ctrl+f', 'ret', 'tap right', 'ctrl+s', ('07-saved-black', 'black', 'black'),
+            'ctrl+z', ('08-undone', 'light', 'light'),
         ])
 
     def test_program_checks_reject_a_partial_digest_match(self):
@@ -512,14 +494,13 @@ class StudioPicker(unittest.TestCase):
         ])
         session.click.assert_not_called()
 
-    def save_palette(self, appearance, *, early=None, reversed_pictures=False):
+    def save_palette(self, appearance, *, early=False, reversed_pictures=False):
         session = Mock(spec=desktop_session.DesktopSession)
         session.person.return_value = ('person', '/tmp/profile')
         session.snapshot.return_value = {'active': {'class': 'com.crowbaros.ThemeStudio'}}
         steps = []
         session.key.side_effect = lambda *keys: steps.append('+'.join(keys))
         session.check.side_effect = lambda name, ok: self.assertTrue(ok, name)
-        draft = {'id': 'native-palette', 'revision': 1, 'variant': appearance, 'pictures': 2, 'selected': 1}
         pictures = ['nightwatch.png', 'wallpaper.png']
         theme = {'id': 'native-palette', 'appearance': appearance, 'colors': {'canvas': '#123456'},
                  'backgrounds': pictures[::-1] if reversed_pictures else pictures}
@@ -528,18 +509,13 @@ class StudioPicker(unittest.TestCase):
 
         def run(command):
             self.assertTrue(command.startswith('chpst -u person env HOME=/tmp/profile '))
-            if command.endswith('crowbar theme drafts --json'):
-                self.assertEqual(steps[-1], 'ctrl+s')
-                return json.dumps({'drafts': [draft]})
             self.assertTrue(command.endswith('crowbaros-theme-studio --list-themes'))
-            return json.dumps([theme] if 'ctrl+shift+s' in steps else [])
+            return json.dumps([theme] if 'ctrl+s' in steps else [])
 
         def read():
-            stage = 'apply' if 'tab' in steps else 'theme' if 'ctrl+shift+s' in steps else 'draft'
-            steps.append('read-' + stage)
-            if stage == early:
-                return {**before, 'revision': 7}
-            return after if stage == 'apply' else before
+            applied = 'ctrl+shift+a' in steps
+            steps.append('read')
+            return after if applied else {**before, 'revision': 7} if early else before
 
         session.wait.side_effect = lambda name, probe: probe()
         session.run.side_effect = run
@@ -547,19 +523,17 @@ class StudioPicker(unittest.TestCase):
         apps.save_studio_palette(session, appearance, before)
         return steps
 
-    def test_both_saves_leave_the_desktop_alone_until_apply(self):
+    def test_save_leaves_the_desktop_alone_until_apply(self):
         for appearance in ('dark', 'light'):
             with self.subTest(appearance=appearance):
                 self.assertEqual(self.save_palette(appearance), [
                     *(['ctrl+l'] if appearance == 'light' else []), 'ctrl+q', 'esc',
-                    'ctrl+s', 'read-draft', 'ctrl+shift+s', 'ret', 'read-theme',
-                    'tab', 'tab', 'ret', 'read-apply',
+                    'ctrl+s', 'read', 'ctrl+shift+a', 'read',
                 ])
 
     def test_detects_an_early_revision_even_when_the_active_theme_id_stays_the_same(self):
-        for stage in ('draft', 'theme'):
-            with self.subTest(stage=stage), self.assertRaisesRegex(AssertionError, 'desktop'):
-                self.save_palette('dark', early=stage)
+        with self.assertRaisesRegex(AssertionError, 'desktop'):
+            self.save_palette('dark', early=True)
 
     def test_rejects_a_theme_that_leads_with_the_unselected_picture(self):
         with self.assertRaisesRegex(AssertionError, 'selected picture'):
@@ -691,14 +665,14 @@ class ViewerAcceptanceFixturesAndConfigBackup(unittest.TestCase):
             self.addCleanup(session.close)
             session._person = ('person', '/home/person')
             self.assertIsNone(session.preferences())
-            vm.responder = lambda user, command: (0, '{"theme":"warm-paper","studio":true}', '')
-            self.assertEqual(session.preferences(), {'theme': 'warm-paper', 'studio': True})
+            vm.responder = lambda user, command: (0, '{"theme_id":"warm-paper"}', '')
+            self.assertEqual(session.preferences(), {'theme_id': 'warm-paper'})
             for _, command in vm.calls:
                 self.assertIn('appearance/active.json', command)
                 self.assertIn('chpst -u person', command)
                 self.assertIn('crowbar appearance get --json', command)
 
-    def test_theme_studio_reads_the_verified_published_record_as_the_person(self):
+    def test_theme_studio_reads_the_saved_record_as_the_person(self):
         def as_person(code, user):
             self.assertEqual(user, 'person')
             output = []
@@ -712,43 +686,24 @@ class ViewerAcceptanceFixturesAndConfigBackup(unittest.TestCase):
             folder = Path(directory) / '.config/crowbaros/appearance'
             folder.mkdir(mode=0o700, parents=True)
             active = folder / 'active.json'
-            design = {'theme_id': 'nord', 'colors': {'canvas': '#123456'}}
+            colors = {'canvas': '#123456'}
 
-            def publish(background, version=2):
-                choice = {'revision': 2, 'schema_version': version, 'design': design,
-                          'background': {'filename': background, 'revision': None},
-                          'before': {'design': {'theme_id': 'nullkeel-light'}}}
-                data = json.dumps(choice).encode()
-                record = hashlib.sha256(data).hexdigest()
-                published = folder / f'revision-{record}.json'
-                published.write_bytes(data)
-                head = {'record': record, 'revision': 2, 'schema_version': 2, 'pins': {}}
-                active.write_text(json.dumps(head))
-                return published, head
+            def publish(background, version=3):
+                active.write_text(json.dumps({
+                    'schema_version': version, 'revision': 2,
+                    'desktop': {'theme': {'id': 'nord', 'colors': colors}, 'wallpaper': {'background': background}},
+                    'previous': {'theme': {'id': 'nullkeel-light'}},
+                }))
 
             with patch.object(session, 'python', side_effect=as_person):
-                publish(None)
-                self.assertEqual(session.published_theme(), {**design, 'revision': 2, 'background': None})
-                for version in (1, 3):
-                    publish('first.png', version)
+                for background in (None, 'first.png'):
+                    publish(background and {'filename': background, 'revision': None})
+                    self.assertEqual(session.published_theme(),
+                                     {'theme_id': 'nord', 'colors': colors, 'revision': 2, 'background': background})
+                for version in (2, 4):
+                    publish(None, version)
                     with self.assertRaisesRegex(ValueError, 'Unsupported appearance version'):
                         session.published_theme()
-                published, head = publish('first.png')
-                self.assertEqual(session.published_theme(), {**design, 'revision': 2, 'background': 'first.png'})
-                data = published.read_bytes()
-                published.write_bytes(data + b' ')
-                with self.assertRaisesRegex(ValueError, 'Damaged appearance record'):
-                    session.published_theme()
-                published.write_bytes(data)
-                active.write_text(json.dumps({**head, 'schema_version': 3}))
-                with self.assertRaisesRegex(ValueError, 'Unsupported appearance version'):
-                    session.published_theme()
-                active.write_text(json.dumps({**head, 'revision': 3}))
-                with self.assertRaisesRegex(ValueError, 'does not match'):
-                    session.published_theme()
-                active.write_text(json.dumps({**head, 'record': '../outside'}))
-                with self.assertRaisesRegex(ValueError, 'Invalid appearance record ID'):
-                    session.published_theme()
 
     def test_theme_scenarios_commit_as_the_person_and_restore_the_private_revision(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -763,26 +718,23 @@ class ViewerAcceptanceFixturesAndConfigBackup(unittest.TestCase):
             for (_, command), theme, reduced in zip(vm.calls, ['dark', 'light'], ['true', 'false'], strict=True):
                 self.assertIn('chpst -u person', command)
                 self.assertIn('HOME=/home/person', command)
-                self.assertIn(f'crowbar appearance set --theme {theme} --wallpaper signal-feather '
-                              f'--studio false --reduced-motion {reduced}', command)
+                self.assertIn(f'crowbar appearance set --theme nullkeel-{theme} --wallpaper signal-feather.png '
+                              f'--reduced-motion {reduced}', command)
             paths = desktop_session.APPEARANCE_CONFIG
             home = Path(directory) / 'home'
             store = home / '.config/crowbaros/appearance'
             store.mkdir(mode=0o700, parents=True)
             (store / 'active.json').write_bytes(b'original')
-            (store / 'revision-old.json').write_bytes(b'original preferences')
             (store / 'wallpaper-old.rgba').write_bytes(b'original\x00\xff pixels')
             exec(desktop_session.config_backup_script(str(home), directory, paths), {})
             (store / 'active.json').write_bytes(b'new')
             (store / 'wallpaper-new.rgba').write_bytes(b'new')
-            (store / 'revision-old.json').unlink()
             (store / 'wallpaper-old.rgba').unlink()
             (store.parent / 'ghostty.conf').write_bytes(b'new')
             exec(desktop_session.config_backup_script(str(home), directory, paths, restore=True), {})
             self.assertEqual((store / 'active.json').read_bytes(), b'original')
             self.assertEqual(store.stat().st_mode & 0o777, 0o700)
             self.assertFalse((store / 'wallpaper-new.rgba').exists())
-            self.assertEqual((store / 'revision-old.json').read_bytes(), b'original preferences')
             self.assertEqual((store / 'wallpaper-old.rgba').read_bytes(), b'original\x00\xff pixels')
             self.assertFalse((store.parent / 'ghostty.conf').exists())
 
@@ -1722,7 +1674,7 @@ class AgentThreadsReadTerminal(unittest.TestCase):
 
     def test_canvas_palette_matches_crowbar_theme_builtins(self):
         builtin_rs = (guest.ROOT / 'libs/crowbar-theme/src/builtin.rs').read_text()
-        expected_fns = {'dark': 'nullkeel_dark', 'light': 'nullkeel_light', 'warm-paper': 'warm_paper'}
+        expected_fns = {'dark': 'nullkeel_dark', 'light': 'nullkeel_light', 'black': 'nullkeel_black', 'warm-paper': 'warm_paper'}
         for key, fn_name in expected_fns.items():
             block = builtin_rs.split(f'pub fn {fn_name}()', 1)[1].split('\n}\n', 1)[0]
             match = re.search(r'canvas:\s*0x([0-9a-fA-F]{6})', block)

@@ -136,10 +136,7 @@ fn main() -> std::process::ExitCode {
             }
             .uri()
         });
-        let nav_request = ControlRequest::Navigate {
-            target,
-            trial_invitation: None,
-        };
+        let nav_request = ControlRequest::Navigate { target };
         match acquire_or_forward(
             &SettingsApp::LeverSettings.control_socket_for_current_user(),
             &nav_request,

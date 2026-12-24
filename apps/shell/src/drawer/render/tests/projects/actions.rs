@@ -177,7 +177,6 @@ impl Drawer<'_> {
         self.view.update(self.win, |v, cx| {
             v.model.update(cx, |m, _| {
                 let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-                catalog.active = crate::theme::embedded(&m.preferences);
                 catalog.active.text_size = TextSize::new(text).unwrap();
                 m.themes = Some(catalog);
             });

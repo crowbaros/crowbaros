@@ -866,60 +866,8 @@ fn visual_density_and_bar_height_leave_every_control_inside_the_reserved_strip(c
 }
 
 #[gpui::test]
-fn bar_material_preserves_text_contrast_and_keeps_the_chosen_opacity(cx: &mut TestAppContext) {
-    use crowbar_theme::{
-        personalization::Source,
-        style::{Opacity, Style},
-    };
-
-    let (model, mut win) = bar(cx);
-    for (muted, accent, opacity, expected) in [
-        (0x242424, 0x003545, Opacity::Inherit, 90),
-        (0x767676, 0x003545, Opacity::Glass, 100),
-        (0x242424, 0x909090, Opacity::Glass, 100),
-        (0x242424, 0x003545, Opacity::Tinted, 96),
-        (0x242424, 0x003545, Opacity::Opaque, 100),
-    ] {
-        let style = model.update(&mut win, |m, cx| {
-            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
-            catalog.active.visuals.style = Style::Glass;
-            catalog.active.visuals.opacity = opacity;
-            catalog.active.colors.canvas = 0xffffff;
-            catalog.active.colors.text = 0;
-            catalog.active.colors.muted = muted;
-            catalog.active.colors.accent = accent;
-            catalog.active.colors.focus = 0x080808;
-            m.themes = Some(catalog);
-            cx.refresh_windows();
-            m.surface_style()
-        });
-        assert_eq!(style.opacity.value, expected);
-        if opacity == Opacity::Glass {
-            assert_eq!(style.opacity.choice, 90);
-            assert_eq!(style.opacity.source, Source::Fallback);
-        }
-        resized(&mut win, 640.);
-        win.update(|w, _| {
-            let scale = w.scale_factor();
-            let background = w
-                .painted_quads()
-                .into_iter()
-                .find(|q| q.bounds.size.width == px(640.).scale(scale))
-                .unwrap()
-                .background
-                .as_solid()
-                .unwrap();
-            assert!((background.a - f32::from(expected) / 100.).abs() < 0.001);
-        });
-    }
-}
-
-#[gpui::test]
-fn the_timer_stays_readable_on_glass_over_dark_and_light_wallpapers(cx: &mut TestAppContext) {
-    use crowbar_theme::{
-        ThemeStore, contrast_ratio, mix,
-        style::{Opacity, StyleSettings},
-    };
+fn the_timer_stays_readable_in_every_installed_theme(cx: &mut TestAppContext) {
+    use crowbar_theme::{ThemeStore, contrast_ratio};
     use gpui::{Styled, rgb};
 
     let root = tempfile::tempdir().unwrap();
@@ -930,29 +878,19 @@ fn the_timer_stays_readable_on_glass_over_dark_and_light_wallpapers(cx: &mut Tes
     let fit = model.read_with(cx, |m, _| super::Layout::fit(m, 1280., 4, 0, true));
     let mut timer = super::QuickTimer::default();
     timer.toggle(cx.executor().now());
-    let palettes = themes
-        .iter()
-        .map(|t| (t.id.as_str(), super::Palette::from_colors(&t.colors)));
-    let studio = super::Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral());
     let mut dim = Vec::new();
-    for (id, p) in palettes.chain([("studio", studio)]) {
-        for opacity in [Opacity::Glass, Opacity::Tinted, Opacity::Opaque] {
-            let style = p.surface_style(StyleSettings {
-                opacity,
-                ..Default::default()
-            });
-            let mut button = super::timer_button(timer, fit, p, style.opacity.value).unwrap();
-            let color = button.text_style().color.unwrap();
-            let ink = [p.accent, p.focus, p.text]
-                .into_iter()
-                .find(|c| color == rgb(*c).into())
-                .unwrap();
-            let fill = |backdrop| mix(backdrop, p.canvas, f64::from(style.opacity.value) / 100.);
-            for bg in [fill(0), fill(0xffffff), p.surface, p.surface_elevated] {
-                let ratio = contrast_ratio(ink, bg);
-                if ratio < 4.5 {
-                    dim.push(format!("{id} {opacity:?}: {ink:06x} on {bg:06x} is {ratio:.3}"));
-                }
+    for theme in &themes {
+        let p = super::Palette::from_colors(&theme.colors);
+        let mut button = super::timer_button(timer, fit, p).unwrap();
+        let color = button.text_style().color.unwrap();
+        let ink = [p.accent, p.focus, p.text]
+            .into_iter()
+            .find(|c| color == rgb(*c).into())
+            .unwrap();
+        for bg in [p.canvas, p.surface, p.surface_elevated] {
+            let ratio = contrast_ratio(ink, bg);
+            if ratio < 4.5 {
+                dim.push(format!("{}: {ink:06x} on {bg:06x} is {ratio:.3}", theme.id));
             }
         }
     }
@@ -962,15 +900,10 @@ fn the_timer_stays_readable_on_glass_over_dark_and_light_wallpapers(cx: &mut Tes
 #[gpui::test]
 fn the_timer_paints_solid_fills_on_hover_stacked_pause_and_completion(cx: &mut TestAppContext) {
     use super::Phase;
-    use crowbar_theme::style::Style;
     use gpui::{point, rgb};
 
     let (model, mut win) = bar(cx);
     let (palette, running) = model.update(cx, |m, cx| {
-        let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
-        catalog.active.visuals.style = Style::Glass;
-        m.themes = Some(catalog);
-        assert_eq!(m.surface_style().opacity.value, 90);
         let _ = m.agent.handle_event(AgentEvent::Activity {
             working: vec!["notes".into()],
             waiting: Vec::new(),
@@ -1067,7 +1000,7 @@ fn the_countdown_uses_technical_text_and_the_completion_uses_the_interface(cx: &
             (super::Phase::Finished, crowbar_ui::FONT_UI, FontWeight::SEMIBOLD),
         ] {
             timer.phase = phase;
-            let mut button = super::timer_button(timer, fit, p, 100).unwrap();
+            let mut button = super::timer_button(timer, fit, p).unwrap();
             let style = button.text_style();
             assert_eq!(style.font_family.as_deref(), Some(family));
             assert_eq!(style.font_size, Some(px(text.scale(11.5)).into()), "{text:?}");

@@ -2,14 +2,11 @@
 
 use super::compact::{focused, resize};
 use super::styles::choose;
-use super::tests::{click_control, fake_backends, keypress, notify};
+use super::tests::{apply_theme, click_control, fake_backends, keypress, notify, palettes, set};
 use super::typography::text_app;
 use crate::Settings;
-use crowbar_actions::appearance;
-use crowbar_theme::{
-    icons::{FolderColor, IconEdits, Treatment},
-    personalization::Source,
-};
+use crowbar_actions::appearance::{self, PreferenceEdits};
+use crowbar_theme::icons::{FolderColor, IconEdits, IconStyle, Treatment};
 use crowbar_ui::{FontBook, assert_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext};
 
@@ -21,17 +18,15 @@ fn preview_each_treatment_and_folder_ink_without_restyling_the_frame(cx: &mut Te
     cx.update(crate::bind_settings_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     resize(cx, 1280., 940.);
-    let palettes =
-        |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.palettes(&FontBook::current(cx)));
-    let before = palettes(cx).0;
+    let before = palettes(cx, &view).0;
     click_control(cx, Role::Button, "Customize");
     click_control(cx, Role::Button, "Icons & cursors…");
-    focused(cx, Role::Button, "Icon treatment: Inherit");
+    focused(cx, Role::Button, "Icon treatment: Outline");
     for treatment in Treatment::ALL {
         choose(cx, "Icon treatment", &format!("{treatment:?}"));
         for folder in FolderColor::ALL {
             choose(cx, "Folder color", &format!("{folder:?}"));
-            let (frame, preview) = palettes(cx);
+            let (frame, preview) = palettes(cx, &view);
             assert_eq!(frame, before);
             assert_eq!(preview.icons.treatment, treatment);
             assert_eq!(preview.icons.folder, preview.folder_ink(folder));
@@ -40,17 +35,17 @@ fn preview_each_treatment_and_folder_ink_without_restyling_the_frame(cx: &mut Te
         }
     }
     assert_eq!(appearance::get(&paths).unwrap(), original);
-    choose(cx, "Folder color", "Inherit");
-    assert_eq!(palettes(cx).1.icons.folder, before.icons.folder);
-    assert_eq!(palettes(cx).1.icons.treatment, Treatment::Duotone);
+    choose(cx, "Folder color", "Accent");
+    assert_eq!(palettes(cx, &view).1.icons.folder, before.icons.folder);
+    assert_eq!(palettes(cx, &view).1.icons.treatment, Treatment::Duotone);
     keypress(cx, "ctrl-z");
-    assert_eq!(palettes(cx), (before, before));
+    assert_eq!(palettes(cx, &view), (before, before));
     keypress(cx, "escape");
     focused(cx, Role::Button, "Icons & cursors…");
 }
 
 #[gpui::test]
-fn locking_an_icon_pair_survives_switching_and_resetting_a_theme(cx: &mut TestAppContext) {
+fn icons_and_folder_color_stay_when_the_theme_changes(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
@@ -58,72 +53,25 @@ fn locking_an_icon_pair_survives_switching_and_resetting_a_theme(cx: &mut TestAp
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     resize(cx, 1280., 940.);
     keypress(cx, "ctrl-shift-o");
-    focused(cx, Role::Button, "Icon treatment: Inherit");
+    focused(cx, Role::Button, "Icon treatment: Outline");
     choose(cx, "Icon treatment", "Solid");
     choose(cx, "Folder color", "Gold");
-    click_control(cx, Role::Switch, "Lock icons");
     click_control(cx, Role::Button, "Save changes");
-    focused(cx, Role::Switch, "Lock icons");
-    for key in ["ctrl-f", "enter", "right", "ctrl-s", "ctrl-shift-o"] {
+    focused(cx, Role::Button, "Folder color: Gold");
+    for key in ["ctrl-f", "enter", "right", "ctrl-s"] {
         keypress(cx, key);
     }
     let switched = appearance::get(&paths).unwrap();
-    assert_eq!(switched.theme, appearance::Theme::Light);
-    assert_eq!(switched.icons.treatment.source, Source::Locked);
-    assert_eq!(switched.icons.treatment.value, Treatment::Solid);
-    assert_eq!(switched.icons.folder.value, FolderColor::Gold);
-    assert_eq!(switched.icons.adjustment, Default::default());
-    choose(cx, "Icon treatment", "Duotone");
-    choose(cx, "Folder color", "Teal");
-    let tree = assert_window_tree(cx);
-    assert!(
-        tree.find(Role::Status, "Unlock icons to use this theme’s choices.")
-            .is_some()
-    );
-    assert!(tree.find(Role::Group, "Icon preview: Solid · Gold folders").is_some());
-    keypress(cx, "ctrl-s");
-    let icons = appearance::get(&paths).unwrap().icons;
-    assert_eq!(icons.adjustment.folder, Some(FolderColor::Teal));
-    assert_eq!(icons.treatment.value, Treatment::Solid);
-    keypress(cx, "alt-r");
-    keypress(cx, "ctrl-s");
-    assert_eq!(appearance::get(&paths).unwrap().icons, switched.icons);
-    click_control(cx, Role::Switch, "Lock icons");
-    keypress(cx, "ctrl-s");
-    assert_eq!(appearance::get(&paths).unwrap().icons, Default::default());
+    assert_eq!(switched.theme_id, "nullkeel-light");
+    let chosen = IconStyle {
+        treatment: Treatment::Solid,
+        folder: FolderColor::Gold,
+    };
+    assert_eq!(switched.icons, chosen);
 }
 
 #[gpui::test]
-fn studio_mode_masks_only_the_folder_color_and_keeps_the_choice(cx: &mut TestAppContext) {
-    let root = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&root);
-    cx.update(crate::bind_settings_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    resize(cx, 1280., 940.);
-    click_control(cx, Role::Switch, "Studio Mode");
-    keypress(cx, "ctrl-shift-o");
-    choose(cx, "Icon treatment", "Duotone");
-    choose(cx, "Folder color", "Violet");
-    let report = assert_window_tree(cx);
-    assert!(
-        report
-            .find(Role::Group, "Icon preview: Duotone · Neutral folders")
-            .is_some()
-    );
-    assert!(
-        report
-            .find(Role::Status, "Studio Mode uses neutral folders and keeps Violet.")
-            .is_some()
-    );
-    keypress(cx, "ctrl-s");
-    let icons = appearance::get(&paths).unwrap().icons;
-    assert_eq!(icons.folder.source, Source::Studio);
-    assert_eq!(icons.folder.choice, FolderColor::Violet);
-    assert_eq!(icons.treatment.value, Treatment::Duotone);
-}
-
-#[gpui::test]
-fn a_competing_treatment_preserves_the_draft_and_follows_the_saved_folder(cx: &mut TestAppContext) {
+fn a_treatment_chosen_here_stays_and_the_folder_follows_the_one_saved_elsewhere(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
@@ -131,32 +79,23 @@ fn a_competing_treatment_preserves_the_draft_and_follows_the_saved_folder(cx: &m
     resize(cx, 1280., 900.);
     keypress(cx, "ctrl-shift-o");
     choose(cx, "Icon treatment", "Solid");
-    let other = appearance::set(
+    set(
         &paths,
-        &appearance::AppearanceSetArgs {
+        PreferenceEdits {
             icons: IconEdits {
                 treatment: Some(Treatment::Duotone),
                 folder: Some(FolderColor::Rose),
-                ..Default::default()
             },
             ..Default::default()
         },
-    )
-    .unwrap();
-    notify(cx, &view, &paths);
-    let report = assert_window_tree(cx);
-    assert!(report.find(Role::Group, "Icon preview: Solid · Rose folders").is_some());
-    assert!(report.controls.iter().any(|item| item.role == Role::Status
-        && item.name.contains("Saved Duotone")
-        && item.name.contains("Draft Solid")));
-    keypress(cx, "ctrl-s");
-    assert_eq!(appearance::get(&paths).unwrap(), other);
-    keypress(cx, "ctrl-z");
-    assert!(
-        assert_window_tree(cx)
-            .find(Role::Group, "Icon preview: Duotone · Rose folders")
-            .is_some()
     );
+    notify(cx, &view);
+    let sample = |cx: &mut VisualTestContext, name| {
+        assert!(assert_window_tree(cx).find(Role::Group, name).is_some(), "{name}");
+    };
+    sample(cx, "Icon preview: Solid · Rose folders");
+    keypress(cx, "ctrl-z");
+    sample(cx, "Icon preview: Duotone · Rose folders");
 }
 
 fn largest_text_that_fits(height: f32) -> u8 {
@@ -164,18 +103,17 @@ fn largest_text_that_fits(height: f32) -> u8 {
 }
 
 pub(super) fn large_text(paths: &appearance::AppearancePaths, px: u8, treatment: Option<Treatment>) {
-    appearance::set(
+    set(
         paths,
-        &appearance::AppearanceSetArgs {
+        PreferenceEdits {
             text_size: crowbar_theme::typography::TextSize::new(px),
             icons: IconEdits {
                 treatment,
-                ..Default::default()
+                folder: None,
             },
             ..Default::default()
         },
-    )
-    .unwrap();
+    );
 }
 
 #[test]
@@ -187,7 +125,7 @@ fn the_icon_caption_and_preview_scope_fit_above_and_beside_save_at_the_largest_t
     for (width, height) in [(209., 129.), (213., 133.), (284., 205.)] {
         resize(cx, width, height);
         large_text(&paths, largest_text_that_fits(height), None);
-        notify(cx, &view, &paths);
+        notify(cx, &view);
         for key in [
             "ctrl-shift-o",
             "enter",
@@ -231,7 +169,7 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
         .theme_store()
         .save_custom_theme(&"W".repeat(128), nord.colors, nord.appearance, &[])
         .unwrap();
-    appearance::apply_theme(&paths, &theme.id, None).unwrap();
+    apply_theme(&paths, &theme.id, None);
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     let in_view = |cx: &mut VisualTestContext, id: &'static str| {
         let vp = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
@@ -257,9 +195,9 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
     ] {
         resize(cx, width, height);
         large_text(&paths, largest_text_that_fits(height), None);
-        notify(cx, &view, &paths);
+        notify(cx, &view);
         keypress(cx, "ctrl-shift-o");
-        focused(cx, Role::Button, "Icon treatment: Inherit");
+        focused(cx, Role::Button, "Icon treatment: Outline");
         in_view(cx, "Icon treatment");
         if width <= 568. {
             keypress(cx, "shift-tab");
@@ -275,9 +213,10 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
             ),
         ] {
             keypress(cx, "enter");
-            focused(cx, Role::RadioButton, &format!("{field}: Inherit"));
-            for value in choices {
-                keypress(cx, "down");
+            for (index, value) in choices.iter().enumerate() {
+                if index > 0 {
+                    keypress(cx, "down");
+                }
                 focused(cx, Role::RadioButton, &format!("{field}: {value}"));
             }
             keypress(cx, "space");
@@ -285,9 +224,6 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
             in_view(cx, field);
             keypress(cx, "tab");
         }
-        focused(cx, Role::Switch, "Lock icons");
-        keypress(cx, "space");
-        focused(cx, Role::Switch, "Lock icons");
         keypress(cx, "escape");
         focused(cx, Role::Button, "Icons & cursors…");
         keypress(cx, "ctrl-z");
@@ -349,7 +285,7 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
 }
 
 #[test]
-fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
+fn the_cursor_sample_and_its_choices_are_reachable_on_a_compact_desktop() {
     use gpui::px;
     let mut app = text_app();
     let root = tempfile::tempdir().unwrap();
@@ -359,7 +295,7 @@ fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
         .theme_store()
         .save_custom_theme(&"W".repeat(128), nord.colors, nord.appearance, &[])
         .unwrap();
-    appearance::apply_theme(&paths, &theme.id, None).unwrap();
+    apply_theme(&paths, &theme.id, None);
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     for (width, height) in [
         (209., 129.),
@@ -374,7 +310,7 @@ fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
     ] {
         resize(cx, width, height);
         large_text(&paths, largest_text_that_fits(height), None);
-        notify(cx, &view, &paths);
+        notify(cx, &view);
         keypress(cx, "ctrl-shift-p");
         let check = |cx: &mut VisualTestContext, id: &'static str| {
             let vp = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
@@ -387,13 +323,20 @@ fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
                 "{width}×{height} {id} {b:?} outside {vp:?}"
             );
         };
-        for (field, values) in [
-            ("Cursor family", &["Outline", "Solid", "Duotone"][..]),
-            ("Cursor size", &["20 px", "24 px", "32 px", "40 px", "48 px"][..]),
+        for (field, current, values) in [
+            ("Cursor family", "Outline", &["Outline", "Solid", "Duotone"][..]),
+            (
+                "Cursor size",
+                "24 px",
+                &["20 px", "24 px", "32 px", "40 px", "48 px"][..],
+            ),
         ] {
-            focused(cx, Role::Button, &format!("{field}: Inherit"));
+            focused(cx, Role::Button, &format!("{field}: {current}"));
             check(cx, field);
             keypress(cx, "enter");
+            keypress(cx, "home");
+            focused(cx, Role::RadioButton, &format!("{field}: {}", values[0]));
+            let values = &values[1..];
             for value in values {
                 keypress(cx, "down");
                 focused(cx, Role::RadioButton, &format!("{field}: {value}"));
@@ -403,13 +346,8 @@ fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
             check(cx, field);
             keypress(cx, "tab");
         }
-        focused(cx, Role::Switch, "Lock cursor family");
-        keypress(cx, "space");
-        keypress(cx, "tab");
-        focused(cx, Role::Switch, "Lock cursor size");
-        keypress(cx, "space");
         if width <= 568. {
-            for _ in 0..4 {
+            for _ in 0..3 {
                 keypress(cx, "shift-tab");
             }
             focused(cx, Role::Group, "Cursor preview: Duotone · 48 px");
@@ -426,37 +364,4 @@ fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
         focused(cx, Role::Button, "Icons & cursors…");
         keypress(cx, "ctrl-z");
     }
-}
-
-#[gpui::test]
-fn a_pending_icon_lock_checks_the_folder_color_that_it_captured(cx: &mut TestAppContext) {
-    let root = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&root);
-    cx.update(crate::bind_settings_keys);
-    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
-    resize(cx, 1280., 940.);
-    keypress(cx, "ctrl-shift-o");
-    click_control(cx, Role::Switch, "Lock icons");
-    let other = appearance::set(
-        &paths,
-        &appearance::AppearanceSetArgs {
-            icons: IconEdits {
-                folder: Some(FolderColor::Rose),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    notify(cx, &view, &paths);
-    keypress(cx, "ctrl-s");
-    assert_eq!(appearance::get(&paths).unwrap().revision, other.revision);
-    assert!(
-        assert_window_tree(cx)
-            .controls
-            .iter()
-            .any(|item| item.role == Role::Status
-                && item.name.contains("Folder color")
-                && item.name.contains("Saved Rose"))
-    );
 }

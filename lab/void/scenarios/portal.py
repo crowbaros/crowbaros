@@ -245,12 +245,13 @@ def _open_settings(session):
 def _choose(session, theme, keys):
     """Tries each key sequence in `keys` until Studio Settings previews
     `theme`, then saves it."""
+    theme_id = 'nullkeel-' + theme.lower()
     for sequence in keys:
         log = len(session.app_log())
         for key in sequence:
             session.key(*key)
         try:
-            session.wait(f'{theme} preview', lambda: f'event=preview theme={theme}' in session.app_log()[log:],
+            session.wait(f'{theme} preview', lambda: f'event=preview theme={theme_id} ' in session.app_log()[log:],
                          timeout=5)
             break
         except TimeoutError:
@@ -258,7 +259,7 @@ def _choose(session, theme, keys):
     else:
         raise TimeoutError(f'Studio Settings never previewed {theme}')
     session.key('ctrl', 's')
-    session.wait(f'Settings saves {theme}', lambda: (session.preferences() or {}).get('theme') == theme.lower())
+    session.wait(f'Settings saves {theme}', lambda: (session.preferences() or {}).get('theme_id') == theme_id)
 
 
 def _close_settings(session):

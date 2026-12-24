@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: MIT
+
+use super::{
+    ACTIVE_FILE_NAME, APPEARANCE_LOCK, MAX_JSON_BYTES, REVISION_LIMIT, Record, SavedAppearance, active_bytes,
+    backdrop::{self, NewPixels, Picture},
+    desktop::Desktop,
+    files, invalid, load, parse,
+};
+use crate::{Theme, preferences::AppearancePreferences, store::ThemeStore};
+use rustix::{
+    fs::{CWD, RenameFlags, renameat_with},
+    io::Errno,
+};
+use std::{collections::BTreeMap, fs, io, os::unix::fs::PermissionsExt, path::Path, time::SystemTime};
+use tempfile::TempDir;
+
+const UNREADABLE_FILE_NAME: &str = "active.unreadable.json";
+
+/// A single writer for the person's appearance and catalog.
+pub struct AppearanceLock {
+    pub(in crate::store) store: ThemeStore,
+    _lock: fs::File,
+    from_agent: bool,
+    current: SavedAppearance,
+    found: Found,
+}
+
+enum Found {
+    Nothing,
+    Outdated(Vec<u8>),
+    Saved(Vec<u8>),
+    Unreadable,
+}
+
+fn opened(record: Option<Record>) -> (SavedAppearance, Found) {
+    match record {
+        None => (SavedAppearance::default(), Found::Nothing),
+        Some((bytes, None)) => (SavedAppearance::default(), Found::Outdated(bytes)),
+        Some((bytes, Some(saved))) => (saved, Found::Saved(bytes)),
+    }
+}
+
+/// One change of the desktop. What it leaves out stays as it is saved.
+#[derive(Default)]
+pub struct DesktopChange<'a> {
+    pub theme: Option<&'a Theme>,
+    pub wallpaper: WallpaperEdit<'a>,
+    pub preferences: Option<AppearancePreferences>,
+}
+
+/// How a change affects the displayed wallpaper.
+#[derive(Clone, Copy, Default)]
+pub enum WallpaperEdit<'a> {
+    /// Leave the picture on screen.
+    #[default]
+    Keep,
+    /// Show one of the theme's own backgrounds, encoded with [`Origin::Bundled`](crate::wallpaper::Origin::Bundled).
+    Background { name: &'a str, pixels: &'a [u8] },
+    /// Show the person's own picture, which stays when the theme changes.
+    Personal(&'a [u8]),
+    /// Show the picture the shell ships for this theme, without saved pixels.
+    Builtin,
+}
+
+impl AppearanceLock {
+    pub(in crate::store) fn acquire(store: &ThemeStore) -> io::Result<Self> {
+        let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
+        let dir = store.appearance_directory();
+        let (current, found) = opened(load(&dir, |saved| saved.desktop.wallpaper.verify(&dir))?);
+        Ok(Self {
+            store: store.clone(),
+            _lock: lock,
+            from_agent: false,
+            current,
+            found,
+        })
+    }
+
+    pub(in crate::store) fn reset(store: &ThemeStore, from_agent: bool) -> io::Result<Self> {
+        let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
+        let dir = store.appearance_directory();
+        let (current, found) = load(&dir, |_| Ok(())).map_or_else(|_| (salvage(store), Found::Unreadable), opened);
+        let mut desktop = Desktop::default();
+        desktop.preferences.reduced_motion = current.preferences().reduced_motion;
+        let replaced = matches!(found, Found::Saved(_)).then_some(&current.desktop);
+        let mut previous = if replaced == Some(&desktop) {
+            current.previous.clone()
+        } else {
+            replaced.cloned()
+        };
+        if let Some(previous) = &mut previous
+            && previous.wallpaper.verify(&dir).is_err()
+        {
+            previous.wallpaper.picture = None;
+        }
+        let mut writer = Self {
+            store: store.clone(),
+            _lock: lock,
+            from_agent,
+            current,
+            found,
+        };
+        writer.save(desktop, previous, None, true)?;
+        Ok(writer)
+    }
+
+    /// Label edits requested by an Agent thread without recording its identity.
+    pub fn with_agent_source(mut self, from_agent: bool) -> Self {
+        self.from_agent = from_agent;
+        self
+    }
+
+    pub fn current(&self) -> &SavedAppearance {
+        &self.current
+    }
+
+    /// Save a change, and keep the desktop it replaces for Undo. Returns false, and saves
+    /// nothing, if it would leave the saved desktop as it is. The first choice of an account
+    /// is saved even if it is the default.
+    pub fn publish(&mut self, change: DesktopChange<'_>) -> io::Result<bool> {
+        let current = &self.current;
+        let chosen =
+            change.theme.is_some() || change.preferences.is_some() || !matches!(change.wallpaper, WallpaperEdit::Keep);
+        let mut desktop = current.desktop.clone();
+        if let Some(preferences) = change.preferences {
+            desktop.preferences = preferences;
+        }
+        if let Some(theme) = change.theme {
+            desktop.theme = theme.into();
+            if !current.is_theme(theme) || current.background_for(theme).is_none() {
+                let name = current.background_for(theme);
+                let first = theme.backgrounds.first().map(String::as_str);
+                desktop.wallpaper.choose(name.or(first));
+            }
+        }
+        let listed = change.theme.map_or_else(
+            || {
+                self.store
+                    .get_theme(current.theme_id())
+                    .map_or_default(|theme| theme.backgrounds)
+            },
+            |theme| theme.backgrounds.clone(),
+        );
+        let dir = self.store.appearance_directory();
+        let pixels = match change.wallpaper {
+            WallpaperEdit::Keep => None,
+            WallpaperEdit::Builtin => {
+                desktop.wallpaper.show_builtin(&listed);
+                None
+            }
+            WallpaperEdit::Background { name, pixels } => {
+                desktop.wallpaper.show_background(&dir, &listed, name, pixels)?
+            }
+            WallpaperEdit::Personal(pixels) => desktop.wallpaper.show_personal(&dir, pixels)?,
+        };
+        let changed = pixels.is_some() || desktop != current.desktop;
+        if !changed && (self.is_saved() || !chosen) {
+            return Ok(false);
+        }
+        let previous = changed.then(|| current.desktop.clone());
+        self.save(desktop, previous, pixels, false)?;
+        Ok(true)
+    }
+
+    /// Return to the desktop before the last change. A second Undo returns to this one.
+    pub fn undo(&mut self) -> io::Result<()> {
+        let desktop = self
+            .current
+            .previous
+            .clone()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "There is no change to undo."))?;
+        desktop.wallpaper.verify(&self.store.appearance_directory())?;
+        let previous = Some(self.current.desktop.clone());
+        self.save(desktop, previous, None, false)
+    }
+
+    pub(in crate::store) fn is_committed(&self) -> bool {
+        self.is_saved() && self.check_unchanged().is_ok()
+    }
+
+    fn is_saved(&self) -> bool {
+        matches!(self.found, Found::Saved(_))
+    }
+
+    fn check_unchanged(&self) -> io::Result<()> {
+        let expected = match &self.found {
+            Found::Unreadable => return Ok(()),
+            Found::Nothing => None,
+            Found::Outdated(bytes) | Found::Saved(bytes) => Some(bytes),
+        };
+        if active_bytes(&self.store.appearance_directory())?.as_ref() == expected {
+            Ok(())
+        } else {
+            Err(invalid(
+                "The active appearance changed during this edit. Reload before saving.",
+            ))
+        }
+    }
+
+    fn save(
+        &mut self,
+        mut desktop: Desktop,
+        previous: Option<Desktop>,
+        pixels: Option<NewPixels<'_>>,
+        reset: bool,
+    ) -> io::Result<()> {
+        let revision = match self.current.revision + 1 {
+            next if next < REVISION_LIMIT => next,
+            _ if reset => restarted_revision(),
+            _ => {
+                return Err(invalid(
+                    "Appearance revision exhausted. Reset the appearance to continue.",
+                ));
+            }
+        };
+        self.check_unchanged()?;
+        let dir = self.store.appearance_directory();
+        crowbar_fs::refuse_symlink_ancestors(&dir)?;
+        let mut first = None;
+        match &self.found {
+            Found::Outdated(_) | Found::Saved(_) => (),
+            Found::Unreadable => set_aside(&dir)?,
+            Found::Nothing => first = Some(first_folder(self.store.config_dir())?),
+        }
+        let work = first.as_ref().map_or(dir.as_path(), TempDir::path);
+        if let Some((info, bytes)) = pixels {
+            desktop.wallpaper.picture = Some(Picture::stage(work, info, bytes)?);
+        }
+        let mut next = SavedAppearance {
+            revision,
+            last_reset: if reset { revision } else { self.current.last_reset },
+            from_agent: self.from_agent,
+            desktop,
+            previous,
+            backgrounds: self.current.backgrounds.clone(),
+            recent: self.current.recent.clone(),
+            ..SavedAppearance::default()
+        };
+        next.note_choice();
+        let bytes = files::json_bytes(&next)?;
+        if bytes.len() as u64 > MAX_JSON_BYTES || parse(&bytes)?.as_ref() != Some(&next) {
+            return Err(invalid("The new appearance could not be verified."));
+        }
+        files::replace(&work.join(ACTIVE_FILE_NAME), &bytes)?;
+        if let Some(folder) = first {
+            renameat_with(CWD, folder.path(), CWD, &dir, RenameFlags::NOREPLACE)?;
+            let _ = folder.keep();
+            let _ = crowbar_fs::sync_parent_dir(&dir);
+        }
+        let _ = backdrop::prune(&dir, &[next.pictures(), self.current.pictures()].concat());
+        self.current = next;
+        self.found = Found::Saved(bytes);
+        Ok(())
+    }
+}
+
+fn first_folder(config: &Path) -> io::Result<TempDir> {
+    tempfile::Builder::new()
+        .prefix(".appearance-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(config)
+}
+
+fn set_aside(dir: &Path) -> io::Result<()> {
+    let (active, aside) = (dir.join(ACTIVE_FILE_NAME), dir.join(UNREADABLE_FILE_NAME));
+    match renameat_with(CWD, &active, CWD, &aside, RenameFlags::NOREPLACE) {
+        Err(Errno::NOENT) => Ok(()),
+        Err(Errno::EXIST) if aside.symlink_metadata()?.is_dir() => {
+            let kept = tempfile::Builder::new()
+                .prefix("active.unreadable-")
+                .tempdir_in(dir)?
+                .keep();
+            fs::rename(&aside, kept)?;
+            fs::rename(active, aside)
+        }
+        Err(Errno::EXIST) => Ok(renameat_with(CWD, active, CWD, aside, RenameFlags::EXCHANGE)?),
+        result => Ok(result?),
+    }
+}
+
+fn restarted_revision() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(1, |time| time.as_secs().clamp(1, REVISION_LIMIT - 1))
+}
+
+fn salvage(store: &ThemeStore) -> SavedAppearance {
+    let values: BTreeMap<String, serde_json::Value> = active_bytes(&store.appearance_directory())
+        .ok()
+        .flatten()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let mut saved = SavedAppearance {
+        revision: values
+            .get("revision")
+            .and_then(serde_json::Value::as_u64)
+            .map_or(REVISION_LIMIT, |revision| revision.min(REVISION_LIMIT)),
+        ..SavedAppearance::default()
+    };
+    if let Some(reduced) = values
+        .get("desktop")
+        .and_then(|desktop| desktop.pointer("/preferences/reduced_motion")?.as_bool())
+    {
+        saved.desktop.preferences.reduced_motion = reduced;
+    }
+    saved
+}

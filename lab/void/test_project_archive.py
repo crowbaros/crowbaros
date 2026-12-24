@@ -33,7 +33,7 @@ class ProjectArchive(unittest.TestCase):
 
     def test_the_idle_project_has_no_wait_and_the_other_has_a_timer_and_a_separate_wait(self):
         with tempfile.TemporaryDirectory() as tmp:
-            database = tmp + '/lever.sqlite'
+            database = tmp + '/store.sqlite'
             folders = [tmp + '/Routes', tmp + '/News']
             with closing(sqlite3.connect(database)) as db:
                 db.executescript('''

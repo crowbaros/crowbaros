@@ -1235,7 +1235,7 @@ class Desktop(BuildFixture):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
         opening = ' '.join(guide.read_text().split('\n## ', 1)[0].split())
-        for phrase in ('Use the Crowbar tool, not the command', '`theme_drafts`', 'Antigravity', 'hides those settings',
+        for phrase in ('Use the Crowbar tool, not the command', '`theme_list`', 'Antigravity', 'hides those settings',
                        '`unavailable`', 'names the tool to call', 'do not report them as empty'):
             self.assertIn(phrase, opening)
 
@@ -1247,16 +1247,17 @@ class Desktop(BuildFixture):
         self.assertEqual(commands, [
             ['crowbar', 'theme', 'artwork', '--json'],
             ['crowbar', 'theme', 'artwork', '--offer', '$offer', '--image', '$absolute_path', '--json'],
-            ['crowbar', 'theme', 'artwork', '--cancel', '$id'],
         ])
+        self.assertIn('`crowbar theme delete "$id" --expected-version "$version" --json`', wallpaper)
         text = ' '.join(wallpaper.split())
         for phrase in ('`generate_image`', 'native generator', 'same Harness instance', '16:9',
-                       'Lever Settings', 'ignore late results', 'private draft', 'separate choice'):
+                       'Lever Settings', 'ignore late results', 'new theme in the library', 'the desktop is unchanged',
+                       'separate choice'):
             self.assertIn(phrase, text)
         for stale in ('--harness', 'imagegen', '--prompt'):
             self.assertNotIn(stale, text)
 
-    def test_installed_guide_imports_local_and_github_colors_as_a_private_draft(self):
+    def test_installed_guide_imports_local_and_github_colors_as_a_theme_to_review(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
         section = guide.read_text().split('## Importing colors\n', 1)[1].split('\n## ', 1)[0]
@@ -1267,18 +1268,17 @@ class Desktop(BuildFixture):
             ['crowbar', 'theme', 'create', '$name', '--import', 'ghostty', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$repository', '--json'],
-            ['crowbar', 'theme', 'drafts', '--colors', '$id', '--json'],
-            ['crowbar', 'theme', 'preview', '--draft', '$id', '--expected-revision', '$revision', '--json'],
+            ['crowbar', 'theme', 'show', '$id', '--json'],
+            ['crowbar', 'theme', 'preview', '$id', '--json'],
             ['crowbar', 'theme', 'cancel', '$trial', '--json'],
-            ['crowbar', 'theme', 'apply', '--draft', '$id', '--expected-revision', '$revision',
-             '--expected-appearance', '$appearance', '--json'],
+            ['crowbar', 'theme', 'apply', '$id', '--json'],
         ])
-        for text in ('private draft', 'Never run', 'credits', 'Apply separately only after the person confirms',
+        for text in ('The desktop stays as it is', 'Never run', 'credits', 'Apply separately only after the person confirms',
                      '`omarchy.org/themes/`', '`themes.omarchy.org/themes/`', '`import.path`',
-                     'use that draft instead of importing again', 'even if they asked to set or install it',
+                     'use that theme instead of importing again', 'even if they asked to set or install it',
                      'Never rebuild the theme by hand',
                      'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
-                     'crowbar appearance get --json',
+                     'crowbar appearance undo --expected-revision "$revision" --json',
                      'Show the desktop roles and bright ANSI order from `import.mapping`',
                      'Never launch Ghostty or change its configuration to import colors.'):
             self.assertIn(text, ' '.join(section.split()))
@@ -2484,12 +2484,12 @@ class LeverChecks(unittest.TestCase):
             'env LANG=C.UTF-8',
             f'state 700 {uid} {state}',
             f'state 600 {uid} {state}/lever.log',
-            f'state 600 {uid} {state}/lever.sqlite',
+            f'state 600 {uid} {state}/lever-v9-0a1b2c3d.sqlite',
             f'state 600 {uid} {state}/running',
         ]) + '\n'
         self.assertTrue(boot_checks.lever_runs_as_the_person(good))
         self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('state 600', 'state 644', 1)))
-        self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('lever.sqlite', 'other.db')))
+        self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('lever-v9-0a1b2c3d.sqlite', 'lever-v9-0a1b2c3d.sqlite-wal')))
         self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('env CROWBAR_SESSION=crowbaros\n', '')))
         self.assertFalse(boot_checks.lever_runs_as_the_person(
             good.replace(f'env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus\n', '')))
@@ -3468,7 +3468,7 @@ class PortalChecks(unittest.TestCase):
                       'string:color-scheme', command)
         self.assertIn("member='SettingChanged'", command)
         # Create ~/.config/crowbaros before starting dbus-monitor when no appearance file exists yet.
-        self.assertLess(command.index('mkdir -p "$d"; dbus-monitor'), command.index('save dark'))
+        self.assertLess(command.index('mkdir -p "$d"; dbus-monitor'), command.index('save nullkeel-dark'))
 
     def test_the_schemes_apps_are_told_of(self):
         self.assertEqual(boot_checks.changes(['1', '1', '2', '1']), ['2', '1'])
@@ -3538,11 +3538,11 @@ class PortalChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             output = subprocess.check_output(
                 ['env', '-i', 'PATH=/usr/bin:/bin', f'HOME={home}', 'sh', '-ec',
-                 boot_checks.PORTAL_IN_GUEST + 'crowbar() { echo "$@" > "$HOME/args"; }; save light'])
+                 boot_checks.PORTAL_IN_GUEST + 'crowbar() { echo "$@" > "$HOME/args"; }; save nullkeel-light'])
             self.assertEqual(output, b'')
             self.assertEqual((Path(home) / 'args').read_text().split(),
-                             ['appearance', 'set', '--theme', 'light', '--wallpaper', 'signal-feather',
-                              '--studio', 'false', '--reduced-motion', 'true'])
+                             ['appearance', 'set', '--theme', 'nullkeel-light', '--wallpaper',
+                              'signal-feather.png', '--reduced-motion', 'true'])
 
     def test_the_portal_check_restores_the_revision_and_generated_files_on_exit(self):
         for initial in [False, True]:
@@ -3783,6 +3783,39 @@ class LeverSensitiveEnvBootCheck(unittest.TestCase):
         ]:
             self.assertFalse(ok(good.replace(before, after)), before)
         self.assertFalse(ok(''))
+
+    def test_a_secret_in_any_store_or_its_log_is_a_leak_and_no_store_read_is_no_answer(self):
+        script = boot_checks.LEVER_SENSITIVE_ENV_CHECK_PATH.read_text()
+        [look] = [code for code in re.findall(r"python3 -c '\n(.*?)\n'", script, re.S) if 'leaked' in code]
+        stores = ['lever.sqlite', 'lever-v9-0a1b2c3d.sqlite', 'lever-v9-0a1b2c3d.sqlite-wal', 'lever-v10-0a1b2c3d.sqlite-wal']
+        database = 'lever-v9-0a1b2c3d.sqlite'
+
+        def folder(path):
+            path.mkdir()
+
+        def broken_link(path):
+            path.symlink_to('missing')
+
+        for present, holding, other, leaked in [
+                ([], [], None, 'unknown'), (stores, [], None, '0'), (stores, ['lever.log'], None, '1'),
+                *((stores, [name], None, '1') for name in stores),
+                *(([name], [], None, 'unknown') for name in stores if name != database),
+                *(([], [], make, 'unknown') for make in (folder, broken_link)),
+                ([database], [], None, '0')]:
+            with (self.subTest(present=present, holding=holding, other=other),
+                  tempfile.TemporaryDirectory() as home):
+                settings, state = Path(home, '.config/crowbaros/lever.json'), Path(home, boot_checks.LEVER_STATE)
+                settings.parent.mkdir(parents=True)
+                state.mkdir(parents=True)
+                settings.write_text('CROWBAR_BOOT_SECRET')
+                secret = Path(home, 'secret')
+                secret.write_text('a guarded word')
+                for name in ['lever.log', *present]:
+                    (state / name).write_text('a guarded word' if name in holding else 'nothing')
+                if other:
+                    other(state / database)
+                out = subprocess.check_output([sys.executable, '-c', look, str(secret), home], text=True)
+                self.assertEqual(out, f'file-has-name 1\nleaked {leaked}\n')
 
     def test_the_guest_script_never_passes_the_secret_in_command_arguments(self):
         script = boot_checks.LEVER_SENSITIVE_ENV_CHECK_PATH.read_text()
@@ -4679,6 +4712,16 @@ class DesktopArtwork(unittest.TestCase):
             for name, src in expected.items():
                 self.assertEqual((root / name).stat().st_mode & 0o777, 0o644, name)
                 self.assertEqual((root / name).read_bytes(), src.read_bytes(), name)
+
+    def test_theme_backgrounds_are_large_enough_to_fill_a_display_cleanly(self):
+        backgrounds = sorted((rootfs.ROOT / 'base/desktop/themes').glob('*/backgrounds/*.png'))
+        self.assertTrue(backgrounds)
+        for path in backgrounds:
+            header = path.read_bytes()[:24]
+            self.assertEqual(header[:8], b'\x89PNG\r\n\x1a\n', path)
+            width, height = int.from_bytes(header[16:20], 'big'), int.from_bytes(header[20:24], 'big')
+            self.assertGreaterEqual(width, 1920, path)
+            self.assertGreaterEqual(height, 1080, path)
 
     def test_collection_rejects_missing_art_and_missing_or_unsafe_notices(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn accent_ink_meets_wcag_aa_contrast_on_light_and_dark_surfaces() {
         use super::accent_ink;
-        use crate::theme::{Palette, Preferences, Theme};
+        use crate::theme::Palette;
 
         for (theme, p) in crate::theme::nullkeel_palettes() {
             let ink = accent_ink(p);
@@ -529,10 +529,7 @@ mod tests {
             }
         }
 
-        let mut light = Palette::for_preferences(&Preferences {
-            theme: Theme::Light,
-            ..Preferences::default()
-        });
+        let mut light = Palette::from_theme(&crowbar_theme::builtin::nullkeel_light());
         light.ui.accent = 0x49d7e8;
         assert!(crowbar_theme::contrast_ratio(light.accent, light.elevated()) < 4.5);
         assert!(crowbar_theme::contrast_ratio(accent_ink(light), light.elevated()) >= 4.5);

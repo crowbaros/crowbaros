@@ -1,8 +1,6 @@
-use super::desktop::{launch, task};
+use super::desktop::task;
 use super::*;
 use crate::store::{AssignmentKind, ReviewFolder, ReviewGroup, ReviewPlan, Work};
-use crowbar_protocol::lever::TaskKind;
-use rusqlite::Connection;
 
 fn work(key: &str) -> ReviewGroup {
     let mut request: ReviewGroup = task().into();
@@ -25,28 +23,6 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
     };
     let (_, tasks) = store.begin_review(&work(child), &folder, &[plan], true, 12).unwrap();
     tasks[0].id.clone()
-}
-
-const BEFORE_OVERLAPS: &str = "DROP TABLE work_overlaps; DROP TABLE turn_edits; DROP INDEX sides_by_parent;
-                               ALTER TABLE tasks DROP COLUMN files; ALTER TABLE turn_changes DROP COLUMN base;";
-
-#[test]
-fn a_store_from_before_overlaps_keeps_its_work_and_warns_from_then_on() {
-    let family = Family::new("overlap-upgrade");
-    family.give("one", &[]);
-    let path = family.store.path().to_owned();
-    family.store.close().unwrap();
-    let earlier = Connection::open(&path).unwrap();
-    earlier.execute_batch(BEFORE_OVERLAPS).unwrap();
-    earlier
-        .execute("UPDATE meta SET value='62' WHERE key='schema_version'", [])
-        .unwrap();
-    drop(earlier);
-    let family = Family {
-        store: Store::open(&path, 20).unwrap(),
-    };
-    assert!(family.warnings("one").is_empty());
-    family.close();
 }
 
 #[test]
@@ -139,42 +115,6 @@ fn chose(store: &Store, child: &str) -> Option<bool> {
             row.get(0)
         })
         .unwrap()
-}
-
-#[test]
-fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
-    let store = store_in_temp("work-upgrade");
-    let path = store.path().to_owned();
-    begin_thread(&store, "parent", "Check");
-    let mut desktop = ReviewGroup::desktop(task());
-    desktop.key = "desktop".into();
-    launch(&store, &task().into(), "review");
-    launch(&store, &desktop, "desktop");
-    store.close().unwrap();
-    let earlier = Connection::open(&path).unwrap();
-    earlier
-        .execute_batch(
-            "ALTER TABLE task_groups RENAME COLUMN kind TO saved;
-             ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'review'
-                 CHECK(kind IN ('review','research','desktop'));
-             UPDATE task_groups SET kind=saved;
-             ALTER TABLE task_groups DROP COLUMN saved;",
-        )
-        .unwrap();
-    earlier.execute_batch(BEFORE_OVERLAPS).unwrap();
-    earlier
-        .execute("UPDATE meta SET value=?1 WHERE key='schema_version'", ["61"])
-        .unwrap();
-    drop(earlier);
-    let store = Store::open(&path, 20).unwrap();
-    for kind in ["review", "desktop"] {
-        assert_eq!(store.task_parent(kind).unwrap().unwrap().kind.as_str(), kind);
-        assert!(store.work_link(kind).unwrap().is_none(), "{kind}");
-    }
-    give(&store, "child", "full-access");
-    assert_eq!(store.task_parent("child").unwrap().unwrap().kind, TaskKind::Work);
-    store.close().unwrap();
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]

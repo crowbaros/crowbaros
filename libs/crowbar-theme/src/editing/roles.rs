@@ -42,7 +42,6 @@ impl Group {
     }
 }
 
-/// The name the role has in a draft and in an action's arguments, such as `on-accent`.
 impl std::fmt::Display for Role {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.serialize(f)
@@ -107,6 +106,13 @@ macro_rules! roles {
                     $(Self::$base => colors.$field = color.rgb(),)+
                     $(Self::$detail => colors.details.$slot = Some(color),)+
                     $(Self::$ansi => colors.ansi[$index] = color.rgb(),)+
+                }
+            }
+
+            pub(super) fn detail(self, colors: &ThemeColors) -> Option<Option<Rgb>> {
+                match self {
+                    $(Self::$detail => Some(colors.details.$slot),)+
+                    _ => None,
                 }
             }
 

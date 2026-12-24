@@ -76,7 +76,7 @@ fn background_shortcut_focuses_the_saved_picture_or_the_pinned_choice(cx: &mut T
         current.saved.catalog.active_in_catalog = true;
         current.saved.catalog.themes = vec![crowbar_theme::builtin::nullkeel_dark()];
         current.saved.catalog.active.background = Some("nightwatch.png".into());
-        current.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+        current.saved.catalog.active.builtin_wallpaper = crate::theme::Wallpaper::Nightwatch;
         current.saved.catalog.shipped_backgrounds = vec!["nightwatch.png".into()];
         current.saved.wallpaper = pin.map(|origin| crowbar_theme::wallpaper::Info {
             revision: "ab".repeat(16),

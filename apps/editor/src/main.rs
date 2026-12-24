@@ -6,7 +6,6 @@ mod spelling;
 #[cfg(test)]
 mod tree_tests;
 use crowbar_fs::FileTarget;
-use crowbar_ui::crowbar_theme::applications::Application;
 use crowbar_ui::spelling::{EditMenu, MenuHost, close_menu_on_shortcuts, menu_keys};
 use crowbar_ui::{
     ButtonVariant, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, prompt_bar, titlebar,
@@ -707,7 +706,7 @@ fn main() {
     let paths = document::cli_paths(std::env::args_os().skip(1));
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(crowbar_ui::with_app_theme(Application::Editor, move |cx| {
+        .run(crowbar_ui::with_user_theme(move |cx| {
             init(cx);
             spelling::install(cx);
             let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);

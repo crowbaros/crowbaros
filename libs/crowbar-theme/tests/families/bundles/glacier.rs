@@ -42,16 +42,11 @@ fn both_palettes_pass_every_shared_scene_check() {
     let family = GLACIER.as_ref().unwrap();
     for (id, variant) in &family.variants {
         let pairs = review::checks(&variant.colors);
-        assert_eq!(pairs.len(), 76);
+        assert_eq!(pairs.len(), 70);
         for pair in pairs {
             assert!(pair.passes(), "{id} {pair}");
         }
         assert_ne!(variant.colors.focus, variant.colors.accent);
-        let [_, _, reduced_effects, missing_blur, _] = review::overlays(&variant.colors);
-        for fallback in [reduced_effects, missing_blur] {
-            assert!(fallback.opaque, "{id} {}", fallback.name);
-            assert_eq!(fallback.on_light.background, fallback.on_dark.background);
-        }
     }
 }
 

@@ -32,8 +32,8 @@ fn finish(store: &Store, child: &str) {
 }
 
 #[test]
-fn a_store_from_before_notices_keeps_its_groups_together_and_announces_none_of_them() {
-    let store = store_in_temp("returns-upgrade");
+fn groups_that_report_together_stay_together_and_none_is_announced_twice() {
+    let store = store_in_temp("returns-together");
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check");
     store.finish_turn("parent", 1, &TurnState::Done, None, 5).unwrap();
@@ -42,18 +42,13 @@ fn a_store_from_before_notices_keeps_its_groups_together_and_announces_none_of_t
     finish(&store, "reported");
     finish(&store, "waiting");
     store.close().unwrap();
-    let earlier = rusqlite::Connection::open(&path).unwrap();
-    earlier
-        .execute_batch(
-            "ALTER TABLE tasks DROP COLUMN return_turn; ALTER TABLE tasks DROP COLUMN read_turn;
-             ALTER TABLE tasks DROP COLUMN notice_turn; ALTER TABLE task_groups DROP COLUMN report;
-             ALTER TABLE task_groups DROP COLUMN on_hold; ALTER TABLE task_groups DROP COLUMN heard_turn;
-             ALTER TABLE tasks DROP COLUMN replaced_turn; ALTER TABLE turns DROP COLUMN from_person;
-             ALTER TABLE notes DROP COLUMN at; ALTER TABLE notes DROP COLUMN activity_seq;
-             UPDATE meta SET value='66' WHERE key='schema_version';",
-        )
-        .unwrap();
-    drop(earlier);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "UPDATE task_groups SET report='group';
+             UPDATE tasks SET notice_turn=1;",
+    )
+    .unwrap();
+    drop(db);
     for now in [20, 21] {
         let store = Store::open(&path, now).unwrap();
         assert!(store.untold_tasks("parent").unwrap().is_empty());

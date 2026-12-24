@@ -175,11 +175,12 @@ fn single(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestCont
 fn private_buttons_use_the_drawers_disabled_primary_and_focus_fills(cx: &mut TestAppContext) {
     use super::projects::{control_bounds, focus_outline};
 
-    use crate::{drawer::style, theme::Theme};
-    for theme in [Theme::Dark, Theme::Light, Theme::WarmPaper] {
+    use crate::drawer::style;
+    use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light, warm_paper};
+    for theme in [nullkeel_dark(), nullkeel_light(), warm_paper()] {
         let (view, win) = single(cx);
         let model = view.read_with(win, |v, _| v.model.clone());
-        model.update(win, |m, _| m.preferences.theme = theme);
+        model.update(win, |m, _| m.themes = Some(crate::theme_catalog::showing(&theme)));
         win.update(|w, _| w.refresh());
         frame(win);
         let p = view.read_with(win, AgentSurface::palette);

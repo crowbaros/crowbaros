@@ -368,7 +368,6 @@ mod tests {
     fn nav(target: Option<&str>) -> ControlRequest {
         ControlRequest::Navigate {
             target: target.map(str::to_owned),
-            trial_invitation: None,
         }
     }
 
@@ -588,40 +587,6 @@ mod tests {
             ),
             "{valid:?}"
         );
-
-        drop(guard);
-    }
-
-    #[test]
-    fn trial_invitation_forwards_over_single_instance_socket() {
-        let (_dir, sock) = temp_socket();
-        let AcquireOutcome::Primary(listener) = acquire_or_forward(&sock, &nav(None)).unwrap() else {
-            panic!("expected primary");
-        };
-        let seen = Arc::new(Mutex::new(None));
-        let seen_clone = Arc::clone(&seen);
-        let guard = listener.spawn(move |req| {
-            *seen_clone.lock().unwrap() = Some(req);
-            ControlReply::Ok {
-                outcome: NavigateOutcome::Navigated,
-            }
-        });
-
-        let req = ControlRequest::Navigate {
-            target: Some("crowbar-studio-settings://appearance".into()),
-            trial_invitation: Some("a".repeat(32)),
-        };
-        let outcome = acquire_or_forward(&sock, &req).unwrap();
-        assert!(
-            matches!(
-                outcome,
-                AcquireOutcome::Forwarded(ControlReply::Ok {
-                    outcome: NavigateOutcome::Navigated,
-                })
-            ),
-            "{outcome:?}"
-        );
-        assert_eq!(seen.lock().unwrap().as_ref(), Some(&req));
 
         drop(guard);
     }

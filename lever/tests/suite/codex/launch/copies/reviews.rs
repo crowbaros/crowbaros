@@ -1200,7 +1200,7 @@ fn fork_owned_copy_parent_and_removed_copy_row_enforce_copy_checks() {
     assert_eq!(t2["turn"], 2);
     assert_eq!(turn_done(&mut peer, &child, 2)["state"], "done");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     assert_eq!(
         db.execute("DELETE FROM project_copies WHERE id=?1", [&copy_id])
             .unwrap(),

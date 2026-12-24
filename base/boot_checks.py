@@ -405,7 +405,8 @@ def lever_runs_as_the_person(out):
         and bool(env.get("PATH")) and bool(env.get("LANG")) \
         and state[0] == ["700", str(image.PERSON_UID), f"{home}/{LEVER_STATE}"] \
         and all(entry[:2] == ["600", str(image.PERSON_UID)] for entry in state[1:]) \
-        and {"lever.log", "lever.sqlite"} <= {entry[2].rsplit("/", 1)[1] for entry in state[1:]}
+        and any(entry[2].endswith("/lever.log") for entry in state[1:]) \
+        and any(re.search(r"/lever-v\d+-[0-9a-f]{8}\.sqlite$", entry[2]) for entry in state[1:])
 
 
 def lever_restarted(out):
@@ -828,8 +829,8 @@ PORTAL_APPEARANCE = (
     'mv "$config/$rel" "$backup/changed/$rel" || return 1; fi; '
     'if [ -e "$backup/saved/$rel" ] || [ -L "$backup/saved/$rel" ]; then '
     'mv "$backup/saved/$rel" "$config/$rel" || return 1; fi; done; rm -rf "$backup"; }; '
-    'save() { crowbar appearance set --theme "$1" --wallpaper signal-feather '
-    '--studio false --reduced-motion true >/dev/null; }; '
+    'save() { crowbar appearance set --theme "$1" --wallpaper signal-feather.png '
+    '--reduced-motion true >/dev/null; }; '
 )
 PORTAL_IN_GUEST = (
     "scheme() { dbus-send --session --print-reply=literal --reply-timeout=30000 "
@@ -986,7 +987,7 @@ LEVER_SENSITIVE_ENV_CHECK = (
 
 def lever_sensitive_env_works_with_keyring(out):
     """Whether Lever keeps a sensitive env value in the keyring (never in
-    lever.json, lever.sqlite, its log, or a reply), reports locked when the
+    lever.json, any of Lever's databases, its log, or a reply), reports locked when the
     keyring locks, recovers by itself at unlock, passes the value to a harness
     started after a Lever restart, and removes it when the instance is removed."""
     lines = labelled(out)
@@ -2700,8 +2701,8 @@ CHECKS = [
      + wait_in_guest("i=$(scheme); [ \"$i\" = 1 ] || [ \"$i\" = 2 ]")
      + "mkdir -p \"$d\"; dbus-monitor --session \"type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'\" "
      "> \"$d/.portal-signals\" 2>&1 & m=$!; sleep 1; "
-     "save dark || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 1 ]", 10) + "k=$(scheme); "
-     "save light || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 2 ]", 10) + "l=$(scheme); "
+     "save nullkeel-dark || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 1 ]", 10) + "k=$(scheme); "
+     "save nullkeel-light || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 2 ]", 10) + "l=$(scheme); "
      "restore_appearance || exit 1; "
      + wait_in_guest("[ \"$(scheme)\" = \"$i\" ]", 10) + "r=$(scheme); sleep 1; kill \"$m\"; "
      "echo \"had $had\"; echo \"initial $i\"; echo \"dark $k\"; echo \"light $l\"; echo \"restored $r\"; "

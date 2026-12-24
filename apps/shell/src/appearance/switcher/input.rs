@@ -165,16 +165,12 @@ impl ThemeSwitcher {
                 self.input.update(cx, crowbar_ui::TextInput::clear);
                 self.filter(Filter::All, w, cx);
             }
-            Control::Defaults => {
-                self.browser.defaults = !self.browser.defaults;
-                cx.notify();
-            }
             Control::Favorite => {
                 if let Some(hint) = self.favorite_target(w)
                     && let Some(favorite) = hint.favorite
                 {
                     self.browser
-                        .operate(Operation::Favorite(hint.clone(), !favorite), w, cx);
+                        .operate(Operation::Favorite(hint.id.clone(), !favorite), w, cx);
                 }
             }
             Control::Follow => {
@@ -193,12 +189,12 @@ impl ThemeSwitcher {
                 }
             }
             Control::Keep => self.keep(w, cx),
-            Control::CreateTheme => self.browser.operate(Operation::Create, w, cx),
+            Control::CreateTheme => self.browser.operate(Operation::ThemeStudio(None), w, cx),
             Control::Cancel => self.close(w, cx),
             Control::Customize => {
-                let owner = self.displayed(cx).map(|live| live.owner.clone());
-                if self.browser.pending.is_none() && (self.browser.live.is_none() || owner.is_some()) {
-                    self.browser.operate(Operation::Customize(owner), w, cx);
+                if let Some(index) = self.customize_target(cx) {
+                    let id = self.browser.themes[index].id.clone();
+                    self.browser.operate(Operation::ThemeStudio(Some(id)), w, cx);
                 }
             }
         }

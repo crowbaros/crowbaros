@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{Background, background_options, open_backgrounds};
 use crate::{launcher_client::LauncherClient, lock, tests::test_model};
+use crowbar_theme::{Appearance, builtin::nullkeel};
 use gpui::{
     Bounds, DevicePixels, DisplayId, Size, TestAppContext, WindowHandle, WindowKind,
     layer_shell::{Anchor, KeyboardInteractivity, Layer},
@@ -158,7 +159,6 @@ fn mixed_scales_keep_the_exact_mode_when_the_configured_viewport_rounds(cx: &mut
 #[gpui::test]
 fn movement_and_repeated_events_leave_the_wallpaper_still_but_mode_changes_update_it(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
-    model.update(cx, |m, _| m.preferences.studio = true);
     let id = DisplayId::new(1);
     let other = DisplayId::new(4);
     cx.simulate_display_added(other, None);
@@ -315,14 +315,14 @@ fn the_wallpaper_layers_wait_for_matching_data_then_paint_once_per_native_size(c
     assert_eq!(cx.frame_wake_count(layers[&first].into()), wakes);
     assert!(image(cx, tall).is_none());
     assert!(std::sync::Arc::ptr_eq(&image(cx, wide).unwrap(), &landscape));
-    choice.saved.preferences.studio = true;
-    cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
+    let mut plain = choice.clone();
+    plain.saved.catalog.original_family = None;
+    cx.update(|cx| apply_appearance(&model, plain, cx));
     assert!(image(cx, wide).is_none());
     cx.update_window(layers[&first].into(), |_, window, _| {
         assert!(!window.has_image_atlas_entry(&landscape));
     })
     .unwrap();
-    choice.saved.preferences.studio = false;
     cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
     cx.run_until_parked();
     assert!(image(cx, wide).is_some());
@@ -343,7 +343,7 @@ fn the_wallpaper_layers_wait_for_matching_data_then_paint_once_per_native_size(c
 }
 
 #[gpui::test]
-fn a_same_id_override_cannot_resume_the_original_after_studio_mode(cx: &mut TestAppContext) {
+fn a_same_id_override_drops_the_original_frame_and_keeps_its_picture(cx: &mut TestAppContext) {
     use crate::{apply_appearance, wallpaper::native::Native};
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| m.native = Native::default());
@@ -357,34 +357,10 @@ fn a_same_id_override_cannot_resume_the_original_after_studio_mode(cx: &mut Test
     let has_frame = |cx: &TestAppContext| model.read_with(cx, |m, _| m.native.image(screen).is_some());
     assert!(has_frame(cx));
     choice.saved.catalog.original_family = None;
-    for studio in [true, false] {
-        choice.saved.catalog.active.studio = studio;
-        cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
-        cx.run_until_parked();
-        assert!(!has_frame(cx));
-    }
-    assert!(model.read_with(cx, |m, _| m.wallpaper.is_some()));
-}
-
-#[gpui::test]
-fn a_studio_theme_hides_the_fallback_before_preferences_arrive(cx: &mut TestAppContext) {
-    use crate::apply_appearance;
-    use gpui::AppContext;
-    let model = test_model(LauncherClient::default(), cx);
-    cx.update(|cx| open_backgrounds(&model, cx));
-    let layer = backgrounds(cx)[&DisplayId::new(1)];
-    cx.simulate_window_resize(layer.into(), size(px(64.), px(36.)));
-    let mut choice = ember("open-vein.webp", &"a1".repeat(16));
-    choice.saved.catalog.active.studio = true;
     cx.update(|cx| apply_appearance(&model, choice, cx));
     cx.run_until_parked();
-    let fallback = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
-    cx.update_window(layer.into(), |_, window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-        assert!(!window.has_image_atlas_entry(&fallback));
-    })
-    .unwrap();
+    assert!(!has_frame(cx));
+    assert!(model.read_with(cx, |m, _| m.wallpaper.is_some()));
 }
 
 fn connected_model(cx: &mut TestAppContext) -> gpui::Entity<crate::model::Model> {
@@ -393,13 +369,12 @@ fn connected_model(cx: &mut TestAppContext) -> gpui::Entity<crate::model::Model>
     model
 }
 
-fn picture(n: u8, theme: crate::theme::Theme) -> crate::theme_catalog::Update {
+fn picture(n: u8, tone: Appearance) -> crate::theme_catalog::Update {
     use crowbar_theme::ActiveTheme;
     let mut update = ember("open-vein.webp", &format!("{n:02x}").repeat(16));
     update.saved.catalog.original_family = None;
-    update.saved.catalog.active = ActiveTheme::from_theme(theme.builtin(), false, None);
+    update.saved.catalog.active = ActiveTheme::from_theme(&nullkeel(tone), None);
     update.saved.revision = u64::from(n);
-    update.saved.preferences.theme = theme;
     update.saved.preferences.reduced_motion = false;
     update
 }
@@ -422,12 +397,9 @@ fn displayed(layer: WindowHandle<Background>, image: &gpui::RenderImage, cx: &mu
 
 #[gpui::test]
 fn settled_choices_fade_the_picture_with_one_readable_palette_and_then_sleep(cx: &mut TestAppContext) {
-    use crate::{
-        apply_appearance,
-        theme::{Palette, Theme},
-    };
+    use crate::{apply_appearance, theme::Palette};
     let model = connected_model(cx);
-    let first = picture(1, Theme::Dark);
+    let first = picture(1, Appearance::Dark);
     let before = first.image.as_ref().unwrap().image.clone();
     cx.update(|cx| {
         apply_appearance(&model, first, cx);
@@ -438,7 +410,7 @@ fn settled_choices_fade_the_picture_with_one_readable_palette_and_then_sleep(cx:
     assert_eq!(draw(layer, cx), 0);
     assert!(displayed(layer, &before, cx));
     cx.executor().advance_clock(Duration::from_secs(1));
-    let next = picture(2, Theme::Light);
+    let next = picture(2, Appearance::Light);
     let after = next.image.as_ref().unwrap().image.clone();
     let light = Palette::from_colors(&next.saved.catalog.active.colors);
     cx.update(|cx| apply_appearance(&model, next, cx));
@@ -467,7 +439,7 @@ fn settled_choices_fade_the_picture_with_one_readable_palette_and_then_sleep(cx:
 fn moving_desktop(cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>, WindowHandle<Background>) {
     let model = connected_model(cx);
     cx.update(|cx| {
-        crate::apply_appearance(&model, picture(1, crate::theme::Theme::Dark), cx);
+        crate::apply_appearance(&model, picture(1, Appearance::Dark), cx);
         open_backgrounds(&model, cx);
     });
     let layer = backgrounds(cx)[&DisplayId::new(1)];
@@ -479,18 +451,17 @@ fn moving_desktop(cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>
 
 #[gpui::test]
 fn a_palette_only_choice_during_a_fade_keeps_just_the_latest_picture(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme};
+    use crate::apply_appearance;
     let (model, layer) = moving_desktop(cx);
     let old = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
-    let mut next = picture(2, Theme::Light);
+    let mut next = picture(2, Appearance::Light);
     let image = next.image.as_ref().unwrap().image.clone();
     cx.update(|cx| apply_appearance(&model, next.clone(), cx));
     cx.executor().advance_clock(Duration::from_millis(170));
     assert_eq!(draw(layer, cx), 1);
     assert!(displayed(layer, &old, cx));
     next.saved.revision = 3;
-    next.saved.preferences.theme = Theme::Dark;
-    next.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(Theme::Dark.builtin(), false, None);
+    next.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(&nullkeel(Appearance::Dark), None);
     cx.update(|cx| apply_appearance(&model, next, cx));
     assert!(!displayed(layer, &old, cx));
     assert!(model.read_with(cx, |m, _| m.palette().is_dark()));
@@ -498,7 +469,7 @@ fn a_palette_only_choice_during_a_fade_keeps_just_the_latest_picture(cx: &mut Te
     assert_eq!(draw(layer, cx), 0);
     assert!(displayed(layer, &image, cx));
     cx.executor().advance_clock(Duration::from_millis(100));
-    cx.update(|cx| apply_appearance(&model, picture(4, Theme::Light), cx));
+    cx.update(|cx| apply_appearance(&model, picture(4, Appearance::Light), cx));
     assert_eq!(draw(layer, cx), 0);
     assert!(!displayed(layer, &image, cx));
 }
@@ -506,7 +477,7 @@ fn a_palette_only_choice_during_a_fade_keeps_just_the_latest_picture(cx: &mut Te
 #[gpui::test]
 fn a_display_joining_during_a_fade_starts_with_only_the_current_picture(cx: &mut TestAppContext) {
     let (model, first) = moving_desktop(cx);
-    let next = picture(2, crate::theme::Theme::Light);
+    let next = picture(2, Appearance::Light);
     let current = next.image.as_ref().unwrap().image.clone();
     cx.update(|cx| crate::apply_appearance(&model, next, cx));
     assert_eq!(draw(first, cx), 1);
@@ -527,7 +498,7 @@ fn a_display_joining_during_a_fade_starts_with_only_the_current_picture(cx: &mut
 fn locking_releases_the_outgoing_picture_even_if_unlocked_immediately(cx: &mut TestAppContext) {
     let (model, layer) = moving_desktop(cx);
     let old = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
-    cx.update(|cx| crate::apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
+    cx.update(|cx| crate::apply_appearance(&model, picture(2, Appearance::Light), cx));
     assert_eq!(draw(layer, cx), 1);
     cx.update(|cx| {
         crate::handle_events(&model, vec![crate::Event::Lock(true), crate::Event::Lock(false)], cx);
@@ -542,7 +513,7 @@ fn locking_releases_the_outgoing_picture_even_if_unlocked_immediately(cx: &mut T
 fn the_platform_motion_switch_ends_an_in_progress_fade_permanently(cx: &mut TestAppContext) {
     let (model, layer) = moving_desktop(cx);
     let old = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
-    cx.update(|cx| crate::apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
+    cx.update(|cx| crate::apply_appearance(&model, picture(2, Appearance::Light), cx));
     assert_eq!(draw(layer, cx), 1);
     cx.update(|cx| cx.set_reduce_motion(true));
     draw(layer, cx);
@@ -555,7 +526,7 @@ fn the_platform_motion_switch_ends_an_in_progress_fade_permanently(cx: &mut Test
 
 #[gpui::test]
 fn unsupported_layers_never_join_or_restart_an_existing_fade(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme};
+    use crate::apply_appearance;
     let (model, first) = moving_desktop(cx);
     let second_id = DisplayId::new(84);
     let bounds = Bounds::new(point(px(0.), px(0.)), size(px(80.), px(60.)));
@@ -565,7 +536,7 @@ fn unsupported_layers_never_join_or_restart_an_existing_fade(cx: &mut TestAppCon
     cx.simulate_display_geometry_change(second_id, bounds, Some(unavailable));
     let second = backgrounds(cx)[&second_id];
     cx.simulate_window_resize(second.into(), bounds.size);
-    let next = picture(2, Theme::Light);
+    let next = picture(2, Appearance::Light);
     let visible = next.image.as_ref().unwrap().image.clone();
     cx.update(|cx| apply_appearance(&model, next, cx));
     assert_eq!(draw(first, cx), 1);
@@ -579,18 +550,18 @@ fn unsupported_layers_never_join_or_restart_an_existing_fade(cx: &mut TestAppCon
     assert!(displayed(first, &visible, cx));
     cx.simulate_display_removed(DisplayId::new(1));
     cx.executor().advance_clock(Duration::from_secs(1));
-    cx.update(|cx| apply_appearance(&model, picture(3, Theme::Dark), cx));
+    cx.update(|cx| apply_appearance(&model, picture(3, Appearance::Dark), cx));
     assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
     assert_eq!(draw(second, cx), 0);
 }
 
 #[gpui::test]
 fn rapid_choices_and_cancel_drop_every_previous_picture_without_a_late_wake(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme};
+    use crate::apply_appearance;
     let (model, layer) = moving_desktop(cx);
-    let saved = picture(1, Theme::Dark);
+    let saved = picture(1, Appearance::Dark);
     let mut previous: Vec<std::sync::Arc<gpui::RenderImage>> = Vec::new();
-    for (n, theme) in [(2, Theme::Light), (3, Theme::Dark), (4, Theme::WarmPaper)] {
+    for (n, theme) in [(2, Appearance::Light), (3, Appearance::Dark), (4, Appearance::Light)] {
         let mut trial = picture(n, theme);
         trial.saved.revision = 1;
         trial.saved.trial_sequence = Some(u64::from(n));
@@ -609,7 +580,7 @@ fn rapid_choices_and_cancel_drop_every_previous_picture_without_a_late_wake(cx: 
         cx.executor().advance_clock(Duration::from_millis(50));
     }
     cx.executor().advance_clock(Duration::from_millis(300));
-    let mut final_trial = picture(5, Theme::Light);
+    let mut final_trial = picture(5, Appearance::Light);
     final_trial.saved.revision = 1;
     final_trial.saved.trial_sequence = Some(5);
     previous.push(final_trial.image.as_ref().unwrap().image.clone());
@@ -633,10 +604,10 @@ fn rapid_choices_and_cancel_drop_every_previous_picture_without_a_late_wake(cx: 
 }
 
 #[gpui::test]
-fn reduced_motion_studio_and_missing_pixels_apply_immediately(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme};
+fn reduced_motion_and_missing_pixels_apply_immediately(cx: &mut TestAppContext) {
+    use crate::apply_appearance;
     let (model, layer) = moving_desktop(cx);
-    let mut trial = picture(2, Theme::Light);
+    let mut trial = picture(2, Appearance::Light);
     cx.update(|cx| apply_appearance(&model, trial.clone(), cx));
     assert_eq!(draw(layer, cx), 1);
     trial.saved.preferences.reduced_motion = true;
@@ -650,23 +621,16 @@ fn reduced_motion_studio_and_missing_pixels_apply_immediately(cx: &mut TestAppCo
         assert_eq!(draw(layer, cx), 0);
         assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
     };
-    let mut reduced = picture(3, Theme::Dark);
+    let mut reduced = picture(3, Appearance::Dark);
     reduced.saved.preferences.reduced_motion = true;
     immediate(reduced, cx);
     cx.update(|cx| cx.set_reduce_motion(true));
-    immediate(picture(4, Theme::Light), cx);
+    immediate(picture(4, Appearance::Light), cx);
     cx.update(|cx| cx.set_reduce_motion(false));
-    let mut studio = picture(5, Theme::Dark);
-    studio.saved.preferences.studio = true;
-    immediate(studio, cx);
-    let mut neutral = picture(6, Theme::Dark);
-    neutral.saved.catalog.active.studio = true;
-    immediate(neutral, cx);
-    immediate(picture(7, Theme::Dark), cx);
-    let mut missing = picture(8, Theme::Light);
+    let mut missing = picture(8, Appearance::Light);
     missing.image = None;
     immediate(missing, cx);
-    immediate(picture(9, Theme::Light), cx);
+    immediate(picture(9, Appearance::Light), cx);
     immediate(crate::theme_catalog::fallback(false, None), cx);
 }
 
@@ -733,7 +697,7 @@ fn nightwatch_fades_the_exposed_ground_only_to_the_left_of_its_artwork(cx: &mut 
     cx.simulate_display_geometry_change(id, bounds, Some(pixels(320, 90)));
     let mut night = theme_catalog::fallback(false, None);
     night.saved.revision = 1;
-    night.saved.preferences.wallpaper = Wallpaper::Nightwatch;
+    night.saved.catalog.active.builtin_wallpaper = Wallpaper::Nightwatch;
     cx.update(|cx| {
         apply_appearance(&model, night, cx);
         open_backgrounds(&model, cx);
@@ -745,7 +709,7 @@ fn nightwatch_fades_the_exposed_ground_only_to_the_left_of_its_artwork(cx: &mut 
     let ready = cx.update(|cx| super::builtin(Wallpaper::Nightwatch, cx)).unwrap();
     assert!(displayed(layer, &ready, cx));
     cx.executor().advance_clock(Duration::from_secs(1));
-    cx.update(|cx| apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
+    cx.update(|cx| apply_appearance(&model, picture(2, Appearance::Light), cx));
     cx.executor().advance_clock(Duration::from_millis(120));
     assert_eq!(draw(layer, cx), 1);
     layer
@@ -762,12 +726,12 @@ fn nightwatch_fades_the_exposed_ground_only_to_the_left_of_its_artwork(cx: &mut 
 
 #[gpui::test]
 fn unavailable_art_ends_a_fade_even_when_the_fallback_picture_is_already_current(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme, theme_catalog};
+    use crate::{apply_appearance, theme_catalog};
     let (model, layer) = moving_desktop(cx);
     let old = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
     let mut builtin = theme_catalog::fallback(false, None);
     builtin.saved.revision = 2;
-    let wallpaper = builtin.saved.preferences.wallpaper;
+    let wallpaper = builtin.saved.catalog.active.builtin_wallpaper;
     cx.update(|cx| super::builtin(wallpaper, cx));
     cx.run_until_parked();
     let ready = cx.update(|cx| super::builtin(wallpaper, cx)).unwrap();
@@ -775,7 +739,7 @@ fn unavailable_art_ends_a_fade_even_when_the_fallback_picture_is_already_current
     assert_eq!(draw(layer, cx), 1);
     assert!(displayed(layer, &ready, cx));
     builtin.saved.revision = 3;
-    builtin.saved.wallpaper = picture(3, Theme::Dark).saved.wallpaper;
+    builtin.saved.wallpaper = picture(3, Appearance::Dark).saved.wallpaper;
     cx.update(|cx| apply_appearance(&model, builtin, cx));
     assert!(!displayed(layer, &old, cx));
     draw(layer, cx);
@@ -794,14 +758,14 @@ fn the_last_picture_is_released_on_a_disconnected_or_locked_snapshot(cx: &mut Te
         },
     ] {
         let (model, layer) = moving_desktop(cx);
-        cx.update(|cx| crate::apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
+        cx.update(|cx| crate::apply_appearance(&model, picture(2, Appearance::Light), cx));
         assert_eq!(draw(layer, cx), 1);
         cx.update(|cx| {
             handle_events(&model, vec![Event::Snapshot(snapshot)], cx);
         });
         assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
         cx.executor().advance_clock(Duration::from_secs(1));
-        cx.update(|cx| crate::apply_appearance(&model, picture(3, crate::theme::Theme::Dark), cx));
+        cx.update(|cx| crate::apply_appearance(&model, picture(3, Appearance::Dark), cx));
         assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
         draw(layer, cx);
         assert_eq!(draw(layer, cx), 0);
@@ -812,7 +776,7 @@ fn the_last_picture_is_released_on_a_disconnected_or_locked_snapshot(cx: &mut Te
         cx.update(|cx| handle_events(&model, vec![Event::Snapshot(reconnected)], cx));
         assert_eq!(draw(layer, cx), 0);
         cx.executor().advance_clock(Duration::from_secs(1));
-        cx.update(|cx| crate::apply_appearance(&model, picture(4, crate::theme::Theme::Light), cx));
+        cx.update(|cx| crate::apply_appearance(&model, picture(4, Appearance::Light), cx));
         assert_eq!(draw(layer, cx), 1);
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
@@ -822,7 +786,7 @@ fn the_last_picture_is_released_on_a_disconnected_or_locked_snapshot(cx: &mut Te
 
 #[gpui::test]
 fn a_transparent_png_cannot_reveal_the_next_picture_through_a_fade(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme, wallpaper::CustomWallpaper};
+    use crate::{apply_appearance, wallpaper::CustomWallpaper};
     use crowbar_theme::{images, wallpaper::Origin};
     let (model, layer) = moving_desktop(cx);
     for (n, alpha) in [(2, 0), (4, 128), (6, 254), (8, 255)] {
@@ -832,7 +796,7 @@ fn a_transparent_png_cannot_reveal_the_next_picture_through_a_fade(cx: &mut Test
         source.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let rgba = images::wallpaper_pixels(png.into_inner()).unwrap();
         assert_eq!(rgba, source);
-        let mut photo = picture(n, Theme::Dark);
+        let mut photo = picture(n, Appearance::Dark);
         let info = photo.saved.wallpaper.as_mut().unwrap();
         info.width = 2;
         info.origin = Origin::Personal;
@@ -848,7 +812,7 @@ fn a_transparent_png_cannot_reveal_the_next_picture_through_a_fade(cx: &mut Test
         cx.run_until_parked();
         draw(layer, cx);
         assert!(displayed(layer, &old, cx));
-        let next = picture(n + 1, Theme::Light);
+        let next = picture(n + 1, Appearance::Light);
         let current = next.image.as_ref().unwrap().image.clone();
         cx.update(|cx| apply_appearance(&model, next, cx));
         let opaque = alpha == 255;
@@ -863,11 +827,11 @@ fn a_transparent_png_cannot_reveal_the_next_picture_through_a_fade(cx: &mut Test
 
 #[gpui::test]
 fn decoding_an_earlier_builtin_after_replacement_never_paints_it_over_the_new_picture(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme, theme_catalog, ui::asset};
+    use crate::{apply_appearance, theme_catalog, ui::asset};
     let model = connected_model(cx);
     let mut first = theme_catalog::fallback(false, None);
     first.saved.revision = 1;
-    let resource = asset(first.saved.preferences.wallpaper.asset_name()).into();
+    let resource = asset(first.saved.catalog.active.builtin_wallpaper.asset_name()).into();
     cx.update(|cx| apply_appearance(&model, first, cx));
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.update(|cx| open_backgrounds(&model, cx));
@@ -878,7 +842,7 @@ fn decoding_an_earlier_builtin_after_replacement_never_paints_it_over_the_new_pi
         cx.update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
             .is_none()
     );
-    let next = picture(2, Theme::Light);
+    let next = picture(2, Appearance::Light);
     let latest = next.image.as_ref().unwrap().image.clone();
     cx.update(|cx| apply_appearance(&model, next, cx));
     cx.run_until_parked();
@@ -899,7 +863,7 @@ fn a_cold_builtin_target_never_fades_toward_a_blank_layer(cx: &mut TestAppContex
     let (model, layer) = moving_desktop(cx);
     let mut next = theme_catalog::fallback(false, None);
     next.saved.revision = 2;
-    let resource = asset(next.saved.preferences.wallpaper.asset_name()).into();
+    let resource = asset(next.saved.catalog.active.builtin_wallpaper.asset_name()).into();
     assert!(!cx.read(|cx| cx.has_asset::<gpui::ImgResourceLoader>(&resource)));
     cx.update(|cx| apply_appearance(&model, next, cx));
     assert_eq!(draw(layer, cx), 0);
@@ -915,11 +879,11 @@ fn a_cold_builtin_target_never_fades_toward_a_blank_layer(cx: &mut TestAppContex
 
 #[gpui::test]
 fn a_builtin_ready_between_draws_cannot_first_appear_during_a_fade(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme, theme_catalog, ui::asset};
+    use crate::{apply_appearance, theme_catalog, ui::asset};
     let (model, layer) = moving_desktop(cx);
     let mut first = theme_catalog::fallback(true, None);
     first.saved.revision = 2;
-    let resource = asset(first.saved.preferences.wallpaper.asset_name()).into();
+    let resource = asset(first.saved.catalog.active.builtin_wallpaper.asset_name()).into();
     cx.update(|cx| {
         apply_appearance(&model, first, cx);
         assert!(cx.fetch_asset::<gpui::ImgResourceLoader>(&resource).is_none());
@@ -931,7 +895,7 @@ fn a_builtin_ready_between_draws_cannot_first_appear_during_a_fade(cx: &mut Test
         .unwrap()
         .unwrap();
     assert!(!displayed(layer, &ready, cx), "no draw between the two updates");
-    cx.update(|cx| apply_appearance(&model, picture(3, Theme::Light), cx));
+    cx.update(|cx| apply_appearance(&model, picture(3, Appearance::Light), cx));
     let requested = draw(layer, cx);
     assert!(!displayed(layer, &ready, cx), "the fade introduced an unseen picture");
     assert_eq!(requested, 0);
@@ -939,7 +903,7 @@ fn a_builtin_ready_between_draws_cannot_first_appear_during_a_fade(cx: &mut Test
 
 #[gpui::test]
 fn only_the_display_that_drew_the_decoded_picture_fades_it_out(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme, theme_catalog, ui::asset};
+    use crate::{apply_appearance, theme_catalog, ui::asset};
     let (model, first) = moving_desktop(cx);
     let id = DisplayId::new(28);
     cx.simulate_display_added(id, None);
@@ -948,7 +912,7 @@ fn only_the_display_that_drew_the_decoded_picture_fades_it_out(cx: &mut TestAppC
     assert_eq!(draw(second, cx), 0);
     let mut builtin = theme_catalog::fallback(true, None);
     builtin.saved.revision = 2;
-    let resource = asset(builtin.saved.preferences.wallpaper.asset_name()).into();
+    let resource = asset(builtin.saved.catalog.active.builtin_wallpaper.asset_name()).into();
     cx.update(|cx| {
         apply_appearance(&model, builtin, cx);
         assert!(cx.fetch_asset::<gpui::ImgResourceLoader>(&resource).is_none());
@@ -962,7 +926,7 @@ fn only_the_display_that_drew_the_decoded_picture_fades_it_out(cx: &mut TestAppC
     assert_eq!(draw(first, cx), 0);
     assert!(displayed(first, &ready, cx));
     assert!(!displayed(second, &ready, cx));
-    let next = picture(3, Theme::Light);
+    let next = picture(3, Appearance::Light);
     let current = next.image.as_ref().unwrap().image.clone();
     cx.update(|cx| apply_appearance(&model, next, cx));
     assert_eq!(draw(first, cx), 1);
@@ -974,10 +938,10 @@ fn only_the_display_that_drew_the_decoded_picture_fades_it_out(cx: &mut TestAppC
 
 #[gpui::test]
 fn a_replaced_preview_only_stays_on_the_display_that_already_drew_it(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, install_appearance, theme::Theme, theme_catalog::Recovery};
+    use crate::{apply_appearance, install_appearance, theme_catalog::Recovery};
     let model = connected_model(cx);
     let gate = Recovery::default();
-    let original = picture(1, Theme::Dark);
+    let original = picture(1, Appearance::Dark);
     let saved = original.image.as_ref().unwrap().image.clone();
     let extra = DisplayId::new(29);
     cx.simulate_display_added(extra, None);
@@ -994,7 +958,7 @@ fn a_replaced_preview_only_stays_on_the_display_that_already_drew_it(cx: &mut Te
         assert_eq!(draw(layer, cx), 0);
     }
     let preview = |sequence: u8| {
-        let mut update = picture(sequence + 1, Theme::Light);
+        let mut update = picture(sequence + 1, Appearance::Light);
         update.saved.revision = 1;
         update.saved.trial_sequence = Some(u64::from(sequence));
         update.saved.requires_receipt = true;
@@ -1034,13 +998,13 @@ fn a_replaced_preview_only_stays_on_the_display_that_already_drew_it(cx: &mut Te
 
 #[gpui::test]
 fn a_replaced_preview_cannot_animate_an_undrawn_builtin_after_decoding(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, install_appearance, theme::Theme, theme_catalog};
+    use crate::{apply_appearance, install_appearance, theme_catalog};
     let model = connected_model(cx);
     let gate = theme_catalog::Recovery::default();
-    let original = picture(1, Theme::Dark);
+    let original = picture(1, Appearance::Dark);
     let saved = original.image.as_ref().unwrap().image.clone();
     let mut earlier = theme_catalog::fallback(false, None);
-    let wallpaper = earlier.saved.preferences.wallpaper;
+    let wallpaper = earlier.saved.catalog.active.builtin_wallpaper;
     earlier.saved.revision = 1;
     earlier.saved.trial_sequence = Some(1);
     earlier.saved.requires_receipt = true;
@@ -1075,9 +1039,7 @@ fn a_replaced_preview_cannot_animate_an_undrawn_builtin_after_decoding(cx: &mut 
 
 #[gpui::test]
 fn a_replaced_preview_cannot_swap_in_a_late_native_frame(cx: &mut TestAppContext) {
-    use crate::{
-        apply_appearance, install_appearance, theme::Theme, theme_catalog::Recovery, wallpaper::native::Native,
-    };
+    use crate::{apply_appearance, install_appearance, theme_catalog::Recovery, wallpaper::native::Native};
     let model = connected_model(cx);
     model.update(cx, |m, _| m.native = Native::default());
     let gate = Recovery::default();
@@ -1087,7 +1049,7 @@ fn a_replaced_preview_cannot_swap_in_a_late_native_frame(cx: &mut TestAppContext
     cx.simulate_display_geometry_change(id, bounds, Some(screen));
     cx.update(|cx| {
         install_appearance(&model, gate.clone(), cx);
-        apply_appearance(&model, picture(1, Theme::Dark), cx);
+        apply_appearance(&model, picture(1, Appearance::Dark), cx);
         open_backgrounds(&model, cx);
     });
     let layer = backgrounds(cx)[&id];
@@ -1113,24 +1075,23 @@ fn a_replaced_preview_cannot_swap_in_a_late_native_frame(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn high_contrast_ends_a_fade_and_the_saved_motion_choice_can_resume_later(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, theme::Theme};
+fn reduced_motion_ends_a_fade_and_the_next_choice_can_fade_once_it_is_off(cx: &mut TestAppContext) {
+    use crate::apply_appearance;
     let (model, layer) = moving_desktop(cx);
-    let mut current = picture(2, Theme::Light);
+    let mut current = picture(2, Appearance::Light);
     cx.update(|cx| apply_appearance(&model, current.clone(), cx));
     assert_eq!(draw(layer, cx), 1);
-    current.saved.preferences.high_contrast = true;
+    current.saved.preferences.reduced_motion = true;
     cx.update(|cx| apply_appearance(&model, current, cx));
     draw(layer, cx);
     assert_eq!(draw(layer, cx), 0);
     assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
     cx.executor().advance_clock(Duration::from_secs(1));
-    let mut next = picture(3, Theme::Dark);
-    next.saved.preferences.high_contrast = true;
+    let mut next = picture(3, Appearance::Dark);
+    next.saved.preferences.reduced_motion = true;
     cx.update(|cx| apply_appearance(&model, next, cx));
     assert_eq!(draw(layer, cx), 0);
-    assert!(!model.read_with(cx, |m, _| m.preferences.reduced_motion));
     cx.executor().advance_clock(Duration::from_secs(1));
-    cx.update(|cx| apply_appearance(&model, picture(4, Theme::Light), cx));
+    cx.update(|cx| apply_appearance(&model, picture(4, Appearance::Light), cx));
     assert_eq!(draw(layer, cx), 1);
 }

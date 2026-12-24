@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use crate::theme::{Preferences, Theme, ThemeCatalog};
+use crate::theme::{Preferences, ThemeCatalog};
 use crowbar_ipc::line::{read_request_line, write_json_line};
 use crowbar_protocol::launcher::{MAX_SHELL_REQUEST_BYTES, Reply, Request};
-use crowbar_theme::ThemeColors;
+use crowbar_theme::{
+    ThemeColors,
+    builtin::{high_contrast_light, nullkeel_dark, nullkeel_light, warm_paper},
+};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::json;
 use std::io::{Read, Write};
@@ -64,18 +67,15 @@ impl Service {
     }
 }
 
-fn choice(revision: u64, theme: Theme) -> Appearance {
+fn choice(revision: u64, theme: crowbar_theme::Theme) -> Appearance {
     Appearance {
         trial_sequence: None,
         requires_receipt: false,
         revision,
-        preferences: Preferences {
-            theme,
-            ..Preferences::default()
-        },
+        preferences: Preferences::default(),
         catalog: ThemeCatalog {
             active_in_catalog: false,
-            active: crowbar_theme::ActiveTheme::from_theme(theme.builtin(), false, None),
+            active: crowbar_theme::ActiveTheme::from_theme(&theme, None),
             themes: Vec::new(),
             shipped_backgrounds: Vec::new(),
             original_family: None,
@@ -119,7 +119,7 @@ fn the_shell_subscribes_before_reading_the_initial_snapshot() {
     let (watcher, mut stream, frames) = service.start();
     assert!(!service.ready(Duration::from_millis(50)));
     event(&mut stream, 1, 0);
-    let light = choice(1, Theme::Light);
+    let light = choice(1, nullkeel_light());
     service.reply(&light);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
     assert_eq!(watcher.initial().unwrap().saved, light);
@@ -142,16 +142,15 @@ fn a_style_change_reaches_the_frames_without_a_palette_change() {
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
     event(&mut stream, 1, 1);
-    let mut saved = choice(1, Theme::Light);
+    let mut saved = choice(1, nullkeel_light());
     service.reply(&saved);
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active);
     saved.revision += 1;
-    saved.catalog.active.visuals.style = crowbar_theme::style::Style::Glass;
+    saved.catalog.active.visuals.style = crowbar_theme::style::Style::Sharp;
     event(&mut stream, 2, saved.revision);
     service.reply(&saved);
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active);
     saved.revision += 1;
-    saved.preferences.high_contrast = true;
     saved.catalog.active.contrast = crowbar_theme::accessibility::ContrastMode::High;
     event(&mut stream, 3, saved.revision);
     service.reply(&saved);
@@ -167,7 +166,7 @@ fn a_font_only_update_changes_the_shell_without_sending_fonts_to_fulcrum(cx: &mu
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     let model = test_model(service.client.clone(), cx);
-    let mut saved = choice(1, Theme::Light);
+    let mut saved = choice(1, nullkeel_light());
     event(&mut stream, 1, 1);
     service.reply(&saved);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
@@ -177,7 +176,6 @@ fn a_font_only_update_changes_the_shell_without_sending_fonts_to_fulcrum(cx: &mu
     FontEdits {
         pairing: Some(Pairing::Modern),
         monospace_weight: Some(Weight::Bold),
-        lock_interface: Some(true),
         ..Default::default()
     }
     .apply(&mut saved.catalog.active.typography);
@@ -193,7 +191,7 @@ fn a_font_only_update_changes_the_shell_without_sending_fonts_to_fulcrum(cx: &mu
     assert_eq!(after.mono.family, crowbar_ui::FONT_MONO);
     assert_eq!(after.canvas, before.canvas);
     event(&mut stream, 3, 3);
-    service.reply(&choice(3, Theme::Light));
+    service.reply(&choice(3, nullkeel_light()));
     cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
     assert_eq!(model.read_with(cx, |m, _| m.palette().ui), before);
     assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
@@ -204,7 +202,7 @@ fn duplicate_and_stale_notifications_do_no_work_but_a_gap_rereads_the_latest_cho
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     event(&mut stream, 1, 3);
-    service.reply(&choice(3, Theme::Dark));
+    service.reply(&choice(3, nullkeel_dark()));
     frames.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(watcher.initial().unwrap().saved.revision, 3);
     event(&mut stream, 1, 3);
@@ -212,7 +210,7 @@ fn duplicate_and_stale_notifications_do_no_work_but_a_gap_rereads_the_latest_cho
     event(&mut stream, 2, 2);
     assert!(!service.ready(Duration::from_millis(100)));
     event(&mut stream, 9, 12);
-    let latest = choice(13, Theme::Light);
+    let latest = choice(13, nullkeel_light());
     service.reply(&latest);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), latest.catalog.active.colors);
     assert_eq!(watcher.initial().unwrap().saved, latest);
@@ -235,12 +233,12 @@ fn reconnect_arms_a_new_watch_before_recovering_the_latest_committed_snapshot() 
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     event(&mut stream, 12, 2);
-    service.reply(&choice(2, Theme::Dark));
+    service.reply(&choice(2, nullkeel_dark()));
     frames.recv_timeout(TIMEOUT).unwrap();
     drop(stream);
     let mut stream = service.request(Request::WatchAppearance {});
     event(&mut stream, 1, 6);
-    let latest = choice(6, Theme::Light);
+    let latest = choice(6, nullkeel_light());
     service.reply(&latest);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), latest.catalog.active.colors);
     assert_eq!(take(&watcher).saved, latest);
@@ -267,7 +265,7 @@ fn returning_to_an_override_after_a_compositor_failure_revokes_the_painter() {
     .unwrap()
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
-    let mut original = choice(7, Theme::Dark);
+    let mut original = choice(7, nullkeel_dark());
     original.catalog.active.theme_id = "ember".into();
     original.catalog.active.background = Some("open-vein.webp".into());
     original.catalog.original_family = Some("ember".into());
@@ -298,7 +296,7 @@ fn retrying_the_compositor_does_not_repeat_catalog_events_or_launcher_reads() {
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
     event(&mut stream, 1, 7);
-    let expected = choice(7, Theme::Light);
+    let expected = choice(7, nullkeel_light());
     service.reply(&expected);
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), expected.catalog.active.colors);
     assert_eq!(take(&watcher).saved, expected);
@@ -314,7 +312,7 @@ fn changing_only_motion_keeps_the_picture_without_fetching_it_again() {
     let (watcher, mut stream, frames) = service.start();
     let bytes = wallpaper::encode(1, 1, [0x4a; 16], &[30, 60, 90, 255]).unwrap();
     let info = wallpaper::decode(&bytes).unwrap().0;
-    let mut selection = choice(1, Theme::Light);
+    let mut selection = choice(1, nullkeel_light());
     selection.wallpaper = Some(info.clone());
     event(&mut stream, 1, 1);
     service.reply(&selection);
@@ -348,7 +346,7 @@ fn an_unavailable_picture_does_not_block_the_palette_or_trigger_an_idle_snapshot
     let (watcher, mut stream, frames) = service.start();
     let bytes = wallpaper::encode(1, 1, [0x4a; 16], &[30, 60, 90, 255]).unwrap();
     let info = wallpaper::decode(&bytes).unwrap().0;
-    let mut selection = choice(1, Theme::Light);
+    let mut selection = choice(1, nullkeel_light());
     selection.wallpaper = Some(info.clone());
     event(&mut stream, 1, 1);
     service.reply(&selection);
@@ -377,7 +375,7 @@ fn the_shell_draws_changed_appearances_and_leaves_the_wallpaper_asleep_while_idl
     let worker = std::mem::replace(&mut watcher.updates, updates);
     let model = test_model(service.client.clone(), cx);
     event(&mut stream, 1, 0);
-    service.reply(&choice(0, Theme::Dark));
+    service.reply(&choice(0, nullkeel_dark()));
     frames.recv_timeout(TIMEOUT).unwrap();
     foreground.try_send(worker.try_recv().unwrap()).unwrap();
     let background = cx.update(|cx| {
@@ -388,12 +386,12 @@ fn the_shell_draws_changed_appearances_and_leaves_the_wallpaper_asleep_while_idl
     cx.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.palette().is_dark()));
     event(&mut stream, 2, 1);
-    let light = choice(1, Theme::Light);
+    let light = choice(1, nullkeel_light());
     service.reply(&light);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
     foreground.try_send(worker.try_recv().unwrap()).unwrap();
     cx.run_until_parked();
-    assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), light.preferences);
+    assert_eq!(model.read_with(cx, |m, _| m.preferences), light.preferences);
     assert!(!model.read_with(cx, |m, _| m.palette().is_dark()));
     let wakes = cx.frame_wake_count(background);
     cx.executor().advance_clock(Duration::from_secs(30));
@@ -411,7 +409,7 @@ fn a_duplicate_notice_during_transfer_does_not_publish_a_missing_picture() {
     let (watcher, mut stream, frames) = service.start();
     let bytes = wallpaper::encode(1, 1, [8; 16], &[1, 2, 3, 255]).unwrap();
     let info = wallpaper::decode(&bytes).unwrap().0;
-    let mut selection = choice(7, Theme::Light);
+    let mut selection = choice(7, nullkeel_light());
     selection.wallpaper = Some(info.clone());
     let request = Request::WallpaperPixels {
         revision: info.revision,
@@ -436,7 +434,7 @@ fn a_duplicate_notice_during_the_only_retry_keeps_the_picture_pending() {
     let (watcher, mut stream, frames) = service.start();
     let bytes = wallpaper::encode(1, 1, [8; 16], &[1, 2, 3, 255]).unwrap();
     let info = wallpaper::decode(&bytes).unwrap().0;
-    let mut selection = choice(7, Theme::Light);
+    let mut selection = choice(7, nullkeel_light());
     selection.wallpaper = Some(info.clone());
     let request = Request::WallpaperPixels {
         revision: info.revision,
@@ -470,7 +468,7 @@ fn a_delayed_picture_cannot_publish_over_a_newer_trial_of_the_same_revision() {
         };
         (selected, request, bytes)
     };
-    let (first, request, delayed) = trial(11, Theme::Light);
+    let (first, request, delayed) = trial(11, nullkeel_light());
     event(&mut stream, 1, 7);
     service.reply(&first);
     let mut waiting = service.request(request);
@@ -478,7 +476,7 @@ fn a_delayed_picture_cannot_publish_over_a_newer_trial_of_the_same_revision() {
     waiting.write_all(&delayed[..delayed.len() - 1]).unwrap();
     event(&mut stream, 2, 7);
     assert_canceled(&mut waiting);
-    let (last, request, ready) = trial(12, Theme::Dark);
+    let (last, request, ready) = trial(12, nullkeel_dark());
     service.reply(&last);
     let mut download = service.request(request);
     assert!(watcher.initial().is_none());
@@ -500,7 +498,7 @@ fn an_image_that_arrives_after_cancel_never_reaches_the_shell_or_the_frames() {
     let (watcher, mut stream, frames) = service.start();
     let bytes = wallpaper::encode(1, 1, [0x08; 16], &[42, 43, 44, 255]).unwrap();
     let info = wallpaper::decode(&bytes).unwrap().0;
-    let mut trial = choice(9, Theme::Light);
+    let mut trial = choice(9, nullkeel_light());
     trial.trial_sequence = Some(10);
     trial.wallpaper = Some(info.clone());
     event(&mut stream, 1, 9);
@@ -510,7 +508,7 @@ fn an_image_that_arrives_after_cancel_never_reaches_the_shell_or_the_frames() {
     });
     event(&mut stream, 2, 9);
     assert_canceled(&mut download);
-    let committed = choice(9, Theme::Dark);
+    let committed = choice(9, nullkeel_dark());
     service.reply(&committed);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), committed.catalog.active.colors);
     let update = take(&watcher);
@@ -523,12 +521,12 @@ fn an_image_that_arrives_after_cancel_never_reaches_the_shell_or_the_frames() {
 fn losing_the_launcher_drops_a_trial_before_reconnecting_and_reading_the_new_save() {
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
-    let saved = choice(3, Theme::WarmPaper);
+    let saved = choice(3, warm_paper());
     event(&mut stream, 1, 3);
     service.reply(&saved);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
     assert_eq!(take(&watcher).saved, saved);
-    let mut trial = choice(3, Theme::Light);
+    let mut trial = choice(3, nullkeel_light());
     trial.trial_sequence = Some(27);
     event(&mut stream, 2, 3);
     service.reply(&trial);
@@ -538,7 +536,7 @@ fn losing_the_launcher_drops_a_trial_before_reconnecting_and_reading_the_new_sav
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
     assert_eq!(take(&watcher).saved, saved);
     let mut stream = service.request(Request::WatchAppearance {});
-    let latest = choice(4, Theme::Dark);
+    let latest = choice(4, nullkeel_dark());
     event(&mut stream, 1, 4);
     service.reply(&latest);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), latest.catalog.active.colors);
@@ -601,7 +599,7 @@ fn a_blocked_snapshot_cannot_hide_lock_and_unlock_or_lose_the_state_on_reconnect
     watcher.locks.set(false);
     assert!(read(&mut reader));
     assert!(!read(&mut reader));
-    let saved = choice(2, Theme::Dark);
+    let saved = choice(2, nullkeel_dark());
     write_json_line(&mut slow, &Reply::Accepted(saved.clone())).unwrap();
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
     drop(reader);
@@ -643,29 +641,26 @@ fn compositor_liveness_and_lock_events_reach_the_shared_watch(cx: &mut gpui::Tes
 }
 
 #[test]
-fn losing_the_launcher_during_a_trial_preserves_the_latest_studio_and_motion_protections() {
+fn losing_the_launcher_during_a_trial_preserves_the_latest_motion_choice() {
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
-    let mut saved = choice(1, Theme::WarmPaper);
+    let mut saved = choice(1, warm_paper());
     saved.preferences.reduced_motion = false;
     event(&mut stream, 1, 1);
     service.reply(&saved);
     frames.recv_timeout(TIMEOUT).unwrap();
     take(&watcher);
-    let mut trial = choice(2, Theme::Light);
+    let mut trial = choice(2, nullkeel_light());
     trial.trial_sequence = Some(1);
-    trial.preferences.studio = true;
     trial.preferences.reduced_motion = true;
-    trial.catalog.active.studio = true;
-    trial.catalog.active.colors = ThemeColors::studio_neutral();
     event(&mut stream, 2, 2);
     service.reply(&trial);
     frames.recv_timeout(TIMEOUT).unwrap();
     take(&watcher);
     drop(stream);
     let fallback = take(&watcher);
-    assert!(fallback.saved.preferences.studio && fallback.saved.preferences.reduced_motion);
-    assert_eq!(fallback.saved.catalog.active.colors, ThemeColors::studio_neutral());
+    assert!(fallback.saved.preferences.reduced_motion);
+    assert_eq!(fallback.saved.catalog.active, ActiveTheme::fallback());
     assert!(fallback.saved.trial_sequence.is_none());
 }
 
@@ -674,12 +669,12 @@ fn a_stale_reference_on_cancel_drops_the_trial_without_rolling_back_the_desktop(
     for (event_revision, snapshot_revision) in [(3, None), (6, Some(3)), (7, Some(6))] {
         let service = Service::new();
         let (watcher, mut stream, frames) = service.start();
-        let saved = choice(6, Theme::WarmPaper);
+        let saved = choice(6, warm_paper());
         event(&mut stream, 1, 6);
         service.reply(&saved);
         assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
         assert_eq!(take(&watcher).saved, saved);
-        let mut trial = choice(6, Theme::Light);
+        let mut trial = choice(6, nullkeel_light());
         trial.trial_sequence = Some(8);
         event(&mut stream, 2, 6);
         service.reply(&trial);
@@ -687,7 +682,7 @@ fn a_stale_reference_on_cancel_drops_the_trial_without_rolling_back_the_desktop(
         assert_eq!(take(&watcher).saved, trial);
         event(&mut stream, 3, event_revision);
         if let Some(revision) = snapshot_revision {
-            service.reply(&choice(revision, Theme::Dark));
+            service.reply(&choice(revision, nullkeel_dark()));
         }
         assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
         assert_eq!(take(&watcher).saved, saved);
@@ -699,12 +694,12 @@ fn a_stale_reference_during_a_wallpaper_transfer_also_discards_the_pending_trial
     use crowbar_theme::wallpaper;
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
-    let saved = choice(5, Theme::WarmPaper);
+    let saved = choice(5, warm_paper());
     event(&mut stream, 1, 5);
     service.reply(&saved);
     frames.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(take(&watcher).saved, saved);
-    let mut trial = choice(5, Theme::Light);
+    let mut trial = choice(5, nullkeel_light());
     trial.trial_sequence = Some(9);
     let bytes = wallpaper::encode(1, 1, [0x08; 16], &[42, 43, 44, 255]).unwrap();
     let info = wallpaper::decode(&bytes).unwrap().0;
@@ -718,7 +713,7 @@ fn a_stale_reference_during_a_wallpaper_transfer_also_discards_the_pending_trial
     assert_canceled(&mut download);
     assert!(frames.recv_timeout(Duration::from_millis(200)).is_err());
     event(&mut stream, 4, 6);
-    let latest = choice(6, Theme::Dark);
+    let latest = choice(6, nullkeel_dark());
     service.reply(&latest);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), latest.catalog.active.colors);
     assert_eq!(take(&watcher).saved, latest);
@@ -749,7 +744,7 @@ fn queued_during_recovery(picture: bool) {
     use crowbar_theme::wallpaper;
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
-    let initial = choice(5, Theme::Light);
+    let initial = choice(5, nullkeel_light());
     event(&mut stream, 1, 5);
     service.reply(&initial);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), initial.catalog.active.colors);
@@ -781,11 +776,11 @@ fn queued_during_recovery(picture: bool) {
     );
     write_json_line(&mut blocked, &Reply::Accepted(&initial)).unwrap();
     event(&mut stream, 4, 6);
-    service.reply(&choice(6, Theme::WarmPaper));
+    service.reply(&choice(6, warm_paper()));
     assert!(frames.recv_timeout(Duration::from_millis(150)).is_err());
     assert!(watcher.initial().is_none());
     event(&mut stream, 5, 7);
-    let latest = choice(7, Theme::Light);
+    let latest = choice(7, nullkeel_light());
     service.reply(&latest);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), latest.catalog.active.colors);
     assert_eq!(take(&watcher).saved, latest);
@@ -807,12 +802,12 @@ fn failed_recovery_discards_the_newer_picture_already_in_flight() {
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     event(&mut stream, 1, 5);
-    service.reply(&choice(5, Theme::Light));
+    service.reply(&choice(5, nullkeel_light()));
     frames.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(take(&watcher).saved.revision, 5);
     let bytes = wallpaper::encode(1, 1, [0x4a; 16], &[30, 60, 90, 255]).unwrap();
     let info = wallpaper::decode(&bytes).unwrap().0;
-    let mut incoming = choice(6, Theme::WarmPaper);
+    let mut incoming = choice(6, warm_paper());
     incoming.wallpaper = Some(info.clone());
     event(&mut stream, 2, 5);
     service.reply(&incoming);
@@ -827,7 +822,7 @@ fn failed_recovery_discards_the_newer_picture_already_in_flight() {
     }
     assert!(watcher.initial().is_none());
     event(&mut stream, 3, 7);
-    let new = choice(7, Theme::Light);
+    let new = choice(7, nullkeel_light());
     service.reply(&new);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), new.catalog.active.colors);
     assert_eq!(take(&watcher).saved, new);
@@ -838,7 +833,7 @@ fn failed_recovery_allows_a_subsequent_save_read_by_a_pre_gesture_request() {
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     event(&mut stream, 1, 5);
-    service.reply(&choice(5, Theme::Light));
+    service.reply(&choice(5, nullkeel_light()));
     frames.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(take(&watcher).saved.revision, 5);
     event(&mut stream, 2, 5);
@@ -849,10 +844,10 @@ fn failed_recovery_allows_a_subsequent_save_read_by_a_pre_gesture_request() {
         frames.recv_timeout(TIMEOUT).unwrap(),
         crowbar_theme::ActiveTheme::fallback().colors
     );
-    let saved = choice(7, Theme::WarmPaper);
+    let saved = choice(7, warm_paper());
     write_json_line(&mut slow, &Reply::Accepted(&saved)).unwrap();
     event(&mut stream, 4, 6);
-    service.reply(&choice(6, Theme::Light));
+    service.reply(&choice(6, nullkeel_light()));
     assert!(frames.recv_timeout(Duration::from_millis(150)).is_err());
     assert!(watcher.initial().is_none());
     event(&mut stream, 5, 7);
@@ -866,7 +861,7 @@ fn failed_recovery_discards_a_snapshot_requested_before_the_gesture() {
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     event(&mut stream, 1, 5);
-    service.reply(&choice(5, Theme::Light));
+    service.reply(&choice(5, nullkeel_light()));
     frames.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(take(&watcher).saved.revision, 5);
     event(&mut stream, 2, 5);
@@ -877,7 +872,7 @@ fn failed_recovery_discards_a_snapshot_requested_before_the_gesture() {
         &stream,
         json!({"revision": 6, "message": "Cannot save"}),
     );
-    let older = choice(6, Theme::WarmPaper);
+    let older = choice(6, warm_paper());
     write_json_line(&mut slow, &Reply::Accepted(&older)).unwrap();
     event(&mut stream, 3, 6);
     service.reply(&older);
@@ -886,7 +881,7 @@ fn failed_recovery_discards_a_snapshot_requested_before_the_gesture() {
     }
     assert!(watcher.initial().is_none());
     event(&mut stream, 4, 7);
-    let new = choice(7, Theme::Dark);
+    let new = choice(7, nullkeel_dark());
     service.reply(&new);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), new.catalog.active.colors);
     assert_eq!(take(&watcher).saved, new);
@@ -934,7 +929,7 @@ fn failed_recovery_finishes_with_default_frames_after_a_delayed_color_command() 
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
     event(&mut stream, 1, 5);
-    let light = choice(5, Theme::Light);
+    let light = choice(5, nullkeel_light());
     service.reply(&light);
     writing.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(take(&watcher).saved, light);
@@ -963,12 +958,11 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     let mut reports = std::io::BufReader::new(stream.try_clone().unwrap());
     let mut read_lock = || crowbar_ipc::line::read_buffered_request_line(&mut reports, 128).unwrap();
     let first = read_lock();
-    let mut light = choice(5, Theme::Light);
+    let mut light = choice(5, nullkeel_light());
     light.trial_sequence = Some(7);
     light.preferences.reduced_motion = false;
     crowbar_theme::typography::FontEdits {
         pairing: Some(crowbar_theme::typography::Pairing::Geometric),
-        lock_monospace: Some(true),
         ..Default::default()
     }
     .apply(&mut light.catalog.active.typography);
@@ -976,8 +970,6 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     crowbar_theme::icons::IconEdits {
         treatment: Some(crowbar_theme::icons::Treatment::Solid),
         folder: Some(crowbar_theme::icons::FolderColor::Gold),
-        lock: Some(true),
-        ..Default::default()
     }
     .apply(&mut light.catalog.active.icons);
     event(&mut stream, 1, 5);
@@ -1012,7 +1004,7 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
         model.read_with(cx, |m, _| m.palette().icons),
         crowbar_ui::UiPalette::from_active(&crowbar_theme::ActiveTheme::fallback()).icons
     );
-    let older = choice(5, Theme::WarmPaper);
+    let older = choice(5, warm_paper());
     write_json_line(&mut slow, &Reply::Accepted(older)).unwrap();
     assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
     write_json_line(
@@ -1021,14 +1013,14 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     )
     .unwrap();
     assert_eq!(read_lock(), first);
-    let dark = choice(6, Theme::Dark);
+    let dark = choice(6, nullkeel_dark());
     event(&mut stream, 3, 6);
     service.reply(&dark);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), dark.catalog.active.colors);
     event(&mut stream, 4, 5);
     assert!(!service.ready(Duration::from_millis(100)));
     cx.run_until_parked();
-    assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), dark.preferences);
+    assert_eq!(model.read_with(cx, |m, _| m.preferences), dark.preferences);
 }
 
 #[test]
@@ -1068,12 +1060,12 @@ fn appearance_journey_shell() {
     while let Ok(update) = watcher.updates.recv_blocking() {
         let state = update.saved;
         let active = state.catalog.active;
-        let icons = active.icons.resolve(active.studio).treatment.value;
-        let cursor = active.cursor.selection();
+        let icons = active.icons.treatment;
+        let cursor = active.cursor;
         let current = (active.colors.clone(), active.contrast, active.visuals, icons, cursor);
         if last.as_ref() != Some(&current) {
             let colors = &active.colors;
-            let frame = active.contrast.surface_style(active.visuals, false);
+            let frame = active.contrast.surface_style(active.visuals);
             assert_eq!(
                 delivered.recv_timeout(TIMEOUT).unwrap(),
                 json!({
@@ -1104,11 +1096,11 @@ fn a_retired_trial_already_in_the_queue_cannot_reach_the_shell() {
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     event(&mut stream, 1, 3);
-    let saved = choice(3, Theme::Dark);
+    let saved = choice(3, nullkeel_dark());
     service.reply(&saved);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
     assert_eq!(take(&watcher).saved, saved);
-    let mut earlier = choice(3, Theme::Light);
+    let mut earlier = choice(3, nullkeel_light());
     earlier.trial_sequence = Some(4);
     let preview = watcher.recovery.preview();
     preview.recorder().record(4);
@@ -1129,13 +1121,13 @@ fn retiring_a_trial_interrupts_its_download_before_the_next_watch_event() {
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     event(&mut stream, 1, 3);
-    let saved = choice(3, Theme::Dark);
+    let saved = choice(3, nullkeel_dark());
     service.reply(&saved);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
     assert_eq!(take(&watcher).saved, saved);
     let bytes = wallpaper::encode(1, 1, [9; 16], &[10, 20, 30, 255]).unwrap();
     let info = wallpaper::decode(&bytes).unwrap().0;
-    let mut trial = choice(3, Theme::Light);
+    let mut trial = choice(3, nullkeel_light());
     trial.trial_sequence = Some(10);
     trial.wallpaper = Some(info.clone());
     let preview = watcher.recovery.preview();
@@ -1149,7 +1141,7 @@ fn retiring_a_trial_interrupts_its_download_before_the_next_watch_event() {
     assert_canceled(&mut download);
     assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
     assert!(watcher.initial().is_none());
-    let mut external = choice(3, Theme::WarmPaper);
+    let mut external = choice(3, warm_paper());
     external.trial_sequence = Some(11);
     event(&mut stream, 3, 3);
     service.reply(&external);
@@ -1162,7 +1154,7 @@ fn a_retired_trial_from_an_old_watch_cannot_hide_the_first_trial_after_restart()
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     event(&mut stream, 1, 3);
-    let saved = choice(3, Theme::Dark);
+    let saved = choice(3, nullkeel_dark());
     service.reply(&saved);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
     assert_eq!(take(&watcher).saved, saved);
@@ -1173,7 +1165,7 @@ fn a_retired_trial_from_an_old_watch_cannot_hide_the_first_trial_after_restart()
     drop(stream);
     let mut fresh = service.request(Request::WatchAppearance {});
     event(&mut fresh, 1, 3);
-    let mut new_trial = choice(3, Theme::Light);
+    let mut new_trial = choice(3, nullkeel_light());
     new_trial.trial_sequence = Some(1);
     let mut request = service.request(Request::Appearance {});
     assert!(!old.current());
@@ -1205,7 +1197,7 @@ fn a_retired_trial_recorded_after_dismissal_blocks_retries_and_preserves_a_newer
 fn a_retired_trial_and_pending_request_expire_as_soon_as_the_watch_disconnects() {
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
-    let saved = choice(3, Theme::Dark);
+    let saved = choice(3, nullkeel_dark());
     event(&mut stream, 1, 3);
     service.reply(&saved);
     assert_eq!(take(&watcher).saved, saved);
@@ -1213,7 +1205,7 @@ fn a_retired_trial_and_pending_request_expire_as_soon_as_the_watch_disconnects()
     let old = watcher.recovery.preview();
     old.recorder().record(20);
     let pending = watcher.recovery.preview();
-    let mut shown = choice(3, Theme::Light);
+    let mut shown = choice(3, nullkeel_light());
     shown.trial_sequence = Some(20);
     event(&mut stream, 2, 3);
     service.reply(&shown);
@@ -1252,14 +1244,14 @@ fn an_early_switcher_publication_waits_for_a_receipt_then_rereads_the_current_ch
     };
     read_refresh(&mut stream);
     event(&mut stream, 1, 3);
-    let saved = choice(3, Theme::Dark);
+    let saved = choice(3, nullkeel_dark());
     service.reply(&saved);
     assert_eq!(take(&watcher).saved, saved);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
     let first = watcher.recovery.preview();
     first.recorder().record(1);
     let pending = watcher.recovery.preview();
-    let mut earlier = choice(3, Theme::Light);
+    let mut earlier = choice(3, nullkeel_light());
     earlier.trial_sequence = Some(2);
     earlier.requires_receipt = true;
     event(&mut stream, 2, 3);
@@ -1286,7 +1278,7 @@ fn an_early_switcher_publication_waits_for_a_receipt_then_rereads_the_current_ch
 #[test]
 fn a_retired_trial_in_the_old_watch_queue_cannot_advance_the_new_watch_counter() {
     let gate = Recovery::default();
-    let mut queued = choice(7, Theme::Light);
+    let mut queued = choice(7, nullkeel_light());
     queued.trial_sequence = Some(28);
     queued.requires_receipt = true;
     assert!(!gate.accepts_snapshot(&queued));
@@ -1305,12 +1297,10 @@ fn icon_choices_reach_the_shell_and_clear_with_the_saved_choice(cx: &mut gpui::T
     let service = Service::new();
     let (watcher, mut stream, _frames) = service.start();
     let model = test_model(service.client.clone(), cx);
-    let mut saved = choice(1, Theme::Dark);
+    let mut saved = choice(1, nullkeel_dark());
     IconEdits {
         treatment: Some(Treatment::Duotone),
         folder: Some(FolderColor::Rose),
-        lock: Some(true),
-        ..Default::default()
     }
     .apply(&mut saved.catalog.active.icons);
     event(&mut stream, 1, 1);
@@ -1320,7 +1310,7 @@ fn icon_choices_reach_the_shell_and_clear_with_the_saved_choice(cx: &mut gpui::T
     assert_eq!(palette.icons.treatment, Treatment::Duotone);
     assert_eq!(palette.icons.folder, palette.folder_ink(FolderColor::Rose));
     event(&mut stream, 2, 2);
-    service.reply(&choice(2, Theme::Dark));
+    service.reply(&choice(2, nullkeel_dark()));
     cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
     let reset = model.read_with(cx, |m, _| m.palette().ui);
     assert_eq!(reset.icons.treatment, Treatment::Outline);
@@ -1337,7 +1327,7 @@ fn check_frame_changes<E>(steps: impl IntoIterator<Item = (u64, E, bool)>, apply
     .unwrap()
     .unwrap();
     let mut stream = service.request(Request::WatchAppearance {});
-    let mut saved = choice(1, Theme::Dark);
+    let mut saved = choice(1, nullkeel_dark());
     let mut expected = Vec::new();
     for (step, edit, changed) in steps {
         apply(&mut saved.catalog.active, edit);
@@ -1355,7 +1345,7 @@ fn check_frame_changes<E>(steps: impl IntoIterator<Item = (u64, E, bool)>, apply
 }
 
 #[test]
-fn frames_follow_only_the_resolved_symbol_treatment() {
+fn frames_follow_only_the_symbol_treatment() {
     use crowbar_theme::icons::{FolderColor, IconEdits, Treatment};
 
     let steps = [
@@ -1372,7 +1362,6 @@ fn frames_follow_only_the_resolved_symbol_treatment() {
             3,
             IconEdits {
                 treatment: Some(Treatment::Solid),
-                lock: Some(true),
                 ..Default::default()
             },
             true,
@@ -1380,25 +1369,17 @@ fn frames_follow_only_the_resolved_symbol_treatment() {
         (
             4,
             IconEdits {
-                treatment: Some(Treatment::Duotone),
-                ..Default::default()
+                treatment: Some(Treatment::Solid),
+                folder: Some(FolderColor::Gold),
             },
             false,
-        ),
-        (
-            5,
-            IconEdits {
-                lock: Some(false),
-                ..Default::default()
-            },
-            true,
         ),
     ];
     check_frame_changes(steps, |active, edit| edit.apply(&mut active.icons));
 }
 
 #[test]
-fn fulcrum_receives_only_effective_cursor_changes() {
+fn fulcrum_receives_only_cursor_changes() {
     use crowbar_theme::cursor::{CursorEdits, Family, Size};
 
     let steps = [
@@ -1407,7 +1388,6 @@ fn fulcrum_receives_only_effective_cursor_changes() {
             2,
             CursorEdits {
                 family: Some(Family::Solid),
-                lock_family: Some(true),
                 ..Default::default()
             },
             true,
@@ -1415,7 +1395,7 @@ fn fulcrum_receives_only_effective_cursor_changes() {
         (
             3,
             CursorEdits {
-                family: Some(Family::Duotone),
+                family: Some(Family::Solid),
                 ..Default::default()
             },
             false,
@@ -1428,68 +1408,32 @@ fn fulcrum_receives_only_effective_cursor_changes() {
             },
             true,
         ),
-        (
-            5,
-            CursorEdits {
-                lock_size: Some(true),
-                ..Default::default()
-            },
-            false,
-        ),
-        (
-            6,
-            CursorEdits {
-                lock_family: Some(false),
-                ..Default::default()
-            },
-            true,
-        ),
     ];
     check_frame_changes(steps, |active, edit| edit.apply(&mut active.cursor));
 }
 
 #[gpui::test]
-fn high_contrast_survives_recovery_before_the_launcher_can_answer(cx: &mut gpui::TestAppContext) {
+fn recovery_shows_nullkeel_dark_and_keeps_the_motion_choice_before_the_launcher_can_answer(
+    cx: &mut gpui::TestAppContext,
+) {
     use crate::{events::Event, follow_appearance, handle_events, tests::test_model};
-    use crowbar_theme::{Appearance as Tone, accessibility::ContrastMode};
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
     let model = test_model(service.client.clone(), cx);
-    let mut light = choice(1, Theme::Light);
-    light.preferences.high_contrast = true;
+    let mut light = choice(1, high_contrast_light());
     light.preferences.reduced_motion = false;
-    light.catalog.active.contrast = ContrastMode::High;
-    light.catalog.active.colors = ThemeColors::high_contrast(Tone::Light, false);
     event(&mut stream, 1, 1);
     service.reply(&light);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
     cx.update(|cx| follow_appearance(model.clone(), watcher, cx));
     cx.update(|cx| handle_events(&model, vec![Event::ResetAppearance], cx));
-    let expected = ThemeColors::high_contrast(Tone::Dark, false);
+    let expected = nullkeel_dark().colors;
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), expected);
     let mut reset = service.request(Request::ResetAppearance {});
     model.read_with(cx, |m, _| {
-        assert!(m.preferences.high_contrast);
         assert!(!m.preferences.reduced_motion);
         assert_eq!(m.palette().canvas, expected.canvas);
         assert_eq!(m.palette().focus, expected.focus);
     });
     write_json_line(&mut reset, &json!({"ok":false,"error":"Unavailable"})).unwrap();
-}
-
-#[test]
-fn high_contrast_survives_a_lost_trial_with_no_recent_saved_picture() {
-    use crowbar_theme::{Appearance as Tone, accessibility::ContrastMode};
-    let prefs = Preferences {
-        high_contrast: true,
-        studio: true,
-        ..Default::default()
-    };
-    let fallback = Recovery::default().committed(3, &prefs, None);
-    assert!(fallback.saved.preferences.high_contrast);
-    assert_eq!(fallback.saved.catalog.active.contrast, ContrastMode::High);
-    assert_eq!(
-        fallback.saved.catalog.active.colors,
-        ThemeColors::high_contrast(Tone::Dark, true)
-    );
 }
