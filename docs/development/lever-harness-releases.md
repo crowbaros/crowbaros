@@ -50,11 +50,11 @@ together have 25 minutes. Past that, the result names the ones that did not run.
 ## When something fails
 
 The issue names the release, the ability that failed and what was said. What a
-comparison found comes first, since it often explains the failed tests. The
-issue gets a comment only when another test fails or a comparison finds
-something else, and one when everything passes again. A person closes it. The
-workflow cannot place the issue on the project board, so whoever takes it does
-that.
+comparison found comes first, since it often explains the failed tests. A long
+text shows only its start and end, and the job's log has more of it. The issue
+gets a comment only when another test fails or a comparison finds something
+else, and one when everything passes again. A person closes it. The workflow
+cannot place the issue on the project board, so whoever takes it does that.
 
 To run the same test on a Linux PC with an x86-64 processor, Rust,
 bubblewrap, socat, ripgrep and zstd, prepare GPUI once and name the harness:

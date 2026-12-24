@@ -496,6 +496,41 @@ class Results(unittest.TestCase):
             self.assertEqual(one, reported('zz'))
             self.assertNotEqual(harness_issue.failing({'codex': one}), harness_issue.failing({'codex': two}))
 
+    def shown(self, harness, act):
+        with tempfile.TemporaryDirectory() as folder, patch('sys.stdout', io.StringIO()):
+            result = harnesses.Result(harness, '1.0.0', Path(folder) / f'{harness}.json')
+            result.version = '1.2.3'
+            act(result)
+            result.keep(done=True)
+            return [(ability, harness_issue.fenced(detail).removeprefix('```text\n').removesuffix('\n```'))
+                    for ability, detail, _ in harness_issue.read(Path(folder), harness)[2]]
+
+    def test_the_issue_shows_how_a_long_text_starts_and_ends(self):
+        for size in (0, 700, *range(770, 830), 5000):
+            detail = f'It ended with 1.\n{"x" * size}\nThe reason.'
+            [(_, shown)] = self.shown('codex', lambda result, detail=detail: result.add('Tests', detail))
+            self.assertLessEqual(len(shown), harness_issue.MOST_DETAIL)
+            self.assertTrue(shown.startswith('It ended with 1.\n') and shown.endswith('\nThe reason.'), shown)
+            self.assertTrue(shown == detail or size > 700, shown)
+
+    def test_the_issue_says_why_a_release_gave_no_answer(self):
+        def failures(*lines):
+            with tempfile.TemporaryDirectory() as folder, together(), patch.object(harnesses, 'TEST_SECONDS', 1), \
+                    patch.object(harnesses, 'run_tests', lambda *_: {}):
+                program = Path(folder) / 'claude'
+                program.write_text('\n'.join(['#!/bin/sh', *lines]))
+                program.chmod(0o755)
+                tested = {harness_facts.CONTROL: RELEASES['claude']['facts'][harness_facts.CONTROL]}
+                return self.shown('claude', lambda result: harnesses.test(Path(folder), tested, False, result))
+        starting, comparing = 'Starting and naming its version', 'Comparing it with the last tested release'
+        [(first, hung), (second, answered)] = failures('echo starting', '[ "$1" = --version ] && exec sleep 60')
+        self.assertEqual((first, hung), (starting, 'It did not end in 1 seconds.\nstarting'))
+        self.assertEqual(second, comparing)
+        self.assertTrue(answered.startswith('python3 ended with 1.\nTraceback'), answered)
+        self.assertRegex(answered.splitlines()[-1], '^json.decoder.JSONDecodeError: ')
+        [(ability, said)] = failures('[ "$1" = --version ] && exec echo 1.2.3', 'while read -r line; do :; done')
+        self.assertEqual((ability, said), (comparing, 'It did not end in 1 seconds.'))
+
 
 class RealTests(unittest.TestCase):
     def run_tests(self, folder, listed, passes):
@@ -660,11 +695,10 @@ class Alone(unittest.TestCase):
             def running():
                 return [path for path in Path('/proc').glob('[0-9]*/cmdline')
                         if mark.name.encode() in self.read(path) and b'started' in self.read(path)]
-            with self.assertRaises(subprocess.TimeoutExpired) as ended:
+            with self.assertRaisesRegex(harnesses.Refused, '(?s)did not end in 1 seconds.*/proc/'):
                 harnesses.run(self.folder, ['sh', '-c', '''
                     sh -c 'while :; do sleep 0.05; done' started "$1" & sleep 0.3
                     grep -lz started /proc/[0-9]*/cmdline; sleep 60''', 'sh', mark.name])
-            self.assertIn(b'/proc/', ended.exception.stdout)
             for _ in range(100):
                 if not running():
                     break

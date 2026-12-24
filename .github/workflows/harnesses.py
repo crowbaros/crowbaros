@@ -51,6 +51,7 @@ RELEASE = Path('/release')
 TOLD = '/told'
 PRIVATE = re.compile(r'(?<![\w.>\]])/[\w.]')
 TEST_SECONDS = 180
+SHOWN = 800
 TESTS_SECONDS = 25 * 60
 
 
@@ -68,8 +69,11 @@ class Result:
     def add(self, ability, detail, changes=()):
         detail = str(detail).encode(errors='backslashreplace').decode()
         print(f'\n{self.harness} {self.version} failed: {ability}\n{detail}', flush=True)
+        if len(detail) > SHOWN:
+            half = SHOWN // 2 - 2
+            detail = f'{detail[:half]}\n…\n{detail[-half:]}'
         changed = hashlib.sha256(json.dumps(changes).encode()).hexdigest() if changes else ''
-        self.failures.append({'ability': ability, 'detail': detail[:1000], 'changed': changed})
+        self.failures.append({'ability': ability, 'detail': detail, 'changed': changed})
         self.keep()
 
     def keep(self, done=False):
@@ -212,10 +216,14 @@ def run(release, command, reads=(), given='', **extra):
         (made / 'passwd').write_text(f'harness:x:{os.getuid()}:{os.getgid()}::{HOME}:/bin/sh\n')
         listener.bind(str(made / 'told'))
         listener.listen()
-        done = subprocess.run(alone(release, command, reads, made), input=given, text=True, errors='replace',
-                              env={'HOME': HOME, 'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
-                                   'LANG': 'C.UTF-8', 'CROWBAR_TOLD': TOLD, **extra},
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TEST_SECONDS)
+        try:
+            done = subprocess.run(alone(release, command, reads, made), input=given, text=True, errors='replace',
+                                  env={'HOME': HOME, 'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+                                       'LANG': 'C.UTF-8', 'CROWBAR_TOLD': TOLD, **extra},
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TEST_SECONDS)
+        except subprocess.TimeoutExpired as late:
+            printed = (late.stdout or b'').decode(errors='replace')
+            raise Refused(f'It did not end in {TEST_SECONDS} seconds.\n{printed[-2000:]}'.strip()) from late
         listener.setblocking(False)
         try:
             first = listener.accept()[0]
@@ -257,8 +265,8 @@ def passes(built, name, release, extra):
     program, others = built
     try:
         done, told = run(release, [program, '--ignored', '--exact', name], (ROOT / 'lever', *others), **extra)
-    except subprocess.TimeoutExpired:
-        return False, f'It did not end in {TEST_SECONDS} seconds.', {}
+    except Refused as late:
+        return False, str(late), {}
     if done.returncode or ' 1 passed; 0 failed;' not in done.stdout:
         said = done.stdout.partition(' stdout ----\n')[2].partition('\nfailures:\n')[0] or done.stdout
         return False, said.strip(), {}
