@@ -35,6 +35,17 @@ pub(crate) const UNAVAILABLE: &str =
 pub(crate) const INDEPENDENT: &str =
     "The thread became independent before the task could start. Send it a message to give it the work.";
 pub(crate) const CHANGED: &str = "The session’s access changed. Check the child thread before starting another task.";
+pub(crate) const HELPER: &str = "The session started a helper or other work of its own, which read-only access does not allow. Check the child thread before starting another task.";
+pub(crate) const BACKGROUND: &str = "The session moved a command to the background, which read-only access does not allow. Check the child thread before starting another task.";
+pub(crate) const UNSEEN_WORK: &str =
+    "The session reported work that Lever did not see it start. Check the child thread before starting another task.";
+pub(crate) const SETTINGS_CHANGED: &str =
+    "The session’s settings changed while it was working. Check the child thread before starting another task.";
+pub(crate) const TOOLS_CHANGED: &str = "The session’s tools or slash commands changed while it was working. Check the child thread before starting another task.";
+pub(crate) const SERVERS_CHANGED: &str =
+    "The session’s tool servers changed while it was working. Check the child thread before starting another task.";
+pub(crate) const MODE_CHANGED: &str =
+    "The session left its read-only mode. Check the child thread before starting another task.";
 
 pub(crate) fn explanation(
     error: Option<&str>,
@@ -72,6 +83,13 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(ACCESS | "The live session does not match the requested read-only settings.") => ACCESS,
         Some(MODEL) => MODEL,
         Some(CHANGED) => CHANGED,
+        Some(HELPER) => HELPER,
+        Some(BACKGROUND) => BACKGROUND,
+        Some(UNSEEN_WORK) => UNSEEN_WORK,
+        Some(SETTINGS_CHANGED) => SETTINGS_CHANGED,
+        Some(TOOLS_CHANGED) => TOOLS_CHANGED,
+        Some(SERVERS_CHANGED) => SERVERS_CHANGED,
+        Some(MODE_CHANGED) => MODE_CHANGED,
         Some(SETTINGS) => SETTINGS,
         Some(SANDBOX) => SANDBOX,
         Some(START) => START,
@@ -204,6 +222,13 @@ mod tests {
             DESKTOP,
             WORKSPACE,
             CHANGED,
+            HELPER,
+            BACKGROUND,
+            UNSEEN_WORK,
+            SETTINGS_CHANGED,
+            TOOLS_CHANGED,
+            SERVERS_CHANGED,
+            MODE_CHANGED,
             FOLDER_CHECK,
             UNAVAILABLE,
             INDEPENDENT,

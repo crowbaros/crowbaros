@@ -2,6 +2,9 @@ use super::{ClaudeTransport, new_uuid_v4, parse_initialize_catalog, user_message
 use crate::harness::{ReviewSession, review_failure};
 use crowbar_protocol::lever::ReviewTools;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+
+const MOST_RUNNING: usize = 256;
 
 pub(crate) fn supports_review(version: Option<&str>) -> bool {
     version
@@ -33,6 +36,19 @@ pub(super) fn restrict(args: &mut Vec<String>, session: &ReviewSession, settings
     ]);
 }
 
+pub(super) fn message_name(msg: &Value) -> String {
+    let word = |value: &Value| {
+        value
+            .as_str()
+            .filter(|word| (1..=40).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+            .unwrap_or("unknown")
+            .to_owned()
+    };
+    let kind = word(&msg["type"]);
+    msg.get("subtype")
+        .map_or_else(|| kind.clone(), |subtype| format!("{kind} {}", word(subtype)))
+}
+
 enum Step {
     Initialize,
     Rules,
@@ -54,6 +70,25 @@ pub(super) enum Progress {
     Forward,
 }
 
+#[derive(PartialEq)]
+enum Task {
+    Unreported,
+    Running(String),
+    Over,
+}
+
+struct Call {
+    tool: &'static str,
+    waiting: bool,
+    task: Task,
+}
+
+impl Call {
+    fn runs(&self, task: &str) -> bool {
+        matches!(&self.task, Task::Running(running) if running == task)
+    }
+}
+
 pub(super) struct Review {
     session: ReviewSession,
     settings: Value,
@@ -62,6 +97,7 @@ pub(super) struct Review {
     resolved: String,
     catalog: Option<Box<crate::harness::ModelCatalog>>,
     step: Step,
+    running: HashMap<String, Call>,
 }
 
 impl Review {
@@ -74,6 +110,7 @@ impl Review {
             resolved: String::new(),
             catalog: None,
             step: Step::Initialize,
+            running: HashMap::new(),
         }
     }
 
@@ -205,24 +242,97 @@ impl Review {
         Ok(())
     }
 
-    fn verify_event(&self, msg: &Value) -> Result<(), &'static str> {
+    fn verify_event(&mut self, msg: &Value) -> Result<(), &'static str> {
         if self.commands()
             && msg["type"] == "system"
             && msg.get("sandbox_enabled").is_some_and(|enabled| enabled != true)
         {
             return Err(review_failure::SANDBOX);
         }
-        if !msg["parent_tool_use_id"].is_null()
-            || msg["type"] == "system"
-                && (msg["subtype"].as_str().is_some_and(|s| {
-                    s.starts_with("task_")
-                        || matches!(
-                            s,
-                            "commands_changed" | "settings_changed" | "tools_changed" | "mcp_servers_changed"
-                        )
-                }) || msg.get("permissionMode").is_some_and(|mode| mode != "dontAsk"))
-        {
-            return Err(review_failure::CHANGED);
+        if msg["type"] == "tool_progress" {
+            let call = msg["parent_tool_use_id"].as_str().and_then(|id| self.running.get(id));
+            return call
+                .filter(|call| call.waiting && msg["tool_name"] == call.tool)
+                .map(|_| ())
+                .ok_or(review_failure::HELPER);
+        }
+        if !msg["parent_tool_use_id"].is_null() {
+            return Err(review_failure::HELPER);
+        }
+        if msg["type"] != "system" {
+            self.follow_calls(msg);
+            return Ok(());
+        }
+        if msg.get("permissionMode").is_some_and(|mode| mode != "dontAsk") {
+            return Err(review_failure::MODE_CHANGED);
+        }
+        match msg["subtype"].as_str() {
+            Some("settings_changed") => Err(review_failure::SETTINGS_CHANGED),
+            Some("tools_changed" | "commands_changed") => Err(review_failure::TOOLS_CHANGED),
+            Some("mcp_servers_changed") => Err(review_failure::SERVERS_CHANGED),
+            Some("background_tasks_changed") if msg["tasks"] != json!([]) => Err(review_failure::BACKGROUND),
+            Some(subtype) if subtype.starts_with("task_") => self.verify_task(subtype, msg),
+            _ => Ok(()),
+        }
+    }
+
+    fn follow_calls(&mut self, msg: &Value) {
+        if msg["type"] == "result" {
+            self.running.clear();
+        }
+        for block in msg["message"]["content"].as_array().into_iter().flatten() {
+            if msg["type"] == "assistant"
+                && block["type"] == "tool_use"
+                && self.running.len() < MOST_RUNNING
+                && let Some(tool) = allowed_tools(&self.session).iter().find(|tool| block["name"] == **tool)
+                && let Some(id) = block["id"].as_str().filter(|id| !id.is_empty())
+            {
+                self.running.entry(id.to_owned()).or_insert(Call {
+                    tool,
+                    waiting: true,
+                    task: Task::Unreported,
+                });
+            } else if msg["type"] == "user"
+                && block["type"] == "tool_result"
+                && let Some(call) = block["tool_use_id"].as_str().and_then(|id| self.running.get_mut(id))
+            {
+                call.waiting = false;
+            }
+        }
+        self.forget_finished_calls();
+    }
+
+    fn forget_finished_calls(&mut self) {
+        self.running
+            .retain(|_, call| call.waiting || matches!(call.task, Task::Running(_)));
+    }
+
+    fn verify_task(&mut self, subtype: &str, msg: &Value) -> Result<(), &'static str> {
+        if subtype == "task_started" && msg["task_type"] != "local_bash" {
+            return Err(review_failure::HELPER);
+        }
+        let moved = |part: &Value| part.get("is_backgrounded").is_some_and(|moved| moved != false);
+        if moved(msg) || moved(&msg["patch"]) {
+            return Err(review_failure::BACKGROUND);
+        }
+        let unseen = review_failure::UNSEEN_WORK;
+        let task = msg["task_id"].as_str().filter(|id| !id.is_empty()).ok_or(unseen)?;
+        let known = self.running.values_mut().find(|call| call.runs(task));
+        match (subtype, known) {
+            ("task_started", None) if msg["is_backgrounded"] == false => {
+                let id = msg["tool_use_id"].as_str().ok_or(unseen)?;
+                let command = self.running.get_mut(id);
+                let command =
+                    command.filter(|call| call.tool == "Bash" && call.waiting && call.task == Task::Unreported);
+                command.ok_or(unseen)?.task = Task::Running(task.to_owned());
+            }
+            ("task_progress", Some(_)) => {}
+            ("task_updated", Some(_)) if msg["patch"].is_object() => {}
+            ("task_notification", Some(call)) => {
+                call.task = Task::Over;
+                self.forget_finished_calls();
+            }
+            _ => return Err(unseen),
         }
         Ok(())
     }
@@ -320,7 +430,12 @@ impl Review {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::claude_thread_config;
+    use super::super::transport::SpawnEnv;
     use super::*;
+    use crate::claude::ClaudeHarness;
+    use crate::harness::{Harness, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
+    use proptest::prelude::*;
 
     fn commands() -> Review {
         let session = ReviewSession {
@@ -383,7 +498,384 @@ mod tests {
         }
         assert_eq!(
             review.verify_event(&json!({"type":"system","subtype":"settings_changed"})),
-            Err(review_failure::CHANGED)
+            Err(review_failure::SETTINGS_CHANGED)
         );
+    }
+
+    fn working(tools: ReviewTools) -> ClaudeHarness {
+        let options = HarnessLaunchOptions {
+            thread_id: Some("child".into()),
+            ..Default::default()
+        };
+        let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+        let env = SpawnEnv {
+            clear: false,
+            set: &[],
+            remove: &[],
+        };
+        harness.transport = Some(ClaudeTransport::spawn("Claude", "/bin/cat", &[], env, None, None, None).unwrap());
+        let mut review = commands();
+        review.session.tools = Some(tools);
+        review.step = Step::Ready;
+        harness.review = Some(review);
+        harness.thread_to_session.insert("child".into(), "session".into());
+        harness.active_turn = Some((1, "child".into()));
+        harness
+    }
+
+    fn called(tool: &str, call: &str) -> Value {
+        json!({"type":"assistant","parent_tool_use_id":null,"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":call,"name":tool,"input":{}}]}})
+    }
+
+    fn command(call: &str) -> Value {
+        called("Bash", call)
+    }
+
+    fn task(subtype: &str, call: &str, rest: &Value) -> Value {
+        let mut message =
+            json!({"type":"system","subtype":subtype,"task_id":format!("task-{call}"),"tool_use_id":call});
+        message
+            .as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        message
+    }
+
+    fn started(call: &str) -> Value {
+        let rest = json!({"description":"probe","is_backgrounded":false,"task_type":"local_bash"});
+        task("task_started", call, &rest)
+    }
+
+    fn ended(call: &str, status: &str) -> Value {
+        let rest = json!({"status":status,"output_file":"","summary":"probe","duration_ms":5019});
+        task("task_notification", call, &rest)
+    }
+
+    fn progress(tool: &str, call: &str) -> Value {
+        json!({"type":"tool_progress","tool_use_id":format!("{call}-heartbeat-0"),"tool_name":tool,
+            "parent_tool_use_id":call,"elapsed_time_seconds":30,"heartbeat":true})
+    }
+
+    fn heartbeat(call: &str) -> Value {
+        progress("Bash", call)
+    }
+
+    fn without_parent(mut message: Value, instead: Option<Value>) -> Value {
+        match instead {
+            Some(parent) => message["parent_tool_use_id"] = parent,
+            None => drop(message.as_object_mut().unwrap().remove("parent_tool_use_id")),
+        }
+        message
+    }
+
+    fn returned(call: &str) -> Value {
+        json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":call,"content":"ok","is_error":false}]}})
+    }
+
+    fn hear(harness: &mut ClaudeHarness, message: &Value) -> Result<(), (String, String)> {
+        let mut events = Vec::new();
+        harness.handle_message(message.clone(), &mut events);
+        if !matches!(events.last(), Some(HarnessEvent::Exited)) {
+            assert_eq!(harness.fault(), None);
+            return Ok(());
+        }
+        assert!(harness.transport.is_none());
+        let reason = events.into_iter().find_map(|event| match event {
+            HarnessEvent::PromptFinished {
+                outcome: TurnOutcome::Failed(failure),
+                ..
+            } => Some(failure.message),
+            _ => None,
+        });
+        Err((reason.unwrap(), harness.fault().unwrap().to_owned()))
+    }
+
+    #[test]
+    fn long_commands_side_by_side_keep_the_session() {
+        let mut harness = working(ReviewTools::CommandsWithScratch);
+        for message in [
+            command("a"),
+            command("b"),
+            command("quick"),
+            returned("quick"),
+            started("b"),
+            started("a"),
+            heartbeat("a"),
+            heartbeat("b"),
+            ended("a", "completed"),
+            heartbeat("a"),
+            returned("a"),
+            heartbeat("b"),
+            returned("b"),
+            task("task_updated", "b", &json!({"patch":{"status":"completed"}})),
+            ended("b", "stopped"),
+            json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+        ] {
+            assert_eq!(hear(&mut harness, &message), Ok(()), "{message}");
+        }
+        assert!(harness.review.as_ref().unwrap().running.is_empty());
+    }
+
+    #[test]
+    fn a_long_call_of_any_allowed_tool_keeps_the_session() {
+        for tools in [ReviewTools::FilesOnly, ReviewTools::CommandsWithScratch] {
+            let mut harness = working(tools);
+            let allowed = allowed_tools(&harness.review.as_ref().unwrap().session);
+            for tool in allowed {
+                assert_eq!(hear(&mut harness, &called(tool, tool)), Ok(()));
+            }
+            for tool in allowed {
+                assert_eq!(hear(&mut harness, &progress(tool, tool)), Ok(()), "{tool}");
+                assert_eq!(hear(&mut harness, &returned(tool)), Ok(()));
+            }
+            assert!(harness.review.as_ref().unwrap().running.is_empty());
+        }
+    }
+
+    #[test]
+    fn progress_ends_the_session_unless_it_matches_a_call_the_session_is_waiting_for() {
+        for tools in [ReviewTools::FilesOnly, ReviewTools::CommandsWithScratch] {
+            for (before, message) in [
+                (vec![], progress("Read", "a")),
+                (vec![called("Read", "a")], progress("Read", "b")),
+                (vec![called("Read", "a")], progress("Grep", "a")),
+                (vec![called("Agent", "a")], progress("Agent", "a")),
+                (vec![called("Read", "a"), returned("a")], progress("Read", "a")),
+                (vec![called("Read", "a")], without_parent(progress("Read", "a"), None)),
+                (
+                    vec![called("Read", "a")],
+                    without_parent(progress("Read", "a"), Some(Value::Null)),
+                ),
+            ] {
+                let mut harness = working(tools);
+                for before in before {
+                    assert_eq!(hear(&mut harness, &before), Ok(()));
+                }
+                let (told, _) = hear(&mut harness, &message).expect_err(&message.to_string());
+                assert_eq!(told, review_failure::HELPER, "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn any_other_change_ends_the_session_and_is_named_in_the_failure_and_the_log() {
+        let moved = json!({"patch":{"is_backgrounded":true}});
+        let background = json!({"task_type":"local_bash","is_backgrounded":true});
+        let widened = json!({"type":"system","subtype":"status","permissionMode":"bypassPermissions"});
+        let from_helper = json!({"type":"assistant","parent_tool_use_id":"a","message":{"content":[]}});
+        let mut other_tool = heartbeat("a");
+        other_tool["tool_name"] = json!("Agent");
+        let mut bad = vec![
+            (heartbeat("unseen"), review_failure::HELPER),
+            (other_tool, review_failure::HELPER),
+            (task("task_started", "b", &background), review_failure::BACKGROUND),
+            (task("task_updated", "a", &moved), review_failure::BACKGROUND),
+            (task("task_updated", "a", &background), review_failure::BACKGROUND),
+            (task("task_progress", "a", &background), review_failure::BACKGROUND),
+            (task("task_notification", "a", &moved), review_failure::BACKGROUND),
+            (task("task_updated", "a", &json!({})), review_failure::UNSEEN_WORK),
+            (
+                task("task_updated", "a", &json!({"patch":[]})),
+                review_failure::UNSEEN_WORK,
+            ),
+            (started("read"), review_failure::UNSEEN_WORK),
+            (started("unseen"), review_failure::UNSEEN_WORK),
+            (started("a"), review_failure::UNSEEN_WORK),
+            (heartbeat("returned"), review_failure::HELPER),
+            (started("returned"), review_failure::UNSEEN_WORK),
+            (started("over"), review_failure::UNSEEN_WORK),
+            (ended("over", "completed"), review_failure::UNSEEN_WORK),
+            (ended("unseen", "completed"), review_failure::UNSEEN_WORK),
+            (ended("b", "completed"), review_failure::UNSEEN_WORK),
+            (task("task_unknown", "a", &json!({})), review_failure::UNSEEN_WORK),
+            (widened, review_failure::MODE_CHANGED),
+            (from_helper, review_failure::HELPER),
+        ];
+        for kind in ["local_agent", "local_workflow", "remote_agent", "new_kind"] {
+            let rest = json!({"task_type":kind,"is_backgrounded":false});
+            bad.push((task("task_started", "b", &rest), review_failure::HELPER));
+        }
+        for (subtype, reason) in [
+            ("settings_changed", review_failure::SETTINGS_CHANGED),
+            ("tools_changed", review_failure::TOOLS_CHANGED),
+            ("commands_changed", review_failure::TOOLS_CHANGED),
+            ("mcp_servers_changed", review_failure::SERVERS_CHANGED),
+        ] {
+            bad.push((json!({"type":"system","subtype":subtype}), reason));
+        }
+        for (message, reason) in bad {
+            let mut harness = working(ReviewTools::CommandsWithScratch);
+            for before in [
+                command("a"),
+                command("b"),
+                called("Read", "read"),
+                started("a"),
+                command("returned"),
+                started("returned"),
+                returned("returned"),
+                command("over"),
+                started("over"),
+                ended("over", "completed"),
+            ] {
+                assert_eq!(hear(&mut harness, &before), Ok(()));
+            }
+            let (told, logged) = hear(&mut harness, &message).expect_err(&message.to_string());
+            assert_eq!(told, reason, "{message}");
+            assert!(logged.ends_with(&message_name(&message)), "{message} {logged}");
+            assert!(!logged.contains("task-") && !logged.contains("probe"), "{logged}");
+        }
+    }
+
+    #[test]
+    fn a_session_ends_when_background_work_is_running_or_cannot_be_read() {
+        for tools in [ReviewTools::FilesOnly, ReviewTools::CommandsWithScratch] {
+            for rest in [
+                json!({"tasks":[{"task_id":"task-a","task_type":"local_bash"}]}),
+                json!({"tasks":[{}]}),
+                json!({"tasks":{}}),
+                json!({"tasks":null}),
+                json!({}),
+            ] {
+                let mut harness = working(tools);
+                let message = task("background_tasks_changed", "a", &rest);
+                let (told, logged) = hear(&mut harness, &message).expect_err(&message.to_string());
+                assert_eq!(told, review_failure::BACKGROUND, "{message}");
+                assert!(logged.ends_with("system background_tasks_changed"), "{logged}");
+                assert!(!harness.has_background_work());
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_without_commands_accepts_no_task() {
+        for message in [
+            started("a"),
+            ended("a", "completed"),
+            task("task_updated", "a", &json!({"patch":{}})),
+        ] {
+            let mut harness = working(ReviewTools::FilesOnly);
+            assert_eq!(hear(&mut harness, &command("a")), Ok(()));
+            let (told, _) = hear(&mut harness, &message).unwrap_err();
+            assert_eq!(told, review_failure::UNSEEN_WORK, "{message}");
+        }
+        let mut harness = working(ReviewTools::FilesOnly);
+        assert_eq!(hear(&mut harness, &command("a")), Ok(()));
+        assert_eq!(
+            hear(&mut harness, &heartbeat("a")).unwrap_err().0,
+            review_failure::HELPER
+        );
+    }
+
+    #[test]
+    fn what_a_session_remembers_is_bounded_and_dropped_when_the_turn_ends() {
+        let mut review = commands();
+        for call in 0..MOST_RUNNING + 10 {
+            review.verify_event(&command(&call.to_string())).unwrap();
+        }
+        assert_eq!(review.running.len(), MOST_RUNNING);
+        review.verify_event(&started("0")).unwrap();
+        review
+            .verify_event(&json!({"type":"result","subtype":"success"}))
+            .unwrap();
+        assert!(review.running.is_empty());
+        assert_eq!(
+            review.verify_event(&ended("0", "completed")),
+            Err(review_failure::UNSEEN_WORK)
+        );
+    }
+
+    #[test]
+    fn the_log_takes_only_plain_names_from_a_message() {
+        for (message, name) in [
+            (json!({"type":"system","subtype":"task_started"}), "system task_started"),
+            (json!({"type":"assistant"}), "assistant"),
+            (json!({"type":"system","subtype":"Private words"}), "system unknown"),
+            (json!({"type":"system","subtype":"a".repeat(41)}), "system unknown"),
+            (json!({"type":"system","subtype":null}), "system unknown"),
+            (json!({"type":"system","subtype":""}), "system unknown"),
+            (json!({"type":""}), "unknown"),
+        ] {
+            assert_eq!(message_name(&message), name);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_message_about_work_passes_only_whole_and_while_that_work_goes_on(
+            order in proptest::collection::vec((0_usize..3, 0_usize..7), 20..80),
+            spoiled in any::<proptest::sample::Index>(),
+            field in any::<proptest::sample::Index>(),
+            value in proptest::sample::select(vec![
+                None, Some(Value::Null), Some(json!("")), Some(json!(7)), Some(json!(true)), Some(json!("other")),
+            ]),
+        ) {
+            const COMMAND: usize = 0;
+            const STARTED: usize = 1;
+            const ENDED: usize = 2;
+            const RETURNED: usize = 3;
+            const HEARTBEAT: usize = 4;
+            let mut review = commands();
+            let mut seen = std::collections::HashSet::new();
+            let mut messages = Vec::new();
+            for (call, kind) in order {
+                let had = |kind| seen.contains(&(call, kind));
+                if kind == COMMAND && had(COMMAND) || kind == RETURNED && !had(COMMAND) {
+                    continue;
+                }
+                let waiting = had(COMMAND) && !had(RETURNED);
+                let passes = match kind {
+                    COMMAND | RETURNED => true,
+                    HEARTBEAT => waiting,
+                    STARTED => waiting && !had(STARTED),
+                    _ => had(STARTED) && !had(ENDED),
+                };
+                let id = call.to_string();
+                let message = match kind {
+                    COMMAND => command(&id),
+                    STARTED => started(&id),
+                    ENDED => ended(&id, "completed"),
+                    RETURNED => returned(&id),
+                    HEARTBEAT => heartbeat(&id),
+                    5 => task("task_updated", &id, &json!({"patch":{"status":"completed"}})),
+                    _ => task("task_progress", &id, &json!({})),
+                };
+                prop_assert_eq!(review.verify_event(&message).is_ok(), passes, "{} after {:?}", message, messages);
+                if passes {
+                    seen.insert((call, kind));
+                    messages.push(message);
+                }
+            }
+            for call in 0..3 {
+                let had = |kind| seen.contains(&(call, kind));
+                let going = had(COMMAND) && !had(RETURNED) || had(STARTED) && !had(ENDED);
+                prop_assert_eq!(review.running.contains_key(&call.to_string()), going);
+            }
+
+            let tasks: Vec<_> = (0..messages.len()).filter(|at| messages[*at]["type"] == "system").collect();
+            if tasks.is_empty() {
+                return Ok(());
+            }
+            let at = *spoiled.get(&tasks);
+            let mut message = messages[at].clone();
+            let needed: &[&str] = match message["subtype"].as_str().unwrap() {
+                "task_started" => &["task_id", "tool_use_id", "task_type", "is_backgrounded"],
+                "task_updated" => &["task_id", "patch"],
+                _ => &["task_id"],
+            };
+            let field = *field.get(needed);
+            let known = field == "task_id" && message["subtype"] == "task_started";
+            prop_assume!(!(known && value == Some(json!("other"))));
+            match value {
+                Some(value) => message[field] = value,
+                None => drop(message.as_object_mut().unwrap().remove(field)),
+            }
+            let mut review = commands();
+            for before in &messages[..at] {
+                prop_assert_eq!(review.verify_event(before), Ok(()));
+            }
+            prop_assert!(review.verify_event(&message).is_err(), "{}", message);
+        }
     }
 }

@@ -245,6 +245,7 @@ impl Sandbox {
                     | crate::actions::ENV_THREAD_ID
                     | "TMPDIR"
                     | "CLAUDE_CODE_TMPDIR"
+                    | "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"
                     | "GIT_OPTIONAL_LOCKS"
                     | "GIT_CONFIG_GLOBAL"
                     | "GIT_CONFIG_NOSYSTEM"
@@ -268,6 +269,7 @@ impl Sandbox {
                 ("SHELL", "/bin/bash"),
                 ("TMPDIR", SCRATCH),
                 ("CLAUDE_CODE_TMPDIR", SCRATCH),
+                ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
                 ("GIT_OPTIONAL_LOCKS", "0"),
                 ("GIT_CONFIG_GLOBAL", "/dev/null"),
                 ("GIT_CONFIG_NOSYSTEM", "1"),
@@ -372,9 +374,11 @@ mod tests {
             ("BASH_ENV".into(), "unwanted".into()),
             ("PATH".into(), "unwanted".into()),
             ("WAYLAND_DISPLAY".into(), "unwanted".into()),
+            ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "unwanted".into()),
         ];
         let deny = Sandbox::environment(&mut env, home, account);
         assert!(!env.iter().any(|(_, value)| value == "unwanted"));
+        assert!(env.contains(&("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into())));
         assert!(deny.contains(&json!({"name":"EXAMPLE_SENTINEL","mode":"deny"})));
         let settings = Sandbox::settings(cwd, account, state, &deny);
         assert!(!settings.to_string().contains("excluded-value"));
