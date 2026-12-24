@@ -56,6 +56,8 @@ fn a_reviewer_that_never_starts_is_reported_while_its_sibling_answers() {
         !results[0].to_string().contains("Private startup trouble"),
         "{results:?}"
     );
+    assert_eq!(results[0]["prompt_sent"], false, "{results:?}");
+    assert_eq!(results[0]["person_chose_target"], false, "{results:?}");
     assert_eq!(results[1]["state"], "done", "{results:?}");
     assert_eq!(sent(&dir.0), "Review fixture\n");
     assert_eq!(sent(&dir.0.join("unready")), "");
