@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 65;
+pub(super) const SCHEMA_VERSION: u32 = 66;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -615,6 +615,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
             .map_err(|e| format!("could not clear deleted assignment references: {e}"))?;
     }
     ensure_column(&migration, "steers", "seq", "INTEGER")?;
+    ensure_column(&migration, "notes", "at", "INTEGER")?;
+    ensure_column(&migration, "notes", "activity_seq", "INTEGER")?;
     if rebuild_tasks {
         migration
             .execute_batch(
@@ -627,6 +629,19 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              DROP TABLE previous_tasks;",
             )
             .map_err(|e| format!("could not upgrade the assigned turns: {e}"))?;
+    }
+    ensure_column(&migration, "task_groups", "report", "TEXT NOT NULL DEFAULT 'group'")?;
+    if !table_has_column(&migration, "tasks", "return_turn")? {
+        for column in ["return_turn", "read_turn", "notice_turn"] {
+            ensure_column(&migration, "tasks", column, "INTEGER")?;
+        }
+        migration
+            .execute(
+                "UPDATE tasks SET return_turn=g.return_turn,notice_turn=g.parent_turn
+                 FROM task_groups g WHERE g.id=tasks.group_id",
+                [],
+            )
+            .map_err(|e| format!("could not keep how earlier results were reported: {e}"))?;
     }
     if prev_schema_version.is_some_and(|v| v < 25) {
         migration
@@ -1015,7 +1030,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHEN NEW.origin='task-result' AND NEW.state='interrupted'
          BEGIN
              UPDATE task_groups SET recovery_version=recovery_version+1
-             WHERE parent_thread=NEW.thread_id AND return_turn=NEW.turn_number;
+             WHERE parent_thread=NEW.thread_id AND (return_turn=NEW.turn_number OR delivery='delivered'
+                 AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id AND return_turn=NEW.turn_number));
          END;",
     )
     .map_err(|e| format!("could not track interrupted reports: {e}"))?;

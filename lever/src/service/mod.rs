@@ -25,6 +25,7 @@ mod later;
 mod lifecycle;
 mod machine_events;
 mod mcp_tools;
+mod notices;
 mod ops;
 mod own_act;
 mod projects;
@@ -895,6 +896,9 @@ impl Service {
         for child in service.store.attached_work().unwrap_or_default() {
             let assignment = service.store.task_for_child(&child).ok().flatten();
             service.turns.remember_parent(&child, assignment.as_ref());
+        }
+        for parent in service.store.parents_to_tell().unwrap_or_default() {
+            service.journal.tell_parent(&parent);
         }
         service
     }

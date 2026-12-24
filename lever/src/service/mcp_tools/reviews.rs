@@ -6,7 +6,7 @@ use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp
 use crate::log::Log;
 use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
 use crowbar_protocol::lever::{
-    DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskKind, TaskState,
+    DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskKind, TaskReport, TaskState,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -38,6 +38,12 @@ struct Submission {
     research: Option<crate::store::Research>,
     desktop: Option<Desktop>,
     work: Option<crate::store::Work>,
+    #[serde(default = "each_result")]
+    report: TaskReport,
+}
+
+fn each_result() -> TaskReport {
+    TaskReport::Each
 }
 
 #[derive(serde::Deserialize)]
@@ -243,12 +249,17 @@ impl Service {
                     research,
                     desktop,
                     work,
+                    report,
                 } = serde_json::from_value(args).map_err(|_| {
                     bad_request(
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
                     )
                 })?;
+                if matches!(report, TaskReport::Other(_)) {
+                    return Err(bad_request("Choose each or group for report, or omit it to hear each result."));
+                }
                 let mut request = ReviewGroup {
+                    report,
                     thread: thread.into(),
                     turn,
                     key,
@@ -322,15 +333,17 @@ impl Service {
     }
 
     pub(in super::super) fn checked_task_result(
-        &self,
+        &mut self,
         caller: &MainCaller,
         thread: &str,
         page: &TaskResultPage,
         folder: Option<&ReviewFolder>,
+        log: &mut Log,
     ) -> RequestOutcome {
         let Some(active) = self.turns.working_turn(thread).filter(|_| caller.valid(self, thread)) else {
             return review_reply(stale_review_caller());
         };
+        let turn = active.turn;
         let evidence = TaskEvidence::Result(&page.task);
         if !folder.is_some_and(|folder| {
             self.verify_task_recipient(thread, active, &caller.session, folder, evidence)
@@ -367,6 +380,13 @@ impl Service {
                 ));
             }
         }
+        if result.task.ended.is_some()
+            && let Err(err) = self.record().result_read(thread, &page.task, turn)
+        {
+            crate::service::wire::store_failed(log, &err);
+            return review_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
+        }
+        result.task.return_pending = false;
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,

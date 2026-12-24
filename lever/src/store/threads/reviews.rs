@@ -1,3 +1,4 @@
+use super::returns::TO_REPORT;
 use super::{
     GroupStop, NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store,
     TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, first_line_preview,
@@ -8,7 +9,7 @@ use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember, ReviewMembers,
-    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskKind, TaskState, TaskSummary, TurnDelegate,
+    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskKind, TaskReport, TaskState, TaskSummary, TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -17,6 +18,8 @@ use std::collections::HashSet;
 const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
     SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
       AND live.stop_scope IS NULL AND live.child_thread NOT IN (SELECT child_thread FROM promotions))";
+
+const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
 const RESULT_COLUMNS: &str = "c.done_when,c.stop_when,t.person_chose,
     t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
@@ -34,7 +37,8 @@ const PARTIAL_ANSWER: &str = "COALESCE(
     CASE WHEN t.state='failed' AND c.state='failed' THEN c.answer END)";
 
 const STANDING_CHOICES: &str = "FROM task_groups g JOIN tasks t ON t.group_id=g.id
-    WHERE g.parent_thread=?1 AND (g.return_turn=?2 OR g.parent_turn=?2 OR g.parent_turn<?2 AND g.delivery IN ('collecting','ready'))
+    WHERE g.parent_thread=?1 AND (?2 IN (g.parent_turn,t.return_turn,t.read_turn) OR g.parent_turn<?2
+      AND g.delivery IN ('collecting','ready') AND t.return_turn IS NULL AND t.read_turn IS NULL)
       AND t.ended_at IS NOT NULL AND t.state<>'done' AND t.person_chose IS NOT 0";
 
 fn request_hash(request: &ReviewGroup) -> String {
@@ -68,6 +72,10 @@ fn request_hash(request: &ReviewGroup) -> String {
             hash.update((child.len() as u64).to_le_bytes());
             hash.update(child);
         }
+    }
+    if request.report != TaskReport::Each {
+        hash.update(b"report");
+        hash.update(request.report.as_str());
     }
     let named = request.purpose.is_some() || request.assignments.iter().any(|a| a.purpose.is_some());
     if named {
@@ -158,6 +166,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
         });
     task.activity = None;
     task.recovery = None;
+    task.report = TaskReport::Group;
     task.discussion = None;
     task.excerpt = None;
     task.at = None;
@@ -368,14 +377,16 @@ impl Store {
             TaskEvidence::Handoff(turn) => self.conn.query_row(
                 &format!(
                     "SELECT NOT EXISTS(SELECT 1 FROM task_groups g WHERE g.parent_thread=?1
-                 AND (g.delivery IN ('collecting','ready') OR g.return_turn=?3 OR {HAS_WORKING_ASSIGNMENT})
+                 AND (g.delivery IN ('collecting','ready') OR {REPORTED} OR {HAS_WORKING_ASSIGNMENT})
                  AND NOT same_folder(g.folder_id,?2))"
                 ),
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
             TaskEvidence::Report(turn) => self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND same_folder(folder_id,?2) AND return_turn=?3)",
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM task_groups g WHERE g.parent_thread=?1 AND same_folder(g.folder_id,?2) AND {REPORTED})"
+                ),
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
@@ -507,8 +518,8 @@ impl Store {
         let return_turn = self
             .conn
             .query_row(
-                "SELECT return_turn FROM task_groups WHERE id=?1",
-                [&task.group],
+                "SELECT COALESCE(return_turn,read_turn) FROM tasks WHERE id=?1",
+                [&task.id],
                 |row| row.get::<_, Option<i64>>(0),
             )
             .map_err(failed)?
@@ -665,15 +676,15 @@ impl Store {
         let group = "SELECT count(*)>0 AND count(*)=sum(g.kind='work') FROM task_groups g WHERE g.parent_thread=?1";
         match evidence {
             TaskEvidence::Report(turn) => self.conn.query_row(
-                &format!("{group} AND g.return_turn=?2"),
-                params![thread, *turn as i64],
+                &format!("{group} AND {REPORTED}"),
+                params![thread, None::<i64>, *turn as i64],
                 |row| row.get(0),
             ),
             TaskEvidence::Handoff(turn) => self.conn.query_row(
                 &format!(
-                    "{group} AND (g.delivery IN ('collecting','ready') OR g.return_turn=?2 OR {HAS_WORKING_ASSIGNMENT})"
+                    "{group} AND (g.delivery IN ('collecting','ready') OR {REPORTED} OR {HAS_WORKING_ASSIGNMENT})"
                 ),
-                params![thread, *turn as i64],
+                params![thread, None::<i64>, *turn as i64],
                 |row| row.get(0),
             ),
             TaskEvidence::Result(task) => self.conn.query_row(
@@ -716,8 +727,8 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
-                                           created_at,purpose,kind,folder_id)
-                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9
+                                           created_at,purpose,kind,folder_id,report)
+                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9,?10
                  FROM threads WHERE id=?2 AND archived=0",
                     params![
                         group,
@@ -729,6 +740,7 @@ impl Store {
                         request.purpose,
                         request.kind().as_str(),
                         folder.identity,
+                        request.report.as_str(),
                     ],
                 )
                 .map_err(|e| format!("could not save the review group: {e}"))?;
@@ -906,15 +918,24 @@ impl Store {
                 .map_err(|e| format!("could not hold the interrupted assignment: {e}"))?;
             return Ok(None);
         }
-        self.conn
-            .query_row(
+        let settled = self
+            .conn
+            .execute(
                 "UPDATE task_groups SET delivery='ready'
                  WHERE id=?1 AND delivery='collecting'
-                   AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=?1 AND ended_at IS NULL)
-                 RETURNING (SELECT COALESCE(session_instance,harness_instance) FROM threads WHERE id=?2), (SELECT cwd FROM tasks WHERE id=?3), recovery_version>0",
-                params![task.group, parent, task.id],
+                   AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=?1 AND ended_at IS NULL)",
+                [&task.group],
+            )
+            .map_err(|e| format!("could not mark the review ready: {e}"))?;
+        self.conn
+            .query_row(
+                "SELECT COALESCE(p.session_instance,p.harness_instance),(SELECT cwd FROM tasks WHERE id=?3),g.recovery_version>0
+                 FROM task_groups g JOIN threads p ON p.id=?2
+                 WHERE g.id=?1 AND (?4 OR g.report='each' AND g.delivery IN ('collecting','held'))",
+                params![task.group, parent, task.id, settled != 0],
                 |row| {
                     Ok(ReviewReturn {
+                        tasks: Vec::new(),
                         recovered: row.get(2)?,
                         parent: parent.into(),
                         turn: task.turn,
@@ -954,7 +975,7 @@ impl Store {
                     END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-             WHERE g.parent_thread=?2 AND ((g.id=?1 AND g.delivery='ready')
+             WHERE g.parent_thread=?2 AND ((g.id=?1 AND {TO_REPORT})
                 OR (t.id=?4 AND t.cwd=(SELECT cwd FROM threads WHERE id=?2)))
              ORDER BY t.position"
             ))
@@ -1037,19 +1058,27 @@ impl Store {
     pub(crate) fn begin_result_turn(&self, target: &ReviewReturn, message: &str, now: i64) -> Result<u64, String> {
         self.all_or_none("return the review", || {
             let turn = self.create_turn(&target.parent, message, None, Some(TurnOrigin::TaskResult), now)?;
+            let tasks = serde_json::to_string(&target.tasks).map_err(|e| e.to_string())?;
             let claimed = self.conn.execute(
-                "UPDATE task_groups SET delivery='delivered',return_turn=?3
-                 WHERE id=?1 AND parent_thread=?2 AND delivery='ready' AND return_turn IS NULL
-                   AND EXISTS (SELECT 1 FROM threads p WHERE p.id=?2 AND p.archived=0 AND p.waits_stopped=0
-                       AND p.harness_instance IS ?4 AND NOT EXISTS (
-                         SELECT 1 FROM tasks t WHERE t.group_id=?1 AND (t.cwd<>p.cwd OR t.ended_at IS NULL)))
-                   AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=?2 AND state IN ('queued','steering','confirming'))
-                   AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?2 AND state='working' AND turn_number<>?3)",
-                params![target.group, target.parent, turn as i64, target.instance],
+                &format!(
+                    "UPDATE tasks AS t SET return_turn=?3 FROM task_groups g JOIN threads p ON p.id=g.parent_thread
+                     WHERE g.id=?1 AND p.id=?2 AND t.group_id=g.id AND g.return_turn IS NULL AND {TO_REPORT}
+                       AND t.id IN (SELECT value FROM json_each(?5)) AND t.cwd=p.cwd
+                       AND NOT p.archived AND NOT p.waits_stopped AND p.harness_instance IS ?4
+                       AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=?2 AND state IN ('queued','steering','confirming'))
+                       AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?2 AND state='working' AND turn_number<>?3)"
+                ),
+                params![target.group, target.parent, turn as i64, target.instance, tasks],
             ).map_err(|e| format!("could not claim the review: {e}"))?;
-            if claimed != 1 {
+            if claimed == 0 || claimed != target.tasks.len() {
                 return Err("The review is no longer ready to return.".into());
             }
+            self.conn
+                .execute(
+                    "UPDATE task_groups SET delivery='delivered',return_turn=?2 WHERE id=?1 AND delivery='ready'",
+                    params![target.group, turn as i64],
+                )
+                .map_err(|e| format!("could not close the group's report: {e}"))?;
             Ok(turn)
         })
     }

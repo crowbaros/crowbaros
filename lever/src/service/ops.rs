@@ -1158,7 +1158,7 @@ impl Service {
         broadcasts: &mut Vec<Broadcast>,
         log: &mut Log,
     ) {
-        for target in ready {
+        for mut target in ready {
             let parent = &target.parent;
             if started.contains(parent)
                 || self.recorded().return_waits_for_work(parent)
@@ -1172,9 +1172,9 @@ impl Service {
                 continue;
             }
             let delivery = match self.review_delivery(&target) {
-                Ok(ReviewDelivery::Send(text)) => {
+                Ok(ReviewDelivery::Send(text, tasks)) => {
                     match self.automatic_folder(parent, None, target.recovered.then_some(&target.group), checked) {
-                        StartFolder::Ready(folder) => Some((text, folder)),
+                        StartFolder::Ready(folder) => Some((text, tasks, folder)),
                         StartFolder::Changed => None,
                         status => {
                             self.record().keep_return(target, matches!(status, StartFolder::Retry));
@@ -1186,6 +1186,13 @@ impl Service {
                     self.record().keep_return(target, false);
                     continue;
                 }
+                Ok(ReviewDelivery::Heard) => {
+                    if let Err(err) = self.record().close_heard_group(&target) {
+                        store_failed(log, &err);
+                        self.record().keep_return(target, true);
+                    }
+                    continue;
+                }
                 Ok(ReviewDelivery::Hold) => None,
                 Err(err) => {
                     store_failed(log, &err);
@@ -1193,14 +1200,15 @@ impl Service {
                     continue;
                 }
             };
-            let Some((text, folder)) = delivery else {
+            let Some((text, tasks, folder)) = delivery else {
                 if let Err(err) = self.record().hold_review(&target) {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);
                 }
                 continue;
             };
-            let outcome = match SendRequest::to_thread(parent, &text) {
+            target.tasks = tasks;
+            let outcome = match SendRequest::to_thread(&target.parent, &text) {
                 Ok(mut request) => {
                     request.catalog_folder = folder;
                     self.send_message(SendOrigin::TaskResult(&target), &request, None, None, log)
@@ -1249,6 +1257,7 @@ impl Service {
             }
         }
         self.return_reviews(after, checked, &mut started_threads, &mut broadcasts, log);
+        self.tell_working_parents(log);
         broadcasts
     }
 
@@ -4558,6 +4567,7 @@ impl Service {
                 stop_asked: None,
                 heard_before_prompt: false,
                 reads: Vec::new(),
+                declined_notice: false,
             },
         );
 

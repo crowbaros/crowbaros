@@ -555,7 +555,7 @@ impl Service {
 
     pub(super) fn steer_uncertain(&mut self, steer: u64, log: &mut Log) -> Effects {
         let Some(pending) = self.turns.take_pending_steer(steer) else {
-            return Effects::default();
+            return self.notice_answered(steer, false, log);
         };
         self.finish_untaken(pending, true, log)
     }
@@ -660,6 +660,7 @@ impl Service {
     }
 
     pub(super) fn settle_unanswered_steers(&mut self, tid: &str, log: &mut Log) -> Effects {
+        self.turns.forget_notices(tid);
         let mut untaken = Effects::default();
         let mut remaining_steers = Vec::new();
         for mut pending in self.turns.take_pending_steers() {
@@ -889,7 +890,7 @@ impl Service {
         log: &mut Log,
     ) -> Effects {
         let Some(pending) = self.turns.take_pending_steer(steer) else {
-            return Effects::default();
+            return self.notice_answered(steer, taken.is_ok(), log);
         };
         if pending.deadline().is_some_and(|deadline| deadline <= now) {
             return self.stop_action_steer(pending, log);

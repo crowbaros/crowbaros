@@ -499,6 +499,8 @@ impl Act {
 pub(crate) struct Note {
     pub(crate) id: String,
     pub(crate) text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) told: Option<crowbar_protocol::lever::NotePlace>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1344,6 +1346,7 @@ pub(crate) enum TimelineItem<'a> {
     TaskGroup(&'a [TaskSummary]),
     Prose(&'a str),
     Steer(&'a Steer),
+    Told(&'a Note),
 }
 
 /// A piece of a turn's answer as it shows: the answer's own words, or a
@@ -1641,12 +1644,14 @@ impl Turn {
         let max_sub = self.subagents.iter().filter_map(|s| s.seq).max().unwrap_or(0);
         let max_task = self.tasks.iter().filter_map(|t| t.seq).max().unwrap_or(0);
         let max_steer = self.steered.iter().filter_map(|s| s.seq).max().unwrap_or(0);
+        let max_told = self.notes.iter().filter_map(|n| n.told).map(|t| t.order).max().unwrap_or(0);
         max_act
             .max(max_thought)
             .max(max_comp)
             .max(max_sub)
             .max(max_task)
             .max(max_steer)
+            .max(max_told)
             .saturating_add(1)
     }
 
@@ -1816,7 +1821,8 @@ impl Turn {
             && self.thoughts.iter().all(|t| t.at.is_none())
             && self.compactions.iter().all(|c| c.at.is_none())
             && self.subagents.iter().all(|s| s.at.is_none())
-            && self.tasks.iter().all(|t| t.at.is_none());
+            && self.tasks.iter().all(|t| t.at.is_none())
+            && self.notes.iter().all(|n| n.told.is_none());
 
         let mut items = Vec::new();
         let mut pending: Vec<WorkEntry<'_>> = Vec::new();
@@ -1901,6 +1907,7 @@ impl Turn {
             Subagent(&'a Subagent),
             TaskGroup(&'a [TaskSummary]),
             Steer(&'a Steer),
+            Told(&'a Note),
         }
 
         type EventKey = (usize, u8, u64, u8, usize);
@@ -1973,6 +1980,12 @@ impl Turn {
             };
             events.push((key, Positioned::Steer(s)));
         }
+        for (idx, note) in self.notes.iter().enumerate() {
+            if let Some(place) = note.told {
+                let at = usize::try_from(place.at).unwrap_or(end_at);
+                events.push(((at, 0, place.order, 6, idx), Positioned::Told(note)));
+            }
+        }
         events.sort_by_key(|(key, _)| *key);
 
         let whole = self.answer.as_str();
@@ -2008,6 +2021,10 @@ impl Turn {
                 Positioned::Steer(s) => {
                     flush_work_entries(&mut pending, &mut items);
                     items.push(TimelineItem::Steer(s));
+                }
+                Positioned::Told(note) => {
+                    flush_work_entries(&mut pending, &mut items);
+                    items.push(TimelineItem::Told(note));
                 }
             }
         }

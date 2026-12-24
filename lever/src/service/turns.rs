@@ -5,6 +5,7 @@ mod instructions;
 mod retries;
 
 use super::compaction::{COMPACT, Candidate};
+use super::notices::PendingNotice;
 use super::secrets::{OutputRedactor, Secrets};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
@@ -185,6 +186,7 @@ pub(super) struct WorkingTurn {
     /// the person's message took over what it was doing.
     pub(super) heard_before_prompt: bool,
     pub(super) reads: Vec<ThreadRead>,
+    pub(super) declined_notice: bool,
 }
 
 pub(super) struct ThreadRead {
@@ -232,6 +234,7 @@ impl WorkingTurn {
             stop_asked: None,
             heard_before_prompt: false,
             reads: Vec::new(),
+            declined_notice: false,
         }
     }
 }
@@ -419,6 +422,7 @@ pub(super) struct TurnTracker {
     /// answer, and the number the next one gets.
     pending_steers: Vec<PendingSteer>,
     next_steer: u64,
+    pending_notices: Vec<PendingNotice>,
     /// Threads whose next queued message may go as its own turn once the
     /// thread is free: its turn ended done or failed, or the person sent
     /// another message.
@@ -442,6 +446,29 @@ pub(super) struct TurnTracker {
 }
 
 impl TurnTracker {
+    pub(super) fn keep_notice(&mut self, notice: PendingNotice) {
+        self.pending_notices.push(notice);
+    }
+
+    pub(super) fn notice_pending(&self, thread: &str, turn: u64) -> bool {
+        self.pending_notices.iter().any(|notice| notice.is_for(thread, turn))
+    }
+
+    pub(super) fn decline_notices(&mut self, thread: &str, turn: u64) {
+        if let Some(active) = self.working_turn_mut(thread).filter(|active| active.turn == turn) {
+            active.declined_notice = true;
+        }
+    }
+
+    pub(super) fn take_notice(&mut self, steer: u64) -> Option<PendingNotice> {
+        let at = self.pending_notices.iter().position(|notice| notice.steer == steer)?;
+        Some(self.pending_notices.remove(at))
+    }
+
+    pub(super) fn forget_notices(&mut self, thread: &str) {
+        self.pending_notices.retain(|notice| notice.thread != thread);
+    }
+
     pub(super) fn retire_secret_files(&mut self, thread: &str) {
         self.secrets.stop(Some(thread));
         self.forget_stopped_secrets();

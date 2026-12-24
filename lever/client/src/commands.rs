@@ -972,6 +972,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             } else if let Some(state) = status {
                 print!(" · {}", state.label());
             }
+            if let Some(choice) = TaskSummary::report_choice(tasks) {
+                print!(" · {choice}");
+            }
             println!();
             for task in tasks {
                 println!("  {}", task_line(task, status));

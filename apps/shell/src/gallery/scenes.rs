@@ -2235,6 +2235,7 @@ fn reviews(name: &str) -> Scene {
             waiting: row.waiting,
             group_stopped: name == "reviews-stopped",
             return_pending: false,
+            report: Default::default(),
             independent: false,
             id: id.into(),
             kind,

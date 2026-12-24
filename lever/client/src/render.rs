@@ -941,14 +941,32 @@ pub(crate) fn show_pending_move(answer: &mut Answer, pending: &PendingMoveWire) 
 pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
     let whole = &turn.answer;
     let mut from = 0;
-    for steered in &turn.steered {
-        let at = steered
-            .at
+    let mut told = turn
+        .notes
+        .iter()
+        .filter_map(|note| Some((note.told?, note)))
+        .peekable();
+    let mut write_to = |answer: &mut Answer, offset: Option<u64>| -> Result<()> {
+        let at = offset
             .and_then(|offset| usize::try_from(offset).ok())
             .map_or(from, |offset| steer_offset(whole, from, offset));
         answer.text(&plain(&whole[from..at]))?;
-        answer.steer(&steered.text)?;
         from = at;
+        Ok(())
+    };
+    for steered in &turn.steered {
+        while let Some((place, note)) = told.next_if(|(place, _)| {
+            steered.at.is_some_and(|at| (place.at, Some(place.order)) < (at, steered.seq))
+        }) {
+            write_to(answer, Some(place.at))?;
+            show_note(answer, note)?;
+        }
+        write_to(answer, steered.at)?;
+        answer.steer(&steered.text)?;
+    }
+    for (place, note) in told {
+        write_to(answer, Some(place.at))?;
+        show_note(answer, note)?;
     }
     answer.text(&plain(&whole[from..]))
 }
@@ -1354,6 +1372,7 @@ mod tests {
             waiting: false,
             group_stopped: false,
             return_pending: false,
+            report: Default::default(),
             id: "t-1".into(),
             group: "g-1".into(),
             kind: crowbar_protocol::lever::TaskKind::Review,

@@ -1138,7 +1138,7 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
                         show_request(&mut answer, request, thread, false, sub_title)?;
                     }
                 }
-                for note in &turn.notes {
+                for note in turn.notes.iter().filter(|note| note.told.is_none()) {
                     show_note(&mut answer, note)?;
                 }
                 write_answer(&mut answer, turn)?;

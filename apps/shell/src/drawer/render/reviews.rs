@@ -755,6 +755,13 @@ impl AgentSurface {
                     .when(first.group_purpose.is_some(), |d| {
                         d.child(div().w_full().min_w_0().text_ellipsis().child(first.group.clone()))
                     })
+                    .children(TaskSummary::report_choice(tasks).map(|text| {
+                        div()
+                            .debug_selector(|| "task-group-report".into())
+                            .w_full()
+                            .min_w_0()
+                            .child(text)
+                    }))
                     .tooltip({
                         let label = label.clone();
                         move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()

@@ -969,6 +969,11 @@ for line in sys.stdin:
             assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
             (home / "review-steer").write_text(params["input"][0]["text"])
         steer = params["input"][-1]["text"]
+        if steer.startswith("[From Lever"):
+            with (home / "notices").open("a") as notices:
+                notices.write(json.dumps(steer) + "\n")
+            send(id=i, result={"turnId": str(turn)})
+            continue
         if steer == "disconnect":
             sys.exit()
         if steer == "hold":

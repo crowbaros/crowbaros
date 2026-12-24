@@ -80,6 +80,8 @@ pub(super) struct WriteBehindJournal {
     retry_tasks: bool,
     returns: Vec<(ReviewReturn, Option<Instant>)>,
     announced_returns: HashSet<(String, String)>,
+    changed_groups: HashSet<(String, String)>,
+    parents_to_tell: BTreeSet<String>,
     retry_return_updates: bool,
     stops: Vec<PendingStop>,
     withdrawals: HashMap<String, HashSet<String>>,
@@ -116,10 +118,32 @@ impl WriteBehindJournal {
     }
 
     pub(super) fn keep_return(&mut self, target: ReviewReturn, retry: bool) {
-        if !self.group_stop_pending(&target.group) {
-            self.returns
-                .push((target, retry.then(|| Instant::now() + UNSAVED_RETRY)));
+        if self.group_stop_pending(&target.group) {
+            return;
         }
+        let at = retry.then(|| Instant::now() + UNSAVED_RETRY);
+        if let Some(waiting) = self.returns.iter_mut().find(|(kept, _)| kept.group == target.group) {
+            self.changed_groups.insert((target.parent.clone(), target.group.clone()));
+            *waiting = (target, waiting.1.max(at));
+        } else {
+            self.returns.push((target, at));
+        }
+    }
+
+    pub(super) fn group_changed(&mut self, parent: &str, group: &str) {
+        self.changed_groups.insert((parent.to_owned(), group.to_owned()));
+    }
+
+    pub(super) fn tell_parent(&mut self, parent: &str) {
+        self.parents_to_tell.insert(parent.to_owned());
+    }
+
+    pub(super) fn parents_to_tell(&self) -> Vec<String> {
+        self.parents_to_tell.iter().cloned().collect()
+    }
+
+    pub(super) fn parent_told(&mut self, parent: &str) {
+        self.parents_to_tell.remove(parent);
     }
 
     pub(super) fn move_returns(&mut self, thread: &str, from: &str, to: &str) {
@@ -147,6 +171,7 @@ impl WriteBehindJournal {
     pub(super) fn forget_group_return(&mut self, group: &str) {
         self.returns.retain(|(target, _)| target.group != group);
         self.announced_returns.retain(|(_, id)| id != group);
+        self.changed_groups.retain(|(_, id)| id != group);
     }
 
     pub(super) fn suppressed_promoted_returns(&mut self, groups: Vec<(String, String)>) {
@@ -159,11 +184,13 @@ impl WriteBehindJournal {
             .iter()
             .map(|(target, _)| (target.parent.clone(), target.group.clone()))
             .collect();
-        let changes: Vec<_> = self.announced_returns.symmetric_difference(&waiting).cloned().collect();
+        let mut changes: HashSet<_> = std::mem::take(&mut self.changed_groups);
+        changes.extend(self.announced_returns.symmetric_difference(&waiting).cloned());
         self.retry_return_updates = false;
         for key in changes {
             if !announce(&key.0, &key.1) {
                 self.retry_return_updates = true;
+                self.changed_groups.insert(key);
             } else if waiting.contains(&key) {
                 self.announced_returns.insert(key);
             } else {

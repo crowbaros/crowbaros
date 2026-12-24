@@ -854,10 +854,11 @@ pub(super) fn request_event(thread_id: &str, turn: u64, r: &RequestRecord) -> Ev
     .into()
 }
 
-fn note_wire(n: &NoteRecord) -> NoteWire {
+pub(super) fn note_wire(n: &NoteRecord) -> NoteWire {
     NoteWire {
         id: n.id.clone(),
         text: n.text.clone(),
+        told: n.told,
     }
 }
 

@@ -12,7 +12,7 @@ use super::starts::ProjectStart;
 use super::task_retry::TaskRetry;
 use super::words::{
     ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind,
-    TaskState, ThreadState, TurnOrigin, TurnState,
+    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -262,6 +262,8 @@ pub struct TaskSummary {
     pub group_stopped: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub return_pending: bool,
+    #[serde(default, skip_serializing_if = "TaskReport::is_group")]
+    pub report: TaskReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -447,7 +449,24 @@ impl TaskSummary {
                 Some("Group stopped")
             }
         } else {
-            (!attached && tasks.iter().any(|task| task.return_pending)).then_some("Return pending")
+            tasks
+                .iter()
+                .any(|task| task.result_waits() || !attached && task.return_pending)
+                .then_some("Return pending")
+        }
+    }
+
+    /// When a parent that waits hears of a group's results, while the choice
+    /// still matters.
+    pub fn report_choice(tasks: &[Self]) -> Option<&'static str> {
+        let first = tasks.first()?;
+        if tasks.len() < 2 || first.group_stopped || !tasks.iter().any(|task| task.state.is_active()) {
+            return None;
+        }
+        match first.report {
+            TaskReport::Each => Some("Reports each result"),
+            TaskReport::Group => Some("Reports when all finish"),
+            TaskReport::Other(_) => None,
         }
     }
 
@@ -895,6 +914,19 @@ pub struct NoteWire {
     #[serde(rename = "note")]
     pub id: String,
     pub text: String,
+    /// Where in the turn Lever told the Agent this too. A note without it is
+    /// for the person alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<NotePlace>,
+}
+
+/// Where a note falls in a turn that was under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotePlace {
+    /// How many bytes of the turn's answer had come.
+    pub at: u64,
+    /// Thread-wide chronological sequence shared with acts, steers and tasks.
+    pub order: u64,
 }
 
 /// One reasoning trace block on the wire (inside a turn).
@@ -1798,6 +1830,7 @@ mod proofs {
             group: String::new(),
             group_stopped: stopped,
             return_pending: false,
+            report: TaskReport::Group,
             group_purpose: None,
             purpose: None,
             turn: 1,

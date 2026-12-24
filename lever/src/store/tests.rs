@@ -3499,6 +3499,7 @@ fn check_interrupted_group_recovery(version: u32) {
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = ReviewGroup {
+        report: crowbar_protocol::lever::TaskReport::Group,
         assignment: AssignmentKind::Review,
         thread: "parent".into(),
         turn: 1,

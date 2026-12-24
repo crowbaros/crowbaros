@@ -7,7 +7,7 @@ fn codex_and_opencode_relay_an_answer_without_answering_for_the_person() {
     fs::write(
         dir.0.join("discussion"),
         json!({
-            "key":"draft","purpose":"Review the draft","research":{"collaborate":true},
+            "key":"draft","purpose":"Review the draft","report":"group","research":{"collaborate":true},
             "assignments":[
                 {"instance":"fixture","model":"fixture","effort":"high","brief":"Check the draft.","purpose":"Draft"},
                 {"instance":"work","model":MODEL,"effort":"high","brief":"Count the examples.","purpose":"Examples"}

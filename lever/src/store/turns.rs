@@ -972,6 +972,8 @@ impl Store {
                      JOIN task_groups g ON g.id = t.group_id WHERE g.parent_thread = ?1 \
                      UNION ALL \
                      SELECT COALESCE(MAX(seq), 0) AS s FROM steers WHERE thread_id = ?1 \
+                     UNION ALL \
+                     SELECT COALESCE(MAX(activity_seq), 0) AS s FROM notes WHERE thread_id = ?1 \
                  )",
                 params![thread_id],
                 |r| r.get(0),
@@ -1627,6 +1629,7 @@ impl Store {
         Ok(NoteRecord {
             id,
             text: safe_plain.into_owned(),
+            told: None,
         })
     }
 
