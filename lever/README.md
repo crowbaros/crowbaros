@@ -5987,7 +5987,6 @@ nothing.
 ```json
 {
   "reply":"work-folder","project":"p-book","folder":"/work/Book",
-  "git":{"branch":"main","committed":true,"branches":["edition","main"],"remote_default":"origin/main"},
   "writers":[{"thread":"t-01a2b3c4d5e6","title":"Fix the ending","files":["chapters/two.md"],"count":1}]
 }
 ```
@@ -5995,7 +5994,9 @@ nothing.
 `project` takes an ID or a unique name. Set `folder` to look at another of
 its folders. A folder that is missing or was replaced gives `project-error`.
 
-- `git` is there only for the root of a Git repository. It lists what a
+- `git` is there only for the root of a Git repository, as in
+  `"git":{"branch":"main","committed":true,"branches":["edition","main"],"remote_default":"origin/main"}`.
+  It lists what a
   [copy](#create-project-copy-project-copies-cancel-project-copy) can start
   from, with up to 256 local branches. Lever doesn't fetch.
 - `writers` lists the threads at work there now, in the folder or a subfolder,

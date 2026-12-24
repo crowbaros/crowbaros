@@ -16,6 +16,7 @@ pub(crate) struct WorkPlace {
     pub(crate) workspace: DraftWorkspace,
     pub(crate) undecided: bool,
     pub(crate) others: Option<String>,
+    pub(crate) others_counted: Option<String>,
     pub(crate) setup: Vec<String>,
 }
 
@@ -190,7 +191,8 @@ impl Composer {
         Some(WorkPlace {
             undecided: chosen.is_none() && known.is_some_and(|known| known.copy_by_default),
             others: known.and_then(WorkFolder::others),
-            setup: known.map(|known| known.setup.clone()).unwrap_or_default(),
+            others_counted: known.and_then(WorkFolder::others_counted),
+            setup: known.map_or_default(|known| known.setup.clone()),
             workspace,
         })
     }
@@ -333,7 +335,7 @@ impl Composer {
                     desk.state.thread() == Some(&row.thread)
                         && row.fork.as_ref().is_some_and(|f| f.inherited_turns() == row.turns)
                 })
-                .and_then(|row| FolderPicker::for_fork(row, &desk.project))
+                .and_then(|row| FolderPicker::for_fork(row, desk.project))
         };
         let Some(mut picker) = picker else { return false };
         let command = picker.list();

@@ -685,7 +685,7 @@ impl AgentController {
                 workspace: self
                     .composer
                     .workspace(&self.state)
-                    .and_then(|place| place.for_send())
+                    .and_then(DraftWorkspace::for_send)
                     .map(Box::new),
                 thread,
                 instance,

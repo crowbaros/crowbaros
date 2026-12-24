@@ -207,7 +207,7 @@ impl Store {
                 files.extend(writer.expected.iter().cloned());
                 self.conn
                     .query_row(
-                        "SELECT title,cwd,mode FROM threads WHERE id=?1",
+                        "SELECT title,cwd,coalesce(mode,'') FROM threads WHERE id=?1",
                         [&writer.thread],
                         |row| {
                             Ok(ThreadAtWork {

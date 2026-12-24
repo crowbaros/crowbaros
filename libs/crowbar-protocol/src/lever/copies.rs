@@ -232,6 +232,18 @@ impl FolderWriter {
 }
 
 impl WorkFolder {
+    /// How many others work in this folder, where there is no room for more.
+    pub fn others_counted(&self) -> Option<String> {
+        let who = match self.writers.len() {
+            0 => return None,
+            1 => "1 other thread is".to_owned(),
+            n => format!("{n} other threads are"),
+        };
+        Some(format!(
+            "{who} working here. Lever can’t tell whether your edits will meet."
+        ))
+    }
+
     /// Who else works in this folder, or none when nobody does.
     pub fn others(&self) -> Option<String> {
         match self.writers.as_slice() {

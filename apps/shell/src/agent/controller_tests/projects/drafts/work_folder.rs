@@ -346,7 +346,7 @@ fn the_draft_names_who_else_works_there_and_asks_again_when_that_changes() {
         threads: rows(true),
         finished: false,
     });
-    assert_eq!(asked(&changed), [request.clone()]);
+    assert_eq!(asked(&changed), std::slice::from_ref(&request));
     tell(
         &mut ctrl,
         WorkFolder {

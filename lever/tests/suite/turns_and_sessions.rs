@@ -1585,6 +1585,11 @@ fn lever_speaks_every_message_documented_in_readme() {
     );
     assert_eq!(sent["reply"], "sent", "{sent}");
     let request = read_until(&mut person, |v| v["event"] == "request");
+    let mut look = blocks.iter().find(|b| b["op"] == "check-work-folder").unwrap().clone();
+    look["project"] = opened["project"].clone();
+    let looked = ask_lever(&mut person, look);
+    assert_eq!(looked["writers"][0]["thread"], sent["thread"], "{looked}");
+    record(looked, &mut seen_replies, &mut seen_events);
     std::fs::write(book.0.join("chapter.txt"), "Final\n").unwrap();
     std::fs::write(book.0.join("map.png"), b"\0map").unwrap();
     let answer = json!({"op":"answer","thread":sent["thread"],"request":request["request"],"answer":"once"});

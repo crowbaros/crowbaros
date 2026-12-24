@@ -394,6 +394,7 @@ impl AgentSurface {
             workspace,
             undecided,
             others,
+            others_counted,
             setup,
         } = controller
             .work_place
@@ -423,7 +424,7 @@ impl AgentSurface {
                 ],
             ),
             DraftPlace::Folder => {
-                more = others.clone().map(|others| {
+                more = if short { others_counted } else { others }.clone().map(|others| {
                     (
                         others,
                         Some(button(
@@ -466,24 +467,28 @@ impl AgentSurface {
             }
         };
         let failed = role == Role::Alert;
+        let whole =
+            |text: String| move |_: &mut Window, cx: &mut App| cx.new(|_| style::Tip::new(text.clone(), p)).into();
         let row = div()
             .w_full()
             .flex()
+            .when(failed, Styled::flex_wrap)
             .items_center()
-            .gap(px(6.))
+            .gap_x(px(6.))
             .child(div().flex_none().child(glyph))
             .child(
                 div()
                     .id("work-place")
                     .role(role)
                     .aria_label(says.clone())
+                    .tooltip(whole(says.clone()))
                     .flex_1()
-                    .min_w_0()
+                    .min_w(if failed { p.interface.line(200.) } else { px(0.) })
                     .when(!failed, Styled::truncate)
                     .child(says),
             )
             .children(buttons);
-        let detail = more.filter(|_| !short).map(|(text, offer)| {
+        let detail = more.map(|(text, offer)| {
             div()
                 .w_full()
                 .flex()
@@ -496,13 +501,14 @@ impl AgentSurface {
                         .id("work-place-detail")
                         .role(Role::Status)
                         .aria_label(text.clone())
+                        .tooltip(whole(text.clone()))
                         .flex_1()
-                        .min_w(px(280.))
-                        .max_h(p.grow(72.))
+                        .min_w(p.interface.line(280.).min(px(280.)))
+                        .max_h(p.interface.line(if short { 34. } else { 68. }))
                         .overflow_y_scroll()
                         .child(text),
                 )
-                .children(offer)
+                .children(offer.map(|offer| offer.ml(px(-8.))))
         });
         Some(
             div()
