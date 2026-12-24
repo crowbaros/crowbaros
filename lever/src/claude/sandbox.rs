@@ -374,9 +374,11 @@ mod tests {
             ("BASH_ENV".into(), "unwanted".into()),
             ("PATH".into(), "unwanted".into()),
             ("WAYLAND_DISPLAY".into(), "unwanted".into()),
+            ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "unwanted".into()),
         ];
         let deny = Sandbox::environment(&mut env, home, account);
         assert!(!env.iter().any(|(_, value)| value == "unwanted"));
+        assert!(env.contains(&("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS".into(), "1".into())));
         assert!(deny.contains(&json!({"name":"EXAMPLE_SENTINEL","mode":"deny"})));
         let settings = Sandbox::settings(cwd, account, state, &deny);
         assert!(!settings.to_string().contains("excluded-value"));
