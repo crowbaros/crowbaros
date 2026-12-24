@@ -548,10 +548,11 @@ print(base64.b64encode(result.stdout).decode('ascii'))
                    f'{after - before} reports in {STILL_WINDOW} s')
 
     def layer_commits(self):
-        """The commits each of the shell's layers has made, by name, as
-        Fulcrum last reported them."""
-        report = self.run(f"{service_log('compositor')} | grep 'commits so far' | tail -1 || true")
-        return {name: int(count) for name, count in re.findall(r'layer crowbaros-(\w+): (\d+)', report)}
+        """The commits each of the shell's layers has made, by name, as the
+        last of Fulcrum's reports that names it says. A report names only what
+        committed since the one before."""
+        reports = self.run(f"{service_log('compositor')} | grep 'commits so far' || true")
+        return {name: int(count) for name, count in re.findall(r'layer crowbaros-(\w+): (\d+)', reports)}
 
     def reports(self):
         """How many reports Fulcrum has written."""
