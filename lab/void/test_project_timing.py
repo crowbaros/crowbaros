@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import project_timing as cli
 from scenarios import project_timing as drawer
@@ -47,7 +47,12 @@ class Fixtures(unittest.TestCase):
         projects = [dict(primary=path, name=Path(path).name, id=str(i)) for i, path in enumerate(folders)]
         threads = [dict(thread=tid, title=title, cwd=path, turns=1, state='done') for tid, title, path, _ in rows]
         stub = Mock(home='/home/person', person='person')
-        stub.lever_store.return_value = '/home/person/store.sqlite'
+
+        def lever_store():
+            self.assertNotEqual(stub.session.run.call_args, call('sv stop /var/service/crowbar-lever'))
+            return '/home/person/store.sqlite'
+
+        stub.lever_store.side_effect = lever_store
 
         def wait(name, probe):
             value = probe()

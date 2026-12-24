@@ -406,7 +406,7 @@ def lever_runs_as_the_person(out):
         and state[0] == ["700", str(image.PERSON_UID), f"{home}/{LEVER_STATE}"] \
         and all(entry[:2] == ["600", str(image.PERSON_UID)] for entry in state[1:]) \
         and any(entry[2].endswith("/lever.log") for entry in state[1:]) \
-        and any(re.search(r"/lever-v\d+\.sqlite$", entry[2]) for entry in state[1:])
+        and any(re.search(r"/lever-v\d+-[0-9a-f]{8}\.sqlite$", entry[2]) for entry in state[1:])
 
 
 def lever_restarted(out):

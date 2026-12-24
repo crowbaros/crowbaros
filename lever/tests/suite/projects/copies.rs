@@ -810,7 +810,7 @@ fn a_project_opened_again_after_a_restart_keeps_its_identity_and_takes_its_first
 }
 
 #[test]
-fn databases_of_other_versions_and_the_work_beside_them_are_never_touched() {
+fn databases_with_other_names_and_the_work_beside_them_are_never_touched() {
     let dir = TempDir::new();
     let source = dir.0.join("Book");
     fs::create_dir(&source).unwrap();
@@ -841,19 +841,20 @@ fn databases_of_other_versions_and_the_work_beside_them_are_never_touched() {
     lever.kill_and_wait();
     let database = lever.database();
     let current = database.file_name().unwrap().to_str().unwrap();
-    let version: u32 = current
+    let (version, fingerprint) = current
         .strip_prefix("lever-v")
         .and_then(|rest| rest.strip_suffix(".sqlite"))
-        .unwrap()
-        .parse()
+        .and_then(|rest| rest.split_once('-'))
         .unwrap();
+    let version: u32 = version.parse().unwrap();
     for kind in ["", "-wal", "-shm"] {
         let saved = lever.state.join(format!("{current}{kind}"));
         assert!(fs::metadata(&saved).unwrap().len() > 0, "{kind}");
         for name in [
             "lever.sqlite".to_owned(),
-            format!("lever-v{}.sqlite", version - 1),
-            format!("lever-v{}.sqlite", version + 1),
+            format!("lever-v{}-{fingerprint}.sqlite", version - 1),
+            format!("lever-v{}-{fingerprint}.sqlite", version + 1),
+            format!("lever-v{version}-0a1b2c3d.sqlite"),
         ] {
             let other = lever.state.join(format!("{name}{kind}"));
             fs::copy(&saved, &other).unwrap();

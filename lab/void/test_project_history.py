@@ -57,6 +57,7 @@ class ProjectHistory(unittest.TestCase):
 
             def lever_store():
                 stub.lever_surface.assert_any_call({'op': 'status'})
+                stub.session.run.assert_not_called()
                 return str(folder / 'store.sqlite')
 
             stub.lever_store.side_effect = lever_store

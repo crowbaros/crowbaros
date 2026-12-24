@@ -476,8 +476,9 @@ class StubModelSession:
         return False
 
     def lever_store(self):
-        state = f'{self.home}/.local/state/crowbaros/lever'
-        return f"{state}/{guest.newest_lever_store(self.session.run(f'ls {state}').split())}"
+        state = shlex.quote(f'{self.home}/.local/state/crowbaros/lever')
+        return self.session.guest.ssh(
+            f'python3 -c {shlex.quote(guest.OPEN_LEVER_STORE)} {state}').stdout.removesuffix('\n')
 
     @staticmethod
     def control(view, cid):

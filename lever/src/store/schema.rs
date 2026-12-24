@@ -2,9 +2,15 @@
 
 use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub(super) const SCHEMA_VERSION: u32 = 67;
+
+pub(super) fn file_name(version: u32, schema: &str) -> String {
+    let digest = format!("{:x}", Sha256::digest(schema));
+    format!("lever-v{version}-{}.sqlite", &digest[..8])
+}
 
 fn create_if_empty(conn: &Connection) -> rusqlite::Result<()> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;

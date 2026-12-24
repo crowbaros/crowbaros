@@ -2915,7 +2915,8 @@ Then select it for image generation.
   Provider ID. If someone removes a Provider
   from the file while the keyring is locked, Lever reports the pending
   cleanup and retries on unlock or the next status check. Lever records
-  the pending Provider ID in SQLite so cleanup survives a restart.
+  the pending Provider ID in SQLite so cleanup survives a restart, though not
+  [a change of database](#which-databases-lever-opens).
 - `generate-image` accepts an optional `backend` (`"provider"` or `"harness"`)
   alongside `provider` (the Provider or Harness instance ID) and optional
   `model`. When `backend` is omitted and both a Provider and a Harness share
@@ -6821,8 +6822,9 @@ Lever returns the same key and the result of the attempt.
 ```
 
 The thread ID means Lever saved the message. A `null` thread means
-Lever recorded that the attempt did not commit. Either answer closes
-the key against late delivery, including a pending folder check.
+Lever recorded that the attempt did not commit. It does not look in [another
+database](#which-databases-lever-opens). Either answer closes the key against
+late delivery, including a pending folder check.
 Repeating the lookup returns the same answer. A storage error leaves
 the outcome unknown. Retry the lookup before allowing a fresh send.
 The lookup starts no harness, sends no prompt and grants no access.
@@ -7820,7 +7822,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `copy_id` links it to its working copy. A keyed `launch_requests` row
   holds the copy ID during preparation and the thread ID after launch.
   `project_notes` keeps each project's [notes](#project-notes).
-- `lever-v<version>.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
+- `lever-v<version>-<fingerprint>.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): [Lever's database](#which-databases-lever-opens), holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
   (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`,
@@ -7865,19 +7867,34 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 
 ### Which databases Lever opens
 
-The database's name holds the version of its schema, as in `lever-v1.sqlite`.
-Lever opens the one with its own version. It makes that one when it is missing
-or empty. If SQLite cannot read it, Lever does not start and leaves the file's
-contents as they are.
+The database's name holds the version of its schema and a fingerprint of the
+schema's text, as in `lever-v1-0a1b2c3d.sqlite`. Lever opens the one with its
+own version and fingerprint. It makes that one when it is missing or empty. If
+SQLite cannot read it, Lever does not start and leaves the file's contents as
+they are.
 
-Lever never looks for a database with another name. One of an earlier or later
-version, and a `lever.sqlite`, stay as they are, and a Lever of that version
-opens its own again. The person can delete one, with its `-wal`
-and `-shm` files, once they need no Lever of that version.
+Lever never looks for a database with another name. One with another version or
+fingerprint, and a `lever.sqlite`, stay as they are, and the Lever that made one
+opens it again. The person can delete one, with its `-wal` and `-shm` files,
+once they no longer need the Lever that made it.
 
-The first start with a new schema version therefore lists no earlier threads,
-projects, copies or waits. The folders beside the database and each thread's own
-files stay, with any work in them that is saved nowhere else.
+The first start with a new name therefore lists no earlier threads, projects,
+copies or waits. The folders beside the database and each thread's own files
+stay, with any work in them that is saved nowhere else.
+
+Two unfinished steps are forgotten as well:
+
+- **A Provider's key that was waiting for removal** stays in the keyring, and
+  Lever no longer reports it. With the keyring unlocked, the person can remove
+  it in a terminal. `<id>` is the ID the Provider had in `lever.json`:
+
+  ```sh
+  secret-tool clear crowbaros lever-provider provider <id>
+  ```
+
+- **A first message whose reply was lost.** [`resolve-draft`](#resolve-draft)
+  answers `null` for one that only the earlier database holds, and the drawer
+  says it was not sent. Sending it again can do the work twice.
 
 A harness keeps its own sessions, so some conversations come back within
 seconds. Lever adds each session it [finds in a harness](#the-harness) as a new

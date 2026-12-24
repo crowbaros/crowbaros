@@ -3096,14 +3096,17 @@ record.
 - **Lever reaches the actions through the `crowbar` command.** It may not link `crowbar-actions`. The cost: a
   process for each call, and a catalog read at run time. What it buys: Lever
   writes no tool for an action by hand.
-- **Lever reads one version of its database.** A change to the schema raises
-  `SCHEMA_VERSION`, which is part of [the file's
-  name](../lever/README.md#which-databases-lever-opens), so Lever starts an
-  empty database and leaves the others alone. The cost: the person's threads and
-  projects are not in the new one, though the old file and every work folder
-  stay. A session its harness still lists can come back as a new thread, without
-  its project or the access it had. What it buys: the schema is one statement of
-  what is there, and no reader has to know an earlier one.
+- **Lever reads one version of its database.** [The file's
+  name](../lever/README.md#which-databases-lever-opens) holds
+  `SCHEMA_VERSION` and a fingerprint of the schema's text. With any change to
+  either, Lever starts an empty database and leaves the others alone. Raise
+  `SCHEMA_VERSION` when the format or meaning of a saved value changes while
+  the tables don't, as with the JSON in a column or an encoded folder identity.
+  Otherwise an old value reaches a reader that doesn't know it. The cost: the
+  person's threads and projects are not in the new one, though the old file and
+  every work folder stay. A session its harness still lists can come back as a
+  new thread, without its project or the access it had. What it buys: the schema
+  is one statement of what is there, and no reader has to know an earlier one.
 - **Some outside programs are driven by reading what they print.** XBPS's
   tools, `wpctl`, `pw-mon`, and `sv status` have no interface but their
   text, so one module reads each. `crowbar_actions::software` holds XBPS's

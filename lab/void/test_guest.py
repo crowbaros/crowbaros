@@ -369,22 +369,61 @@ class Screendumps(unittest.TestCase):
 
 
 class LeverStore(unittest.TestCase):
-    def test_the_newest_version_is_taken_whatever_else_the_state_folder_holds(self):
-        names = ['copies', 'lever-v9.sqlite', 'lever-v10.sqlite', 'lever-v10.sqlite-wal', 'lever-v11.sqlite-wal',
-                 'lever-v12.sqlite.bak', 'lever.log', 'lever.sqlite']
-        for order in (names, names[::-1]):
-            self.assertEqual(guest.newest_lever_store(order), 'lever-v10.sqlite')
-        self.assertEqual(guest.newest_lever_store(['lever.log', 'lever.sqlite']), 'lever.sqlite')
-        with self.assertRaises(ValueError):
-            guest.newest_lever_store(['lever.log', 'lever-v9.sqlite-wal'])
+    HOLD = """
+import signal, sys
+held = [open(path, 'a') for path in sys.argv[1:]]
+print('held', flush=True)
+signal.pause()
+"""
 
-    def test_a_scenario_reads_the_store_in_the_persons_state_folder(self):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        home = Path(temporary.name).resolve() / 'a home'
+        self.state = home / '.local/state/crowbaros/lever'
+        self.state.mkdir(parents=True)
         session = Mock()
-        session.person.return_value = ('person', '/home/person')
-        session.run.return_value = 'lever-v9.sqlite\nlever-v10.sqlite\nlever.log\n'
-        state = '/home/person/.local/state/crowbaros/lever'
-        self.assertEqual(StubModelSession(session).lever_store(), state + '/lever-v10.sqlite')
-        session.run.assert_called_once_with('ls ' + state)
+        session.person.return_value = ('person', str(home))
+        session.guest.ssh.side_effect = lambda command: subprocess.run(
+            command, shell=True, check=True, text=True, capture_output=True)
+        self.stub = StubModelSession(session)
+
+    def hold(self, *names):
+        child = subprocess.Popen([sys.executable, '-c', self.HOLD, *(self.state / name for name in names)],
+                                 stdout=subprocess.PIPE)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline(), b'held\n')
+        (self.state / 'running').write_text(f'{child.pid}\n')
+        return child
+
+    def assert_fails(self, message):
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            self.stub.lever_store()
+        self.assertIn(message, failed.exception.stderr)
+
+    def test_the_store_the_running_lever_has_open_is_taken_and_no_leftover(self):
+        for name in ('lever-v9-0a1b2c3d.sqlite', 'lever.sqlite'):
+            with self.subTest(name=name):
+                for leftover in ('lever.sqlite', 'lever-v10-0a1b2c3d.sqlite', 'lever-v9-ffffffff.sqlite'):
+                    (self.state / leftover).touch()
+                self.hold(name, name + '-wal', name + '-shm', 'lever.log')
+                self.assertEqual(self.stub.lever_store(), str(self.state / name))
+
+    def test_no_store_or_two_are_no_answer(self):
+        self.hold('lever.log', 'lever-v9-0a1b2c3d.sqlite-wal')
+        self.assert_fails('found []')
+        self.hold('lever.sqlite', 'lever-v9-0a1b2c3d.sqlite')
+        self.assert_fails("found ['lever-v9-0a1b2c3d.sqlite', 'lever.sqlite']")
+
+    def test_a_lookup_after_lever_stopped_fails(self):
+        child = self.hold('lever-v9-0a1b2c3d.sqlite')
+        child.kill()
+        child.wait()
+        self.assert_fails('no Lever is running')
+        (self.state / 'running').unlink()
+        self.assert_fails('no Lever is running')
 
 
 if __name__ == '__main__':
