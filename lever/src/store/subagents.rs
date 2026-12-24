@@ -7,10 +7,10 @@ use crate::sys;
 use crowbar_protocol::lever::{ActState, SubagentState};
 use rusqlite::{OptionalExtension, params};
 
-pub(super) const MESSAGES: &str =
-    "SELECT role, text, place FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq ASC";
-pub(super) const LAST_MESSAGE: &str =
-    "SELECT id, role, text, place FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq DESC LIMIT 1";
+pub(super) const MESSAGES: &str = "SELECT role, text, IIF(role = 'prompt' AND seq = 1, MIN(place, 0), place) \
+     FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq ASC";
+pub(super) const LAST_MESSAGE: &str = "SELECT id, role, text, IIF(role = 'prompt' AND seq = 1, MIN(place, 0), place) \
+     FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq DESC LIMIT 1";
 
 /// A subagent's act as the record has it: its ID, its kind, title, state,
 /// and detail, and where in what the subagent answered it falls.
@@ -368,11 +368,8 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| format!("could not compute subagent message sequence: {e}"))?;
-        let place = if role == "prompt" && last.is_none() {
-            0
-        } else {
-            self.next_subagent_place(subagent_id)?
-        };
+        let starts = role == "prompt" && last.is_none();
+        let place = self.next_subagent_place(subagent_id)? - i64::from(starts);
         self.conn
             .execute(
                 "INSERT INTO subagent_messages (subagent_id, role, text, seq, place) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -380,7 +377,7 @@ impl Store {
             )
             .map_err(|e| format!("could not insert subagent message: {e}"))?;
         self.touch_thread(thread_id, now)?;
-        Ok(Some(("", Some(place as u64))))
+        Ok(Some(("", Some(if starts { 0 } else { place as u64 }))))
     }
 
     fn next_subagent_place(&self, subagent_id: &str) -> Result<i64, String> {

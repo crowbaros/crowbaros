@@ -1033,8 +1033,10 @@ ACP today:
   prompts, and each is a message of its own. A prompt is new when Claude Code
   starts another run of the subagent (`run_id`, or `tool_use_id` from a
   version that sends none), with each OpenCode call that launches or resumes
-  it, and when the ACP `messageId` changes. Pieces with one `messageId`, or
-  none, join until the subagent acts or answers. The main session's `usage_update`
+  it, and when the ACP `messageId` changes. A prompt that resumes an OpenCode
+  subagent is shown once its call completes, so one that OpenCode refuses is
+  never shown. Pieces with one `messageId`, or none, join until the subagent
+  acts or answers. The main session's `usage_update`
   refreshes its context counts. A completed `compaction_update` clears those
   counts and the capture baselines. `agent_thought_chunk` becomes a `thought`
   event stored on the turn (and omitted from transcripts and handoff prompts).

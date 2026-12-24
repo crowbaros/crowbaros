@@ -277,6 +277,8 @@ pub(super) struct PendingSubagentCall {
     pub(super) title: Option<String>,
     pub(super) prompt: Option<String>,
     pub(super) child_session_id: Option<String>,
+    pub(super) prompt_waits: bool,
+    pub(super) prompt_given: bool,
 }
 
 /// Where a subagent's prompts come from: the calls that launch and resume

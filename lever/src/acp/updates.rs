@@ -625,17 +625,25 @@ impl AcpHarness {
         let (title, prompt, child_sid) = self
             .dialect
             .extract_subagent_call_fields(tc.raw_input.as_ref(), tc.raw_output.as_ref());
+        let key = (session_id.to_string(), call_id.clone());
+        let prompt_waits = tc.status != ToolCallStatus::Completed && self.continues_child(tc.raw_input.as_ref());
         self.pending_subagent_calls.insert(
-            (session_id.to_string(), call_id.clone()),
+            key,
             PendingSubagentCall {
                 thread_id: thread_id.to_string(),
                 title,
                 prompt,
                 child_session_id: child_sid,
+                prompt_waits,
+                prompt_given: false,
             },
         );
         self.bind_launcher(thread_id, session_id, &call_id, None, None, events);
         true
+    }
+
+    fn continues_child(&self, input: Option<&Value>) -> bool {
+        self.dialect.extract_subagent_call_fields(input, None).2.is_some()
     }
 
     fn take_launcher_update(
@@ -648,6 +656,7 @@ impl AcpHarness {
     ) -> bool {
         let call_id = tcu.tool_call_id.0.as_ref().to_string();
         let key = (session_id.to_string(), call_id.clone());
+        let continues = self.continues_child(tcu.fields.raw_input.as_ref());
         let Some(call) = self.pending_subagent_calls.get_mut(&key) else {
             return false;
         };
@@ -675,6 +684,7 @@ impl AcpHarness {
         if let Some(p) = new_prompt {
             call.prompt = Some(p);
         }
+        call.prompt_waits = tcu.fields.status != Some(ToolCallStatus::Completed) && (call.prompt_waits || continues);
         // Ignore later child_session_id values so a launcher cannot hijack another subagent.
         if call.child_session_id.is_none() {
             call.child_session_id = new_child_sid;
@@ -760,7 +770,7 @@ impl AcpHarness {
             .prompt
             .as_deref()
             .map(str::trim)
-            .filter(|p| !p.is_empty())
+            .filter(|p| !p.is_empty() && !call.prompt_waits && !call.prompt_given)
             .map(str::to_string);
         let had_child = self.child_to_thread.contains_key(&cid);
         let title_changed = title.is_some() && self.child_titles.get(&cid) != title.as_ref();
@@ -784,8 +794,11 @@ impl AcpHarness {
             });
         }
         if let Some(text) = prompt
-            && self.child_prompt_begins(&cid, PromptFrom::Launcher, Some(call_id)) == Some(true)
+            && self.child_prompt_begins(&cid, PromptFrom::Launcher, None).is_some()
         {
+            if let Some(call) = self.pending_subagent_calls.get_mut(&key) {
+                call.prompt_given = true;
+            }
             events.push(HarnessEvent::SubagentMessage {
                 thread_id: thread_id.to_string(),
                 harness_subagent_id: cid,

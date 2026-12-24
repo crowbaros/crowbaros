@@ -163,7 +163,7 @@ pub(super) fn run_subagent_step(
             unfollowed,
             ..
         } => {
-            subagent_titles.insert(id.clone(), title.clone());
+            let known = subagent_titles.insert(id.clone(), title.clone()).is_some();
             active_cancels
                 .lock()
                 .unwrap()
@@ -197,6 +197,9 @@ pub(super) fn run_subagent_step(
                 let mut input = json!({ "description": title, "agent": "general" });
                 if let Some(p) = prompt {
                     input["prompt"] = json!(p);
+                }
+                if known {
+                    input["sessionID"] = json!(id);
                 }
                 let tc = ToolCall::new(ToolCallId::new(wrapper_id.clone()), "subagent".to_string())
                     .kind(ToolKind::Think)

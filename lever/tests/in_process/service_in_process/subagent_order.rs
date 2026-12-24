@@ -149,22 +149,29 @@ fn shown(subagent: &Value) -> Vec<Item> {
 
 fn expected(steps: &[Step]) -> Vec<Item> {
     let mut items: Vec<Item> = Vec::new();
+    let mut last = 0;
     for (index, step) in steps.iter().enumerate() {
-        match (step, items.last_mut()) {
-            (Step::Act, _) => items.push(Item::Act(format!("act-{index}"))),
-            (Step::Prompt { text, begins: false }, Some(Item::Prompt(last))) => {
-                if last != text {
-                    last.push_str(text);
+        match (step, items.get_mut(last)) {
+            (Step::Prompt { text, begins: false }, Some(Item::Prompt(joined))) => {
+                if joined != text {
+                    joined.push_str(text);
                 }
+                continue;
             }
-            (Step::Say(text), Some(Item::Said(last))) => last.push_str(text),
-            (Step::Say(text), _) => items.push(Item::Said(text.clone())),
-            (Step::Prompt { text, .. }, _) => {
-                let first = items.iter().all(|item| matches!(item, Item::Act(_)));
-                let at = if first { 0 } else { items.len() };
-                items.insert(at, Item::Prompt(text.clone()));
+            (Step::Say(text), Some(Item::Said(joined))) => {
+                joined.push_str(text);
+                continue;
             }
+            _ => {}
         }
+        let first = items.iter().all(|item| matches!(item, Item::Act(_)));
+        let (at, item) = match step {
+            Step::Prompt { text, .. } => (if first { 0 } else { items.len() }, Item::Prompt(text.clone())),
+            Step::Say(text) => (items.len(), Item::Said(text.clone())),
+            Step::Act => (items.len(), Item::Act(format!("act-{index}"))),
+        };
+        items.insert(at, item);
+        last = at;
     }
     items
 }
@@ -238,6 +245,37 @@ fn a_new_prompt_stands_after_what_came_before_it_and_apart_from_the_prompt_befor
         .map(|m| &m["order"])
         .collect();
     assert_eq!(orders, [0, 1, 4, 5]);
+    assert_eq!(shown(&told.reopened().recorded()), expected);
+}
+
+#[test]
+fn pieces_of_the_first_prompt_join_after_an_act_that_came_before_it() {
+    let mut told = Told::new();
+    let events = [
+        told.act("read"),
+        told.message("prompt", "Check ", true),
+        told.message("prompt", "the ", false),
+        told.message("prompt", "worker", false),
+        told.act("grep"),
+        told.message("prompt", "Now run the tests", false),
+    ];
+    let live = told.tell(events);
+    let expected = [
+        Item::Prompt("Check the worker".into()),
+        Item::Act("read".into()),
+        Item::Act("grep".into()),
+        Item::Prompt("Now run the tests".into()),
+    ];
+    assert_eq!(shown(&heard(&live)), expected);
+    let record = told.recorded();
+    assert_eq!(shown(&record), expected);
+    let orders: Vec<_> = record["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["order"])
+        .collect();
+    assert_eq!(orders, [0, 3]);
     assert_eq!(shown(&told.reopened().recorded()), expected);
 }
 

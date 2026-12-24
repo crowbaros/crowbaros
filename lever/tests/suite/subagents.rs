@@ -3258,6 +3258,8 @@ fn a_subagent_launched_again_shows_each_prompt_where_it_came_in_every_later_read
     let start = |call: &str, prompt: &str| json!({ "kind": "subagent_start", "id": "ses_again", "title": "Checker", "prompt": prompt, "call": call });
     let act = |id: &str| json!({ "kind": "subagent_act", "subagent": "ses_again", "id": id, "tool_kind": "read", "title": id });
     let end = json!({ "kind": "subagent_end", "subagent": "ses_again", "status": "completed" });
+    let mut refused = start("call-refused", "Skip the tests");
+    refused["launch_fails"] = json!(true);
     let script = write_script(
         &dir.0,
         &json!({
@@ -3269,6 +3271,7 @@ fn a_subagent_launched_again_shows_each_prompt_where_it_came_in_every_later_read
                     end,
                     start("call-2", "Now run the tests"),
                     end,
+                    refused,
                     start("call-3", "Now run the tests"),
                     act("two"),
                     end,
