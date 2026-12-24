@@ -381,7 +381,7 @@ the keyring's unlocks the desktop and leaves the keyring locked, that
 `passwd` gives the keyring the person's new password, that locking the
 desktop leaves the keyring unlocked, that Lever keeps a harness instance's
 sensitive environment variable in the keyring (never in `lever.json`,
-`lever.sqlite`, its log, or a reply), reports the instance `locked` and refuses
+any of Lever's databases, its log, or a reply), reports the instance `locked` and refuses
 `send` while the keyring is locked, recovers by itself when `crowbar-unlock`
 unlocks it, passes the value to a harness started after a Lever restart, and
 removes it from the keyring when the instance is removed
@@ -465,8 +465,8 @@ the system's root, and says so.
 
 | What | Where | Who reads it |
 | --- | --- | --- |
-| Each desktop service's output | `/var/log/crowbar-<service>/current`, and the files svlogd rotated out beside it, oldest first by name. Each line starts with its time in UTC (`svlogd -tt`). svlogd starts a new file at 4 MiB and keeps ten ([`desktop/log-run`](desktop/log-run)) | The `socklog` group, which the person is in. Lever's, Transfer's and PipeWire's, which may hold the person's session, the person's group alone. The root helper's, its record of every act as root, root alone |
-| The apps' output | `/var/log/crowbar-apps/current`, rotated as each desktop service's is. The launcher service and a thread's `apps start` give each app `/run/crowbar-apps-output` for its output, which the `crowbar-apps` service ([`desktop/apps-run`](desktop/apps-run)) links to its own output, the pipe runsv keeps for svlogd, so an app keeps writing though the service restarts. An app started while the link is missing writes nowhere, and one writing while svlogd cannot keep up waits for it, as a desktop service does | The person's group |
+| Each desktop service's output | `/var/log/crowbar-<service>/current`, and the files svlogd rotated out beside it, oldest first by name. Each line starts with its time in UTC (`svlogd -tt`). svlogd starts a new file at 4 MiB and keeps ten ([`desktop/log-run`](desktop/log-run)). A service that logs without end is cut short: [`crowbar-log-limit`](helpers/README.md) drops the repeats before svlogd writes them, and the log says how many | The `socklog` group, which the person is in. Lever's, Transfer's and PipeWire's, which may hold the person's session, the person's group alone. The root helper's, its record of every act as root, root alone |
+| The apps' output | `/var/log/crowbar-apps/current`, rotated as each desktop service's is. The launcher service and a thread's `apps start` give each app `/run/crowbar-apps-output` for its output, which the `crowbar-apps` service ([`desktop/apps-run`](desktop/apps-run)) links to its own output, the pipe runsv keeps for svlogd, so an app keeps writing though the service restarts. An app started while the link is missing writes nowhere, and one writing while its log service cannot keep up waits for it, as a desktop service does | The person's group |
 | The system's log and the kernel's messages | `/var/log/socklog`, as above | The `socklog` group |
 | The kernel's messages from this boot | `/var/log/dmesg.log`, which Void writes at the end of stage 1 | The `socklog` group. Void makes it root's alone, as `kernel.dmesg_restrict` is set, and Base opens it to the group that already reads the kernel's messages in `socklog/kernel` |
 | The last kernel messages before a panic | `/var/log/crowbar-pstore/<time>/`, one directory for each boot that found records, the newest twenty kept. A directory may hold an oops the kernel recorded as well as the panic | The `socklog` group |

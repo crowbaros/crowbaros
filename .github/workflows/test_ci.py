@@ -631,14 +631,33 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['rust_packages'].split(), ['crowbar-agent', 'crowbar-lever'])
         self.assertEqual(needs['interface_packages'], '')
 
-    def test_every_change_checks_the_workflow_once_before_using_its_selection(self):
+    def test_every_change_checks_the_workflow_beside_the_jobs_it_selects(self):
         workflow = WORKFLOW.read_text()
-        command = 'python3 -m unittest discover -s .github/workflows -p "test_*.py"'
-        self.assertEqual(workflow.count(command), 1)
-        changes = workflow.split('  changes:\n', 1)[1].split('  check:\n', 1)[0]
-        self.assertIn(f'        run: {command}\n', changes)
-        self.assertLess(changes.index(command), changes.index('run: python3 .github/workflows/classify.py'))
-        self.assertNotIn('    if:', changes)
+        changes, job = workflow.split('  changes:\n', 1)[1].split('  check:\n', 1)[0].split('  workflow:\n')
+        self.assertIn('run: python3 .github/workflows/classify.py', changes)
+        for part in (changes, job):
+            self.assertNotIn('    if:', part)
+            self.assertNotIn('needs:', part)
+        gate = workflow.split('  gate:\n', 1)[1]
+        self.assertRegex(gate, r'needs: \[changes, workflow, ')
+
+    def test_the_workflow_job_runs_every_test_file_and_fails_when_any_does(self):
+        tests = self.repo / '.github/workflows'
+        case = 'import unittest\nclass Case(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue({})\n'
+        script = step_script('Check the workflow and its inputs')
+
+        def run(**results):
+            for name, passes in results.items():
+                (tests / f'test_{name}.py').write_text(case.format(passes))
+            return subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=self.env, text=True,
+                                  capture_output=True)
+
+        passed = run(one=True, two=True, three=True)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertEqual(passed.stderr.count('Ran 1 test'), 3)
+        for broken in ('one', 'two', 'three'):
+            with self.subTest(broken=broken):
+                self.assertNotEqual(run(**{name: name != broken for name in ('one', 'two', 'three')}).returncode, 0)
 
     def test_the_guardrails_own_formatting_and_the_xtask_suite(self):
         workflow = WORKFLOW.read_text()
@@ -929,7 +948,7 @@ class Changes(unittest.TestCase):
         text = WORKFLOW.read_text()
         self.assertIn(f'RUST_PACKAGES_ALL: "{" ".join(expected_rust)}"', text)
         self.assertIn(f'INTERFACE_PACKAGES_ALL: "{" ".join(expected_iface)}"', text)
-        self.assertIn('needs: [changes, check, hone, guardrails, rust, shell, compositor, verify, boot]', text)
+        self.assertIn('needs: [changes, workflow, check, hone, guardrails, rust, shell, compositor, verify, boot]', text)
         self.assertIn('key: base-build-${{ steps.name.outputs.desktop }}\n          restore-keys: base-build-\n', text)
 
     def test_a_pull_request_never_boots(self):

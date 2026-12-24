@@ -4262,10 +4262,10 @@ former parent is deleted. The parent keeps its folder until the last
 report is settled, even when only an independent child still owes a
 result.
 
-Each session confirms its own access. After upgrading an older store,
-send the parent a message so its session can confirm access before you
-give it another assignment. If you cancel a move and the original session
-needs that confirmation, send a message there. Your earlier messages go
+Each session confirms its own access when it takes a message. If the
+parent's session has not confirmed its access yet, send the parent a message
+before you give it another assignment. If you cancel a move and the original
+session needs that confirmation, send a message there. Your earlier messages go
 first. If another thread’s message is first, remove it before confirming
 access. You can still read earlier answers in their child threads. The bridge withholds results from assignments saved
 without a verifiable folder identity.
@@ -5517,10 +5517,8 @@ explains how a choice changes what the Agent can find.
 
 Opening a project, adding a folder or choosing a project replies with
 `project-saved` and the chosen `project` ID or `null` on success.
-On upgrade, a pending project handoff identifies a folder
-to open. Other working directories can match known folders without
-becoming projects themselves. A completed handoff alone leaves no
-durable evidence of a project. Unrecognized work stays in the list.
+Other working directories can match known folders without becoming
+projects themselves. Unrecognized work stays in the list.
 A thread process cannot use the person's project controls. The Agent
 can still use `make_project` through its authenticated tool session.
 
@@ -5750,8 +5748,8 @@ destination chosen when it was launched. Wait for the action to finish
 or stop it before sending the first message. Lever sends no first
 message until it confirms the action's control group is empty. When
 Lever starts, it ends any action an earlier Lever left running on one
-of its threads. An existing conversation's
-allowances are never borrowed. Include `copy_path` to work in a managed copy of
+of its threads. It does not end one whose thread is in [another version's
+database](#which-databases-lever-opens). An existing conversation's allowances are never borrowed. Include `copy_path` to work in a managed copy of
 the action's folder. A missing, replaced or unrelated copy stops the
 request. Lever never retries in the original folder.
 
@@ -5849,11 +5847,11 @@ another filesystem ID and is a different folder. Where such a filesystem
 reports no ID, as many network filesystems do, the device number stays in
 use and a new mount can still need **Change folder**.
 
-Lever saved the device number for every folder before schema version 56.
-Such an identity still names its folder when the inode and creation time
+A saved identity can hold a device number where the current form has a
+filesystem ID. It still names its folder when the inode and creation time
 match and neither filesystem has a device of its own. The first check of a
 listed project's folder saves the current form. A removed project keeps the
-earlier form, which also matches a snapshot of its folder. When the person
+device number, which also matches a snapshot of its folder. When the person
 opens such a snapshot, Lever first checks the removed project's own folder. If
 that is still in place, Lever saves its current form and the snapshot becomes a
 project of its own. If it is gone, Lever refuses the snapshot, since it can't
@@ -5873,10 +5871,10 @@ carry on. A project stored inside the restored subvolume is a different folder
 now, since its contents may have changed. It leaves the list until the person
 chooses **Change folder** and picks it again.
 
-A fingerprint saved before version 56 still matches while each device number is
-unchanged. If one of those folders now has a filesystem ID and the fingerprint
-differs, Lever checks the working folder's identity saved with the same launch,
-fork or copy instead. Lever never checks the project's current folder in its
+A saved fingerprint can hold device numbers where the current form has
+filesystem IDs. It matches while each device number is unchanged. If one of
+those folders now has a filesystem ID and the fingerprint differs, Lever checks
+the working folder's identity saved with the same launch, fork or copy instead. Lever never checks the project's current folder in its
 place, since the project may have changed folder after the fingerprint was
 saved. A queued message has no identity of its own, so it stays queued until
 the person takes it back and sends it again. A cached model catalog has none
@@ -7853,12 +7851,12 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 
 - `copies/<copy-id>` holds each [project copy](#create-project-copy-project-copies-cancel-project-copy).
   The `projects`, `project_folders` and `project_copies` tables in
-  `lever.sqlite` keep the IDs, choices and folder identities. A thread's
+  the database keep the IDs, choices and folder identities. A thread's
   `copy_id` links it to its working copy. A keyed `launch_requests` row
   holds the copy ID during preparation and the thread ID after launch.
   `project_notes` keeps each project's [notes](#project-notes).
-- `lever.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
-  plus `0600` sidecar `-wal`/`-shm` files): Lever's database holding `threads`
+- `lever-v<version>.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
+  plus `0600` sidecar `-wal`/`-shm` files): [Lever's database](#which-databases-lever-opens), holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
   (linking parent and child turns and recording a requested Stop), `acts`, `thoughts`,
   `compactions`, `requests`,
@@ -7870,9 +7868,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   and identity), the `waits` that
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
-  person's answer), and the starting mode. Its `meta` table keeps the schema's
-  version; Lever does not open a database whose version is newer than its own,
-  or that it cannot read, and leaves it as it is.
+  person's answer), and the starting mode.
   `draft_sends` keeps only the drawer's first-send key and the resulting
   thread ID or `NULL`. The receipt survives thread deletion so that a
   delayed send cannot recreate the thread. Unsent drafts stay with the shell.
@@ -7881,8 +7877,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   in sequence so Lever can append text or reopen a thread without scanning
   other subagents' messages. Indexes by thread and turn let Lever read
   requests, notes, steers and queued messages without scanning other
-  threads' records. Lever builds any missing indexes when it opens the
-  database.
+  threads' records.
   A request that waits when Lever starts is withdrawn, as any turn or subagent
   that was still working is interrupted. A write the database does not take is
   logged as an `error` that names what could not be done and nothing a thread
@@ -7902,6 +7897,36 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `running` (mode `0600`): holds Lever's PID while running and is removed on a
   clean stop. If present at the next start, Lever logs a `restart` entry naming
   the previous PID and marks any still-working turns and subagents `interrupted`.
+
+### Which databases Lever opens
+
+The database's name holds the version of its schema, as in `lever-v1.sqlite`.
+Lever opens the one with its own version. It makes that one when it is missing
+or empty. If SQLite cannot read it, Lever does not start and leaves the file's
+contents as they are.
+
+Lever never looks for a database with another name. One of an earlier or later
+version, and a `lever.sqlite`, stay as they are, and a Lever of that version
+opens its own again. The person can delete one, with its `-wal`
+and `-shm` files, once they need no Lever of that version.
+
+The first start with a new schema version therefore lists no earlier threads,
+projects, copies or waits. The folders beside the database and each thread's own
+files stay, with any work in them that is saved nowhere else.
+
+A harness keeps its own sessions, so some conversations come back within
+seconds. Lever adds each session it [finds in a harness](#the-harness) as a new
+thread, with a new ID and the harness's own title:
+
+- OpenCode, Antigravity and any ACP harness with `watch_paths` do not say who
+  started a session. Those Lever started come back too, even one whose thread
+  was deleted, if the harness still lists it.
+- Claude Code and Codex record where a session was used. Only sessions from a
+  terminal come back. A Claude Code session continued in Lever does not.
+
+Such a thread has the access new threads start with, or for Codex none until the
+person chooses it, whatever it had before. It has no project until the person
+opens its folder as one.
 
 ### Pictures the Agent looks at
 

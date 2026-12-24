@@ -570,19 +570,15 @@ fn a_suppressed_report_still_requires_the_live_childs_original_folder() {
 }
 
 #[test]
-fn cancelling_an_upgraded_move_waits_for_personal_access_before_sending_the_queue() {
+fn cancelling_a_move_waits_for_personal_access_before_sending_the_queue() {
     for from_person in [true, false] {
         let dir = TempDir::new();
         let other = TempDir::new();
         let (mut lever, _, parent, db) = failed_move(&dir.0, &other.0);
         lever.kill_and_wait();
         db.execute_batch(
-            "ALTER TABLE threads DROP COLUMN pending_task_move;
-             ALTER TABLE threads DROP COLUMN access_session_id;
-             ALTER TABLE task_groups DROP COLUMN folder_id;
-             ALTER TABLE promotions DROP COLUMN child_turn;
-             ALTER TABLE promotions DROP COLUMN folder_id;
-             UPDATE meta SET value='24' WHERE key='schema_version';",
+            "UPDATE threads SET access_session_id=NULL;
+             UPDATE task_groups SET folder_id=NULL;",
         )
         .unwrap();
         db.execute("UPDATE queued SET from_person=?1", [from_person]).unwrap();

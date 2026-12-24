@@ -798,10 +798,9 @@ impl Service {
         wake_quiet: Duration,
         discovery_debounce: Duration,
     ) -> Self {
-        let legacy_free = store.free_hosted_models().unwrap_or(false);
-        settings_mgr.apply_legacy_free_models_if_no_file(legacy_free);
-        if let Ok(legacy_mode) = store.default_mode() {
-            settings_mgr.apply_legacy_default_mode_if_no_file(&legacy_mode);
+        settings_mgr.restore_free_models_if_no_file(store.free_hosted_models().unwrap_or(false));
+        if let Ok(mode) = store.default_mode() {
+            settings_mgr.restore_default_mode_if_no_file(&mode);
         }
         let last_pick = store.last_pick().unwrap_or_default();
         let instances = instances::InstanceCoordinator::new(

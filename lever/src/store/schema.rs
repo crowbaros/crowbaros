@@ -1,1060 +1,29 @@
-//! SQLite schema definition, incremental migrations, and startup crash recovery.
+//! SQLite schema definition and startup crash recovery.
 
 use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use std::path::Path;
 
-/// The version of the schema this Lever writes. A database whose stored
-/// version is newer was written by a newer Lever and is not opened.
 pub(super) const SCHEMA_VERSION: u32 = 68;
 
-const LIMITED_TO: &str = "TEXT NOT NULL DEFAULT 'read-only'
-    CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch','read-only'))";
-
-const KEEP_TASK_LIMITS: &str = "
-    UPDATE tasks SET limited_to=coalesce(
-        (SELECT 'parent' FROM task_groups g WHERE g.id=tasks.group_id AND g.kind='work'),
-        (SELECT c.review_tools FROM threads c WHERE c.id=tasks.child_thread
-          AND c.review_tools IN ('files-only','commands','commands-with-scratch')),
-        'read-only');";
-
-const KEEP_INDEPENDENT_LIMITS: &str = "
-    UPDATE promotions SET limited_to=CASE WHEN kind='work' THEN 'parent' ELSE coalesce(
-        (SELECT c.review_tools FROM threads c WHERE c.id=promotions.child_thread
-          AND c.review_tools IN ('files-only','commands','commands-with-scratch')),
-        'read-only') END;";
-
-fn stored_text(conn: &Connection) -> Option<String> {
-    conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
-        r.get::<_, String>(0)
-    })
-    .ok()
-}
-
-fn stored_version(conn: &Connection) -> Option<u32> {
-    stored_text(conn).and_then(|v| v.parse().ok())
-}
-
-/// Refuses a database at `path` that a newer Lever wrote, reading it without
-/// changing it.
-pub(super) fn refuse_newer(path: &Path) -> Result<(), String> {
-    let unreadable =
-        |e: rusqlite::Error| format!("could not read the schema version of database {}: {e}", path.display());
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(unreadable)?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))
-        .map_err(unreadable)?;
-    let has_meta = conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )
-        .map_err(unreadable)?;
-    if !has_meta {
-        return Ok(());
+fn create_if_empty(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master)", [], |r| r.get(0))? {
+        tx.execute_batch(SCHEMA)?;
     }
-    let text = match conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
-        r.get::<_, String>(0)
-    }) {
-        Ok(text) => text,
-        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(()),
-        Err(e) => return Err(unreadable(e)),
-    };
-    match text.parse::<u32>() {
-        Ok(stored) if stored <= SCHEMA_VERSION => Ok(()),
-        Ok(stored) => Err(format!(
-            "database {} has schema version {stored}, newer than this Lever's {SCHEMA_VERSION}; it was written by a newer Lever",
-            path.display()
-        )),
-        Err(_) => Err(format!(
-            "database {} has a schema version this Lever cannot read: {text:?}",
-            path.display()
-        )),
-    }
+    tx.commit()
 }
 
 pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
-    let prev_schema_version = stored_version(conn);
-    if let Some(stored) = prev_schema_version.filter(|&v| v > SCHEMA_VERSION) {
-        return Err(format!(
-            "database {} has schema version {stored}, newer than this Lever's {SCHEMA_VERSION}; it was written by a newer Lever",
-            path.display()
-        ));
-    }
-
+    let failed = |e| format!("could not initialize database {}: {e}", path.display());
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;\n\
-             PRAGMA synchronous = NORMAL;\n\
-             PRAGMA foreign_keys = ON;\n\
-             PRAGMA busy_timeout = 5000;\n\
-             CREATE TABLE IF NOT EXISTS meta (\n\
-                 key TEXT PRIMARY KEY,\n\
-                 value TEXT NOT NULL\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS harness_catalogs (\n\
-                 instance TEXT NOT NULL,\n\
-                 cwd TEXT NOT NULL,\n\
-                 fingerprint BLOB NOT NULL CHECK(length(fingerprint) = 32),\n\
-                 offers BLOB NOT NULL,\n\
-                 PRIMARY KEY (instance, cwd)\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS threads (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 title TEXT NOT NULL,\n\
-                 cwd TEXT NOT NULL,\n\
-                 harness_instance TEXT,\n\
-                 session_instance TEXT,\n\
-                 session_continuation_key TEXT,\n\
-                 harness_name TEXT,\n\
-                 harness_session_id TEXT,\n\
-                 model TEXT,\n\
-                 mode TEXT,\n\
-                 effort TEXT,\n\
-                 switches TEXT,\n\
-                 needs_history INTEGER NOT NULL DEFAULT 0,\n\
-                 needs_handoff INTEGER NOT NULL DEFAULT 0,\n\
-                 handoff_kind TEXT,\n\
-                 handoff_from_harness TEXT,\n\
-                 pre_move_harness_name TEXT,\n\
-                 pre_move_kind TEXT,\n\
-                 pre_move_accent TEXT,\n\
-                 pre_move_model TEXT,\n\
-                 pre_move_mode TEXT,\n\
-                 pre_move_effort TEXT,\n\
-                 pending_mode_tightened INTEGER NOT NULL DEFAULT 0,\n\
-                 title_by TEXT,\n\
-                 unread INTEGER NOT NULL DEFAULT 0,\n\
-                 created_at INTEGER NOT NULL,\n\
-                 updated_at INTEGER NOT NULL\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS thread_moves (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 from_instance TEXT NOT NULL,\n\
-                 from_harness_name TEXT NOT NULL,\n\
-                 from_kind TEXT,\n\
-                 from_accent TEXT,\n\
-                 from_model TEXT,\n\
-                 to_instance TEXT NOT NULL,\n\
-                 to_harness_name TEXT NOT NULL,\n\
-                 to_kind TEXT,\n\
-                 to_accent TEXT,\n\
-                 to_model TEXT,\n\
-                 mode_changed_to TEXT,\n\
-                 continued_session INTEGER NOT NULL DEFAULT 0,\n\
-                 failed INTEGER NOT NULL DEFAULT 0,\n\
-                 error TEXT,\n\
-                 created_at INTEGER NOT NULL,\n\
-                 UNIQUE(thread_id, turn_number)\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS ignored_sessions (\n\
-                 harness_instance TEXT NOT NULL DEFAULT 'opencode',\n\
-                 harness_session_id TEXT NOT NULL,\n\
-                 reason TEXT NOT NULL,\n\
-                 created_at INTEGER NOT NULL,\n\
-                 thread_id TEXT,\n\
-                 continuation_key TEXT,\n\
-                 PRIMARY KEY (harness_instance, harness_session_id)\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS quiet_sessions (\n\
-                 harness_instance TEXT NOT NULL DEFAULT 'opencode',\n\
-                 harness_session_id TEXT NOT NULL,\n\
-                 stamp TEXT NOT NULL,\n\
-                 PRIMARY KEY (harness_instance, harness_session_id)\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS idle_compactions (\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 session_store TEXT NOT NULL,\n\
-                 session_id TEXT NOT NULL,\n\
-                 PRIMARY KEY (thread_id, session_store, session_id)\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS turns (\n\
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 message TEXT NOT NULL,\n\
-                 context TEXT,\n\
-                 shares TEXT,\n\
-                 answer TEXT NOT NULL DEFAULT '',\n\
-                 state TEXT NOT NULL,\n\
-                 error TEXT,\n\
-                 mode TEXT,\n\
-                 origin TEXT,\n\
-                 created_at INTEGER NOT NULL,\n\
-                 ended_at INTEGER,\n\
-                 UNIQUE(thread_id, turn_number)\n\
-             );\n\
-             CREATE INDEX IF NOT EXISTS working_turns ON turns(thread_id, turn_number) WHERE state = 'working';\n\
-             CREATE TABLE IF NOT EXISTS acts (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 harness_call_id TEXT NOT NULL,\n\
-                 kind TEXT NOT NULL,\n\
-                 title TEXT NOT NULL,\n\
-                 state TEXT NOT NULL,\n\
-                 detail TEXT,\n\
-                 seq INTEGER NOT NULL,\n\
-                 at INTEGER,\n\
-                 UNIQUE(thread_id, turn_number, harness_call_id)\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS thoughts (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 harness_thought_id TEXT,\n\
-                 text TEXT NOT NULL DEFAULT '',\n\
-                 seq INTEGER NOT NULL,\n\
-                 at INTEGER,\n\
-                 UNIQUE(thread_id, turn_number, harness_thought_id)\n\
-             );\n\
-             CREATE INDEX IF NOT EXISTS thoughts_by_turn ON thoughts(thread_id, turn_number);\n\
-             CREATE TABLE IF NOT EXISTS compactions (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 harness_compaction_id TEXT,\n\
-                 state TEXT NOT NULL,\n\
-                 started_at INTEGER NOT NULL,\n\
-                 ended_at INTEGER,\n\
-                 seq INTEGER NOT NULL,\n\
-                 at INTEGER,\n\
-                 UNIQUE(thread_id, turn_number, harness_compaction_id)\n\
-             );\n\
-             CREATE INDEX IF NOT EXISTS compactions_by_turn ON compactions(thread_id, turn_number);\n\
-             CREATE TABLE IF NOT EXISTS notes (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 raw_json TEXT NOT NULL,\n\
-                 plain_text TEXT NOT NULL,\n\
-                 after_turn INTEGER NOT NULL DEFAULT 0,\n\
-                 seq INTEGER NOT NULL\n\
-             );\n\
-             CREATE INDEX IF NOT EXISTS notes_by_turn ON notes(thread_id, turn_number);\n\
-             CREATE TABLE IF NOT EXISTS requests (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 act_id TEXT,\n\
-                 subagent_id TEXT,\n\
-                 kind TEXT NOT NULL,\n\
-                 title TEXT NOT NULL,\n\
-                 detail TEXT,\n\
-                 path TEXT,\n\
-                 answers TEXT NOT NULL,\n\
-                 state TEXT NOT NULL,\n\
-                 answer TEXT,\n\
-                 seq INTEGER NOT NULL\n\
-             );\n\
-             CREATE INDEX IF NOT EXISTS requests_by_turn ON requests(thread_id, turn_number);\n\
-             CREATE INDEX IF NOT EXISTS waiting_requests ON requests(thread_id) WHERE state = 'waiting';\n\
-             CREATE TABLE IF NOT EXISTS subagents (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 harness_instance TEXT,\n\
-                 harness_session_id TEXT NOT NULL,\n\
-                 title TEXT NOT NULL,\n\
-                 state TEXT NOT NULL,\n\
-                 error TEXT,\n\
-                 created_at INTEGER NOT NULL,\n\
-                 ended_at INTEGER,\n\
-                 seq INTEGER NOT NULL,\n\
-                 at INTEGER,\n\
-                 UNIQUE(thread_id, harness_session_id)\n\
-             );\n\
-             CREATE INDEX IF NOT EXISTS subagents_by_turn ON subagents(thread_id, turn_number);\n\
-             CREATE INDEX IF NOT EXISTS working_subagents ON subagents(thread_id, turn_number) WHERE state = 'working';\n\
-             CREATE TABLE IF NOT EXISTS subagent_messages (\n\
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
-                 subagent_id TEXT NOT NULL REFERENCES subagents(id) ON DELETE CASCADE,\n\
-                 role TEXT NOT NULL,\n\
-                 text TEXT NOT NULL,\n\
-                 seq INTEGER NOT NULL,\n\
-                 place INTEGER\n\
-             );\n\
-             CREATE INDEX IF NOT EXISTS subagent_message_order ON subagent_messages(subagent_id, seq);\n\
-             CREATE TABLE IF NOT EXISTS steers (\n\
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 text TEXT NOT NULL,\n\
-                 context TEXT,\n\
-                 shares TEXT,\n\
-                 at INTEGER NOT NULL,\n\
-                 seq INTEGER,\n\
-                 created_at INTEGER NOT NULL\n\
-             );\n\
-             CREATE INDEX IF NOT EXISTS steers_by_turn ON steers(thread_id, turn_number);\n\
-             CREATE TABLE IF NOT EXISTS queued (\n\
-                 seq INTEGER PRIMARY KEY AUTOINCREMENT,\n\
-                 id TEXT NOT NULL UNIQUE,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 text TEXT NOT NULL,\n\
-                 context TEXT,\n\
-                 from_surface INTEGER NOT NULL DEFAULT 0,\n\
-                 from_person INTEGER NOT NULL DEFAULT 0,\n\
-                 had_shares INTEGER NOT NULL DEFAULT 0,\n\
-                 state TEXT NOT NULL,\n\
-                 created_at INTEGER NOT NULL\n\
-             );\n\
-             CREATE INDEX IF NOT EXISTS queued_by_turn ON queued(thread_id, turn_number);\n\
-             CREATE INDEX IF NOT EXISTS waiting_messages ON queued(thread_id, turn_number) WHERE state = 'queued';\n\
-             CREATE TABLE IF NOT EXISTS root_asks (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 turn_number INTEGER NOT NULL,\n\
-                 request TEXT NOT NULL,\n\
-                 title TEXT NOT NULL,\n\
-                 created_at INTEGER NOT NULL\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS subagent_acts (\n\
-                 id TEXT PRIMARY KEY,\n\
-                 subagent_id TEXT NOT NULL REFERENCES subagents(id) ON DELETE CASCADE,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 harness_call_id TEXT NOT NULL,\n\
-                 kind TEXT NOT NULL,\n\
-                 title TEXT NOT NULL,\n\
-                 state TEXT NOT NULL,\n\
-                 detail TEXT,\n\
-                 seq INTEGER NOT NULL,\n\
-                 at INTEGER,\n\
-                 UNIQUE(subagent_id, harness_call_id)\n\
-             );\n\
-             CREATE TABLE IF NOT EXISTS waits (\n\
-                 seq INTEGER PRIMARY KEY AUTOINCREMENT,\n\
-                 id TEXT NOT NULL UNIQUE,\n\
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
-                 kind TEXT NOT NULL,\n\
-                 spec TEXT NOT NULL,\n\
-                 what TEXT NOT NULL,\n\
-                 repeat INTEGER NOT NULL DEFAULT 0,\n\
-                 held TEXT,\n\
-                 held_at INTEGER,\n\
-                 lifted_at INTEGER,\n\
-                 next_at INTEGER,\n\
-                 pending TEXT,\n\
-                 fired TEXT NOT NULL DEFAULT '[]',\n\
-                 turns INTEGER NOT NULL DEFAULT 0,\n\
-                 created_at INTEGER NOT NULL\n\
-             );",
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
     )
-    .map_err(|e| format!("could not initialize database {}: {e}", path.display()))?;
-
-    ensure_column(conn, "threads", "model", "TEXT")?;
-    ensure_column(conn, "threads", "archived", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "turns", "context", "TEXT")?;
-    ensure_column(conn, "threads", "mode", "TEXT")?;
-    ensure_column(conn, "subagents", "at", "INTEGER")?;
-    ensure_column(conn, "turns", "continuation_ref", "TEXT")?;
-    ensure_column(conn, "turns", "import_pending", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "threads", "access_config", "TEXT")?;
-    ensure_column(conn, "threads", "access_cwd", "TEXT")?;
-    ensure_column(conn, "threads", "access_instance", "TEXT")?;
-    ensure_column(conn, "threads", "access_session_id", "TEXT")?;
-    ensure_column(conn, "turns", "mode", "TEXT")?;
-    ensure_column(conn, "threads", "effort", "TEXT")?;
-    ensure_column(conn, "threads", "switches", "TEXT")?;
-    ensure_column(conn, "requests", "subagent_id", "TEXT")?;
-    ensure_column(conn, "turns", "origin", "TEXT")?;
-    ensure_column(conn, "acts", "at", "INTEGER")?;
-    ensure_column(conn, "subagent_acts", "at", "INTEGER")?;
-    ensure_column(conn, "subagent_messages", "place", "INTEGER")?;
-    ensure_column(conn, "threads", "needs_history", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "threads", "needs_handoff", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "ignored_sessions", "thread_id", "TEXT")?;
-    ensure_column(conn, "queued", "from_surface", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "queued", "from_person", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "queued", "requires_caller", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "queued", "had_shares", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "turns", "shares", "TEXT")?;
-    ensure_column(conn, "steers", "shares", "TEXT")?;
-    ensure_column(conn, "turns", "images", "TEXT")?;
-    ensure_column(conn, "steers", "images", "TEXT")?;
-    ensure_column(conn, "queued", "images", "TEXT")?;
-    ensure_column(conn, "turns", "documents", "TEXT")?;
-    ensure_column(conn, "steers", "documents", "TEXT")?;
-    ensure_column(conn, "queued", "documents", "TEXT")?;
-    ensure_column(conn, "turns", "delegate", "TEXT")?;
-    ensure_column(conn, "queued", "delegate", "TEXT")?;
-    ensure_column(conn, "threads", "waits_stopped", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "threads", "harness_instance", "TEXT")?;
-    ensure_column(conn, "requests", "questions", "TEXT")?;
-    ensure_column(conn, "requests", "choice", "TEXT")?;
-    ensure_column(conn, "threads", "title_by", "TEXT")?;
-    ensure_column(conn, "threads", "unread", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "threads", "session_instance", "TEXT")?;
-    ensure_column(conn, "threads", "session_continuation_key", "TEXT")?;
-    ensure_column(conn, "threads", "handoff_kind", "TEXT")?;
-    ensure_column(conn, "threads", "handoff_from_harness", "TEXT")?;
-    ensure_column(conn, "threads", "pre_move_harness_name", "TEXT")?;
-    ensure_column(conn, "threads", "pre_move_kind", "TEXT")?;
-    ensure_column(conn, "threads", "pre_move_accent", "TEXT")?;
-    ensure_column(conn, "threads", "pre_move_model", "TEXT")?;
-    ensure_column(conn, "threads", "pre_move_mode", "TEXT")?;
-    ensure_column(conn, "threads", "pre_move_effort", "TEXT")?;
-    ensure_column(conn, "threads", "pending_mode_tightened", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(conn, "subagents", "harness_instance", "TEXT")?;
-
-    if prev_schema_version.is_some_and(|v| v < 13) {
-        conn.execute(
-            "UPDATE threads SET harness_instance = 'opencode' WHERE harness_instance IS NULL",
-            [],
-        )
-        .map_err(|e| format!("could not backfill legacy thread harness_instance: {e}"))?;
-    }
-    migrate_session_tables_to_instance_scope(conn)?;
-    ensure_column(conn, "ignored_sessions", "continuation_key", "TEXT")?;
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_ignored_sessions_ck ON ignored_sessions(continuation_key, harness_session_id)",
-        [],
-    )
-    .map_err(|e| format!("could not create ignored_sessions continuation_key index: {e}"))?;
-
-    if prev_schema_version.is_some_and(|v| v < 14) {
-        conn.execute(
-            "UPDATE threads SET session_instance = COALESCE(harness_instance, 'opencode') \
-             WHERE session_instance IS NULL \
-               AND ((harness_session_id IS NOT NULL AND harness_session_id <> '') \
-                    OR needs_history = 1 \
-                    OR EXISTS (SELECT 1 FROM turns WHERE turns.thread_id = threads.id))",
-            [],
-        )
-        .map_err(|e| format!("could not backfill thread session_instance: {e}"))?;
-        conn.execute(
-            "UPDATE threads SET handoff_kind = 'project' WHERE needs_handoff = 1 AND handoff_kind IS NULL",
-            [],
-        )
-        .map_err(|e| format!("could not backfill thread handoff_kind: {e}"))?;
-        conn.execute(
-            "UPDATE subagents SET harness_instance = COALESCE(\
-                 (SELECT t.session_instance FROM threads t WHERE t.id = subagents.thread_id),\
-                 (SELECT t.harness_instance FROM threads t WHERE t.id = subagents.thread_id),\
-                 'opencode'\
-             ) WHERE harness_instance IS NULL",
-            [],
-        )
-        .map_err(|e| format!("could not backfill subagent harness_instance: {e}"))?;
-    }
-    let migration = conn
-        .unchecked_transaction()
-        .map_err(|e| format!("could not start the task history upgrade: {e}"))?;
-    let rebuild_tasks =
-        prev_schema_version.is_none_or(|v| v < 23) && table_has_column(&migration, "tasks", "child_thread")?;
-    if rebuild_tasks {
-        ensure_column(&migration, "tasks", "purpose", "TEXT")?;
-        ensure_column(
-            &migration,
-            "tasks",
-            "stop_scope",
-            "TEXT CHECK(stop_scope IN ('thread','task'))",
-        )?;
-        migration
-            .execute_batch("ALTER TABLE tasks RENAME TO previous_tasks;")
-            .map_err(|e| format!("could not prepare the task history upgrade: {e}"))?;
-    }
-    migration.execute_batch(
-        "CREATE TABLE IF NOT EXISTS task_groups (
-             seq INTEGER PRIMARY KEY AUTOINCREMENT,
-             id TEXT NOT NULL UNIQUE,
-             parent_thread TEXT NOT NULL,
-             parent_turn INTEGER NOT NULL,
-             caller_key TEXT NOT NULL,
-             request_hash TEXT NOT NULL,
-             delivery TEXT NOT NULL DEFAULT 'manual'
-                 CHECK (delivery IN ('manual','collecting','ready','held','suppressed','delivered')),
-             return_turn INTEGER,
-             created_at INTEGER NOT NULL,
-             FOREIGN KEY(parent_thread, parent_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
-             FOREIGN KEY(parent_thread, return_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
-             UNIQUE(parent_thread, parent_turn, caller_key),
-             UNIQUE(parent_thread, return_turn),
-             CHECK ((delivery = 'delivered') = (return_turn IS NOT NULL))
-         );
-         CREATE INDEX IF NOT EXISTS task_groups_history ON task_groups(parent_thread, seq);
-         CREATE INDEX IF NOT EXISTS held_task_groups ON task_groups(parent_thread, parent_turn, seq) WHERE delivery='held';
-         CREATE TABLE IF NOT EXISTS task_discussions (
-             group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
-             revision INTEGER NOT NULL DEFAULT 0,
-             sent INTEGER NOT NULL DEFAULT 0,
-             limited INTEGER NOT NULL DEFAULT 0
-         );
-         CREATE TABLE IF NOT EXISTS task_messages (
-             group_id TEXT NOT NULL REFERENCES task_discussions(group_id) ON DELETE CASCADE,
-             number INTEGER NOT NULL,
-             caller_key TEXT NOT NULL,
-             depth INTEGER NOT NULL,
-             entry TEXT NOT NULL,
-             sender TEXT GENERATED ALWAYS AS (json_extract(entry,'$.sender.thread')) NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-             origin TEXT GENERATED ALWAYS AS (json_extract(entry,'$.origin.thread')) NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-             recipient TEXT GENERATED ALWAYS AS (json_extract(entry,'$.to')) REFERENCES threads(id) ON DELETE CASCADE,
-             reply_to INTEGER GENERATED ALWAYS AS (json_extract(entry,'$.reply_to')),
-             PRIMARY KEY(group_id,number),
-             FOREIGN KEY(group_id,reply_to) REFERENCES task_messages(group_id,number) ON DELETE CASCADE,
-             UNIQUE(group_id,sender,caller_key)
-         );
-         CREATE TRIGGER IF NOT EXISTS forget_task_message AFTER DELETE ON task_messages BEGIN
-             UPDATE task_discussions SET revision=revision+1 WHERE group_id=OLD.group_id;
-         END;
-         CREATE TABLE IF NOT EXISTS tasks (
-             id TEXT PRIMARY KEY NOT NULL,
-             group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
-             position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 2),
-             instance TEXT NOT NULL,
-             model TEXT NOT NULL,
-             effort TEXT,
-             cwd TEXT NOT NULL,
-             access TEXT NOT NULL,
-             state TEXT NOT NULL CHECK (state IN ('starting','working','done','failed','stopped','interrupted','refused')),
-             created_at INTEGER NOT NULL,
-             ended_at INTEGER,
-             error TEXT,
-             child_thread TEXT,
-             child_turn INTEGER,
-             purpose TEXT,
-             stop_scope TEXT CHECK(stop_scope IN ('thread','task')),
-             at INTEGER,
-             seq INTEGER,
-             UNIQUE(child_thread, child_turn),
-             FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
-             UNIQUE(group_id, position),
-             CHECK ((child_thread IS NULL) = (child_turn IS NULL)),
-             CHECK (state <> 'refused' OR child_thread IS NULL),
-             CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
-         );
-         CREATE TABLE IF NOT EXISTS promotions (
-             child_thread TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-             parent_thread TEXT NOT NULL,
-             parent_turn INTEGER NOT NULL,
-             group_id TEXT NOT NULL,
-             task_id TEXT NOT NULL,
-             instance TEXT NOT NULL,
-             model TEXT NOT NULL,
-             effort TEXT NOT NULL,
-             cwd TEXT NOT NULL,
-             access TEXT NOT NULL
-         );"
-    ).map_err(|e| format!("could not open task history: {e}"))?;
-    ensure_column(&migration, "threads", "pending_task_move", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(
-        &migration,
-        "task_groups",
-        "recovery_version",
-        "INTEGER NOT NULL DEFAULT 0",
-    )?;
-    ensure_column(
-        &migration,
-        "turns",
-        "review_admission",
-        "TEXT CHECK(review_admission IN ('initial','resume','send-again'))",
-    )?;
-    ensure_column(&migration, "task_groups", "purpose", "TEXT")?;
-    ensure_column(&migration, "task_groups", "folder_id", "TEXT")?;
-    ensure_column(
-        &migration,
-        "task_groups",
-        "stopped",
-        "INTEGER NOT NULL DEFAULT 0 CHECK(stopped=0 OR (stopped=1 AND delivery='suppressed'))",
-    )?;
-    ensure_column(&migration, "promotions", "child_turn", "INTEGER")?;
-    ensure_column(&migration, "promotions", "folder_id", "TEXT")?;
-    ensure_column(
-        &migration,
-        "promotions",
-        "discussion_profile",
-        "INTEGER NOT NULL DEFAULT 0",
-    )?;
-    ensure_column(&migration, "turns", "review_source", "TEXT")?;
-    ensure_column(&migration, "turns", "done_when", "TEXT")?;
-    ensure_column(&migration, "turns", "stop_when", "TEXT")?;
-    ensure_column(&migration, "turns", "failure", "TEXT")?;
-    if !table_has_column(&migration, "turns", "incomplete")? {
-        ensure_column(&migration, "turns", "incomplete", "INTEGER NOT NULL DEFAULT 0")?;
-        migration
-            .execute(
-                "UPDATE turns SET incomplete = 1 WHERE state IN ('failed','interrupted')",
-                [],
-            )
-            .map_err(|e| format!("could not mark earlier turns incomplete: {e}"))?;
-    }
-    ensure_column(&migration, "tasks", "at", "INTEGER")?;
-    ensure_column(&migration, "tasks", "seq", "INTEGER")?;
-    ensure_column(&migration, "tasks", "stop_queue_through", "INTEGER")?;
-    ensure_column(&migration, "tasks", "chosen", "TEXT")?;
-    ensure_column(&migration, "tasks", "files", "TEXT")?;
-    ensure_column(&migration, "tasks", "progress_turn", "INTEGER")?;
-    ensure_column(&migration, "tasks", "starts", "INTEGER NOT NULL DEFAULT 1")?;
-    ensure_column(&migration, "tasks", "start_failure", "TEXT")?;
-    ensure_column(&migration, "tasks", "last_start_failed", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(
-        &migration,
-        "tasks",
-        "person_chose",
-        "INTEGER CHECK(person_chose IN (0,1))",
-    )?;
-    ensure_column(
-        &migration,
-        "tasks",
-        "deleted_prompt_may_have_been_sent",
-        "INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1))",
-    )?;
-    if prev_schema_version.is_some_and(|v| v < 49) {
-        migration
-            .execute(
-                "UPDATE tasks SET progress_turn=NULL WHERE child_thread IS NULL AND progress_turn IS NOT NULL",
-                [],
-            )
-            .map_err(|e| format!("could not clear deleted assignment references: {e}"))?;
-    }
-    ensure_column(&migration, "steers", "seq", "INTEGER")?;
-    ensure_column(&migration, "notes", "at", "INTEGER")?;
-    ensure_column(&migration, "notes", "activity_seq", "INTEGER")?;
-    if rebuild_tasks {
-        migration
-            .execute_batch(
-                "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
-                                 ended_at,error,child_thread,child_turn,purpose,stop_scope)
-             SELECT id,group_id,position,instance,model,effort,cwd,access,state,created_at,
-                    ended_at,error,child_thread,child_turn,purpose,stop_scope FROM previous_tasks;
-             UPDATE turns SET origin='assignment' FROM tasks t
-             WHERE turns.thread_id=t.child_thread AND turns.turn_number=t.child_turn AND turns.origin IS NULL;
-             DROP TABLE previous_tasks;",
-            )
-            .map_err(|e| format!("could not upgrade the assigned turns: {e}"))?;
-    }
-    if !table_has_column(&migration, "tasks", "limited_to")? {
-        for (table, kinds, limits) in [
-            ("tasks", "task_groups", KEEP_TASK_LIMITS),
-            ("promotions", "promotions", KEEP_INDEPENDENT_LIMITS),
-        ] {
-            ensure_column(&migration, table, "limited_to", LIMITED_TO)?;
-            if table_has_column(&migration, kinds, "kind")? {
-                ensure_column(&migration, "threads", "review_tools", "TEXT")?;
-                migration
-                    .execute_batch(limits)
-                    .map_err(|e| format!("could not keep what earlier tasks may do: {e}"))?;
-            }
-        }
-        migration
-            .execute(
-                "UPDATE turns SET origin='assignment' WHERE origin IN ('review','research','desktop','work')",
-                [],
-            )
-            .map_err(|e| format!("could not mark the turns of earlier tasks: {e}"))?;
-    }
-    for (table, column) in [
-        ("task_groups", "kind"),
-        ("promotions", "kind"),
-        ("threads", "review_tools"),
-    ] {
-        if table_has_column(&migration, table, column)? {
-            migration
-                .execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column};"))
-                .map_err(|e| format!("could not remove {column} from {table}: {e}"))?;
-        }
-    }
-    ensure_column(&migration, "task_groups", "report", "TEXT NOT NULL DEFAULT 'group'")?;
-    ensure_column(&migration, "task_groups", "on_hold", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(&migration, "task_groups", "heard_turn", "INTEGER")?;
-    ensure_column(&migration, "tasks", "replaced_turn", "INTEGER")?;
-    ensure_column(&migration, "turns", "from_person", "INTEGER NOT NULL DEFAULT 0")?;
-    if !table_has_column(&migration, "tasks", "return_turn")? {
-        for column in ["return_turn", "read_turn", "notice_turn"] {
-            ensure_column(&migration, "tasks", column, "INTEGER")?;
-        }
-        migration
-            .execute(
-                "UPDATE tasks SET return_turn=g.return_turn,notice_turn=g.parent_turn
-                 FROM task_groups g WHERE g.id=tasks.group_id",
-                [],
-            )
-            .map_err(|e| format!("could not keep how earlier results were reported: {e}"))?;
-    }
-    if prev_schema_version.is_some_and(|v| v < 25) {
-        migration
-            .execute(
-                "UPDATE threads SET pending_task_move=1 WHERE harness_instance<>session_instance
-                 AND id IN (SELECT parent_thread FROM task_groups WHERE delivery IN ('collecting','ready'))",
-                [],
-            )
-            .map_err(|e| format!("could not preserve pending parent moves: {e}"))?;
-    }
-    migration
-        .execute_batch(
-            "CREATE INDEX IF NOT EXISTS ready_task_groups ON task_groups(parent_thread,id) WHERE delivery='ready';
-         CREATE INDEX IF NOT EXISTS active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
-         CREATE INDEX IF NOT EXISTS task_child_history ON tasks(child_thread);
-         CREATE INDEX IF NOT EXISTS tasks_with_parent_access ON tasks(group_id)
-             WHERE limited_to='parent';
-         CREATE UNIQUE INDEX IF NOT EXISTS active_child ON tasks(child_thread) WHERE ended_at IS NULL;",
-        )
-        .map_err(|e| format!("could not index task history: {e}"))?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS projects (
-                 id TEXT PRIMARY KEY NOT NULL,
-                 name TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS project_folders (
-                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                 path TEXT NOT NULL,
-                 identity TEXT NOT NULL,
-                 main INTEGER NOT NULL CHECK(main IN (0,1)),
-                 PRIMARY KEY(project,identity),
-                 UNIQUE(project,path)
-             );
-             CREATE UNIQUE INDEX IF NOT EXISTS primary_folder ON project_folders(project) WHERE main=1;
-             CREATE INDEX IF NOT EXISTS folder_identity ON project_folders(identity);",
-        )
-        .map_err(|e| format!("could not prepare project folders: {e}"))?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS project_copies (
-                 sequence INTEGER PRIMARY KEY,
-                 id TEXT NOT NULL UNIQUE,
-                 project TEXT NOT NULL REFERENCES projects(id),
-                 request_key TEXT NOT NULL,
-                 request TEXT NOT NULL,
-                 source_identity TEXT NOT NULL,
-                 branch TEXT,
-                 details TEXT NOT NULL,
-                 UNIQUE(project,request_key),
-                 UNIQUE(source_identity,branch)
-             );
-             CREATE INDEX IF NOT EXISTS copies_by_project ON project_copies(project,sequence);",
-        )
-        .map_err(|e| format!("could not prepare project copies: {e}"))?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS project_notes (
-                 sequence INTEGER PRIMARY KEY,
-                 id TEXT NOT NULL UNIQUE,
-                 project TEXT NOT NULL REFERENCES projects(id),
-                 kind TEXT NOT NULL CHECK(kind IN ('decision','fact','question','reference')),
-                 text TEXT NOT NULL,
-                 source TEXT,
-                 from_agent INTEGER NOT NULL CHECK(from_agent IN (0,1)),
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL,
-                 revision INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS notes_by_project ON project_notes(project,created_at,sequence);",
-        )
-        .map_err(|e| format!("could not prepare project notes: {e}"))?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS draft_sends (
-                 key TEXT PRIMARY KEY NOT NULL,
-                 thread_id TEXT UNIQUE
-             );",
-        )
-        .map_err(|e| format!("could not prepare draft receipts: {e}"))?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS turn_changes (
-                 turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
-                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                 file_count INTEGER NOT NULL DEFAULT 0,
-                 incomplete INTEGER NOT NULL DEFAULT 1,
-                 files TEXT
-             );
-             CREATE TABLE IF NOT EXISTS turn_diffs (
-                 turn_id INTEGER NOT NULL REFERENCES turn_changes(turn_id) ON DELETE CASCADE,
-                 file INTEGER NOT NULL,
-                 diff TEXT NOT NULL,
-                 PRIMARY KEY(turn_id,file)
-             );
-             CREATE INDEX IF NOT EXISTS folders_by_path ON project_folders(path);
-             CREATE TABLE IF NOT EXISTS turn_edits (
-                 turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
-                 path TEXT NOT NULL,
-                 edited_at INTEGER NOT NULL,
-                 newest_turn INTEGER NOT NULL,
-                 PRIMARY KEY(turn_id,path)
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS work_overlaps (
-                 task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-                 turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
-                 path TEXT NOT NULL,
-                 evidence TEXT NOT NULL CHECK(evidence IN ('reported','unattributed','expected')),
-                 PRIMARY KEY(task,turn_id,path)
-             ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS overlaps_by_turn ON work_overlaps(turn_id);",
-        )
-        .map_err(|e| format!("could not prepare turn changes: {e}"))?;
-    ensure_column(&migration, "turn_changes", "base", "TEXT")?;
-    ensure_column(
-        &migration,
-        "projects",
-        "pinned",
-        "INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))",
-    )?;
-    ensure_column(
-        &migration,
-        "projects",
-        "visibility",
-        "TEXT NOT NULL DEFAULT 'visible' CHECK(visibility IN ('visible','missing','removed'))",
-    )?;
-    ensure_column(&migration, "projects", "archive_id", "TEXT")?;
-    ensure_column(&migration, "projects", "archive_epoch", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(&migration, "threads", "project_archive", "TEXT")?;
-    ensure_column(
-        &migration,
-        "threads",
-        "finished",
-        "INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1))",
-    )?;
-    ensure_column(
-        &migration,
-        "project_folders",
-        "missing",
-        "INTEGER NOT NULL DEFAULT 0 CHECK(missing IN (0,1))",
-    )?;
-    for column in ["scripts", "trusted_setup"] {
-        ensure_column(&migration, "projects", column, "TEXT NOT NULL DEFAULT '[]'")?;
-    }
-    for column in [
-        "default_instance",
-        "default_model",
-        "default_effort",
-        "default_mode",
-        "default_switches",
-    ] {
-        ensure_column(&migration, "projects", column, "TEXT")?;
-    }
-    ensure_column(
-        &migration,
-        "projects",
-        "default_workspace",
-        "TEXT NOT NULL DEFAULT 'root' CHECK(default_workspace IN ('root','copy'))",
-    )?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS thread_launches (
-                 thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
-                 source TEXT,
-                 source_turn INTEGER,
-                 folder_identity TEXT NOT NULL,
-                 folder_fingerprint BLOB NOT NULL,
-                 configured_access INTEGER NOT NULL,
-                 receipt TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS launch_requests (
-                 caller TEXT NOT NULL,
-                 request_id TEXT NOT NULL,
-                 digest BLOB NOT NULL,
-                 thread TEXT REFERENCES threads(id) ON DELETE SET NULL,
-                 PRIMARY KEY(caller,request_id)
-             ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS launch_target ON launch_requests(thread);",
-        )
-        .map_err(|e| format!("could not prepare independent launches: {e}"))?;
-    ensure_column(&migration, "thread_launches", "project_baseline", "TEXT")?;
-    ensure_column(&migration, "threads", "copy_id", "TEXT REFERENCES project_copies(id)")?;
-    ensure_column(&migration, "threads", "moved_from_cwd", "TEXT")?;
-    ensure_column(&migration, "threads", "moved_from_folder", "BLOB")?;
-    ensure_column(&migration, "project_copies", "setup", "TEXT")?;
-    if prev_schema_version.is_some_and(|v| v < 36) {
-        migration
-            .execute("UPDATE project_copies SET setup='\"used\"' WHERE setup IS NULL", [])
-            .map_err(|e| format!("could not identify copies already in use: {e}"))?;
-    }
-    ensure_column(
-        &migration,
-        "launch_requests",
-        "preparing_copy",
-        "TEXT REFERENCES project_copies(id) ON DELETE CASCADE",
-    )?;
-    migration
-        .execute_batch(
-            "CREATE UNIQUE INDEX IF NOT EXISTS copy_owner ON threads(copy_id) WHERE copy_id IS NOT NULL;
-             CREATE INDEX IF NOT EXISTS copy_reservation ON launch_requests(preparing_copy) WHERE preparing_copy IS NOT NULL;
-             CREATE INDEX IF NOT EXISTS thread_working_folder ON threads(cwd);",
-        )
-        .map_err(|e| format!("could not index thread copies: {e}"))?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS thread_sides (
-                 child TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                 parent TEXT NOT NULL,
-                 parent_turn INTEGER NOT NULL,
-                 independent INTEGER NOT NULL DEFAULT 0,
-                 instance TEXT NOT NULL,
-                 model TEXT NOT NULL,
-                 effort TEXT NOT NULL,
-                 cwd TEXT NOT NULL,
-                 folder_id TEXT NOT NULL,
-                 access TEXT NOT NULL,
-                 native_source TEXT,
-                 context TEXT NOT NULL DEFAULT 'checking' CHECK(context IN ('checking','handoff','native')),
-                 history TEXT
-             );
-             CREATE INDEX IF NOT EXISTS attached_sides ON thread_sides(parent) WHERE independent=0;
-             CREATE INDEX IF NOT EXISTS sides_by_parent ON thread_sides(parent);",
-        )
-        .map_err(|e| format!("could not prepare Side threads: {e}"))?;
-    ensure_column(&migration, "thread_sides", "read_only", "INTEGER NOT NULL DEFAULT 1")?;
-    ensure_column(&migration, "thread_sides", "chosen", "TEXT")?;
-    ensure_column(&migration, "threads", "planning_session", "TEXT")?;
-    for table in ["turns", "steers", "queued"] {
-        ensure_column(&migration, table, "sent_by", "INTEGER")?;
-    }
-    ensure_column(&migration, "turns", "prompted", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(&migration, "projects", "icon", "TEXT NOT NULL DEFAULT 'folder'")?;
-    if prev_schema_version.is_some_and(|v| v < 40) && table_has_column(&migration, "thread_forks", "copy_id")? {
-        migration
-            .execute("DROP TABLE thread_forks", [])
-            .map_err(|e| format!("could not replace the earlier thread forks: {e}"))?;
-    }
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS thread_forks (
-                 thread_id TEXT PRIMARY KEY,
-                 request_key TEXT UNIQUE NOT NULL,
-                 source TEXT NOT NULL,
-                 boundary INTEGER NOT NULL,
-                 message TEXT NOT NULL,
-                 latest INTEGER NOT NULL,
-                 before INTEGER NOT NULL DEFAULT 0,
-                 native INTEGER NOT NULL DEFAULT 0,
-                 folder_identity TEXT,
-                 folder_fingerprint BLOB
-             );
-             CREATE INDEX IF NOT EXISTS completed_replies ON turns(thread_id,turn_number)
-             WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';",
-        )
-        .map_err(|e| format!("could not prepare thread forks: {e}"))?;
-    ensure_column(&migration, "thread_forks", "before", "INTEGER NOT NULL DEFAULT 0")?;
-    ensure_column(&migration, "thread_forks", "folder_identity", "TEXT")?;
-    ensure_column(&migration, "thread_forks", "folder_fingerprint", "BLOB")?;
-    ensure_column(&migration, "threads", "project_id", "TEXT REFERENCES projects(id)")?;
-    ensure_column(&migration, "threads", "project_choices", "TEXT")?;
-    ensure_column(
-        &migration,
-        "threads",
-        "project_state",
-        "TEXT NOT NULL DEFAULT 'pending' CHECK(project_state IN ('pending','opening','matched','chosen','unavailable'))",
-    )?;
-    migration
-        .execute_batch(
-            "CREATE INDEX IF NOT EXISTS pending_folders ON threads(project_state,cwd)
-             WHERE project_state IN ('opening','pending');",
-        )
-        .map_err(|e| format!("could not index project folders: {e}"))?;
-    if prev_schema_version.is_none_or(|v| v < 27) {
-        migration
-            .execute(
-                "UPDATE threads SET project_state='opening' WHERE project_state='pending'
-                 AND needs_handoff=1 AND handoff_kind IN ('project','project-and-harness')",
-                [],
-            )
-            .map_err(|e| format!("could not identify existing project folders: {e}"))?;
-    }
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS generated_images (
-                 id TEXT PRIMARY KEY,
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                 act_id TEXT UNIQUE REFERENCES acts(id) ON DELETE CASCADE,
-                 subagent_act_id TEXT UNIQUE REFERENCES subagent_acts(id) ON DELETE CASCADE,
-                 path TEXT NOT NULL,
-                 sha256 TEXT NOT NULL,
-                 bytes INTEGER NOT NULL,
-                 mime_type TEXT NOT NULL,
-                 width INTEGER NOT NULL,
-                 height INTEGER NOT NULL,
-                 provider TEXT,
-                 harness TEXT,
-                 model TEXT NOT NULL,
-                 thumbnail_sha256 BLOB NOT NULL,
-                 CHECK ((act_id IS NULL) <> (subagent_act_id IS NULL)),
-                 CHECK ((provider IS NULL) <> (harness IS NULL))
-             );
-             CREATE INDEX IF NOT EXISTS generated_images_by_thread ON generated_images(thread_id);",
-        )
-        .map_err(|e| format!("could not prepare generated images: {e}"))?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS viewed_images (
-                 id TEXT PRIMARY KEY,
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                 sha256 TEXT NOT NULL,
-                 width INTEGER NOT NULL,
-                 height INTEGER NOT NULL,
-                 thumbnail_sha256 BLOB NOT NULL,
-                 copy_sha256 BLOB,
-                 copy_bytes INTEGER,
-                 used INTEGER NOT NULL,
-                 UNIQUE (thread_id, sha256),
-                 CHECK ((copy_sha256 IS NULL) = (copy_bytes IS NULL))
-             );
-             CREATE TABLE IF NOT EXISTS act_images (
-                 image_id TEXT NOT NULL REFERENCES viewed_images(id) ON DELETE CASCADE,
-                 act_id TEXT REFERENCES acts(id) ON DELETE CASCADE,
-                 subagent_act_id TEXT REFERENCES subagent_acts(id) ON DELETE CASCADE,
-                 position INTEGER NOT NULL,
-                 name TEXT,
-                 path TEXT,
-                 bytes INTEGER,
-                 sha256 TEXT,
-                 UNIQUE (act_id, position),
-                 UNIQUE (subagent_act_id, position),
-                 CHECK ((act_id IS NULL) <> (subagent_act_id IS NULL)),
-                 CHECK ((path IS NULL) = (bytes IS NULL) AND (path IS NULL) = (sha256 IS NULL))
-             );
-             CREATE INDEX IF NOT EXISTS act_images_by_image ON act_images(image_id);
-             CREATE TABLE IF NOT EXISTS shared_pictures (
-                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                 sha256 BLOB NOT NULL UNIQUE
-             );",
-        )
-        .map_err(|e| format!("could not prepare viewed images: {e}"))?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS videos (
-                 id TEXT PRIMARY KEY,
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                 turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
-                 message_id INTEGER REFERENCES subagent_messages(id) ON DELETE CASCADE,
-                 at INTEGER NOT NULL,
-                 name TEXT NOT NULL,
-                 path TEXT NOT NULL,
-                 identity TEXT,
-                 width INTEGER,
-                 height INTEGER,
-                 still_sha256 BLOB,
-                 CHECK ((still_sha256 IS NULL) = (width IS NULL) AND (still_sha256 IS NULL) = (height IS NULL))
-             );
-             CREATE UNIQUE INDEX IF NOT EXISTS videos_by_place ON videos(turn_id, COALESCE(message_id, 0), at);
-             CREATE INDEX IF NOT EXISTS videos_by_thread ON videos(thread_id);
-             CREATE INDEX IF NOT EXISTS videos_by_message ON videos(message_id) WHERE message_id IS NOT NULL;",
-        )
-        .map_err(|e| format!("could not prepare videos: {e}"))?;
-    migration
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS session_instructions (
-                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                 turn_number INTEGER NOT NULL,
-                 session TEXT NOT NULL,
-                 digest TEXT NOT NULL,
-                 given TEXT NOT NULL,
-                 PRIMARY KEY (thread_id, turn_number)
-             );
-             CREATE INDEX IF NOT EXISTS instructions_by_session ON session_instructions(session);",
-        )
-        .map_err(|e| format!("could not prepare session instructions: {e}"))?;
-    migration
-        .execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
-            params![SCHEMA_VERSION.to_string()],
-        )
-        .map_err(|e| format!("could not record schema version: {e}"))?;
-    migration
-        .commit()
-        .map_err(|e| format!("could not commit the schema upgrade: {e}"))?;
+    .map_err(failed)?;
+    create_if_empty(conn).map_err(failed)?;
 
     recover_tasks(conn, now)?;
     conn.execute_batch(
@@ -1304,66 +273,634 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     tx.commit().map_err(failed)
 }
 
-fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
-    let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info({table})"))
-        .map_err(|e| format!("could not inspect {table} table: {e}"))?;
-    let cols = stmt
-        .query_map([], |r| r.get::<_, String>(1))
-        .map_err(|e| format!("could not read {table} schema: {e}"))?;
-    for col in cols {
-        if col.map_err(|e| format!("could not read column name: {e}"))? == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn ensure_column(conn: &Connection, table: &str, column: &str, sql_type: &str) -> Result<(), String> {
-    if table_has_column(conn, table, column)? {
-        return Ok(());
-    }
-    conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {sql_type}"), [])
-        .map_err(|e| format!("could not migrate {table}.{column} column: {e}"))?;
-    Ok(())
-}
-
-fn migrate_session_tables_to_instance_scope(conn: &Connection) -> Result<(), String> {
-    if !table_has_column(conn, "ignored_sessions", "harness_instance")? {
-        conn.execute_batch(
-            "BEGIN IMMEDIATE;\n\
-             CREATE TABLE ignored_sessions_v13 (\n\
-                 harness_instance TEXT NOT NULL DEFAULT 'opencode',\n\
-                 harness_session_id TEXT NOT NULL,\n\
-                 reason TEXT NOT NULL,\n\
-                 created_at INTEGER NOT NULL,\n\
-                 thread_id TEXT,\n\
-                 PRIMARY KEY (harness_instance, harness_session_id)\n\
-             );\n\
-             INSERT INTO ignored_sessions_v13 (harness_instance, harness_session_id, reason, created_at, thread_id)\n\
-             SELECT 'opencode', harness_session_id, reason, created_at, thread_id FROM ignored_sessions;\n\
-             DROP TABLE ignored_sessions;\n\
-             ALTER TABLE ignored_sessions_v13 RENAME TO ignored_sessions;\n\
-             COMMIT;",
-        )
-        .map_err(|e| format!("could not migrate ignored_sessions table: {e}"))?;
-    }
-    if !table_has_column(conn, "quiet_sessions", "harness_instance")? {
-        conn.execute_batch(
-            "BEGIN IMMEDIATE;\n\
-             CREATE TABLE quiet_sessions_v13 (\n\
-                 harness_instance TEXT NOT NULL DEFAULT 'opencode',\n\
-                 harness_session_id TEXT NOT NULL,\n\
-                 stamp TEXT NOT NULL,\n\
-                 PRIMARY KEY (harness_instance, harness_session_id)\n\
-             );\n\
-             INSERT INTO quiet_sessions_v13 (harness_instance, harness_session_id, stamp)\n\
-             SELECT 'opencode', harness_session_id, stamp FROM quiet_sessions;\n\
-             DROP TABLE quiet_sessions;\n\
-             ALTER TABLE quiet_sessions_v13 RENAME TO quiet_sessions;\n\
-             COMMIT;",
-        )
-        .map_err(|e| format!("could not migrate quiet_sessions table: {e}"))?;
-    }
-    Ok(())
-}
+pub(super) const SCHEMA: &str = "
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE harness_catalogs (
+    instance TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    fingerprint BLOB NOT NULL CHECK(length(fingerprint) = 32),
+    offers BLOB NOT NULL,
+    PRIMARY KEY (instance, cwd)
+);
+CREATE TABLE threads (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    harness_instance TEXT,
+    session_instance TEXT,
+    session_continuation_key TEXT,
+    harness_name TEXT,
+    harness_session_id TEXT,
+    model TEXT,
+    mode TEXT,
+    effort TEXT,
+    switches TEXT,
+    needs_history INTEGER NOT NULL DEFAULT 0,
+    needs_handoff INTEGER NOT NULL DEFAULT 0,
+    handoff_kind TEXT,
+    handoff_from_harness TEXT,
+    pre_move_harness_name TEXT,
+    pre_move_kind TEXT,
+    pre_move_accent TEXT,
+    pre_move_model TEXT,
+    pre_move_mode TEXT,
+    pre_move_effort TEXT,
+    pending_mode_tightened INTEGER NOT NULL DEFAULT 0,
+    title_by TEXT,
+    unread INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    access_config TEXT,
+    access_cwd TEXT,
+    access_instance TEXT,
+    access_session_id TEXT,
+    waits_stopped INTEGER NOT NULL DEFAULT 0,
+    pending_task_move INTEGER NOT NULL DEFAULT 0,
+    project_archive TEXT,
+    finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1)),
+    copy_id TEXT REFERENCES project_copies(id),
+    moved_from_cwd TEXT,
+    moved_from_folder BLOB,
+    planning_session TEXT,
+    project_id TEXT REFERENCES projects(id),
+    project_choices TEXT,
+    project_state TEXT NOT NULL DEFAULT 'pending' CHECK(project_state IN ('pending','opening','matched','chosen','unavailable'))
+);
+CREATE UNIQUE INDEX copy_owner ON threads(copy_id) WHERE copy_id IS NOT NULL;
+CREATE INDEX thread_working_folder ON threads(cwd);
+CREATE INDEX pending_folders ON threads(project_state,cwd) WHERE project_state IN ('opening','pending');
+CREATE TABLE thread_moves (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    from_instance TEXT NOT NULL,
+    from_harness_name TEXT NOT NULL,
+    from_kind TEXT,
+    from_accent TEXT,
+    from_model TEXT,
+    to_instance TEXT NOT NULL,
+    to_harness_name TEXT NOT NULL,
+    to_kind TEXT,
+    to_accent TEXT,
+    to_model TEXT,
+    mode_changed_to TEXT,
+    continued_session INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE(thread_id, turn_number)
+);
+CREATE TABLE ignored_sessions (
+    harness_instance TEXT NOT NULL DEFAULT 'opencode',
+    harness_session_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    thread_id TEXT,
+    continuation_key TEXT,
+    PRIMARY KEY (harness_instance, harness_session_id)
+);
+CREATE INDEX idx_ignored_sessions_ck ON ignored_sessions(continuation_key, harness_session_id);
+CREATE TABLE quiet_sessions (
+    harness_instance TEXT NOT NULL DEFAULT 'opencode',
+    harness_session_id TEXT NOT NULL,
+    stamp TEXT NOT NULL,
+    PRIMARY KEY (harness_instance, harness_session_id)
+);
+CREATE TABLE idle_compactions (
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    session_store TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    PRIMARY KEY (thread_id, session_store, session_id)
+);
+CREATE TABLE turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    context TEXT,
+    shares TEXT,
+    answer TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL,
+    error TEXT,
+    mode TEXT,
+    origin TEXT,
+    created_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    continuation_ref TEXT,
+    import_pending INTEGER NOT NULL DEFAULT 0,
+    images TEXT,
+    documents TEXT,
+    delegate TEXT,
+    review_admission TEXT CHECK(review_admission IN ('initial','resume','send-again')),
+    review_source TEXT,
+    done_when TEXT,
+    stop_when TEXT,
+    failure TEXT,
+    incomplete INTEGER NOT NULL DEFAULT 0,
+    from_person INTEGER NOT NULL DEFAULT 0,
+    sent_by INTEGER,
+    prompted INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(thread_id, turn_number)
+);
+CREATE INDEX working_turns ON turns(thread_id, turn_number) WHERE state = 'working';
+CREATE INDEX completed_replies ON turns(thread_id,turn_number) WHERE state='done' AND ended_at IS NOT NULL AND import_pending=0 AND answer<>'';
+CREATE TABLE acts (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    harness_call_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL,
+    detail TEXT,
+    seq INTEGER NOT NULL,
+    at INTEGER,
+    UNIQUE(thread_id, turn_number, harness_call_id)
+);
+CREATE TABLE thoughts (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    harness_thought_id TEXT,
+    text TEXT NOT NULL DEFAULT '',
+    seq INTEGER NOT NULL,
+    at INTEGER,
+    UNIQUE(thread_id, turn_number, harness_thought_id)
+);
+CREATE INDEX thoughts_by_turn ON thoughts(thread_id, turn_number);
+CREATE TABLE compactions (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    harness_compaction_id TEXT,
+    state TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    seq INTEGER NOT NULL,
+    at INTEGER,
+    UNIQUE(thread_id, turn_number, harness_compaction_id)
+);
+CREATE INDEX compactions_by_turn ON compactions(thread_id, turn_number);
+CREATE TABLE notes (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    raw_json TEXT NOT NULL,
+    plain_text TEXT NOT NULL,
+    after_turn INTEGER NOT NULL DEFAULT 0,
+    seq INTEGER NOT NULL,
+    at INTEGER,
+    activity_seq INTEGER
+);
+CREATE INDEX notes_by_turn ON notes(thread_id, turn_number);
+CREATE TABLE requests (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    act_id TEXT,
+    subagent_id TEXT,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT,
+    path TEXT,
+    answers TEXT NOT NULL,
+    state TEXT NOT NULL,
+    answer TEXT,
+    seq INTEGER NOT NULL,
+    questions TEXT,
+    choice TEXT
+);
+CREATE INDEX requests_by_turn ON requests(thread_id, turn_number);
+CREATE INDEX waiting_requests ON requests(thread_id) WHERE state = 'waiting';
+CREATE TABLE subagents (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    harness_instance TEXT,
+    harness_session_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    seq INTEGER NOT NULL,
+    at INTEGER,
+    UNIQUE(thread_id, harness_session_id)
+);
+CREATE INDEX subagents_by_turn ON subagents(thread_id, turn_number);
+CREATE INDEX working_subagents ON subagents(thread_id, turn_number) WHERE state = 'working';
+CREATE TABLE subagent_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subagent_id TEXT NOT NULL REFERENCES subagents(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    place INTEGER
+);
+CREATE INDEX subagent_message_order ON subagent_messages(subagent_id, seq);
+CREATE TABLE steers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    context TEXT,
+    shares TEXT,
+    at INTEGER NOT NULL,
+    seq INTEGER,
+    created_at INTEGER NOT NULL,
+    images TEXT,
+    documents TEXT,
+    sent_by INTEGER
+);
+CREATE INDEX steers_by_turn ON steers(thread_id, turn_number);
+CREATE TABLE queued (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    context TEXT,
+    from_surface INTEGER NOT NULL DEFAULT 0,
+    from_person INTEGER NOT NULL DEFAULT 0,
+    had_shares INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    requires_caller INTEGER NOT NULL DEFAULT 0,
+    images TEXT,
+    documents TEXT,
+    delegate TEXT,
+    sent_by INTEGER
+);
+CREATE INDEX queued_by_turn ON queued(thread_id, turn_number);
+CREATE INDEX waiting_messages ON queued(thread_id, turn_number) WHERE state = 'queued';
+CREATE TABLE root_asks (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    request TEXT NOT NULL,
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE subagent_acts (
+    id TEXT PRIMARY KEY,
+    subagent_id TEXT NOT NULL REFERENCES subagents(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    harness_call_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL,
+    detail TEXT,
+    seq INTEGER NOT NULL,
+    at INTEGER,
+    UNIQUE(subagent_id, harness_call_id)
+);
+CREATE TABLE waits (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    what TEXT NOT NULL,
+    repeat INTEGER NOT NULL DEFAULT 0,
+    held TEXT,
+    held_at INTEGER,
+    lifted_at INTEGER,
+    next_at INTEGER,
+    pending TEXT,
+    fired TEXT NOT NULL DEFAULT '[]',
+    turns INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE task_groups (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    parent_thread TEXT NOT NULL,
+    parent_turn INTEGER NOT NULL,
+    caller_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    delivery TEXT NOT NULL DEFAULT 'manual' CHECK (delivery IN ('manual','collecting','ready','held','suppressed','delivered')),
+    return_turn INTEGER,
+    created_at INTEGER NOT NULL,
+    recovery_version INTEGER NOT NULL DEFAULT 0,
+    purpose TEXT,
+    folder_id TEXT,
+    stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped=0 OR (stopped=1 AND delivery='suppressed')),
+    report TEXT NOT NULL DEFAULT 'group',
+    on_hold INTEGER NOT NULL DEFAULT 0,
+    heard_turn INTEGER,
+    FOREIGN KEY(parent_thread, parent_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
+    FOREIGN KEY(parent_thread, return_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
+    UNIQUE(parent_thread, parent_turn, caller_key),
+    UNIQUE(parent_thread, return_turn),
+    CHECK ((delivery = 'delivered') = (return_turn IS NOT NULL))
+);
+CREATE INDEX task_groups_history ON task_groups(parent_thread, seq);
+CREATE INDEX held_task_groups ON task_groups(parent_thread, parent_turn, seq) WHERE delivery='held';
+CREATE INDEX ready_task_groups ON task_groups(parent_thread,id) WHERE delivery='ready';
+CREATE TABLE task_discussions (
+    group_id TEXT PRIMARY KEY NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL DEFAULT 0,
+    sent INTEGER NOT NULL DEFAULT 0,
+    limited INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE task_messages (
+    group_id TEXT NOT NULL REFERENCES task_discussions(group_id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    caller_key TEXT NOT NULL,
+    depth INTEGER NOT NULL,
+    entry TEXT NOT NULL,
+    sender TEXT GENERATED ALWAYS AS (json_extract(entry,'$.sender.thread')) NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    origin TEXT GENERATED ALWAYS AS (json_extract(entry,'$.origin.thread')) NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    recipient TEXT GENERATED ALWAYS AS (json_extract(entry,'$.to')) REFERENCES threads(id) ON DELETE CASCADE,
+    reply_to INTEGER GENERATED ALWAYS AS (json_extract(entry,'$.reply_to')),
+    PRIMARY KEY(group_id,number),
+    FOREIGN KEY(group_id,reply_to) REFERENCES task_messages(group_id,number) ON DELETE CASCADE,
+    UNIQUE(group_id,sender,caller_key)
+);
+CREATE TRIGGER forget_task_message AFTER DELETE ON task_messages BEGIN
+    UPDATE task_discussions SET revision=revision+1 WHERE group_id=OLD.group_id;
+END;
+CREATE TABLE tasks (
+    id TEXT PRIMARY KEY NOT NULL,
+    group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 2),
+    instance TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT,
+    cwd TEXT NOT NULL,
+    access TEXT NOT NULL,
+    limited_to TEXT NOT NULL DEFAULT 'read-only'
+        CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch','read-only')),
+    state TEXT NOT NULL CHECK (state IN ('starting','working','done','failed','stopped','interrupted','refused')),
+    created_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    error TEXT,
+    child_thread TEXT,
+    child_turn INTEGER,
+    purpose TEXT,
+    stop_scope TEXT CHECK(stop_scope IN ('thread','task')),
+    at INTEGER,
+    seq INTEGER,
+    stop_queue_through INTEGER,
+    chosen TEXT,
+    files TEXT,
+    progress_turn INTEGER,
+    starts INTEGER NOT NULL DEFAULT 1,
+    start_failure TEXT,
+    last_start_failed INTEGER NOT NULL DEFAULT 0,
+    person_chose INTEGER CHECK(person_chose IN (0,1)),
+    deleted_prompt_may_have_been_sent INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1)),
+    replaced_turn INTEGER,
+    return_turn INTEGER,
+    read_turn INTEGER,
+    notice_turn INTEGER,
+    UNIQUE(child_thread, child_turn),
+    FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
+    UNIQUE(group_id, position),
+    CHECK ((child_thread IS NULL) = (child_turn IS NULL)),
+    CHECK (state <> 'refused' OR child_thread IS NULL),
+    CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
+);
+CREATE INDEX active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
+CREATE INDEX task_child_history ON tasks(child_thread);
+CREATE INDEX tasks_with_parent_access ON tasks(group_id) WHERE limited_to='parent';
+CREATE UNIQUE INDEX active_child ON tasks(child_thread) WHERE ended_at IS NULL;
+CREATE TABLE promotions (
+    child_thread TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    parent_thread TEXT NOT NULL,
+    parent_turn INTEGER NOT NULL,
+    group_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    instance TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    access TEXT NOT NULL,
+    limited_to TEXT NOT NULL DEFAULT 'read-only'
+        CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch','read-only')),
+    child_turn INTEGER,
+    folder_id TEXT,
+    discussion_profile INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE projects (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),
+    visibility TEXT NOT NULL DEFAULT 'visible' CHECK(visibility IN ('visible','missing','removed')),
+    archive_id TEXT,
+    archive_epoch INTEGER NOT NULL DEFAULT 0,
+    scripts TEXT NOT NULL DEFAULT '[]',
+    trusted_setup TEXT NOT NULL DEFAULT '[]',
+    default_instance TEXT,
+    default_model TEXT,
+    default_effort TEXT,
+    default_mode TEXT,
+    default_switches TEXT,
+    default_workspace TEXT NOT NULL DEFAULT 'root' CHECK(default_workspace IN ('root','copy')),
+    icon TEXT NOT NULL DEFAULT 'folder'
+);
+CREATE TABLE project_folders (
+    project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    main INTEGER NOT NULL CHECK(main IN (0,1)),
+    missing INTEGER NOT NULL DEFAULT 0 CHECK(missing IN (0,1)),
+    PRIMARY KEY(project,identity),
+    UNIQUE(project,path)
+);
+CREATE UNIQUE INDEX primary_folder ON project_folders(project) WHERE main=1;
+CREATE INDEX folder_identity ON project_folders(identity);
+CREATE INDEX folders_by_path ON project_folders(path);
+CREATE TABLE project_copies (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    project TEXT NOT NULL REFERENCES projects(id),
+    request_key TEXT NOT NULL,
+    request TEXT NOT NULL,
+    source_identity TEXT NOT NULL,
+    branch TEXT,
+    details TEXT NOT NULL,
+    setup TEXT,
+    UNIQUE(project,request_key),
+    UNIQUE(source_identity,branch)
+);
+CREATE INDEX copies_by_project ON project_copies(project,sequence);
+CREATE TABLE project_notes (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    project TEXT NOT NULL REFERENCES projects(id),
+    kind TEXT NOT NULL CHECK(kind IN ('decision','fact','question','reference')),
+    text TEXT NOT NULL,
+    source TEXT,
+    from_agent INTEGER NOT NULL CHECK(from_agent IN (0,1)),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    revision INTEGER NOT NULL
+);
+CREATE INDEX notes_by_project ON project_notes(project,created_at,sequence);
+CREATE TABLE draft_sends (
+    key TEXT PRIMARY KEY NOT NULL,
+    thread_id TEXT UNIQUE
+);
+CREATE TABLE turn_changes (
+    turn_id INTEGER PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+    project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    file_count INTEGER NOT NULL DEFAULT 0,
+    incomplete INTEGER NOT NULL DEFAULT 1,
+    files TEXT,
+    base TEXT
+);
+CREATE TABLE turn_diffs (
+    turn_id INTEGER NOT NULL REFERENCES turn_changes(turn_id) ON DELETE CASCADE,
+    file INTEGER NOT NULL,
+    diff TEXT NOT NULL,
+    PRIMARY KEY(turn_id,file)
+);
+CREATE TABLE turn_edits (
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    edited_at INTEGER NOT NULL,
+    newest_turn INTEGER NOT NULL,
+    PRIMARY KEY(turn_id,path)
+) WITHOUT ROWID;
+CREATE TABLE work_overlaps (
+    task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    evidence TEXT NOT NULL CHECK(evidence IN ('reported','unattributed','expected')),
+    PRIMARY KEY(task,turn_id,path)
+) WITHOUT ROWID;
+CREATE INDEX overlaps_by_turn ON work_overlaps(turn_id);
+CREATE TABLE thread_launches (
+    thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    source TEXT,
+    source_turn INTEGER,
+    folder_identity TEXT NOT NULL,
+    folder_fingerprint BLOB NOT NULL,
+    configured_access INTEGER NOT NULL,
+    receipt TEXT NOT NULL,
+    project_baseline TEXT
+);
+CREATE TABLE launch_requests (
+    caller TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    digest BLOB NOT NULL,
+    thread TEXT REFERENCES threads(id) ON DELETE SET NULL,
+    preparing_copy TEXT REFERENCES project_copies(id) ON DELETE CASCADE,
+    PRIMARY KEY(caller,request_id)
+) WITHOUT ROWID;
+CREATE INDEX launch_target ON launch_requests(thread);
+CREATE INDEX copy_reservation ON launch_requests(preparing_copy) WHERE preparing_copy IS NOT NULL;
+CREATE TABLE thread_sides (
+    child TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    parent TEXT NOT NULL,
+    parent_turn INTEGER NOT NULL,
+    independent INTEGER NOT NULL DEFAULT 0,
+    instance TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    folder_id TEXT NOT NULL,
+    access TEXT NOT NULL,
+    native_source TEXT,
+    context TEXT NOT NULL DEFAULT 'checking' CHECK(context IN ('checking','handoff','native')),
+    history TEXT,
+    read_only INTEGER NOT NULL DEFAULT 1,
+    chosen TEXT
+);
+CREATE INDEX attached_sides ON thread_sides(parent) WHERE independent=0;
+CREATE INDEX sides_by_parent ON thread_sides(parent);
+CREATE TABLE thread_forks (
+    thread_id TEXT PRIMARY KEY,
+    request_key TEXT UNIQUE NOT NULL,
+    source TEXT NOT NULL,
+    boundary INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    latest INTEGER NOT NULL,
+    before INTEGER NOT NULL DEFAULT 0,
+    native INTEGER NOT NULL DEFAULT 0,
+    folder_identity TEXT,
+    folder_fingerprint BLOB
+);
+CREATE TABLE generated_images (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    act_id TEXT UNIQUE REFERENCES acts(id) ON DELETE CASCADE,
+    subagent_act_id TEXT UNIQUE REFERENCES subagent_acts(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    mime_type TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    provider TEXT,
+    harness TEXT,
+    model TEXT NOT NULL,
+    thumbnail_sha256 BLOB NOT NULL,
+    CHECK ((act_id IS NULL) <> (subagent_act_id IS NULL)),
+    CHECK ((provider IS NULL) <> (harness IS NULL))
+);
+CREATE INDEX generated_images_by_thread ON generated_images(thread_id);
+CREATE TABLE viewed_images (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    sha256 TEXT NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    thumbnail_sha256 BLOB NOT NULL,
+    copy_sha256 BLOB,
+    copy_bytes INTEGER,
+    used INTEGER NOT NULL,
+    UNIQUE (thread_id, sha256),
+    CHECK ((copy_sha256 IS NULL) = (copy_bytes IS NULL))
+);
+CREATE TABLE act_images (
+    image_id TEXT NOT NULL REFERENCES viewed_images(id) ON DELETE CASCADE,
+    act_id TEXT REFERENCES acts(id) ON DELETE CASCADE,
+    subagent_act_id TEXT REFERENCES subagent_acts(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    name TEXT,
+    path TEXT,
+    bytes INTEGER,
+    sha256 TEXT,
+    UNIQUE (act_id, position),
+    UNIQUE (subagent_act_id, position),
+    CHECK ((act_id IS NULL) <> (subagent_act_id IS NULL)),
+    CHECK ((path IS NULL) = (bytes IS NULL) AND (path IS NULL) = (sha256 IS NULL))
+);
+CREATE INDEX act_images_by_image ON act_images(image_id);
+CREATE TABLE shared_pictures (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    sha256 BLOB NOT NULL UNIQUE
+);
+CREATE TABLE videos (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
+    message_id INTEGER REFERENCES subagent_messages(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    identity TEXT,
+    width INTEGER,
+    height INTEGER,
+    still_sha256 BLOB,
+    CHECK ((still_sha256 IS NULL) = (width IS NULL) AND (still_sha256 IS NULL) = (height IS NULL))
+);
+CREATE UNIQUE INDEX videos_by_place ON videos(turn_id, COALESCE(message_id, 0), at);
+CREATE INDEX videos_by_thread ON videos(thread_id);
+CREATE INDEX videos_by_message ON videos(message_id) WHERE message_id IS NOT NULL;
+CREATE TABLE session_instructions (
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    turn_number INTEGER NOT NULL,
+    session TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    given TEXT NOT NULL,
+    PRIMARY KEY (thread_id, turn_number)
+);
+CREATE INDEX instructions_by_session ON session_instructions(session);
+";

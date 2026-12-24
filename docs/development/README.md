@@ -8,6 +8,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [local-vms.md](local-vms.md) | Current Void environments, direct Cargo builds, and remaining integration tasks |
 | [formal-verification.md](formal-verification.md) | Formal verification with Kani: standards, local runner, counterexamples, test rationalization, and CI integration |
 | [Spelling plan](spelling-plan.md) | Offline spelling in the drawer, Editor and screenshot labels, with shared settings, delivery issues and acceptance checks |
+| [The Software app's design](software-app.md) | Approved mockups for finding, installing and updating apps in one place, in Dark, Light and a narrow window, with the rules behind each screen |
 | [Projects in Lever](lever-projects.md) | Starting and finding threads in a project, Side, copies and [delivery checks](lever-project-issues.md) |
 | [Capabilities in Lever](lever-capabilities.md) | Specialized Providers, harness-backed image generation, MCP/app seam and [delivery checks](lever-capabilities-issues.md) |
 | [Remote access](remote-access.md) | Phone control for Lever over Tailscale, `crowbar-remote`, P-256 DPoP pairing, `crowbar-mobile` and [delivery checks](remote-access-issues.md) |

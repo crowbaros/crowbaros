@@ -173,7 +173,7 @@ fn scripted_generate_image_crosses_the_stdio_bridge_and_stop_discards_late_outpu
             .filter(|e| e["event"] == "act" && e["kind"] == "generate_image")
             .collect();
         assert_eq!(acts.len(), 1);
-        let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+        let db = rusqlite::Connection::open(lever.database()).unwrap();
         let audit: String = db
             .query_row(
                 "SELECT detail FROM acts WHERE id=?1",

@@ -251,7 +251,7 @@ fn a_side_saved_with_read_only_access_keeps_it_across_restarts_until_the_person_
     assert_eq!(text_of(&turn_events(&mut drawer, &child, 1)), "answered");
     drop(drawer);
     lever.kill_and_wait();
-    rusqlite::Connection::open(lever.state.join("lever.sqlite"))
+    rusqlite::Connection::open(lever.database())
         .unwrap()
         .execute_batch(
             "UPDATE thread_sides SET read_only=1,access='read-only+never';
@@ -473,7 +473,7 @@ fn a_project_side_stays_in_the_chosen_folder_and_has_no_task_return() {
 fn side_needs_the_parents_current_session_to_confirm_access_in_its_folder() {
     let dir = TempDir::new();
     let (lever, mut drawer, parent) = setup(&dir.0);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     for (key, column) in [(1, "access_cwd"), (2, "access_session_id")] {
         db.execute(
             &format!("UPDATE threads SET {column}='elsewhere' WHERE id=?1"),
@@ -510,7 +510,7 @@ fn side_needs_the_parents_current_session_to_confirm_access_in_its_folder() {
 fn a_saved_parent_without_a_verified_mode_needs_confirmation_before_side() {
     let dir = TempDir::new();
     let (lever, drawer, parent) = setup(&dir.0);
-    let database = lever.state.join("lever.sqlite");
+    let database = lever.database();
     drop(drawer);
     drop(lever);
     rusqlite::Connection::open(database)

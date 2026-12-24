@@ -544,7 +544,7 @@ fn read_only_targets_need_only_access_lever_can_confirm_in_the_parents_folder() 
     let reply = call(&mut peer, query.clone());
     assert_eq!(reply["parent_mode"], "unrestricted");
     assert_eq!(reply["targets"][0]["status"], "available", "{reply}");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     for (mode, cwd, status) in [
         ("unrestricted", "/elsewhere", "incompatible-access"),
         ("configured", "/tmp", "incompatible-access"),
@@ -1331,7 +1331,7 @@ fn task_evidence_compares_the_assigned_turn_and_a_focused_follow_up_without_copy
             assert_eq!(check(&mut surface).is_null(), archived);
         }
     }
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
         "UPDATE turns SET review_source=NULL WHERE thread_id=?1 AND turn_number=1",
         [child],
@@ -1421,7 +1421,7 @@ fn task_evidence_recheck_refuses_to_steer_an_intervening_turn() {
 fn a_failed_commit_creates_neither_a_group_nor_a_child_and_launches_nothing() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = delegate_parent(&dir.0);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch("CREATE TRIGGER refuse_task BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'full'); END;")
         .unwrap();
     let mut request = limited_task(&parent, "atomic", "Check");
@@ -1721,7 +1721,7 @@ fn a_task_stops_on_its_assigned_turn_while_the_parent_keeps_working() {
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "waiting");
     let stop = call(&mut peer, json!({"op":"stop","thread":parent,"turn":1}));
     assert_eq!(stop["reply"], "ok", "{stop}");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     assert!(
         db.query_row(
             "SELECT stop_scope='thread' FROM tasks WHERE id=?1",
@@ -2183,7 +2183,7 @@ fn check_bridge_cancellation(scope: &str) {
             call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"] == "stopped"
         });
     }
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let state: String = db
         .query_row("SELECT state FROM queued WHERE thread_id=?1", [child], |r| r.get(0))
         .unwrap();

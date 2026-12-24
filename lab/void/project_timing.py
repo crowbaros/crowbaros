@@ -27,7 +27,7 @@ RUNS = range(1, 31)
 
 def workload(size, runs, scroll=True):
     folders, rows = drawer.fixture(size)
-    fixture = drawer.seed_script('lever.sqlite', folders, rows, long=True) if size == 'long' else rows
+    fixture = drawer.seed_script('store', folders, rows, long=True) if size == 'long' else rows
     return {'scenario': 'project-drawer-v1', 'size': size, 'folders': len(folders), 'threads': len(rows),
             'fixture_sha256': hashlib.sha256(json.dumps(fixture).encode()).hexdigest(),
             'runs': runs, 'scroll': scroll, 'display': [1280, 960]}

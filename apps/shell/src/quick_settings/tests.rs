@@ -1061,6 +1061,42 @@ fn the_volume_and_scale_readout_holds_its_value_on_one_line_at_every_text_size(c
 }
 
 #[gpui::test]
+fn the_osd_asks_for_no_size_until_its_layer_has_a_width(cx: &mut TestAppContext) {
+    use crate::quick_status::OsdKind;
+    use crate::ui::text_sizes;
+    use crowbar_theme::typography::TextSize;
+
+    let model = test_model(LauncherClient::default(), cx);
+    for stop in TextSize::STOPS {
+        let p = text_sizes::set(&model, stop.px(), cx);
+        for kind in [OsdKind::Volume, OsdKind::Microphone, OsdKind::Brightness] {
+            cx.update(|cx| super::show_osd(&model, kind, 50, true, cx));
+            let osd = model.read_with(cx, |m, _| m.osd.unwrap());
+            let mut win = VisualTestContext::from_window(osd, cx);
+            win.run_until_parked();
+            assert_eq!(
+                win.update(|w, _| w.bounds().size),
+                size(px(0.), super::osd_height(p)),
+                "{kind:?} at {stop:?}"
+            );
+            for width in [213., 583., 584., 1264.] {
+                win.simulate_resize(size(px(width), super::osd_height(p)));
+                win.update(|w, _| w.refresh());
+                win.run_until_parked();
+                let shown = crate::ui::display_palette(p, width + 16.);
+                assert_eq!(
+                    win.update(|w, _| w.bounds().size),
+                    size(px(width), super::osd_height(shown)),
+                    "{kind:?} at {stop:?} in {width}"
+                );
+            }
+            cx.update(|cx| super::close_osd(&model, cx));
+            cx.run_until_parked();
+        }
+    }
+}
+
+#[gpui::test]
 fn quick_settings_reads_outputs_on_open_and_syncs_display_scale_events(cx: &mut TestAppContext) {
     use crate::compositor::{Compositor, CompositorClient, test_support};
     use crowbar_ipc::line::{read_request_line, write_json_line};

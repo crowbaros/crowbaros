@@ -634,7 +634,7 @@ fn earlier_fingerprint(cwd: &TempDir, renumbered: bool) -> String {
     serde_json::to_string(&<[u8; 32]>::from(hash.finalize())).unwrap()
 }
 
-fn save_earlier_checks(dir: &TempDir, cwd: &TempDir, renumbered: bool) {
+fn save_checks_by_device_number(dir: &TempDir, cwd: &TempDir, renumbered: bool) {
     let earlier = earlier_fingerprint(cwd, renumbered);
     let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
     db.execute("UPDATE meta SET value=?1 WHERE key LIKE 'queued_folder:%'", [&earlier])
@@ -647,8 +647,6 @@ fn save_earlier_checks(dir: &TempDir, cwd: &TempDir, renumbered: bool) {
         )
         .unwrap();
     assert_eq!(catalogs, 1);
-    db.execute("UPDATE meta SET value='55' WHERE key='schema_version'", [])
-        .unwrap();
 }
 
 fn assert_nothing_runs(dir: &TempDir, thread: &str, queued: Option<&str>) {
@@ -668,7 +666,7 @@ fn assert_nothing_runs(dir: &TempDir, thread: &str, queued: Option<&str>) {
 }
 
 #[test]
-fn a_queue_saved_before_an_update_runs_only_while_its_folders_keep_their_device_numbers() {
+fn a_queue_saved_with_device_numbers_runs_only_while_its_folders_keep_their_device_numbers() {
     for subfolder in [false, true] {
         for (renumbered, replaced) in [(false, false), (true, false), (false, true)] {
             let dir = TempDir::mounted();
@@ -677,7 +675,7 @@ fn a_queue_saved_before_an_update_runs_only_while_its_folders_keep_their_device_
             std::fs::create_dir(&chapter.0).unwrap();
             let cwd = if subfolder { &chapter } else { &book };
             let (thread, queued) = saved_queue(&dir, &book, cwd);
-            save_earlier_checks(&dir, cwd, renumbered);
+            save_checks_by_device_number(&dir, cwd, renumbered);
             if replaced {
                 replace_project(&dir, cwd);
             }
@@ -692,7 +690,7 @@ fn a_queue_saved_before_an_update_runs_only_while_its_folders_keep_their_device_
 }
 
 #[test]
-fn work_saved_before_an_update_never_follows_its_path_into_a_folder_opened_as_a_project_later() {
+fn work_saved_with_device_numbers_never_follows_its_path_into_a_folder_opened_as_a_project_later() {
     for waiting in [false, true] {
         let dir = TempDir::mounted();
         let other = TempDir::mounted();
@@ -705,7 +703,7 @@ fn work_saved_before_an_update_never_follows_its_path_into_a_folder_opened_as_a_
             let (thread, queued) = saved_queue(&dir, &other, &book);
             (thread, Some(queued))
         };
-        save_earlier_checks(&dir, &book, false);
+        save_checks_by_device_number(&dir, &book, false);
         replace_project(&dir, &book);
         let (mut svc, handle, mut log, idle) = restart(&dir);
         finish_checks(&mut svc, &mut log, idle);
@@ -720,11 +718,11 @@ fn work_saved_before_an_update_never_follows_its_path_into_a_folder_opened_as_a_
 }
 
 #[test]
-fn a_promoted_childs_queue_saved_before_an_update_stays_behind_when_its_project_changes_folder() {
+fn a_promoted_childs_queue_saved_with_device_numbers_stays_behind_when_its_project_changes_folder() {
     let dir = TempDir::mounted();
     let book = TempDir::mounted();
     let (thread, queued) = saved_queue(&dir, &book, &book);
-    save_earlier_checks(&dir, &book, false);
+    save_checks_by_device_number(&dir, &book, false);
     rusqlite::Connection::open(dir.0.join("lever.db"))
         .unwrap()
         .execute(

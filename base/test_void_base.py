@@ -994,7 +994,7 @@ class Desktop(BuildFixture):
         self.assertEqual(image.binaries()['crowbar-launcher'].name, 'crowbar-launcher')
         image_sh = image_install_scripts()
         links = re.search(r'for helper in ([^;]+); do\n    ln -sfn crowbar-helpers ', image_sh)
-        self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper', 'boot-kernel'])
+        self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper', 'boot-kernel', 'log-limit'])
         self.assertIn('exec /usr/local/bin/crowbar-launcher\n', (rootfs.HERE / 'desktop/launcher-run').read_text())
 
     def test_the_lab_installer_receives_whole_packages_and_no_desktop_binaries(self):
@@ -2165,7 +2165,7 @@ class RootHelperChecks(unittest.TestCase):
         self.assertIn('--root-helper-socket /run/crowbar-trusted/root-helper/compositor --root-helper-uid 0', compositor_run)
 
         image_sh = image_install_scripts()
-        self.assertIn('for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel; do', image_sh)
+        self.assertIn('for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel log-limit; do', image_sh)
 
         sudoers = (rootfs.HERE / 'desktop/sudoers').read_text()
         self.assertIn('%wheel ALL=(ALL:ALL) ALL', sudoers)
@@ -2493,12 +2493,12 @@ class LeverChecks(unittest.TestCase):
             'env LANG=C.UTF-8',
             f'state 700 {uid} {state}',
             f'state 600 {uid} {state}/lever.log',
-            f'state 600 {uid} {state}/lever.sqlite',
+            f'state 600 {uid} {state}/lever-v9.sqlite',
             f'state 600 {uid} {state}/running',
         ]) + '\n'
         self.assertTrue(boot_checks.lever_runs_as_the_person(good))
         self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('state 600', 'state 644', 1)))
-        self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('lever.sqlite', 'other.db')))
+        self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('lever-v9.sqlite', 'lever-v9.sqlite-wal')))
         self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('env CROWBAR_SESSION=crowbaros\n', '')))
         self.assertFalse(boot_checks.lever_runs_as_the_person(
             good.replace(f'env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus\n', '')))
@@ -3792,6 +3792,24 @@ class LeverSensitiveEnvBootCheck(unittest.TestCase):
         ]:
             self.assertFalse(ok(good.replace(before, after)), before)
         self.assertFalse(ok(''))
+
+    def test_a_secret_in_any_store_or_its_log_is_a_leak_and_no_store_is_no_answer(self):
+        script = boot_checks.LEVER_SENSITIVE_ENV_CHECK_PATH.read_text()
+        [look] = [code for code in re.findall(r"python3 -c '\n(.*?)\n'", script, re.S) if 'leaked' in code]
+        stores = ['lever.sqlite', 'lever-v9.sqlite', 'lever-v9.sqlite-wal', 'lever-v10.sqlite-wal']
+        for present, holding, leaked in [([], [], 'unknown'), (stores, [], '0'), (stores, ['lever.log'], '1'),
+                                         *((stores, [name], '1') for name in stores)]:
+            with self.subTest(present=present, holding=holding), tempfile.TemporaryDirectory() as home:
+                settings, state = Path(home, '.config/crowbaros/lever.json'), Path(home, boot_checks.LEVER_STATE)
+                settings.parent.mkdir(parents=True)
+                state.mkdir(parents=True)
+                settings.write_text('CROWBAR_BOOT_SECRET')
+                secret = Path(home, 'secret')
+                secret.write_text('a guarded word')
+                for name in ['lever.log', *present]:
+                    (state / name).write_text('a guarded word' if name in holding else 'nothing')
+                out = subprocess.check_output([sys.executable, '-c', look, str(secret), home], text=True)
+                self.assertEqual(out, f'file-has-name 1\nleaked {leaked}\n')
 
     def test_the_guest_script_never_passes_the_secret_in_command_arguments(self):
         script = boot_checks.LEVER_SENSITIVE_ENV_CHECK_PATH.read_text()

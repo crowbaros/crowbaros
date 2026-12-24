@@ -68,8 +68,9 @@ in `PROGRAMS`.
 | The apps' output, `crowbar-apps` | runit (`apps-run`), which links `/run/crowbar-apps-output` to its own output, the pipe runsv keeps for its svlogd, and then waits | The person's account |
 
 `crowbar-root-helper`, `crowbar-unlock`, `crowbar-ctrl-alt-del`,
-`crowbar-shell-connect`, `crowbar-snapshots`, and `crowbar-boot-kernel` are
-one binary,
+`crowbar-shell-connect`, `crowbar-snapshots`, `crowbar-boot-kernel`, and
+`crowbar-log-limit`, which every desktop service's log service runs before
+svlogd, are one binary,
 `crowbar-helpers`, which takes the helper from the name it runs by
 ([`base/helpers/`](../base/helpers/README.md)). The launcher service is a
 program of its own ([`base/launcher/`](../base/launcher/README.md)).
@@ -2206,8 +2207,8 @@ today from the deliveries that establish these guarantees.
 - **Project definitions belong to Lever.** The person's
   [project operations](../lever/README.md#list-projects-and-update-project)
   and the Agent's tools share the same project record and validation.
-  Schema 36 adds the pin, named actions and local setup grants to the
-  project. A revision covers the registered folders, preferences, actions
+  The record holds the pin, icon, named actions and local setup grants.
+  A revision covers the registered folders, preferences, actions
   and grants. Check the revision on replacement and compare the whole
   record in the write transaction. A folder check runs off the loop and
   covers the caller and each affected destination, including enclosing
@@ -2233,7 +2234,7 @@ today from the deliveries that establish these guarantees.
   on the complete launch request. Run the matching actions in order in
   the reserved thread's group. Recheck the caller, project, catalog,
   access, source, copy and branch before each step and before starting
-  the thread. Schema 36 records the review, attempted run and first use
+  the thread. Record the review, attempted run and first use
   on the copy. Reserve a supplied request ID and record each attempt
   before starting its worker. An attempt blocks direct starts in that
   copy even without a request ID. Mark the copy used in the same
@@ -2246,8 +2247,8 @@ today from the deliveries that establish these guarantees.
   [`update-project`](../lever/README.md#list-projects-and-update-project)
   operation. The person's label edits skip the folder check when sent
   without actions, setup trust or new starting choices, so a missing
-  folder never blocks them. Schema 39 adds the icon. Only the person
-  chooses it, and the revision leaves it out. A label change leaves
+  folder never blocks them. Only the person
+  chooses the icon, and the revision leaves it out. A label change leaves
   folder identity, membership and access intact. Refresh the label on
   an open draft without replacing its destination.
 - **The local record serves navigation.** The shell writes independent
@@ -3122,6 +3123,14 @@ record.
 - **Lever reaches the actions through the `crowbar` command.** It may not link `crowbar-actions`. The cost: a
   process for each call, and a catalog read at run time. What it buys: Lever
   writes no tool for an action by hand.
+- **Lever reads one version of its database.** A change to the schema raises
+  `SCHEMA_VERSION`, which is part of [the file's
+  name](../lever/README.md#which-databases-lever-opens), so Lever starts an
+  empty database and leaves the others alone. The cost: the person's threads and
+  projects are not in the new one, though the old file and every work folder
+  stay. A session its harness still lists can come back as a new thread, without
+  its project or the access it had. What it buys: the schema is one statement of
+  what is there, and no reader has to know an earlier one.
 - **Some outside programs are driven by reading what they print.** XBPS's
   tools, `wpctl`, `pw-mon`, and `sv status` have no interface but their
   text, so one module reads each. `crowbar_actions::software` holds XBPS's
@@ -3630,9 +3639,10 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 
 ### The CI classifier
 
-Every `What changed` job runs the [workflow tests](../.github/workflows/test_ci.py)
-before [`classify.py`](../.github/workflows/classify.py) reads the root
-workspace's manifests and selects jobs. A missing entry for a file read by
+Every run checks the [workflow tests](../.github/workflows/test_ci.py) in
+`Workflow`. Beside it, `What changed` runs
+[`classify.py`](../.github/workflows/classify.py), which reads the root
+workspace's manifests and selects the other jobs. A missing entry for a file read by
 another crate can therefore fail the run that introduces the reader.
 
 - **Fixtures run both ends.** CI's classifier names the crates that read each
@@ -3676,7 +3686,7 @@ another crate can therefore fail the run that introduces the reader.
   selects `verify_packages` when one of those crates, any dependency it builds
   on, or `verify.py` changes, and on weekly or full runs. See the
   [formal verification guide](development/formal-verification.md).
-- **Documentation changes** run only `What changed` and `CI passed` unless
+- **Documentation changes** run only `What changed`, `Workflow` and `CI passed` unless
   the files are inputs to code or tests. For example, `LICENSE` runs the
   theme checks and their dependents. Shipped skills run `Lab scripts` and
   select the boot check on `main`.
@@ -3751,7 +3761,7 @@ python3 -m unittest discover -s .github/workflows -p "test_*.py"
 the code still gives.
 
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
-`Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
+`Workflow`, `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
 do. `Rust` tests Lever on a runner of its own, and `Interface` does the same for
 Viewer. The other leg of each job lints every crate and saves the build cache.

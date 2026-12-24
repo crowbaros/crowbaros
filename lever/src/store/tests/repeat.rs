@@ -119,21 +119,19 @@ fn a_saved_stop_before_the_repeat_ended_keeps_earlier_progress_after_restart() {
 }
 
 #[test]
-fn schema_48_does_not_infer_a_repeat_from_an_orphaned_progress_turn() {
+fn a_deleted_child_with_no_record_of_its_prompt_is_not_taken_for_a_repeat() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     store.close().unwrap();
-    let old = rusqlite::Connection::open(&path).unwrap();
-    super::limits::before_limits(&old);
-    old.execute_batch(
-        "ALTER TABLE tasks DROP COLUMN deleted_prompt_may_have_been_sent;
-         UPDATE meta SET value='48' WHERE key='schema_version';
-         UPDATE tasks SET child_thread=NULL,child_turn=NULL,progress_turn=1,ended_at=13,
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "UPDATE tasks SET child_thread=NULL,child_turn=NULL,progress_turn=NULL,ended_at=13,
+             deleted_prompt_may_have_been_sent=NULL,
              state=CASE position WHEN 0 THEN 'interrupted' WHEN 1 THEN 'failed' ELSE 'stopped' END;
          DELETE FROM threads WHERE id<>'parent';",
     )
     .unwrap();
-    drop(old);
+    drop(db);
     for now in [14, 16] {
         let store = Store::open(&path, now).unwrap();
         let tasks = store.group_tasks("parent", "group").unwrap();
@@ -143,14 +141,6 @@ fn schema_48_does_not_infer_a_repeat_from_an_orphaned_progress_turn() {
             assert!(task.child.is_none() && task.activity.is_none() && task.progress_turn.is_none());
             assert!(crowbar_protocol::lever::RecoveryAction::for_task(task).is_none());
         }
-        assert!(
-            !store
-                .conn
-                .prepare("SELECT 1 FROM tasks WHERE progress_turn IS NOT NULL")
-                .unwrap()
-                .exists([])
-                .unwrap()
-        );
         store.close().unwrap();
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

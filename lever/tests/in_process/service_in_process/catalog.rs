@@ -254,39 +254,7 @@ fn a_changed_program_arguments_or_environment_cannot_reuse_or_revive_the_saved_c
 }
 
 #[test]
-fn upgrading_a_version_28_store_keeps_project_copies_and_adds_the_catalog() {
-    let dir = TempDir::new();
-    let path = dir.0.join("lever.db");
-    {
-        let _store = Store::open(&path, unix_now()).unwrap();
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(
-            "DROP TABLE harness_catalogs;
-             UPDATE meta SET value = '28' WHERE key = 'schema_version';
-             INSERT INTO projects (id, name) VALUES ('p-book', 'Book');
-             INSERT INTO project_copies (id,project,request_key,request,source_identity,branch,details)
-             VALUES ('copy-1','p-book','chapter','{}','book','first-chapter','{}');",
-        )
-        .unwrap();
-    }
-    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
-    read_catalog(&mut svc, &handle, &mut log, &common::home_dir(), "alpha", "high");
-    let db = rusqlite::Connection::open(&path).unwrap();
-    let (version, branch, catalogs): (u32, String, i64) = db
-        .query_row(
-            "SELECT CAST(value AS INTEGER),branch,(SELECT count(*) FROM harness_catalogs)
-             FROM meta, project_copies WHERE key = 'schema_version' AND id = 'copy-1'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    assert!(version >= 29);
-    assert_eq!(branch, "first-chapter");
-    assert_eq!(catalogs, 1);
-}
-
-#[test]
-fn upgrading_a_version_29_store_keeps_the_catalog_and_copies_and_adds_draft_receipts() {
+fn a_restart_keeps_the_catalog_project_copies_and_draft_receipts() {
     let dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap();
     {
@@ -295,9 +263,7 @@ fn upgrading_a_version_29_store_keeps_the_catalog_and_copies_and_adds_draft_rece
         drop(svc);
         let db = rusqlite::Connection::open(path).unwrap();
         db.execute_batch(
-            "DROP TABLE draft_sends;
-             UPDATE meta SET value = '29' WHERE key = 'schema_version';
-             INSERT INTO projects (id, name) VALUES ('p-book', 'Book');
+            "INSERT INTO projects (id, name) VALUES ('p-book', 'Book');
              INSERT INTO project_copies (id,project,request_key,request,source_identity,branch,details)
              VALUES ('copy-1','p-book','chapter','{}','book','first-chapter','{}');",
         )
@@ -307,15 +273,13 @@ fn upgrading_a_version_29_store_keeps_the_catalog_and_copies_and_adds_draft_rece
     for expected_receipts in [0, 1] {
         let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
         let db = rusqlite::Connection::open(path).unwrap();
-        let (version, branch, receipts): (u32, String, i64) = db
+        let (branch, receipts): (String, i64) = db
             .query_row(
-                "SELECT CAST(value AS INTEGER),branch,(SELECT count(*) FROM draft_sends)
-                 FROM meta, project_copies WHERE key = 'schema_version' AND id = 'copy-1'",
+                "SELECT branch,(SELECT count(*) FROM draft_sends) FROM project_copies WHERE id = 'copy-1'",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert!(version >= 30);
         assert_eq!(branch, "first-chapter");
         assert_eq!(receipts, expected_receipts);
         let models = json!({"op":"models","cwd":cwd});
@@ -333,23 +297,14 @@ fn upgrading_a_version_29_store_keeps_the_catalog_and_copies_and_adds_draft_rece
 }
 
 #[test]
-fn upgrading_a_version_27_store_is_repeatable_and_invalid_catalogs_are_misses() {
+fn a_saved_catalog_that_cannot_be_read_is_a_miss() {
     let dir = TempDir::new();
     let path = dir.0.join("lever.db");
     {
         let _store = Store::open(&path, unix_now()).unwrap();
         let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(
-            "DROP TABLE harness_catalogs;
-            DROP INDEX copy_owner;
-            DROP INDEX copy_reservation;
-            ALTER TABLE threads DROP COLUMN copy_id;
-            ALTER TABLE launch_requests DROP COLUMN preparing_copy;
-            DROP TABLE project_copies;
-            UPDATE meta SET value = '27' WHERE key = 'schema_version';
-            INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('kept','Keep','/',1,2);",
-        )
-        .unwrap();
+        db.execute_batch("INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('kept','Keep','/',1,2);")
+            .unwrap();
     }
     {
         let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);

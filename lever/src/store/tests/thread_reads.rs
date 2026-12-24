@@ -102,7 +102,14 @@ fn reading_turns_skips_other_threads_on_new_and_reopened_stores() {
     assert_eq!(steps, 0);
 
     let path = store.path().to_owned();
-    store
+    store.close().unwrap();
+    let reopened = Store::open(&path, 13).unwrap();
+    let (recovered, after) = read_thread(&reopened);
+    assert_eq!(after, steps);
+    assert_eq!(recovered.state, TurnState::Interrupted);
+    assert_eq!(recovered.requests[1].state, RequestState::Withdrawn);
+    assert_eq!(recovered.queued, turn.queued);
+    reopened
         .conn
         .execute_batch(
             "DROP INDEX requests_by_turn;
@@ -111,14 +118,7 @@ fn reading_turns_skips_other_threads_on_new_and_reopened_stores() {
              DROP INDEX queued_by_turn;",
         )
         .unwrap();
-    assert!(read_thread(&store).1 > steps);
-    store.close().unwrap();
-    let reopened = Store::open(&path, 13).unwrap();
-    let (recovered, after) = read_thread(&reopened);
-    assert_eq!(after, steps);
-    assert_eq!(recovered.state, TurnState::Interrupted);
-    assert_eq!(recovered.requests[1].state, RequestState::Withdrawn);
-    assert_eq!(recovered.queued, turn.queued);
+    assert!(read_thread(&reopened).1 > steps);
 }
 
 #[test]

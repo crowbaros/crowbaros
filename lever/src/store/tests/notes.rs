@@ -312,18 +312,10 @@ fn the_same_note_is_kept_once_and_a_full_project_says_so() {
 }
 
 #[test]
-fn a_v57_database_gains_notes_and_keeps_them() {
-    let store = store_in_temp("notes-upgrade");
+fn a_restart_keeps_the_projects_notes() {
+    let store = store_in_temp("notes-restart");
     let db = store.path().to_owned();
     projects(&store);
-    let before = store.projects().unwrap();
-    store
-        .conn
-        .execute_batch("DROP TABLE project_notes; UPDATE meta SET value='57' WHERE key='schema_version';")
-        .unwrap();
-    store.close().unwrap();
-    let store = Store::open(&db, 2).unwrap();
-    assert_eq!(store.projects().unwrap(), before);
     assert!(found(&store, "p-book", "", None).is_empty());
     let note = store
         .add_note("p-book", draft(NoteKind::Question, "Which format?", None), true, 3)

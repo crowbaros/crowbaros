@@ -77,7 +77,7 @@ with closing(sqlite3.connect({('file:' + database + '?mode=rw')!r}, uri=True)) a
 
 def restart_with_change(stub, action):
     session = stub.session
-    database = stub.home + '/.local/state/crowbaros/lever/lever.sqlite'
+    database = stub.lever_store()
     session.run('sv stop /var/service/crowbar-lever')
     try:
         session.wait('the drawer sees the disconnection',

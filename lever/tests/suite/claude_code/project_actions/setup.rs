@@ -191,7 +191,7 @@ fn a_copy_made_before_an_update_keeps_its_actions_trust_and_setup() {
         lever.kill_and_wait();
         let device = parts(&dir.0).0;
         let device = if renumbered { other_mount(device) } else { device };
-        save_earlier_identities(&lever.state.join("lever.sqlite"), &dir.0, device);
+        save_earlier_identities(&lever.database(), &dir.0, device);
 
         let (mut lever, mut peer) = restart(&dir.0);
         let work = dir.0.join("work");

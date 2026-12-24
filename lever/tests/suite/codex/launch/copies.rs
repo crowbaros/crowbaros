@@ -112,7 +112,7 @@ fn ordinary_launch_uses_the_chosen_root_and_probes_opens_and_prompts_in_the_copy
     assert_eq!(record["title"], "Notes review");
     assert_eq!(record["turns"][0]["message"], "Check the notes");
     assert!(record["turns"][0].get("changes").is_none(), "{record}");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let captured: i64 = db
         .query_row("SELECT count(*) FROM turn_changes", [], |r| r.get(0))
         .unwrap();
@@ -884,7 +884,7 @@ fn a_published_copy_survives_a_stop_disconnect_or_restart_before_the_receipt() {
         let mut peer = handshake(&lever.person);
         let mut watcher = handshake(&lever.surface);
         let project = open(&mut peer, &root);
-        let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+        let db = rusqlite::Connection::open(lever.database()).unwrap();
         db.execute("UPDATE projects SET default_workspace='copy' WHERE id=?1", [&project])
             .unwrap();
         let hold = dir.0.join("hold-launch-catalog");
@@ -1306,7 +1306,7 @@ fn threads_saved_before_an_update_keep_their_folders_when_the_drive_has_another_
     let first = waiting["thread_id"].as_str().unwrap();
     lever.kill_and_wait();
     let device = other_mount(parts(&dir.0).0);
-    save_earlier_identities(&lever.state.join("lever.sqlite"), &dir.0, device);
+    save_earlier_identities(&lever.database(), &dir.0, device);
 
     let mut restarted = start(&dir.0);
     let mut peer = handshake(&restarted.person);
@@ -1349,7 +1349,7 @@ fn a_first_message_stopped_after_an_update_can_be_sent_again() {
         let thread = receipt["thread_id"].as_str().unwrap();
         lever.kill_and_wait();
         let device = other_mount(parts(&dir.0).0);
-        save_earlier_identities(&lever.state.join("lever.sqlite"), &dir.0, device);
+        save_earlier_identities(&lever.database(), &dir.0, device);
 
         let lever = start(&dir.0);
         let mut peer = handshake(&lever.person);

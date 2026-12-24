@@ -39,7 +39,6 @@ def seed(stub):
     rows = [(ROUTE, TITLES[ROUTE], repo + '/src/ui', 1700000003),
             (BOOK, TITLES[BOOK], root + '/Alias/Chapters', 1700000002),
             (OTHER, TITLES[OTHER], stub.home, 1700000001)]
-    database = stub.home + '/.local/state/crowbaros/lever/lever.sqlite'
     request = stub.lever_surface
 
     def ready():
@@ -48,7 +47,7 @@ def seed(stub):
     session.wait('Lever is ready', ready)
     session.run('sv stop /var/service/crowbar-lever')
     try:
-        session.python(project_timing.seed_script(database, [], rows, answers={BOOK: SOURCE}), stub.person)
+        session.python(project_timing.seed_script(stub.lever_store(), [], rows, answers={BOOK: SOURCE}), stub.person)
     finally:
         session.run('sv start /var/service/crowbar-lever')
     session.wait('Lever reopened the saved questions', ready)

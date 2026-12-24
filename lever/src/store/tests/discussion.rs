@@ -462,21 +462,19 @@ fn promotion_keeps_the_read_only_profile_after_parent_deletion_but_removes_membe
 }
 
 #[test]
-fn schema_49_keeps_both_attached_and_promoted_children_out_of_discussions() {
+fn children_of_a_group_without_a_discussion_stay_out_of_one() {
     let store = group();
     let path = store.path().to_owned();
     store.promote("one", "first").unwrap();
     store.close().unwrap();
-    let old = rusqlite::Connection::open(&path).unwrap();
-    super::limits::before_limits(&old);
-    old.execute_batch(
-        "DROP TABLE task_messages;
-         DROP TABLE task_discussions;
-         ALTER TABLE promotions DROP COLUMN discussion_profile;
-         UPDATE meta SET value='49' WHERE key='schema_version';",
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         DELETE FROM task_discussions;
+         UPDATE promotions SET discussion_profile=0;",
     )
     .unwrap();
-    drop(old);
+    drop(db);
     for now in [21, 22] {
         let store = Store::open(&path, now).unwrap();
         let tasks = store.group_tasks("parent", "group").unwrap();

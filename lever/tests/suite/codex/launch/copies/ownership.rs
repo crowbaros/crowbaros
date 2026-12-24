@@ -141,7 +141,7 @@ fn direct_starts_cannot_enter_a_reserved_or_owned_copy_through_its_path_an_alias
     check(&mut peer, 0);
     let recover = request(json!({"project":project,"request_id":"recover",
         "workspace":{"type":"existing_copy","id":copy["id"]}}));
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch(
         "CREATE TRIGGER hold_reservation BEFORE UPDATE OF preparing_copy ON launch_requests
          WHEN OLD.preparing_copy IS NOT NULL BEGIN SELECT RAISE(ABORT, 'busy'); END;",
@@ -318,7 +318,7 @@ fn side_is_refused_for_a_thread_in_a_managed_copy_and_leaves_it_untouched() {
     );
     assert!(!dir.0.join("review-opened").exists());
     assert_eq!(list(&mut drawer).len(), threads);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let sides: i64 = db
         .query_row("SELECT count(*) FROM thread_sides", [], |r| r.get(0))
         .unwrap();

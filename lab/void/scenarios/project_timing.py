@@ -94,8 +94,7 @@ def seed_store(stub, folders, make_script, baseline=False):
     session.wait('Lever is ready', ready)
     session.run('sv stop /var/service/crowbar-lever')
     try:
-        database = stub.home + '/.local/state/crowbaros/lever/lever.sqlite'
-        session.python(make_script(database), stub.person)
+        session.python(make_script(stub.lever_store()), stub.person)
     finally:
         session.run('sv start /var/service/crowbar-lever')
     session.wait('Lever reopened the fixture', ready)

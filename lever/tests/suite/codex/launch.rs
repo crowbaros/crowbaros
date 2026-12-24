@@ -428,7 +428,7 @@ fn a_launch_receipt_does_not_grant_history_or_wait_access_outside_the_callers_pr
         assert!(!replies[index].to_string().contains(other));
     }
     assert_eq!(resume(&mut peer, other)["turns"].as_array().unwrap().len(), 1);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
         "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,child_turn)
          SELECT id,?2,1,'group','task','fixture','fixture','high',cwd,'read-only',1 FROM threads WHERE id=?1",
@@ -548,7 +548,7 @@ fn approval_shows_the_exact_launch_and_a_changed_destination_or_stop_cannot_use_
                 assert_eq!(saved["reply"], "project-saved", "{saved}");
             }
             "settings" => {
-                let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+                let db = rusqlite::Connection::open(lever.database()).unwrap();
                 db.execute("UPDATE projects SET default_workspace='copy' WHERE id=?1", [&project])
                     .unwrap();
             }
@@ -738,7 +738,7 @@ fn a_launch_does_not_take_the_implicit_harness_preferences_to_an_explicit_other_
         json!({"op":"set-new-thread","new_thread":{"instance":"desk"}}),
     );
     assert_eq!(settings["reply"], "new-thread", "{settings}");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
         "UPDATE projects SET default_model='basic',default_mode='read-only' WHERE id=?1",
         [&project],
@@ -841,7 +841,7 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
     assert_eq!(ambiguous["reply"], "error", "{ambiguous}");
     let why = ambiguous["message"].as_str().unwrap();
     assert!(why.contains("desk") && why.contains("fixture"), "{ambiguous}");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute("UPDATE projects SET default_workspace='copy' WHERE id=?1", [&project])
         .unwrap();
     let copy = call(&mut peer, request(start.clone()));

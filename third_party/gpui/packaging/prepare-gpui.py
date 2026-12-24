@@ -48,6 +48,7 @@ PATCHES = [
     "gpui-pre-0.3.15-app-tree.patch",
     "gpui-pre-0.3.15-layer-margin.patch",
     "gpui-pre-0.3.15-presentations.patch",
+    "gpui-pre-0.3.15-protocol-error.patch",
     "gpui-component-0.12.0-named-inputs.patch",
 ]
 MARKER = ".crowbaros-generated"

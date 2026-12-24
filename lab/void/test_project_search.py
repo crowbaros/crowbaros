@@ -14,7 +14,7 @@ from scenarios import project_timing
 class ProjectSearch(unittest.TestCase):
     def test_offline_changes_affect_only_the_selected_fixture_and_require_a_local_record(self):
         with tempfile.TemporaryDirectory() as tmp:
-            database = str(Path(tmp) / 'lever.sqlite')
+            database = str(Path(tmp) / 'store.sqlite')
             with closing(sqlite3.connect(database)) as db:
                 db.executescript('''
                     CREATE TABLE threads (id PRIMARY KEY,title,harness_session_id,session_instance,needs_history,cwd,project_id);
@@ -41,7 +41,7 @@ class ProjectSearch(unittest.TestCase):
         for size, history in [('small', False), ('large', False), ('large', True)]:
             with self.subTest(size=size, history=history), tempfile.TemporaryDirectory() as tmp:
                 folders, rows = project_timing.fixture(size, tmp)
-                database = str(Path(tmp) / 'lever.sqlite')
+                database = str(Path(tmp) / 'store.sqlite')
                 with closing(sqlite3.connect(database)) as db:
                     db.executescript('''
                         CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,

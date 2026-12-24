@@ -1,88 +1,5 @@
 use super::*;
-use crowbar_protocol::lever::{DelegateAccess, DelegateRequest, RecoveryAction, RecoveryState};
-use rusqlite::Connection;
-
-struct Saved {
-    kind: &'static str,
-    tools: Option<&'static str>,
-    mode: &'static str,
-    limited_to: DelegateAccess,
-}
-
-const SAVED: [Saved; 8] = [
-    saved("review", Some("files-only"), DelegateAccess::FilesOnly),
-    saved("review", None, DelegateAccess::ReadOnly),
-    saved(
-        "research",
-        Some("commands-with-scratch"),
-        DelegateAccess::CommandsWithScratch,
-    ),
-    saved("research", None, DelegateAccess::ReadOnly),
-    saved("desktop", Some("commands"), DelegateAccess::Commands),
-    saved("desktop", None, DelegateAccess::ReadOnly),
-    Saved {
-        mode: "full-access",
-        ..saved("work", None, DelegateAccess::Parent)
-    },
-    saved("work", None, DelegateAccess::Parent),
-];
-
-const fn saved(kind: &'static str, tools: Option<&'static str>, limited_to: DelegateAccess) -> Saved {
-    Saved {
-        kind,
-        tools,
-        mode: "read-only+never",
-        limited_to,
-    }
-}
-
-const STANDINGS: [&str; 3] = ["interrupted", "done", "independent"];
-
-const WITH_KINDS: &str = "
-    ALTER TABLE threads ADD COLUMN review_tools TEXT;
-    ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'review'
-        CHECK(kind IN ('review','research','desktop','work'));
-    ALTER TABLE promotions ADD COLUMN kind TEXT NOT NULL DEFAULT 'review';
-    UPDATE threads SET review_tools=(SELECT nullif(nullif(limited_to,'parent'),'read-only') FROM tasks
-        WHERE child_thread=threads.id ORDER BY child_turn DESC LIMIT 1);
-    UPDATE task_groups SET kind=CASE
-        WHEN EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id AND limited_to='parent') THEN 'work'
-        WHEN EXISTS (SELECT 1 FROM task_discussions WHERE group_id=task_groups.id) THEN 'research'
-        ELSE 'review' END;
-    UPDATE promotions SET kind=(SELECT g.kind FROM task_groups g WHERE g.id=promotions.group_id);";
-
-const WITHOUT_LIMITS: &str = "
-    UPDATE turns SET origin=(SELECT g.kind FROM task_groups g JOIN tasks t ON t.group_id=g.id
-        WHERE t.child_thread=turns.thread_id AND t.child_turn=turns.turn_number) WHERE origin='assignment';
-    DROP INDEX tasks_with_parent_access;
-    ALTER TABLE tasks DROP COLUMN limited_to;
-    ALTER TABLE promotions DROP COLUMN limited_to;";
-
-pub(super) fn before_limits(store: &Connection) {
-    store.execute_batch(WITH_KINDS).unwrap();
-    store.execute_batch(WITHOUT_LIMITS).unwrap();
-}
-
-pub(super) fn was(store: &Connection, child: &str, kind: &str) {
-    for (count, change) in [
-        (
-            1,
-            "UPDATE task_groups SET kind=?2 WHERE id=(SELECT group_id FROM tasks WHERE child_thread=?1)",
-        ),
-        (
-            1,
-            "UPDATE turns SET origin=?2 WHERE thread_id=?1 AND origin IN ('review','research','desktop','work')",
-        ),
-        (0, "UPDATE promotions SET kind=?2 WHERE child_thread=?1"),
-    ] {
-        assert!(store.execute(change, [child, kind]).unwrap() >= count, "{child} {kind}");
-    }
-}
-
-pub(super) const BEFORE_EACH_RESULT: &str = "
-    ALTER TABLE task_groups DROP COLUMN report; ALTER TABLE task_groups DROP COLUMN on_hold;
-    ALTER TABLE task_groups DROP COLUMN heard_turn; ALTER TABLE tasks DROP COLUMN return_turn;
-    ALTER TABLE tasks DROP COLUMN read_turn; ALTER TABLE tasks DROP COLUMN notice_turn;";
+use crowbar_protocol::lever::{DelegateAccess, DelegateRequest, RecoveryAction};
 
 pub(super) fn task() -> DelegateGroup {
     let request: DelegateRequest = serde_json::from_value(serde_json::json!({
@@ -126,23 +43,6 @@ pub(super) fn ordinary(child: &str, mode: &str) -> DelegatePlan {
     }
 }
 
-fn give(store: &Store, saved: &Saved, parent: &str, child: &str) -> String {
-    let mut request = task();
-    request.thread = parent.into();
-    request.messages = saved.kind == "research";
-    let plan = if saved.kind == "work" {
-        ordinary(child, saved.mode)
-    } else {
-        limited(child, DelegateAccess::Commands)
-    };
-    let (_, tasks) = store.begin_group(&request, &folder(), &[plan], true, 12).unwrap();
-    tasks[0].id.clone()
-}
-
-fn column(store: &Store, query: &str, id: &str) -> String {
-    store.conn.query_row(query, [id], |row| row.get(0)).unwrap()
-}
-
 fn check_session(store: &Store, child: &str, limited_to: DelegateAccess, collaborate: bool, independent: bool) {
     let session = store.limited_session(child, "work").unwrap();
     assert_eq!(
@@ -158,160 +58,6 @@ fn check_session(store: &Store, child: &str, limited_to: DelegateAccess, collabo
         (limited_to, independent),
         "{child}"
     );
-}
-
-fn kinds_at(version: u32) -> Vec<&'static str> {
-    [("review", 0), ("research", 20), ("desktop", 52), ("work", 62)]
-        .into_iter()
-        .filter(|(_, since)| *since <= version)
-        .map(|(kind, _)| kind)
-        .collect()
-}
-
-fn rewind(path: &std::path::Path, version: u32, children: &[(&Saved, &str, String, String, String)]) {
-    let earlier = Connection::open(path).unwrap();
-    before_limits(&earlier);
-    let kinds = kinds_at(version).join("','");
-    earlier
-        .execute_batch(&format!(
-            "ALTER TABLE task_groups DROP COLUMN kind;
-             ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('{kinds}'));"
-        ))
-        .unwrap();
-    for (saved, _, _, child, _) in children {
-        was(&earlier, child, saved.kind);
-        earlier
-            .execute(
-                "UPDATE threads SET review_tools=?1 WHERE id=?2",
-                params![saved.tools, child],
-            )
-            .unwrap();
-    }
-    if version < 67 {
-        earlier.execute_batch(BEFORE_EACH_RESULT).unwrap();
-    }
-    if version < 63 {
-        earlier.execute_batch(super::work::BEFORE_OVERLAPS).unwrap();
-    }
-    if version < 50 {
-        earlier
-            .execute_batch("ALTER TABLE threads DROP COLUMN review_tools;")
-            .unwrap();
-    }
-    earlier
-        .execute(
-            "UPDATE meta SET value=?1 WHERE key='schema_version'",
-            [version.to_string()],
-        )
-        .unwrap();
-}
-
-fn no_kind_is_left(store: &Store) {
-    for (table, column) in [
-        ("task_groups", "kind"),
-        ("promotions", "kind"),
-        ("threads", "review_tools"),
-    ] {
-        let found: bool = store
-            .conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
-                [table, column],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(!found, "{table}.{column}");
-    }
-}
-
-#[test]
-fn an_upgrade_keeps_what_each_saved_child_may_do_and_what_it_found() {
-    for from in [49, 50, 51, 52, 66, 67] {
-        let store = store_in_temp(&format!("limits-{from}"));
-        let path = store.path().to_owned();
-        let known = kinds_at(from);
-        let mut children = Vec::new();
-        for (index, saved) in SAVED
-            .iter()
-            .enumerate()
-            .filter(|(_, saved)| known.contains(&saved.kind))
-        {
-            for standing in STANDINGS {
-                let child = format!("{}-{index}-{standing}", saved.kind);
-                let parent = format!("parent-of-{child}");
-                begin_thread(&store, &parent, "Check");
-                let id = give(&store, saved, &parent, &child);
-                if standing != "interrupted" {
-                    store
-                        .conn
-                        .execute("UPDATE turns SET answer='Found it' WHERE thread_id=?1", [&child])
-                        .unwrap();
-                    store.finish_turn(&child, 1, &TurnState::Done, None, 24).unwrap();
-                    store.finish_task(&child, 1, 24).unwrap();
-                }
-                if standing == "independent" {
-                    assert!(!store.promote(&child, &id).unwrap().is_empty());
-                }
-                store
-                    .create_turn(
-                        &parent,
-                        "Research results for turn 1.",
-                        None,
-                        Some(TurnOrigin::TaskResult),
-                        25,
-                    )
-                    .unwrap();
-                children.push((saved, standing, parent, child, id));
-            }
-        }
-        store.close().unwrap();
-        rewind(&path, from, &children);
-        for now in [30, 40] {
-            let store = Store::open(&path, now).unwrap();
-            no_kind_is_left(&store);
-            for (saved, standing, parent, child, id) in &children {
-                let independent = *standing == "independent";
-                let limited_to = if saved.limited_to.limited() && from < 50 {
-                    DelegateAccess::ReadOnly
-                } else {
-                    saved.limited_to
-                };
-                check_session(&store, child, limited_to, saved.kind == "research", independent);
-                let turn =
-                    "SELECT origin||' '||message FROM turns WHERE thread_id=?1 ORDER BY turn_number DESC LIMIT 1";
-                assert!(column(&store, turn, child).starts_with("assignment "), "{from} {child}");
-                assert_eq!(
-                    column(&store, turn, parent),
-                    "task-result Research results for turn 1.",
-                    "{from} {child}"
-                );
-                let (_, task) = store.task_for_child(child).unwrap().unwrap();
-                assert_eq!((task.access, task.mode.as_str()), (limited_to, saved.mode));
-                let recovery = task.recovery.map(|recovery| recovery.state);
-                if *standing == "interrupted" {
-                    let expected = if limited_to.limited() {
-                        RecoveryState::Unsent
-                    } else {
-                        RecoveryState::Held
-                    };
-                    assert_eq!(recovery, Some(expected), "{from} {child}");
-                } else {
-                    let page = TaskResultPage {
-                        task: id.clone(),
-                        offset: 0,
-                    };
-                    let result = store.task_result(parent, &page).unwrap().unwrap();
-                    assert_eq!(result.answer.as_deref(), Some("Found it"), "{from} {child}");
-                    assert!(!matches!(
-                        recovery,
-                        Some(RecoveryState::Unsent | RecoveryState::Uncertain)
-                    ));
-                }
-            }
-            store.close().unwrap();
-        }
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
 }
 
 fn open_in(standing: &str, store: &Store, child: &str, id: &str) {
@@ -396,10 +142,8 @@ fn a_group_with_both_accesses_keeps_each_ones_own_after_every_start() {
     };
     check(&store);
     store.close().unwrap();
-    Connection::open(&path).unwrap().execute_batch(WITH_KINDS).unwrap();
     for now in [30, 40] {
         let store = Store::open(&path, now).unwrap();
-        no_kind_is_left(&store);
         check(&store);
         let offered = |child: &str| {
             let task = store.task_for_child(child).unwrap().unwrap().1;

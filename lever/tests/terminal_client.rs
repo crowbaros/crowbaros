@@ -9,6 +9,7 @@
     reason = "tests read the uid, open and poll a pseudo-terminal, and signal the client they start through libc"
 )]
 
+use crowbar_lever::store::database_in;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
@@ -767,7 +768,7 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     let mut client = Running::start(lab.agent(&["Private brief"]));
     client.wait_for_out("Private answer");
     let child = only_thread(&lab);
-    let mut db = rusqlite::Connection::open(lab.state().join("lever.sqlite")).unwrap();
+    let mut db = rusqlite::Connection::open(database_in(&lab.state())).unwrap();
     let tx = db.transaction().unwrap();
     tx.execute_batch(
         "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('parent','Plan','/tmp',1,2);
@@ -2179,7 +2180,7 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
     let tasks = |thread: &str| lab.run(&["tasks", thread], "");
     assert_eq!(tasks(&parent).out, "No tasks for this thread.\n");
     assert_eq!(tasks("absent").status, 1);
-    let mut db = rusqlite::Connection::open(lab.state().join("lever.sqlite")).unwrap();
+    let mut db = rusqlite::Connection::open(database_in(&lab.state())).unwrap();
     db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
     let tx = db.transaction().unwrap();
     tx.execute_batch(
@@ -2759,7 +2760,7 @@ fn a_folder_named_in_a_terminal_keeps_the_projects_start_and_a_copy_outlives_the
     let project = query(json!({"op":"open-project","path":book}))["project"].clone();
     let added = query(json!({"op":"add-project-folder","project":project,"path":art}));
     assert_eq!(added["reply"], "project-saved", "{added}");
-    rusqlite::Connection::open(lab.directory.join("state/lever.sqlite"))
+    rusqlite::Connection::open(database_in(&lab.state()))
         .unwrap()
         .execute("UPDATE projects SET default_workspace='copy'", [])
         .unwrap();
@@ -2826,7 +2827,7 @@ fn a_repeated_launch_returns_its_thread_whatever_the_project_starts_with_now() {
     let project = query(json!({"op":"open-project","path":book}))["project"].clone();
     let added = query(json!({"op":"add-project-folder","project":project,"path":art}));
     assert_eq!(added["reply"], "project-saved", "{added}");
-    let database = rusqlite::Connection::open(lab.directory.join("state/lever.sqlite")).unwrap();
+    let database = rusqlite::Connection::open(database_in(&lab.state())).unwrap();
     let starts_with = |choice: &str| {
         database
             .execute("UPDATE projects SET default_workspace=?1", [choice])

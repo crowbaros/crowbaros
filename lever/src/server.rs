@@ -14,7 +14,7 @@ use crate::log::{Event, Log};
 use crate::probe::SystemInstanceProber;
 use crate::service::{self, HarnessKey, Service, unix_now};
 use crate::settings::{self, SettingsManager};
-use crate::store::Store;
+use crate::store::{Store, database_in};
 use crate::sys::{self, SignalPipe};
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::Event as WireEvent;
@@ -628,7 +628,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         ensure_private_dir(parent)?;
     }
 
-    let store = Store::open(&options.state.join("lever.sqlite"), unix_now())?;
+    let store = Store::open(&database_in(&options.state), unix_now())?;
 
     let person_channel = Channel {
         peer: "the person",

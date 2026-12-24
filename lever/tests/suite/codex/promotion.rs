@@ -212,7 +212,7 @@ fn a_failed_promotion_leaves_stop_attached_and_a_late_one_cannot_revive_the_task
     ] {
         assert_eq!(call(&mut peer, request)["reply"], "error");
     }
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     crate::common::refuse_writes(&db, "INSERT ON promotions");
     assert_eq!(call(&mut peer, promote(&receipt))["code"], "storage-error");
     db.execute_batch("DROP TRIGGER refused").unwrap();
@@ -340,7 +340,7 @@ fn promotion_cannot_overtake_a_stop_that_lever_has_yet_to_save() {
     resume(&mut watcher, &parent);
     let receipt = call(&mut peer, limited_task(&parent, "retry", "wait"));
     wait_until("review prompt", || dir.0.join("reviews").exists());
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     crate::common::refuse_writes(&db, "UPDATE OF stop_scope ON tasks");
     let stop = call(&mut peer, json!({"op":"stop","thread":parent}));
     assert_eq!(stop["code"], "storage-error", "{stop}");
@@ -363,7 +363,7 @@ fn a_promoted_child_stays_out_of_the_cached_stop_path_when_storage_is_unavailabl
     let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_for_part(&dir.0, 1);
     assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch("ALTER TABLE tasks RENAME TO offline_tasks").unwrap();
     let stop = call(&mut peer, json!({"op":"stop","thread":parent}));
     db.execute_batch("ALTER TABLE offline_tasks RENAME TO tasks").unwrap();

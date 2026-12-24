@@ -19,7 +19,7 @@ class Fixtures(unittest.TestCase):
                 self.assertEqual((len(folders), len(rows)), counts)
                 self.assertEqual((folders, rows), drawer.fixture(size))
                 self.assertTrue(all(folder.startswith('/tmp/crowbar-project-timing/') for folder in folders))
-                database = tmp + '/lever.sqlite'
+                database = tmp + '/store.sqlite'
                 with closing(sqlite3.connect(database)) as db:
                     db.executescript('''
                         CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,
@@ -47,6 +47,7 @@ class Fixtures(unittest.TestCase):
         projects = [dict(primary=path, name=Path(path).name, id=str(i)) for i, path in enumerate(folders)]
         threads = [dict(thread=tid, title=title, cwd=path, turns=1, state='done') for tid, title, path, _ in rows]
         stub = Mock(home='/home/person', person='person')
+        stub.lever_store.return_value = '/home/person/store.sqlite'
 
         def wait(name, probe):
             value = probe()

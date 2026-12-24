@@ -111,7 +111,7 @@ fn a_task_rejects_unknown_targets_and_incompatible_access_before_launch() {
         request["assignments"][0]["context"] = context;
         assert_eq!(call(&mut peer, request)["code"], "invalid-request");
     }
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute("UPDATE threads SET mode='configured' WHERE id=?1", [&parent])
         .unwrap();
     let refusal = call(&mut peer, with_context(&parent, "blocked"));
@@ -624,7 +624,7 @@ fn only_an_idle_matching_child_of_this_parent_can_take_more_work() {
         invalid["assignments"][0]["continue_child"] = malformed;
         assert_eq!(call(&mut peer, invalid)["code"], "invalid-request");
     }
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     for (field, value) in [
         ("archived", "1"),
         ("waits_stopped", "1"),
@@ -831,62 +831,20 @@ fn an_unavailable_session_keeps_the_earlier_result_without_sending_the_next_brie
 }
 
 #[test]
-fn a_v22_child_keeps_its_receipt_and_can_be_reassigned_after_upgrading() {
+fn a_child_keeps_its_receipt_and_can_be_reassigned_once_the_parents_access_is_confirmed_again() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = delegate_parent(&dir.0);
     let request = with_context(&parent, "original");
     let first = call(&mut peer, request.clone());
     let child = first["tasks"][0]["child"].as_str().unwrap();
-    let mut original = task_ended(&mut peer, &first);
-    if let Some(obj) = original.as_object_mut() {
-        obj.remove("at");
-        obj.remove("order");
-    }
+    let original = task_ended(&mut peer, &first);
     turn_events(&mut peer, &parent, 2);
-    let db = lever.state.join("lever.sqlite");
+    let db = lever.database();
     lever.kill_and_wait();
-    let old = rusqlite::Connection::open(&db).unwrap();
-    old.execute_batch(
-        "ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research'));
-         UPDATE task_groups SET kind='research';
-         ALTER TABLE threads ADD COLUMN review_tools TEXT;
-         UPDATE threads SET review_tools=(SELECT limited_to FROM tasks WHERE child_thread=threads.id);
-         DROP TABLE promotions;
-         DROP INDEX tasks_with_parent_access;
-         UPDATE meta SET value='22' WHERE key='schema_version';
-         ALTER TABLE threads DROP COLUMN access_session_id;
-         ALTER TABLE task_groups DROP COLUMN folder_id;
-         UPDATE turns SET origin=NULL WHERE thread_id IN (SELECT child_thread FROM tasks);
-         ALTER TABLE tasks RENAME TO saved_assignments;
-         CREATE TABLE IF NOT EXISTS tasks (
-             id TEXT PRIMARY KEY NOT NULL,
-             group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
-             position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 2),
-             instance TEXT NOT NULL,
-             model TEXT NOT NULL,
-             effort TEXT,
-             cwd TEXT NOT NULL,
-             access TEXT NOT NULL,
-             state TEXT NOT NULL CHECK (state IN ('starting','working','done','failed','stopped','interrupted','refused')),
-             created_at INTEGER NOT NULL,
-             ended_at INTEGER,
-             error TEXT,
-             child_thread TEXT UNIQUE,
-             child_turn INTEGER,
-             FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
-             UNIQUE(group_id, position),
-             CHECK ((child_thread IS NULL) = (child_turn IS NULL)),
-             CHECK (state <> 'refused' OR child_thread IS NULL),
-             CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
-         );
-         ALTER TABLE tasks ADD COLUMN purpose TEXT;
-         ALTER TABLE tasks ADD COLUMN stop_scope TEXT CHECK(stop_scope IN ('thread','task'));
-         INSERT INTO tasks SELECT id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,error,child_thread,child_turn,purpose,stop_scope FROM saved_assignments;
-         DROP TABLE saved_assignments;
-         CREATE INDEX active_tasks ON tasks(group_id) WHERE ended_at IS NULL;",
-    )
-    .unwrap();
-    drop(old);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("UPDATE threads SET access_session_id=NULL; UPDATE task_groups SET folder_id=NULL;")
+        .unwrap();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
     assert_eq!(call(&mut peer, request), first);
