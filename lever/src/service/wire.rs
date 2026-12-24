@@ -316,6 +316,7 @@ pub(super) fn subagent_text_event(
     subagent_id: &str,
     role: &str,
     text: String,
+    seq: Option<u64>,
 ) -> EventFrame {
     wire::Event::SubagentText {
         thread: thread_id.to_string(),
@@ -323,6 +324,7 @@ pub(super) fn subagent_text_event(
         subagent: subagent_id.to_string(),
         role: role.to_string(),
         text,
+        seq,
     }
     .into()
 }
@@ -741,6 +743,7 @@ fn subagent_wire(s: &SubagentRecord) -> SubagentWire {
             .map(|m| SubagentMessage {
                 role: m.role.clone(),
                 text: m.text.clone(),
+                seq: m.seq,
                 videos: m.videos.clone(),
             })
             .collect(),

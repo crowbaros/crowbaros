@@ -49,7 +49,7 @@ fn a_store_from_before_notices_keeps_its_groups_together_and_announces_none_of_t
              ALTER TABLE tasks DROP COLUMN notice_turn; ALTER TABLE task_groups DROP COLUMN report;
              ALTER TABLE task_groups DROP COLUMN on_hold;
              ALTER TABLE notes DROP COLUMN at; ALTER TABLE notes DROP COLUMN activity_seq;
-             UPDATE meta SET value='65' WHERE key='schema_version';",
+             UPDATE meta SET value='66' WHERE key='schema_version';",
         )
         .unwrap();
     drop(earlier);

@@ -299,6 +299,7 @@ impl AgentSurface {
                                         .children(row),
                                 );
                             }
+                            agent::TimelineItem::Prompt { .. } => {}
                             agent::TimelineItem::Subagent(sub) => {
                                 let waits_on_person = turn.requests.iter().any(|r| {
                                     r.subagent.as_deref() == Some(sub.id.as_str())

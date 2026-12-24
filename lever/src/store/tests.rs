@@ -1583,7 +1583,7 @@ fn reading_one_subagents_messages_skips_other_subagents_and_needs_no_sort() {
     let reopened = Store::open(&path, 11).unwrap();
     check(&reopened);
     reopened
-        .append_subagent_message("t-1", "s-1", "answer", " it.", 12)
+        .append_subagent_message("t-1", "s-1", "answer", " it.", false, 12)
         .unwrap();
     let thread = reopened.get_thread("t-1").unwrap().unwrap();
     let children = &thread.turns[0].subagents;
@@ -1626,7 +1626,10 @@ fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_pa
             )
             .unwrap()
     };
-    let say = |role: &str, text: &str| store.append_subagent_message("t-s", &sub.id, role, text, 13).unwrap();
+    let say = |role: &str, text: &str| {
+        let stored = store.append_subagent_message("t-s", &sub.id, role, text, false, 13);
+        stored.unwrap().map(|(lead, _)| lead)
+    };
 
     assert_eq!(say("prompt", "Check the layout"), Some(""));
     assert_eq!(act("call-0", "done").at, Some(0));

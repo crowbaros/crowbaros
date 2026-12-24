@@ -699,6 +699,12 @@ impl AgentState {
         })
     }
 
+    pub(crate) fn has_subagent_shimmer(&self, id: &str) -> bool {
+        self.find_subagent(id).is_some_and(|(turn, sub)| {
+            turn.open_requests_of(id).next().is_none() && sub.live_footer(turn).is_some_and(|footer| footer.has_rows())
+        })
+    }
+
     fn child_work(&self, owner: Option<&str>) -> bool {
         owner.is_some_and(|owner| {
             self.threads
@@ -1811,6 +1817,12 @@ impl AgentState {
 
     pub(crate) fn task_parent(&self) -> Option<&TaskParent> {
         self.thread_instance.parent.as_deref()
+    }
+
+    pub(crate) fn assignment_of<'a>(&'a self, turn: &'a Turn) -> Option<&'a crowbar_protocol::lever::TaskKind> {
+        turn.assignment
+            .as_ref()
+            .or_else(|| self.task_parent().filter(|_| turn.turn == 1).map(|link| &link.kind))
     }
 
     pub(crate) fn visible_parent(&self) -> Option<&TaskParent> {

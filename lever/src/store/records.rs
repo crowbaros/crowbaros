@@ -1039,6 +1039,8 @@ pub struct SteerRecord {
 pub struct SubagentMessageRecord {
     pub role: String,
     pub text: String,
+    /// Where it begins, in the sequence the subagent's acts share.
+    pub seq: Option<u64>,
     /// The local videos `text` embeds, as [`TurnRecord::videos`] has them.
     pub videos: Vec<crowbar_protocol::lever::VideoWire>,
 }

@@ -4,6 +4,7 @@ use super::{Scene, Then, videos, viewed};
 use crate::{
     agent::{
         AgentEvent, AgentIntent, ShareAudit, ShareRequest, ThreadAction,
+        controller::BriefPlace,
         types::{
             ActState, ModeInfo, Offer, Request, RequestAnswer, RequestQuestion, RequestQuestionOption, RequestState,
             ResumedThread, StatusInfo, TurnState, unix_now,
@@ -1872,6 +1873,8 @@ pub(super) fn scene(name: &str) -> Scene {
         | "reviews-return-interrupted"
         | "reviews-stopped"
         | "review-child"
+        | "review-brief"
+        | "review-brief-whole"
         | "review-child-retrying"
         | "review-question"
         | "review-finding"
@@ -1885,6 +1888,34 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
         },
+        "subagent-work"
+        | "subagent-work-open"
+        | "subagent-work-folded"
+        | "subagent-prompt"
+        | "subagent-prompt-whole" => {
+            let prompt = BriefPlace::Prompt {
+                subagent: "sub-retry".into(),
+                message: 0,
+            };
+            let mut then = vec![ThreadAction::Subagent("sub-retry".into())];
+            match name {
+                "subagent-work-open" => then.extend([
+                    ThreadAction::WorkBurst("burst:sw-1".into()),
+                    ThreadAction::Act("sw-3".into()),
+                    ThreadAction::Act("sw-7".into()),
+                ]),
+                "subagent-work-folded" => then.push(ThreadAction::ToggleSubagentFooter("sub-retry".into())),
+                "subagent-prompt" => then.push(ThreadAction::Brief(prompt)),
+                "subagent-prompt-whole" => {
+                    then.extend([ThreadAction::Brief(prompt.clone()), ThreadAction::BriefWhole(prompt)]);
+                }
+                _ => {}
+            }
+            Scene {
+                events: with(subagent_work_thread()),
+                then: then.into_iter().map(action).collect(),
+            }
+        }
         "subagents-open" => Scene {
             events: with(subagents_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
@@ -2316,7 +2347,10 @@ fn reviews(name: &str) -> Scene {
             child.effort.clone_from(&row.effort);
             child.mode.clone_from(&row.mode);
             failure = Some(child);
-        } else if ((matches!(name, "review-child" | "review-child-retrying" | "work-child") || evidence)
+        } else if ((matches!(
+            name,
+            "review-child" | "review-brief" | "review-brief-whole" | "review-child-retrying" | "work-child"
+        ) || evidence)
             && id == "restart")
             || (name == "review-question" && id == "tests")
         {
@@ -2345,6 +2379,9 @@ fn reviews(name: &str) -> Scene {
                     &work.answer,
                     vec![act("a3", "read", "tests/test_recovery.py", ActState::Working, None)],
                 ));
+            }
+            if name.starts_with("review-brief") {
+                work.message = LONG_BRIEF.into();
             }
             if waits {
                 work.answer.clear();
@@ -2545,6 +2582,16 @@ fn reviews(name: &str) -> Scene {
             ))));
         }
         return Scene { events, then };
+    }
+    if name.starts_with("review-brief") {
+        then.push(Then::Intent(AgentIntent::Action(ThreadAction::Brief(
+            BriefPlace::Turn(1),
+        ))));
+        if name == "review-brief-whole" {
+            then.push(Then::Intent(AgentIntent::Action(ThreadAction::BriefWhole(
+                BriefPlace::Turn(1),
+            ))));
+        }
     }
     if name == "review-question" {
         then.push(Then::Draft("Restart after the second attempt"));

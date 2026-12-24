@@ -1166,6 +1166,9 @@ impl RequestWire {
 pub struct SubagentMessage {
     pub role: String,
     pub text: String,
+    /// Where the message begins among the subagent's messages and acts.
+    #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
     /// The local videos `text` embeds, in order.
     #[serde(
         default,
