@@ -3547,6 +3547,8 @@ began, all named the same way, and `comparison`, which is `complete`, `partial` 
   can't tell.
 - An edit the parent made before the child began, or after its results came
   back, is no overlap.
+- A child made [independent](#promote) is still compared while its assigned turn
+  runs, since it works in the same folder.
 - Two names for one file, through a link, count as two files.
 
 The [work checks](tests/in_process/service_in_process/thread_actions/work.rs)

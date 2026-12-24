@@ -380,3 +380,41 @@ fn what_the_parent_changes_after_the_results_is_its_own() {
     assert!(family.warnings("one").is_empty());
     family.close();
 }
+
+#[test]
+fn an_edit_and_an_assignment_in_one_second_keep_their_order() {
+    let family = Family::new("overlap-second");
+    family.store.create_turn("parent", "Go on", None, None, 12).unwrap();
+    family.edits("parent", 2, "a.md", 12);
+    family.give("one", &["a.md"]);
+    assert!(family.edits("one", 1, "a.md", 12).is_empty());
+    assert!(family.warnings("one").is_empty());
+    assert_eq!(family.edits("parent", 2, "a.md", 12).len(), 1);
+    assert_eq!(family.warnings("one"), ["a.md also edited by the parent."]);
+    family.close();
+}
+
+#[test]
+fn an_independent_child_is_still_warned_about_the_folder_it_shares() {
+    let family = Family::new("overlap-independent");
+    family.give("one", &[]);
+    family.give("two", &[]);
+    let (_, task) = family.store.child_assignment("one", Some(1)).unwrap().unwrap();
+    assert!(!family.store.promote("one", &task.id).unwrap().is_empty());
+    family.edits("one", 1, "a.md", 13);
+    assert_eq!(family.edits("two", 1, "a.md", 14).len(), 2);
+    assert_eq!(family.warnings("two"), ["a.md also edited by “Work with one”."]);
+    family.close();
+}
+
+#[test]
+fn a_file_a_working_child_edited_before_the_other_began_is_still_shared() {
+    let family = Family::new("overlap-earlier");
+    family.give("one", &[]);
+    family.edits("one", 1, "a.md", 12);
+    family.give("two", &["a.md"]);
+    assert_eq!(family.warnings("two"), ["a.md may also be changed by “Work with one”."]);
+    family.edits("two", 1, "a.md", 14);
+    assert_eq!(family.warnings("one"), ["a.md also edited by “Work with two”."]);
+    family.close();
+}

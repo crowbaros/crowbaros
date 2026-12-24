@@ -699,6 +699,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
                  path TEXT NOT NULL,
                  edited_at INTEGER NOT NULL,
+                 newest_turn INTEGER NOT NULL,
                  PRIMARY KEY(turn_id,path)
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS work_overlaps (
