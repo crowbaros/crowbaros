@@ -306,22 +306,14 @@ impl Service {
                 return refused("The child’s session no longer matches its read-only access.");
             }
         }
-        if let Ok(Some(link)) = &link
-            && link.work
-        {
-            let mode = self.mode_alone(link);
-            if mode != link.mode
-                && let Err(err) = self.record().set_side_mode(child, &mode, &mode)
-            {
-                return storage(err);
-            }
-        }
-        let mode = match link {
-            Ok(Some(link)) => self.side_mode(&link).unwrap_or(link.mode),
-            _ => String::new(),
+        let (before, mode) = match link {
+            Ok(Some(link)) => (link.mode.clone(), self.mode_alone(&link)),
+            _ => Default::default(),
         };
         let promoted = match task {
-            Some(expected) => self.record().promote(child, expected),
+            Some(expected) => self
+                .record()
+                .promote(child, expected, Some(&mode).filter(|_| mode != before)),
             None => self.record().promote_side(child, &source, &mode).map(|changed| {
                 if changed {
                     vec![thread_updated(child, ThreadChange::default())]

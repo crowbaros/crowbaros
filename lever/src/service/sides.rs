@@ -102,23 +102,32 @@ impl Service {
         )
     }
 
-    /// The mode a child keeps when it becomes independent. One that Lever
-    /// cannot hold to the parent's access asks the person first from then on.
+    /// The mode a thread keeps when it becomes independent, which its parent's
+    /// access limits a last time, also while the parent is archived or works in
+    /// another folder. A child that Lever cannot compare with its parent asks
+    /// the person first from then on.
     pub(super) fn mode_alone(&self, link: &SideLink) -> String {
-        self.side_mode(link).unwrap_or_else(|_| {
-            let comparable = !link.work
-                || self
-                    .parent_kind(link)
-                    .zip(self.parent_mode(link))
-                    .is_some_and(|(kind, ceiling)| self.same_kind(link, kind) || has_full_access(kind, ceiling));
-            match AccessMode::parse(&link.mode) {
-                _ if comparable => link.mode.clone(),
+        if let Ok(mode) = self.side_mode(link) {
+            return mode;
+        }
+        if !link.work {
+            return link.mode.clone();
+        }
+        let ceiling = self
+            .parent_mode(link)
+            .map_or_else(String::new, |mode| self.access_now(&link.parent, mode));
+        if self.within_parent(link, &link.mode, &ceiling) {
+            return link.mode.clone();
+        }
+        self.parent_kind(link)
+            .filter(|parent| self.same_kind(link, *parent))
+            .and_then(|_| limited(&link.mode, &ceiling))
+            .unwrap_or_else(|| match AccessMode::parse(&link.mode) {
                 Some(mode) if mode.writes == WriteScope::ReadOnly => link.mode.clone(),
                 Some(_) => "read-only".into(),
                 None if link.mode == "plan" => link.mode.clone(),
                 None => "ask-first".into(),
-            }
-        })
+            })
     }
 
     fn same_kind(&self, link: &SideLink, parent: HarnessKind) -> bool {

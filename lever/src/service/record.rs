@@ -1869,14 +1869,29 @@ impl<'a> Recorder<'a> {
         Ok(promoted)
     }
 
-    pub(super) fn promote(&mut self, thread: &str, task: &str) -> Result<Vec<Broadcast>, String> {
-        let assignments = self.store.promote(thread, task)?;
+    pub(super) fn promote(
+        &mut self,
+        thread: &str,
+        task: &str,
+        mode: Option<&String>,
+    ) -> Result<Vec<Broadcast>, String> {
+        let assignments = self.store.promote_in(thread, task, mode.map(String::as_str))?;
+        let lowered = mode.filter(|_| !assignments.is_empty()).map(|mode| {
+            thread_updated(
+                thread,
+                ThreadChange {
+                    mode: Some(mode.clone()),
+                    ..ThreadChange::default()
+                },
+            )
+        });
         if !assignments.is_empty() {
             self.turns.remember_parent(thread, None);
         }
         Ok(assignments
             .into_iter()
             .map(|(parent, summary)| task_event(parent, summary))
+            .chain(lowered)
             .collect())
     }
 

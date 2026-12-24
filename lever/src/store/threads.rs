@@ -431,7 +431,18 @@ impl Store {
         Ok(self.review_thread(thread)?.map(|(parent, _)| parent))
     }
 
+    #[cfg(test)]
     pub(crate) fn promote(&self, thread: &str, task: &str) -> Result<Vec<(String, TaskSummary)>, String> {
+        self.promote_in(thread, task, None)
+    }
+
+    /// Makes a child independent, in `mode` when it cannot keep its own.
+    pub(crate) fn promote_in(
+        &self,
+        thread: &str,
+        task: &str,
+        mode: Option<&str>,
+    ) -> Result<Vec<(String, TaskSummary)>, String> {
         self.all_or_none("make the thread independent", || {
             let changed = self.conn.execute(
                 &format!("{REVIEW_THREADS}
@@ -449,6 +460,17 @@ impl Store {
             ).map_err(|e| format!("could not make the thread independent: {e}"))?;
             if changed == 0 {
                 return Ok(Vec::new());
+            }
+            if let Some(mode) = mode {
+                self.conn
+                    .execute("UPDATE threads SET mode=?1 WHERE id=?2", params![mode, thread])
+                    .and_then(|_| {
+                        self.conn.execute(
+                            "UPDATE promotions SET access=?1 WHERE child_thread=?2",
+                            params![mode, thread],
+                        )
+                    })
+                    .map_err(|e| format!("could not lower the thread's access: {e}"))?;
             }
             self.assignments_for_child(thread)
         })

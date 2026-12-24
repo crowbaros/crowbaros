@@ -932,3 +932,73 @@ fn independence_never_widens_a_child_that_plans() {
     assert_eq!(working.promote()["reply"], "ok");
     assert_eq!(working.mode(), "plan");
 }
+
+fn archive(working: &mut Working, thread: &str, archived: bool) {
+    let request = json!({"op":"archive","thread":thread,"archived":archived});
+    let reply = person(&mut working.pair, &request);
+    assert_eq!(reply["reply"], "archived", "{reply}");
+}
+
+#[test]
+fn an_archived_child_or_parent_is_checked_again_when_it_is_restored() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    working.end(&child, 1);
+    archive(&mut working, &child, true);
+    working.reports(&parent, "main", "ask-first");
+    working.pair.service.on_wake(&mut working.pair.log);
+    archive(&mut working, &child, false);
+    assert_eq!(working.mode(), "ask-first");
+
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    working.end(&child, 1);
+    working.end(&parent, 1);
+    assert!(working.prompt_in(&parent, 2).is_some());
+    working.end(&parent, 2);
+    archive(&mut working, &parent, true);
+    working
+        .pair
+        .db
+        .execute("UPDATE threads SET mode='ask-first' WHERE id=?1", [&parent])
+        .unwrap();
+    assert_eq!(working.promote()["reply"], "ok");
+    assert_eq!(
+        working.mode(),
+        "ask-first",
+        "an archived parent still limits the child it had"
+    );
+}
+
+#[test]
+fn a_refused_independence_changes_nothing_and_a_lowered_mode_is_announced() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    working.end(&child, 1);
+    archive(&mut working, &child, true);
+    working
+        .pair
+        .db
+        .execute("UPDATE threads SET mode='ask-first' WHERE id=?1", [&parent])
+        .unwrap();
+    assert_eq!(working.promote()["reply"], "error");
+    assert_eq!(working.mode(), "full-access");
+    let task = working.text("SELECT id FROM tasks WHERE child_thread=?1", &child);
+    working
+        .pair
+        .db
+        .execute("UPDATE threads SET archived=0 WHERE id=?1", [&child])
+        .unwrap();
+    let request = json!({"op":"promote","thread":child,"task":task});
+    let outcome = working
+        .pair
+        .service
+        .handle_request(PERSON, false, false, &request, &mut working.pair.log);
+    assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+    assert_eq!(working.mode(), "ask-first");
+    let told = outcome
+        .broadcasts
+        .iter()
+        .any(|event| event.message["event"] == "thread-updated" && event.message["mode"] == "ask-first");
+    assert!(told);
+}

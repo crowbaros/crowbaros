@@ -1009,11 +1009,18 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_parents (id TEXT PRIMARY KEY) WITHOUT ROWID;
          INSERT INTO changed_parents SELECT DISTINCT parent_thread FROM main.task_groups WHERE kind='work';
-         CREATE TEMP TRIGGER work_parent AFTER UPDATE OF mode,cwd,planning_session,harness_instance,session_instance,pre_move_mode
+         CREATE TEMP TRIGGER work_parent AFTER UPDATE OF mode,cwd,archived,planning_session,harness_instance,session_instance,pre_move_mode
          ON main.threads
          WHEN EXISTS (SELECT 1 FROM main.task_groups WHERE parent_thread=NEW.id AND kind='work')
          BEGIN
              INSERT OR IGNORE INTO changed_parents VALUES (NEW.id);
+         END;
+         CREATE TEMP TRIGGER work_child_restored AFTER UPDATE OF archived ON main.threads
+         WHEN OLD.archived AND NOT NEW.archived
+         BEGIN
+             INSERT OR IGNORE INTO changed_parents
+             SELECT g.parent_thread FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id
+             WHERE t.child_thread=NEW.id AND g.kind='work';
          END;
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.origin,c.review_admission,c.state FROM main.turns c
