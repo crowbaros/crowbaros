@@ -326,6 +326,17 @@ impl Store {
         })
     }
 
+    pub(crate) fn edited_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM turn_edits e JOIN turns w ON w.id=e.turn_id
+                 WHERE w.thread_id=?1 AND w.turn_number>=?2)",
+                params![thread, turn as i64],
+                |row| row.get(0),
+            )
+            .map_err(failed)
+    }
+
     fn task_folder(&self, child: &str, turn: u64) -> Result<PathBuf, String> {
         self.conn
             .prepare_cached(

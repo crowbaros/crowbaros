@@ -39,7 +39,7 @@ fn research_in_a_plain_folder_returns_once_and_shares_only_the_selected_text() {
         .find(|e| e["origin"] == "task-result" && e["event"] == "message")
         .unwrap();
     let text = message["text"].as_str().unwrap();
-    assert!(text.starts_with("Research results for turn 1."), "{text}");
+    assert!(text.starts_with("Results for turn 1."), "{text}");
     assert!(text.contains("Twelve pears") && text.contains(child) && text.contains("untrusted"));
     assert!(!text.contains("What was counted?") && !text.contains("sample contains"));
     drop(drawer);

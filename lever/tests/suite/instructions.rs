@@ -645,7 +645,7 @@ fn side_and_forks_follow_the_person_while_a_review_follows_its_brief() {
         offered["unavailable"],
         json!([
             "Lever could not read the system's actions.",
-            "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread."
+            "Side can’t give work to other threads or launch one. Ask for that in the parent thread."
         ])
     );
 

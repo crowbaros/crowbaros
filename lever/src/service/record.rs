@@ -35,7 +35,7 @@ use crowbar_protocol::lever::{
 };
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, ParentActivity, PendingRequest,
-    QueuedState, RequestLink, RequestState, SubagentState, TaskChild, TaskHistory, TaskReport, TaskSummary,
+    QueuedState, RequestLink, RequestState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskReport, TaskSummary,
     TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
@@ -280,6 +280,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn copy_for_thread(&self, thread: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
         self.store.copy_for_thread(thread)
+    }
+
+    pub(super) fn copy_in_path(&self, cwd: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
+        self.store.copy_in_path(cwd)
     }
 
     pub(super) fn checked_copy_folder_matches(
@@ -1010,6 +1014,19 @@ impl<'a> Recorded<'a> {
         }
     }
 
+    pub(super) fn mode_changes(&self, log: &mut Log) -> Vec<Broadcast> {
+        match self.store.take_changed_children() {
+            Ok(changes) => changes
+                .into_iter()
+                .map(|(thread, task)| task_event(thread, task))
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
     pub(super) fn group_to_stop(
         &self,
         parent: &str,
@@ -1146,8 +1163,8 @@ impl<'a> Recorded<'a> {
         self.store.take_work_to_keep()
     }
 
-    pub(super) fn began_as_delegate(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.store.task_parent(thread)?.is_some())
+    pub(super) fn task_parent(&self, thread: &str) -> Result<Option<TaskParent>, String> {
+        self.store.task_parent(thread)
     }
 
     pub(super) fn side_history_for(&self, side: &str) -> Result<Option<String>, String> {
@@ -1175,7 +1192,7 @@ impl<'a> Recorded<'a> {
         self.store.side_origin(child)
     }
 
-    pub(super) fn in_managed_copy(&self, thread: &str, cwd: &str) -> Result<bool, String> {
+    pub(super) fn in_managed_copy(&self, thread: Option<&str>, cwd: &str) -> Result<bool, String> {
         self.store.in_managed_copy(thread, cwd)
     }
 
@@ -1198,6 +1215,14 @@ impl<'a> Recorded<'a> {
         current: Option<&crate::observation::Observation>,
     ) -> Result<Option<crowbar_protocol::lever::ReviewEvidence>, String> {
         self.store.review_evidence(thread, task, current)
+    }
+
+    pub(super) fn edited_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.store.edited_since(thread, turn)
+    }
+
+    pub(super) fn exchanges_messages(&self, group: &str) -> Result<bool, String> {
+        self.store.exchanges_messages(group)
     }
 
     pub(super) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {

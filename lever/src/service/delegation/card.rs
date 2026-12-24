@@ -38,6 +38,10 @@ fn target_names(assignments: &[Assignment]) -> String {
     }
 }
 
+pub(super) fn access_name(mode: &str) -> String {
+    AccessMode::parse(mode).map_or_else(|| mode_name(mode, &[]), AccessMode::display_name)
+}
+
 fn same_target(target: &TurnDelegate, choice: &Assignment) -> bool {
     target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
 }
@@ -57,6 +61,12 @@ impl Service {
             request,
             members,
         })
+    }
+
+    pub(super) fn asks_before_delegating(&self) -> bool {
+        !self
+            .delegation_settings()
+            .is_some_and(|settings| settings.when == DelegationWhen::WheneverUseful)
     }
 
     pub(super) fn parent_acts_freely(&self, thread: &str, parent: &ThreadMeta) -> bool {
@@ -94,11 +104,7 @@ impl Service {
                 Proposed::Start { given, chosen } => (given, chosen),
             };
             let (access, allows, why) = match given {
-                Given::Parent(mode) => (
-                    AccessMode::parse(mode).map_or_else(|| mode_name(mode, &[]), AccessMode::display_name),
-                    mode_description(mode),
-                    None,
-                ),
+                Given::Parent(mode) => (access_name(mode), mode_description(mode), None),
                 Given::Limited(access, why) => (access.label().to_owned(), access.description().to_owned(), *why),
             };
             let _ = write!(text, "{}\nAccess: {access}\n{allows}", parent.cwd);
@@ -131,9 +137,7 @@ impl Service {
     pub(in crate::service) fn assignment_card(&self, proposal: &Proposal) -> Option<Card> {
         let request = &proposal.request;
         let replaced = self.replaced_choice(request);
-        let asks_first = !self
-            .delegation_settings()
-            .is_some_and(|settings| settings.when == DelegationWhen::WheneverUseful);
+        let asks_first = self.asks_before_delegating();
         let access_asks = proposal
             .members
             .iter()

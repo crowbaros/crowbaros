@@ -68,6 +68,47 @@ impl Desk {
         reply
     }
 
+    fn offer(&mut self, instance: &str, cwd: &str, model: &str) {
+        self.harness.take_calls();
+        let read = json!({"op":"models","instance":instance,"cwd":cwd});
+        assert!(self.ask(3, &read).is_none());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut told = 0;
+        loop {
+            assert!(Instant::now() < deadline, "no Models for {cwd}");
+            let calls = self.harness.calls();
+            for call in &calls[told..] {
+                match call {
+                    RecordedCall::Spawn { .. } => self.harness.push_event(HarnessEvent::Initialized),
+                    RecordedCall::ProbeModels { cwd } => {
+                        let mut catalog = one_model_catalog(model);
+                        let high = EffortOption {
+                            id: "high".into(),
+                            name: "High".into(),
+                        };
+                        catalog.efforts.insert(model.into(), vec![high]);
+                        self.harness.push_event(HarnessEvent::ModelsProbed {
+                            cwd: cwd.clone(),
+                            result: Ok(catalog),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            told = calls.len();
+            let read = self.svc.on_harness_readable(&mut self.log).replies;
+            let woken = self.svc.on_wake(&mut self.log).replies;
+            if read
+                .iter()
+                .chain(&woken)
+                .any(|reply| reply.message["reply"] == "models")
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn threads(&mut self) -> Vec<Value> {
         self.call(&json!({"op":"list"}))["threads"].as_array().unwrap().clone()
     }
@@ -284,6 +325,68 @@ fn limits_on_the_original_folder_hold_in_its_copy() {
             assert!(listed["copies"][0].get("used_by").is_none());
         }
     }
+}
+
+#[test]
+fn a_first_message_in_a_copy_names_only_a_delegate_that_reads() {
+    let mut desk = Desk::new();
+    let folder = desk.folder("Book");
+    let project = desk.open(&folder);
+    let copy = desk.copy(json!({"project":project,"key":"draft"}));
+    let working = copy["working"]["path"].as_str().unwrap().to_owned();
+    let add = json!({"op":"add-instance","instance":{"id":"review-codex","name":"Codex","kind":"codex",
+        "program":"/bin/true"}});
+    let added = desk
+        .svc
+        .handle_request(1, true, false, &add, &mut desk.log)
+        .reply
+        .unwrap();
+    assert_eq!(added["reply"], "instance", "{added}");
+    for cwd in [folder.to_str().unwrap(), &working] {
+        desk.offer("review-codex", cwd, "gpt-5.4");
+    }
+    let list = |desk: &mut Desk, cwd: &str, in_copy: bool| {
+        let query = json!({"op":"delegate-targets","cwd":cwd,"in_copy":in_copy,"instance":"review-codex",
+            "parent_instance":"review-codex","parent_mode":"unrestricted"});
+        let reply = desk.call(&query);
+        assert_eq!(reply["reply"], "delegate-targets", "{reply}");
+        reply["targets"][0].clone()
+    };
+    let in_folder = list(&mut desk, folder.to_str().unwrap(), false);
+    assert_eq!(in_folder["access"], "parent", "{in_folder}");
+    for (cwd, in_copy) in [(folder.to_str().unwrap(), true), (&working, false), (&working, true)] {
+        let target = list(&mut desk, cwd, in_copy);
+        assert_eq!(target["status"], "available", "{cwd} {target}");
+        assert_eq!(target["access"], "commands", "{cwd} {target}");
+        assert!(target["why"].as_str().unwrap().contains("project copy"), "{target}");
+    }
+    let mut request = first(&project, &folder, json!({"type":"existing_copy","id":copy["id"]}));
+    request["instance"] = json!("review-codex");
+    request["mode"] = json!("unrestricted");
+    let named = |access: &str| json!({"kind":"exact","access":access,"instance":"review-codex","model":"gpt-5.4","effort":"high"});
+    request["delegate"] = named("parent");
+    let refused = desk.call(&request);
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().contains("access changed"),
+        "{refused}"
+    );
+    assert!(desk.threads().is_empty());
+    request["delegate"] = named("commands");
+    let sent = desk.call(&request);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let saved: String = rusqlite::Connection::open(&desk.database)
+        .unwrap()
+        .query_row(
+            "SELECT t.cwd||' '||u.delegate FROM threads t JOIN turns u ON u.thread_id=t.id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        saved.starts_with(&working) && saved.contains("\"access\":\"commands\""),
+        "{saved}"
+    );
 }
 
 #[test]

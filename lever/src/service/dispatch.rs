@@ -4,7 +4,7 @@
 
 mod search;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
-use super::delegation::TargetsQuery;
+use super::delegation::{EvidenceOp, TargetsQuery};
 use super::instances::TargetList;
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
@@ -649,25 +649,29 @@ impl Service {
             }
             ClientRequest::OpenRequest { link } => self.handle_open_request(link, log),
             ClientRequest::ReviewParent { .. }
+            | ClientRequest::TaskParent { .. }
             | ClientRequest::ReviewEvidence { .. }
+            | ClientRequest::TaskEvidence { .. }
             | ClientRequest::Recheck { .. }
                 if from_thread =>
             {
                 error_outcome(
                     ErrorCode::Unauthorized,
-                    "Only the drawer can open, check or recheck this review.",
+                    "Only the drawer can open, check or recheck this task.",
                 )
             }
             ClientRequest::AskSide(request) => self.handle_side(peer_id, request),
             ClientRequest::SideParent { thread } => self.handle_side_parent(thread, log),
             ClientRequest::PromoteSide { thread, parent } => self.promote_side(&thread, &parent),
-            ClientRequest::ReviewParent { thread } => self.handle_review_parent(thread, log),
+            ClientRequest::ReviewParent { thread } => self.handle_task_parent(thread, EvidenceOp::Review, log),
+            ClientRequest::TaskParent { thread } => self.handle_task_parent(thread, EvidenceOp::Task, log),
             ClientRequest::Promote { .. } if from_thread => error_outcome(
                 ErrorCode::Unauthorized,
                 "Only the person can make a thread independent.",
             ),
             ClientRequest::Promote { thread, task } => self.handle_promote(&thread, &task),
-            ClientRequest::ReviewEvidence { thread } => self.handle_review_evidence(peer_id, thread),
+            ClientRequest::ReviewEvidence { thread } => self.handle_task_evidence(peer_id, thread, EvidenceOp::Review),
+            ClientRequest::TaskEvidence { thread } => self.handle_task_evidence(peer_id, thread, EvidenceOp::Task),
             ClientRequest::Recheck { thread, task, text, .. } => {
                 let mut request = match SendRequest::to_thread(&thread, &text) {
                     Ok(request) => request,
@@ -738,6 +742,7 @@ impl Service {
             ClientRequest::DelegateTargets {
                 thread,
                 cwd,
+                in_copy,
                 parent_instance,
                 parent_mode,
                 instance,
@@ -747,6 +752,7 @@ impl Service {
                     list: TargetList::Delegates,
                     thread: thread.as_deref(),
                     cwd: cwd.as_deref(),
+                    in_copy,
                     parent_instance: parent_instance.as_deref(),
                     parent_mode: parent_mode.as_deref(),
                     instance: instance.as_deref(),
@@ -766,6 +772,7 @@ impl Service {
                     list: if work { TargetList::Work } else { TargetList::Reviews },
                     thread: thread.as_deref(),
                     cwd: cwd.as_deref(),
+                    in_copy: false,
                     parent_instance: parent_instance.as_deref(),
                     parent_mode: parent_mode.as_deref(),
                     instance: instance.as_deref(),
@@ -917,7 +924,9 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "search-history"
         | "open-history"
         | "review-parent"
+        | "task-parent"
         | "review-evidence"
+        | "task-evidence"
         | "recheck"
         | "resolve-draft"
         | "open-generated-image" => !is_person,

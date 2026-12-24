@@ -100,7 +100,12 @@ fn each_member_of_a_group_gets_its_own_access_and_the_check_that_goes_with_it() 
         );
         open(&mut working, thread, limit, mode);
         let prompt = working.prompt_in(thread, 1).unwrap();
-        assert_eq!(prompt.contains("<work-task>"), limit == "parent", "{prompt}");
+        assert!(prompt.contains("<delegated-task>"), "{prompt}");
+        assert_eq!(
+            prompt.contains("You have the parent’s access"),
+            limit == "parent",
+            "{prompt}"
+        );
         let checked = "SELECT CASE WHEN review_source IS NULL THEN '' ELSE 'checked' END FROM turns WHERE thread_id=?1";
         assert_eq!(working.text(checked, thread), "checked", "{limit}");
     }
@@ -464,7 +469,7 @@ fn a_child_that_only_reads_stays_that_way_when_it_is_given_work() {
     open(&mut working, &child, "reader", READS);
     let prompt = working.prompt_in(&child, 2).unwrap();
     assert!(prompt.starts_with("Count the pages."), "{prompt}");
-    assert!(!prompt.contains("<work-task>"), "{prompt}");
+    assert!(prompt.contains("can’t write, not even temporary files"), "{prompt}");
     let given = "SELECT group_concat(limited_to||' '||access) FROM tasks WHERE child_thread=?1";
     assert_eq!(
         working.text(given, &child),

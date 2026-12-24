@@ -464,10 +464,7 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
         resume(&mut person, &parent)["turns"][1]["state"] == "done"
     });
     let report = resume(&mut person, &parent)["turns"][1]["message"].clone();
-    assert!(
-        report.as_str().unwrap().starts_with("Work results for turn 1."),
-        "{report}"
-    );
+    assert!(report.as_str().unwrap().starts_with("Results for turn 1."), "{report}");
     let again = call(&mut person, give("two", Some(&child)));
     assert_eq!(again["child"], child.as_str(), "{again}");
     wait_within(PATIENCE, "the correction to end", || {

@@ -64,7 +64,7 @@ def reply(request):
         return message("Codex did not offer its tools in the wanted style.")
     outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]
     beside = re.search(r"alongside thread (t-\w+)", json.dumps(request["input"]))
-    working = "<work-task>" in json.dumps(request["input"])
+    working = "<delegated-task>" in json.dumps(request["input"])
     calls = [call for call in CALLS if (beside or not call.get("side")) and (working or not call.get("work"))]
     turn = len(outputs)
     if any(item.get("role") == "user" and "Keep looking" in json.dumps(item) for item in request["input"]):

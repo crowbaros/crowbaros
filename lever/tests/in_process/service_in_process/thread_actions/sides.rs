@@ -2,8 +2,7 @@ use super::*;
 use proptest::prelude::*;
 
 const SURFACE: u64 = 5;
-const REFUSED: &str =
-    "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread.";
+const REFUSED: &str = "Side can’t give work to other threads or launch one. Ask for that in the parent thread.";
 
 struct Beside {
     pair: Pair,

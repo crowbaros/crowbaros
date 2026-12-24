@@ -352,8 +352,8 @@ impl Service {
                     request,
                     folders,
                 } => self.checked_review_steer(client, turn, &request, &folders, &result, log),
-                ProjectCheck::Evidence { child, task, cwd } => {
-                    self.review_evidence_reply(child, &task, &cwd, result.observation.as_ref())
+                ProjectCheck::Evidence { child, task, cwd, op } => {
+                    self.checked_task_evidence(child, &task, &cwd, op, result.observation.as_ref())
                 }
                 ProjectCheck::Result {
                     caller, thread, page, ..
@@ -384,6 +384,7 @@ impl Service {
                 ProjectCheck::Targets {
                     list,
                     thread,
+                    in_copy,
                     parent_instance,
                     parent_mode,
                     instance,
@@ -397,6 +398,7 @@ impl Service {
                                 list,
                                 thread: thread.as_deref(),
                                 cwd: Some(&cwd),
+                                in_copy,
                                 parent_instance: parent_instance.as_deref(),
                                 parent_mode: parent_mode.as_deref(),
                                 instance: instance.as_deref(),
@@ -525,7 +527,9 @@ impl Service {
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
         effects.broadcasts.extend(self.record().changed_returns(log));
         let previous = effects.broadcasts.len();
-        for change in self.recorded().recovery_changes(log) {
+        let mut changes = self.recorded().recovery_changes(log);
+        changes.extend(self.recorded().mode_changes(log));
+        for change in changes {
             if !effects.broadcasts[..previous]
                 .iter()
                 .any(|event| event.message == change.message)

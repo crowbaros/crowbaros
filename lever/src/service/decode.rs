@@ -288,9 +288,11 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SideParent { .. }
         | ClientRequest::PromoteSide { .. }
         | ClientRequest::ReviewParent { .. }
+        | ClientRequest::TaskParent { .. }
         | ClientRequest::RecoverTasks(_)
         | ClientRequest::Promote { .. }
         | ClientRequest::ReviewEvidence { .. }
+        | ClientRequest::TaskEvidence { .. }
         | ClientRequest::Recheck { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
@@ -835,6 +837,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "review-parent" => ClientRequest::ReviewParent { thread: thread(value)? },
+        "task-parent" => ClientRequest::TaskParent { thread: thread(value)? },
         "recover-tasks" => {
             let Ok(ClientRequest::RecoverTasks(request)) = serde_json::from_value(value.clone()) else {
                 return refused("Choose an assignment or group and how to continue.");
@@ -860,6 +863,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "review-evidence" => ClientRequest::ReviewEvidence { thread: thread(value)? },
+        "task-evidence" => ClientRequest::TaskEvidence { thread: thread(value)? },
         "recheck" => {
             let (Some(task), Some(text)) = (filled(value, "task"), filled(value, "text")) else {
                 return refused("A recheck needs a task and a message.");
@@ -1252,6 +1256,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return Ok(ClientRequest::DelegateTargets {
                     thread,
                     cwd,
+                    in_copy: optional_bool(value, "in_copy", "Expected in_copy to be a boolean.")?,
                     parent_instance,
                     parent_mode,
                     instance,
@@ -1928,6 +1933,7 @@ mod tests {
             },
             ClientRequest::SideParent { thread: thread() },
             ClientRequest::ReviewParent { thread: thread() },
+            ClientRequest::TaskParent { thread: thread() },
             ClientRequest::RecoverTasks(crowbar_protocol::lever::RecoverTasks {
                 thread: thread(),
                 group: "group".into(),
@@ -1939,6 +1945,7 @@ mod tests {
                 task: "task".into(),
             },
             ClientRequest::ReviewEvidence { thread: thread() },
+            ClientRequest::TaskEvidence { thread: thread() },
             ClientRequest::Recheck {
                 thread: thread(),
                 task: "task".into(),
@@ -2442,6 +2449,7 @@ mod tests {
             ClientRequest::DelegateTargets {
                 thread: Some(thread()),
                 cwd: None,
+                in_copy: false,
                 parent_instance: None,
                 parent_mode: None,
                 instance: some("work"),
@@ -2449,6 +2457,7 @@ mod tests {
             ClientRequest::DelegateTargets {
                 thread: None,
                 cwd: some("/tmp/project"),
+                in_copy: true,
                 parent_instance: some("opencode"),
                 parent_mode: some("full-access"),
                 instance: None,

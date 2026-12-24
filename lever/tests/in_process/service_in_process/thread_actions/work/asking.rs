@@ -1,12 +1,13 @@
 use super::*;
 use crowbar_lever::settings::{LeverSettings, SettingsManager};
 
-const FULL: &str = "full-access";
-const READS: &str = "read-only+never";
-const WORKSPACE: &str = "workspace-write";
-const UNMATCHED: &str = "Lever can’t match this harness to the parent’s access, so this delegate can only read.";
+pub(super) const FULL: &str = "full-access";
+pub(super) const READS: &str = "read-only+never";
+pub(super) const WORKSPACE: &str = "workspace-write";
+pub(super) const UNMATCHED: &str =
+    "Lever can’t match this harness to the parent’s access, so this delegate can only read.";
 const CARD: &str = "Give this work to another thread?";
-const CHILDREN: [(&str, &str, &str); 5] = [
+pub(super) const CHILDREN: [(&str, &str, &str); 5] = [
     ("claude", "claude-code", "sonnet"),
     ("codex", "codex", "gpt"),
     ("opencode", "opencode", "opencode/sample-free"),
@@ -14,7 +15,7 @@ const CHILDREN: [(&str, &str, &str); 5] = [
     ("acp", "acp", "sample"),
 ];
 
-fn fleet(parent: HarnessKind, mode: &str) -> Pair {
+pub(super) fn fleet(parent: HarnessKind, mode: &str) -> Pair {
     let mut pair = Pair::build(mode, None, |store, harness, fulcrum, dir, log| {
         let mut instances = vec![json!({"id":"fake","name":"Fake","kind":parent,"program":"fake-harness"})];
         for (id, kind, _) in CHILDREN {
@@ -78,7 +79,7 @@ fn offer_model(pair: &mut Pair, instance: &str, model: &str) {
     });
 }
 
-fn assign(instance: &str) -> Value {
+pub(super) fn assign(instance: &str) -> Value {
     let model = CHILDREN
         .iter()
         .find(|(id, ..)| *id == instance)
@@ -86,7 +87,7 @@ fn assign(instance: &str) -> Value {
     json!({"instance":instance,"model":model,"effort":"high","brief":format!("Check with {instance}.")})
 }
 
-fn with(instance: &str, fields: &Value) -> Value {
+pub(super) fn with(instance: &str, fields: &Value) -> Value {
     let mut assignment = assign(instance);
     for (field, value) in fields.as_object().unwrap() {
         assignment[field] = value.clone();
@@ -94,11 +95,11 @@ fn with(instance: &str, fields: &Value) -> Value {
     assignment
 }
 
-fn asks(instance: &str, access: &str) -> Value {
+pub(super) fn asks(instance: &str, access: &str) -> Value {
     with(instance, &json!({"access":access}))
 }
 
-fn request(key: &str, assignments: &[Value]) -> Value {
+pub(super) fn request(key: &str, assignments: &[Value]) -> Value {
     json!({"key":key,"assignments":assignments})
 }
 
@@ -136,7 +137,7 @@ fn card(pair: &mut Pair, arguments: Value) -> Value {
     }
 }
 
-fn receipt(reply: &Value) -> Value {
+pub(super) fn receipt(reply: &Value) -> Value {
     assert_eq!(reply["ok"], true, "{reply}");
     let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(receipt["reply"], "delegated", "{receipt}");
@@ -148,7 +149,7 @@ fn tasks(pair: &Pair) -> i64 {
     pair.db.query_row(count, [], |row| row.get(0)).unwrap()
 }
 
-fn by_person(pair: &mut Pair, request: &Value) -> Value {
+pub(super) fn by_person(pair: &mut Pair, request: &Value) -> Value {
     pair.service
         .handle_request(PERSON, true, false, request, &mut pair.log)
         .reply
@@ -367,7 +368,7 @@ fn an_answer_covers_only_the_access_its_card_showed() {
     }
 }
 
-fn parent_on(kind: HarnessKind, mode: &str) -> Working {
+pub(super) fn parent_on(kind: HarnessKind, mode: &str) -> Working {
     let pair = fleet(kind, mode);
     let mut working = Working {
         parent: pair.caller.clone(),
@@ -380,7 +381,7 @@ fn parent_on(kind: HarnessKind, mode: &str) -> Working {
     working
 }
 
-fn parent_reports(working: &mut Working, kind: HarnessKind, mode: &str) {
+pub(super) fn parent_reports(working: &mut Working, kind: HarnessKind, mode: &str) {
     let parent = working.parent.clone();
     if kind != HarnessKind::Codex {
         return working.reports(&parent, "main", mode);
@@ -395,7 +396,7 @@ fn parent_reports(working: &mut Working, kind: HarnessKind, mode: &str) {
     working.pair.service.on_harness_readable(&mut working.pair.log);
 }
 
-fn ask_before(pair: &mut Pair) {
+pub(super) fn ask_before(pair: &mut Pair) {
     let policy = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
     assert_eq!(by_person(pair, &policy)["reply"], "ok");
 }
@@ -426,6 +427,26 @@ fn work_that_would_now_need_a_card_does_not_start_without_one() {
             refused(&reply, "changed before the work could start");
         }
         assert_eq!(tasks(&working.pair), i64::from(starts), "{assignment} {allowed}");
+    }
+}
+
+#[test]
+fn work_does_not_start_unasked_once_the_person_wants_to_be_asked() {
+    for shown in [false, true] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let arguments = request("one", &[assign("fake")]);
+        if shown {
+            ask_before(&mut working.pair);
+            let shown = card(&mut working.pair, arguments);
+            assert_eq!(working.pair.answer(&shown, "once")["reply"], "ok");
+        } else {
+            let call = tool(&working.pair, "main", "delegate", arguments);
+            assert_eq!(working.pair.begin(&call), None);
+            ask_before(&mut working.pair);
+        }
+        let reply = working.pair.next();
+        assert_eq!(reply["ok"], shown, "{reply}");
+        assert_eq!(tasks(&working.pair), i64::from(shown));
     }
 }
 

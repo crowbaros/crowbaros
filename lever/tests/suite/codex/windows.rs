@@ -456,7 +456,7 @@ fn a_saved_desktop_task_opens_with_read_only_commands_and_no_windows() {
                 let turns = resume(&mut desk.peer, &parent)["turns"].clone();
                 turns.as_array().unwrap().last().unwrap()["message"]
                     .as_str()
-                    .is_some_and(|text| text.starts_with("Desktop results for turn 1."))
+                    .is_some_and(|text| text.starts_with("Results for turn 1."))
             });
         }
     }

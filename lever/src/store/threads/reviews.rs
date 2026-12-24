@@ -421,16 +421,19 @@ impl Store {
         let saved = self
             .conn
             .execute(
-                &format!("{REVIEW_THREADS}
+                &format!(
+                    "{REVIEW_THREADS}
                  UPDATE turns SET review_source=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
-                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM reviews WHERE child_thread=?1 AND access=turns.mode)
+                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM reviews WHERE child_thread=?1
+                     AND (limited_to='parent' OR access=turns.mode))
                  AND (review_admission IS NULL OR review_admission='initial' OR EXISTS (
                     SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
                     JOIN threads p ON p.id=g.parent_thread JOIN threads c ON c.id=t.child_thread
                     WHERE t.child_thread=?1 AND t.child_turn=?2 AND g.delivery IN ('collecting','held')
                       AND NOT p.archived AND NOT p.waits_stopped AND NOT c.archived AND NOT c.waits_stopped
                       AND t.stop_scope IS NULL AND t.ended_at IS NULL
-                      AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)))"),
+                      AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)))"
+                ),
                 params![
                     thread,
                     turn as i64,
@@ -548,6 +551,16 @@ impl Store {
                 limited_to,
             )
             .map_err(|e| format!("could not read what the child may do: {e}"))
+    }
+
+    pub(crate) fn exchanges_messages(&self, group: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_discussions WHERE group_id=?1)",
+                [group],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check how the group works: {e}"))
     }
 
     pub(crate) fn research_session(

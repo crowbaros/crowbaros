@@ -100,7 +100,7 @@ impl Recorded<'_> {
 
     pub(in crate::service) fn may_suggest_note(&self, thread: &str, turn: u64) -> bool {
         self.may_ask_the_person(thread, turn)
-            || matches!(self.began_as_delegate(thread), Ok(true))
+            || matches!(self.task_parent(thread), Ok(Some(_)))
                 && self.turns.working_turn(thread).is_some_and(|active| {
                     active.turn == turn && active.stop_asked.is_none() && (active.from_person || active.given_by_person)
                 })

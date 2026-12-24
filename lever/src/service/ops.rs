@@ -6,6 +6,7 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, PERSON_SWITCHES, StartRequest, turned_off};
 use super::decode::SendRequest;
+use super::delegation::EvidenceOp;
 use super::delegation::{DelegateCheck, ReviewDelivery, ReviewPlans, ReviewRequester};
 use super::instances::{
     AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders,
@@ -42,7 +43,6 @@ use crowbar_protocol::lever::{
     DocumentAttachmentWire, ErrorCode, Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire,
     MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare,
     SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
-    mode_can_write,
 };
 use std::collections::HashSet;
 
@@ -2078,18 +2078,14 @@ impl Service {
                 Ok(assignment) => assignment.filter(|_| self.side_to_release(client, request).is_none()),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
-            if let Some(expected) = &request.recheck {
-                if assignment.as_ref().is_none_or(|(source, _)| {
-                    source.task.as_ref() != Some(expected) || !self.recorded().review_available(&source.thread, thread)
-                }) {
-                    return error_outcome(ErrorCode::Refused, "This assignment is no longer available.");
-                }
-                if self.thread_busy(thread) || self.recorded().holds_work(thread) {
-                    return error_outcome(
-                        ErrorCode::Working,
-                        "Wait for this reviewer to finish, then send the recheck again.",
-                    );
-                }
+            if let Some(expected) = &request.recheck
+                && let Err(outcome) =
+                    self.check_recheck(thread, expected, assignment.as_ref().map(|(source, _)| source))
+            {
+                return outcome;
+            }
+            if let Err(outcome) = self.check_place_for_message(thread) {
+                return outcome;
             }
             if let Some((source, instance)) = &assignment {
                 if client.caller == SendCaller::Thread {
@@ -2102,18 +2098,6 @@ impl Service {
                     && let Err(message) = crate::factory::check_review_program(instance)
                 {
                     return error_outcome(ErrorCode::Refused, message);
-                }
-                if source.task.is_some() && !source.independent {
-                    match self.recorded().review_count(&source.thread, Some(thread)) {
-                        Ok(n) if n >= MAX_ACTIVE_REVIEWS => {
-                            return error_outcome(
-                                ErrorCode::Refused,
-                                "Three other reviews are working for this parent.",
-                            );
-                        }
-                        Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-                        Ok(_) => {}
-                    }
                 }
                 if request.delegate.is_some() || request.resolved_delegate.is_some() {
                     return error_outcome(ErrorCode::Refused, "A read-only child cannot delegate another task.");
@@ -2128,7 +2112,7 @@ impl Service {
                         if source.task.is_none() {
                             "Send text only to Side."
                         } else {
-                            "Send text only to a reviewer."
+                            "Send text only to a thread that can only read."
                         },
                     );
                 }
@@ -2169,6 +2153,22 @@ impl Service {
             }
         }
         self.send_client_message(client, request, attached, pre_thread_id, log)
+    }
+
+    /// A message to an attached delegate takes one of its parent's places.
+    fn check_place_for_message(&self, thread: &str) -> Result<(), RequestOutcome> {
+        let storage = |err: String| error_outcome(ErrorCode::StorageError, &err);
+        let record = self.recorded();
+        let Some(parent) = record.task_parent(thread).map_err(storage)?.filter(|p| !p.independent) else {
+            return Ok(());
+        };
+        if record.review_count(&parent.thread, Some(thread)).map_err(storage)? < MAX_ACTIVE_REVIEWS {
+            return Ok(());
+        }
+        Err(error_outcome(
+            ErrorCode::Refused,
+            "The parent already has three other delegates working. Wait for one to finish.",
+        ))
     }
 
     fn side_to_release<'a>(&self, client: SendClient, request: &'a SendRequest) -> Option<(&'a str, &'a str)> {
@@ -2425,29 +2425,15 @@ impl Service {
                 None
             })
         };
-        self.parent_reply(thread, parent)
+        parent_reply(thread, parent, EvidenceOp::Review)
     }
 
-    pub(super) fn handle_review_parent(&self, thread: String, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_task_parent(&self, thread: String, op: EvidenceOp, log: &mut Log) -> RequestOutcome {
         let parent = self.review_parent_snapshot(&thread).unwrap_or_else(|err| {
             store_failed(log, &err);
             None
         });
-        self.parent_reply(thread, parent)
-    }
-
-    fn parent_reply(&self, thread: String, parent: Option<ResumedWire>) -> RequestOutcome {
-        RequestOutcome {
-            subscribe: parent.as_ref().map(|p| p.thread.clone()),
-            reply: Some(
-                WireReply::ReviewParent {
-                    thread,
-                    parent: parent.map(Box::new),
-                }
-                .into(),
-            ),
-            broadcasts: Vec::new(),
-        }
+        parent_reply(thread, parent, op)
     }
 
     fn review_parent_snapshot(&self, child: &str) -> Result<Option<ResumedWire>, String> {
@@ -3883,8 +3869,8 @@ impl Service {
     }
 
     pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
-        self.turns.working_turns().filter(|(_, active)| {
-            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck) && !self.recovery_parent_starting(active)
+        self.turns.working_turns().filter(|(thread, active)| {
+            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck) && !self.parent_starting(thread, active)
         })
     }
 
@@ -4013,7 +3999,7 @@ impl Service {
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let changed = || error_outcome(ErrorCode::Refused, "This review turn has ended or is stopping.");
+        let changed = || error_outcome(ErrorCode::Refused, "This turn has ended or is stopping.");
         let Some(child) = request.thread.as_deref() else {
             return changed();
         };
@@ -4095,7 +4081,7 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        if self.recovery_parent_starting(active) {
+        if self.parent_starting(child, active) {
             if let Some(active) = self.turns.working_turn_mut(child) {
                 active.dispatch = TurnDispatch::ReadyForFolderCheck;
             }
@@ -4121,6 +4107,10 @@ impl Service {
             }
         };
         let mut message = active.message.clone();
+        let guide = match self.delegate_guide(child, turn) {
+            Ok(guide) => guide,
+            Err(err) => return self.fail_turn(child, turn, &err, log),
+        };
         let side = match self.recorded().side_origin(child) {
             Ok(side) => side,
             Err(err) => return self.fail_turn(child, turn, &err, log),
@@ -4150,7 +4140,7 @@ impl Service {
                 child,
                 turn,
                 &session_id,
-                None,
+                guide.as_deref(),
                 crate::harness::PromptAttachments {
                     images: &[],
                     documents: &[],
@@ -4187,22 +4177,16 @@ impl Service {
                 return self.fail_turn(child, turn, why, log);
             }
         };
-        let can_write = mode_can_write(&active.mode);
         let Some(source) = result.observation.as_ref() else {
             return self.fail_turn(child, turn, "Could not check the folder for this work.", log);
         };
         if let Err(err) = self.record().record_review_source(child, turn, source) {
             return self.fail_turn(child, turn, &err, log);
         }
-        let expected = match self.recorded().work_files(child, turn) {
-            Ok(files) => files.expected,
-            Err(err) => return self.fail_turn(child, turn, &err, log),
-        };
-        let guide = match self.recorded().work_link(child) {
-            Ok(link) => link.map(|link| handoff::work_guide(&link.parent, &expected, can_write)),
-            Err(err) => return self.fail_turn(child, turn, &err, log),
-        };
-        self.send_ready_prompt(child, session, guide, log)
+        match self.delegate_guide(child, turn) {
+            Ok(guide) => self.send_ready_prompt(child, session, guide, log),
+            Err(err) => self.fail_turn(child, turn, &err, log),
+        }
     }
 
     pub(super) fn launch_side(
@@ -4542,7 +4526,9 @@ impl Service {
         }
 
         let ordinary = matches!(origin, SendOrigin::Assignment(DelegateAccess::Parent));
-        let task_context = if ordinary {
+        let rechecks =
+            request.recheck.is_some() && matches!(self.recorded().read_only_thread(&target.thread_id), Ok(None));
+        let task_context = if ordinary || rechecks {
             Some(TaskContext::Work)
         } else if (target.move_commit.is_some() || target.needs_handoff)
             && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
@@ -4681,6 +4667,22 @@ impl Service {
             };
             self.update_last_pick(Some(&target.instance_id), pick_model, pick_effort, log);
         }
+    }
+}
+
+fn parent_reply(thread: String, parent: Option<ResumedWire>, op: EvidenceOp) -> RequestOutcome {
+    let subscribe = parent.as_ref().map(|parent| parent.thread.clone());
+    let parent = parent.map(Box::new);
+    RequestOutcome {
+        subscribe,
+        reply: Some(
+            match op {
+                EvidenceOp::Review => WireReply::ReviewParent { thread, parent },
+                EvidenceOp::Task => WireReply::TaskParent { thread, parent },
+            }
+            .into(),
+        ),
+        broadcasts: Vec::new(),
     }
 }
 

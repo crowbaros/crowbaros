@@ -9,6 +9,7 @@ pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, LaunchCopyJoin};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
+use super::super::delegation::EvidenceOp;
 use super::super::proposed::Proposed;
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
@@ -305,6 +306,7 @@ pub(in super::super) enum ProjectCheck {
         child: String,
         task: String,
         cwd: String,
+        op: EvidenceOp,
     },
     Side {
         request: Box<crowbar_protocol::lever::AskSide>,
@@ -347,6 +349,7 @@ pub(in super::super) enum ProjectCheck {
         list: TargetList,
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
+        in_copy: bool,
         parent_instance: Option<String>,
         parent_mode: Option<String>,
         instance: Option<String>,
@@ -1494,6 +1497,9 @@ impl Service {
                 .managed_copy(project, id)
                 .and_then(|copy| Ok((Some(record.free_copy(&copy)?), Some((copy, true))))),
             (None, Some(thread)) => record.copy_for_thread(thread).map(|copy| (None, copy)),
+            (None, None) if let ProjectCheck::Targets { cwd, .. } = &check => {
+                record.copy_in_path(cwd).map(|copy| (None, copy))
+            }
             (None, None) => Ok((None, None)),
         };
         let (beside_first, destination_copy) = match destination_copy {
@@ -1920,6 +1926,7 @@ mod tests {
                         child: "child".into(),
                         task: "task".into(),
                         cwd: "/work".into(),
+                        op: EvidenceOp::Task,
                     }
                 } else {
                     ProjectCheck::Save {

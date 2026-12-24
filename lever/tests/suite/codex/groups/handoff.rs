@@ -635,7 +635,7 @@ fn assignment_conditions_follow_a_verified_move_and_survive_interruption_without
         std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
         format!("{message}\n")
     );
-    assert!(message.contains("read-only") && message.contains("Selected sample only"));
+    assert!(message.contains("Selected sample only"));
     assert!(!message.contains("Private parent question"));
     let brief: Value = serde_json::from_str(message.lines().find(|line| line.starts_with('{')).unwrap()).unwrap();
     for field in ["brief", "done_when", "stop_when"] {

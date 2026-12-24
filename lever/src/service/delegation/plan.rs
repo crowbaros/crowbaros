@@ -256,7 +256,7 @@ impl Service {
                     Some((child, _)) => {
                         let link = self.child_link(child)?;
                         let needed = (choice.access == Some(DelegateAccess::Parent)).then_some(mode.as_str());
-                        continued_mode(&link.own_mode, self.side_mode(&link)?, needed).map_err(denied)?
+                        continued_mode(&link.own_mode, self.held_mode(&link)?, needed).map_err(denied)?
                     }
                     None => mode,
                 };
@@ -289,7 +289,9 @@ impl Service {
             return Err(refused(CHANGED));
         }
         let freely = self.parent_acts_freely(&request.thread, parent);
-        if !check.allowed && proposed.iter().any(|member| member.needs_the_person(freely)) {
+        if !check.allowed
+            && (self.asks_before_delegating() || proposed.iter().any(|member| member.needs_the_person(freely)))
+        {
             return Err(refused(CHANGED));
         }
         let planning = Planning {

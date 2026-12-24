@@ -2,6 +2,7 @@ mod notes;
 
 use super::*;
 
+mod after_start;
 mod asking;
 mod authors;
 mod groups;
@@ -405,7 +406,7 @@ fn a_child_works_with_its_parents_access_and_its_answer_comes_back_once() {
     };
     let prompt = working.open(1, "full-access").unwrap();
     assert!(
-        prompt.starts_with("Fix the count in chapter two.\n<work-task>"),
+        prompt.starts_with("Fix the count in chapter two.\n<delegated-task>"),
         "{prompt}"
     );
     assert_eq!(
@@ -440,8 +441,8 @@ fn a_child_works_with_its_parents_access_and_its_answer_comes_back_once() {
         })
         .collect();
     assert_eq!(reports.len(), 1, "{reports:?}");
-    assert!(reports[0].starts_with("Work results for turn 1."), "{reports:?}");
-    assert!(reports[0].contains("Check what it changed"), "{reports:?}");
+    assert!(reports[0].starts_with("Results for turn 1."), "{reports:?}");
+    assert!(reports[0].contains("Check what a child changed"), "{reports:?}");
 }
 
 #[test]

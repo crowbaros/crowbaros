@@ -1,0 +1,148 @@
+use super::super::delegate_access::reopened;
+use super::super::thread_access::has_full_access;
+use super::Service;
+use super::card::access_name;
+use crate::handoff::DelegateGuide;
+use crowbar_protocol::lever::{AccessMode, DelegateAccess, HarnessKind, Review, mode_can_write};
+
+const FULL: &str = "You have the parent’s access: files, commands, network and the tools this harness has.";
+const NO_CHANGES: &str = " You can’t change files.";
+const ASKS: &str = " The person may be asked before an action.";
+const OFFLINE: &str =
+    " Commands have no network access. A failed connection or host lookup is this limit, not a fault.";
+
+fn limited_access(access: DelegateAccess) -> &'static str {
+    match access {
+        DelegateAccess::Commands => {
+            "You can read files and run commands that change nothing. Commands have no network access and can’t write, \
+             not even temporary files. A failed connection, host lookup or build is this limit, not a fault."
+        }
+        DelegateAccess::CommandsWithScratch => {
+            "You can read files and run commands offline. The project is read-only. Write temporary files in $TMPDIR. \
+             A failed connection or host lookup is this limit, not a fault."
+        }
+        DelegateAccess::FilesOnly | DelegateAccess::ReadOnly | DelegateAccess::Parent => {
+            "You can read files. You can’t run commands or change anything."
+        }
+    }
+}
+
+fn ordinary_access(kind: HarnessKind, mode: &str, parent: Option<&str>) -> String {
+    if has_full_access(kind, mode) {
+        return FULL.to_owned();
+    }
+    let name = access_name(mode);
+    let mut text = if parent == Some(mode) {
+        format!("You have the parent’s access, {name}.")
+    } else {
+        format!("Your access is {name}, which is less than the parent’s.")
+    };
+    let configured = AccessMode::parse(mode);
+    if !mode_can_write(mode) {
+        text.push_str(NO_CHANGES);
+    } else if configured.is_none_or(|mode| mode.review != Review::Never) {
+        text.push_str(ASKS);
+    }
+    if configured.is_some_and(|mode| !mode.network) {
+        text.push_str(OFFLINE);
+    }
+    text
+}
+
+impl Service {
+    /// What a delegate is told before the brief of an assignment, or none when
+    /// the turn is not one.
+    pub(in crate::service) fn delegate_guide(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
+        let record = self.recorded();
+        let Some((parent, task)) = record
+            .task_for_child(child)?
+            .filter(|(_, task)| task.child.as_ref().is_some_and(|child| child.turn == turn))
+        else {
+            return Ok(None);
+        };
+        let kind = self
+            .instance_config(&task.instance)
+            .ok_or("There is no such harness.")?
+            .kind;
+        let limited = task.access.limited();
+        let access = if limited {
+            limited_access(reopened(kind, task.access)).to_owned()
+        } else {
+            let above = record.meta(&parent)?.map(|meta| self.access_now(&parent, &meta.mode));
+            ordinary_access(kind, &task.mode, above.as_deref())
+        };
+        let expected = if limited {
+            Vec::new()
+        } else {
+            record.work_files(child, turn)?.expected
+        };
+        Ok(Some(
+            DelegateGuide {
+                parent: &parent,
+                access: &access,
+                expected: &expected,
+                writes: !limited && mode_can_write(&task.mode),
+                acts: !limited,
+                messages: record.exchanges_messages(&task.group)?,
+            }
+            .text(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{limited_access, ordinary_access};
+    use crowbar_protocol::lever::{DelegateAccess, HarnessKind};
+
+    #[test]
+    fn a_delegate_is_told_the_limit_it_works_under() {
+        let told = |kind, mode, parent| ordinary_access(kind, mode, Some(parent));
+        let full = told(HarnessKind::ClaudeCode, "full-access", "unrestricted");
+        assert!(full.contains("network and the tools"), "{full}");
+        assert_eq!(full, told(HarnessKind::Codex, "unrestricted", "full-access"));
+        let asks = told(HarnessKind::ClaudeCode, "ask-first", "ask-first");
+        assert!(asks.starts_with("You have the parent’s access, Ask first."), "{asks}");
+        assert!(asks.contains("may be asked") && !asks.contains("network"), "{asks}");
+        let less = told(HarnessKind::ClaudeCode, "ask-first", "full-access");
+        assert!(less.contains("Ask first, which is less than the parent’s."), "{less}");
+        let offline = told(HarnessKind::Codex, "workspace-write+never", "workspace-write+never");
+        assert!(
+            offline.contains("no network access") && !offline.contains("may be asked"),
+            "{offline}"
+        );
+        let online = told(HarnessKind::Codex, "workspace-write+network", "workspace-write+network");
+        assert!(
+            online.contains("may be asked") && !online.contains("no network"),
+            "{online}"
+        );
+        for (kind, mode) in [
+            (HarnessKind::ClaudeCode, "plan"),
+            (HarnessKind::Codex, "read-only+never"),
+        ] {
+            let reads = told(kind, mode, mode);
+            assert!(
+                reads.contains("can’t change files") && !reads.contains("may be asked"),
+                "{reads}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_read_only_delegate_is_told_which_commands_it_can_run() {
+        for (access, commands, scratch) in [
+            (DelegateAccess::FilesOnly, false, false),
+            (DelegateAccess::Commands, true, false),
+            (DelegateAccess::CommandsWithScratch, true, true),
+        ] {
+            let told = limited_access(access);
+            assert_eq!(
+                told.contains("run commands") && !told.contains("can’t run"),
+                commands,
+                "{told}"
+            );
+            assert_eq!(told.contains("$TMPDIR"), scratch, "{told}");
+            assert_eq!(told.contains("this limit, not a fault"), commands, "{told}");
+        }
+    }
+}

@@ -9,11 +9,10 @@ use crate::log::Log;
 use crate::store::SideLink;
 pub(super) use crowbar_protocol::lever::is_known_mode as known;
 use crowbar_protocol::lever::{
-    AccessMode, DelegateAccess, ErrorCode, HarnessInstanceConfig, WriteScope, canonical_mode_name,
+    AccessMode, DelegateAccess, ErrorCode, HarnessInstanceConfig, Review, WriteScope, canonical_mode_name,
 };
 
-const CANNOT_DELEGATE: &str =
-    "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread.";
+const CANNOT_DELEGATE: &str = "Side can’t give work to other threads or launch one. Ask for that in the parent thread.";
 
 const CHILD_CANNOT_DELEGATE: &str = "A child can’t give work to other threads, message them or change the project. Finish with what remains so the parent can decide.";
 
@@ -25,6 +24,9 @@ const CHILD_OVER_PARENT: &str = "This child can’t have more access than its pa
 pub(super) const NOT_DELIVERED: &str = "The message to the parent wasn’t delivered because the parent or its access changed first. Ask again if it’s still needed.";
 const STAYS_WITH_PARENT: &str = "Side stays in its parent’s folder and harness. Make it independent to change them.";
 const CHILD_STAYS: &str = "This child stays in its folder and harness. Make it independent to change them.";
+
+const CHILD_ASKS_OTHERWISE: &str = "This child’s mode and its parent’s differ in when they ask you, so Lever can’t keep to both. Change one of the modes or make this thread independent.";
+const SIDE_ASKS_OTHERWISE: &str = "This Side’s mode and its parent’s differ in when they ask you, so Lever can’t keep to both. Change one of the modes or make this Side independent.";
 
 fn storage(err: String) -> RequestOutcome {
     error_outcome(ErrorCode::StorageError, &err)
@@ -48,26 +50,53 @@ pub(super) fn limited(mode: &str, ceiling: &str) -> Option<String> {
     }
 }
 
+/// The mode `held` when it is within the thread's own as well as its parent's.
+fn within_both(own: &str, held: String) -> Option<String> {
+    within(&held, own).then_some(held)
+}
+
+/// What a thread gets when no mode is within both its own and its parent's. It
+/// only reads, and never asks the person less than its own mode does.
+fn reads_and_asks(mode: &str) -> String {
+    match AccessMode::parse(mode) {
+        Some(access) if access.writes == WriteScope::ReadOnly => mode.to_owned(),
+        Some(access) => AccessMode {
+            writes: WriteScope::ReadOnly,
+            review: match access.review {
+                Review::Never => Review::OnRequest,
+                asks => asks,
+            },
+            automatic: false,
+            network: false,
+            exclude_tmp: false,
+            exclude_tmpdir: false,
+        }
+        .id(),
+        None if mode == "plan" => mode.to_owned(),
+        None => "ask-first".into(),
+    }
+}
+
 fn while_planning(mode: &str) -> String {
     AccessMode::parse(mode).map_or_else(|| "plan".to_owned(), |mode| mode.while_planning().id())
 }
 
 impl Service {
     pub(super) fn may_delegate(&self, thread: &str) -> bool {
-        matches!(self.recorded().side_parent(thread), Ok(None)) && !self.began_as_delegate(thread)
+        matches!(self.recorded().side_parent(thread), Ok(None))
+            && matches!(self.read_only_side(thread), Ok(None))
+            && !self.began_as_delegate(thread)
     }
 
     pub(super) fn began_as_delegate(&self, thread: &str) -> bool {
-        !matches!(self.recorded().began_as_delegate(thread), Ok(false))
+        !matches!(self.recorded().task_parent(thread), Ok(None))
     }
 
     pub(super) fn cannot_delegate(&self, thread: &str) -> &'static str {
-        if !matches!(self.recorded().work_link(thread), Ok(None)) {
-            CHILD_CANNOT_DELEGATE
-        } else if self.began_as_delegate(thread) {
-            FORMER_CHILD_CANNOT_DELEGATE
-        } else {
-            CANNOT_DELEGATE
+        match self.recorded().task_parent(thread) {
+            Ok(None) => CANNOT_DELEGATE,
+            Ok(Some(parent)) if parent.independent => FORMER_CHILD_CANNOT_DELEGATE,
+            Ok(Some(_)) | Err(_) => CHILD_CANNOT_DELEGATE,
         }
     }
 
@@ -113,11 +142,10 @@ impl Service {
     /// another folder. A child that Lever cannot compare with its parent asks
     /// the person first from then on.
     pub(super) fn mode_alone(&self, link: &SideLink) -> String {
-        if let Ok(mode) = self.side_mode(link) {
-            return mode;
-        }
-        if !link.work {
-            return link.mode.clone();
+        match self.held_mode(link) {
+            Ok(held) => return within_both(&link.own_mode, held).unwrap_or_else(|| reads_and_asks(&link.own_mode)),
+            Err(_) if !link.work => return link.mode.clone(),
+            Err(_) => {}
         }
         let ceiling = self
             .parent_mode(link)
@@ -128,12 +156,8 @@ impl Service {
         self.parent_instance(link)
             .filter(|parent| self.matches_parent(link, parent))
             .and_then(|_| limited(&link.mode, &ceiling))
-            .unwrap_or_else(|| match AccessMode::parse(&link.mode) {
-                Some(mode) if mode.writes == WriteScope::ReadOnly => link.mode.clone(),
-                Some(_) => "read-only".into(),
-                None if link.mode == "plan" => link.mode.clone(),
-                None => "ask-first".into(),
-            })
+            .and_then(|held| within_both(&link.mode, held))
+            .unwrap_or_else(|| reads_and_asks(&link.mode))
     }
 
     fn matches_parent(&self, link: &SideLink, parent: &HarnessInstanceConfig) -> bool {
@@ -228,6 +252,18 @@ impl Service {
         if !link.works_beside() {
             return Ok(link.own_mode.clone());
         }
+        within_both(&link.own_mode, self.held_mode(link)?).ok_or_else(|| {
+            refused(if link.work {
+                CHILD_ASKS_OTHERWISE
+            } else {
+                SIDE_ASKS_OTHERWISE
+            })
+        })
+    }
+
+    /// A thread's own mode under its parent's access. Where the two ask the
+    /// person in ways that can't both hold, this asks as the parent's does.
+    pub(super) fn held_mode(&self, link: &SideLink) -> Result<String, RequestOutcome> {
         let ceiling = self.side_ceiling(link)?;
         if self.within_parent(link, &link.own_mode, &ceiling) {
             return Ok(link.own_mode.clone());
@@ -361,7 +397,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::super::thread_access::within;
-    use super::{known, limited, while_planning};
+    use super::{known, limited, reads_and_asks, while_planning, within_both};
     use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, Review, WriteScope};
 
     fn modes() -> Vec<String> {
@@ -386,6 +422,28 @@ mod tests {
             }
         }
         modes
+    }
+
+    #[test]
+    fn a_thread_never_stops_asking_because_its_parent_changed() {
+        let modes = modes();
+        for own in &modes {
+            let same_words = |other: &&String| AccessMode::parse(other).is_some() == AccessMode::parse(own).is_some();
+            for ceiling in modes.iter().filter(same_words) {
+                let held = limited(own, ceiling).unwrap();
+                let common = modes.iter().any(|mode| within(mode, own) && within(mode, ceiling));
+                let kept = within_both(own, held);
+                assert_eq!(kept.is_some(), common, "{own} {ceiling} {kept:?}");
+                if let Some(kept) = &kept {
+                    assert!(within(kept, own) && within(kept, ceiling), "{own} {ceiling} {kept}");
+                }
+            }
+            let alone = reads_and_asks(own);
+            let reads = AccessMode::parse(&alone).is_none_or(|mode| mode.writes == WriteScope::ReadOnly);
+            assert!(known(&alone) && reads, "{own} {alone}");
+            let never_asked = AccessMode::parse(own).is_some_and(|mode| mode.review == Review::Never);
+            assert!(never_asked || within(&alone, own), "{own} {alone}");
+        }
     }
 
     #[test]

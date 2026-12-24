@@ -16,9 +16,20 @@ pub(in crate::service) struct TargetsQuery<'a> {
     pub(in crate::service) list: TargetList,
     pub(in crate::service) thread: Option<&'a str>,
     pub(in crate::service) cwd: Option<&'a str>,
+    pub(in crate::service) in_copy: bool,
     pub(in crate::service) parent_instance: Option<&'a str>,
     pub(in crate::service) parent_mode: Option<&'a str>,
     pub(in crate::service) instance: Option<&'a str>,
+}
+
+/// A parent as a list or a message describes it, saved already or not.
+pub(super) struct Asking<'a> {
+    pub(super) thread: Option<&'a str>,
+    pub(super) saved: Option<&'a ThreadMeta>,
+    pub(super) cwd: &'a str,
+    pub(super) in_copy: bool,
+    pub(super) instance: Option<&'a str>,
+    pub(super) mode: Option<&'a str>,
 }
 
 fn reply(reply: Reply) -> RequestOutcome {
@@ -53,16 +64,17 @@ impl Service {
             return outcome;
         }
         let copy = match query.thread {
-            Some(tid) => match self.recorded().copy_for_thread(tid) {
-                Ok(copy) => copy,
-                Err(error @ ProjectError::Storage(_)) => {
-                    return error_outcome(error.code(), error.message());
-                }
-                Err(_) => {
-                    return self.targets(&query, parent.as_ref(), &query_cwd, None, None);
-                }
-            },
-            None => None,
+            Some(tid) => self.recorded().copy_for_thread(tid),
+            None => self.recorded().copy_in_path(&query_cwd),
+        };
+        let copy = match copy {
+            Ok(copy) => copy,
+            Err(error @ ProjectError::Storage(_)) => {
+                return error_outcome(error.code(), error.message());
+            }
+            Err(_) => {
+                return self.targets(&query, parent.as_ref(), &query_cwd, None, None);
+            }
         };
         let rules = self.project_delegation();
         if copy.is_none()
@@ -80,6 +92,7 @@ impl Service {
                 list: query.list,
                 caller,
                 thread: query.thread.map(str::to_owned),
+                in_copy: query.in_copy,
                 parent_instance: query.parent_instance.map(str::to_owned),
                 parent_mode: query.parent_mode.map(str::to_owned),
                 instance: query.instance.map(str::to_owned),
@@ -135,14 +148,18 @@ impl Service {
         )
     }
 
-    pub(super) fn target_giver(
-        &self,
-        thread: Option<&str>,
-        parent: Option<&ThreadMeta>,
-        parent_instance: Option<&str>,
-        parent_mode: Option<&str>,
-    ) -> Result<(Option<Giving<'_>>, String), RequestOutcome> {
-        let Some((tid, parent)) = thread.zip(parent) else {
+    pub(super) fn target_giver(&self, asking: &Asking<'_>) -> Result<(Option<Giving<'_>>, String), RequestOutcome> {
+        let Asking {
+            thread,
+            saved,
+            cwd,
+            instance: parent_instance,
+            mode: parent_mode,
+            ..
+        } = *asking;
+        let record = self.recorded();
+        let in_copy = asking.in_copy || record.in_managed_copy(thread, cwd).map_err(storage)?;
+        let Some((tid, parent)) = thread.zip(saved) else {
             let id = parent_instance
                 .map(str::to_owned)
                 .or_else(|| self.default_instance_id());
@@ -163,11 +180,10 @@ impl Service {
                 .map(|instance| Giving {
                     instance,
                     mode: mode.clone(),
-                    in_copy: false,
+                    in_copy,
                 });
             return Ok((giving, mode));
         };
-        let record = self.recorded();
         let as_saved = parent_instance.is_none() && parent_mode.is_none();
         let session = self.resolve_session_instance(parent);
         let id = if as_saved {
@@ -194,7 +210,6 @@ impl Service {
                     !instance.kind.configured_access() || parent_mode.is_some() || session == id && source
                 })
         };
-        let in_copy = record.in_managed_copy(tid, &parent.cwd).map_err(storage)?;
         let giving = instance.filter(|_| confirmed).map(|instance| Giving {
             instance,
             mode: if mode == parent.mode {
@@ -219,11 +234,17 @@ impl Service {
             cwd: Some(cwd),
             folders,
         };
-        let (giving, parent_mode) =
-            match self.target_giver(query.thread, parent, query.parent_instance, query.parent_mode) {
-                Ok(giver) => giver,
-                Err(outcome) => return outcome,
-            };
+        let (giving, parent_mode) = match self.target_giver(&Asking {
+            thread: query.thread,
+            saved: parent,
+            cwd,
+            in_copy: query.in_copy,
+            instance: query.parent_instance,
+            mode: query.parent_mode,
+        }) {
+            Ok(giver) => giver,
+            Err(outcome) => return outcome,
+        };
         let instances = match self.instances_for_query(query.instance) {
             Ok(instances) => instances,
             Err(outcome) => return outcome,

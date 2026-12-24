@@ -148,6 +148,36 @@ fn a_file_no_harness_accounts_for_shows_on_the_task_once_the_folder_is_compared(
 }
 
 #[test]
+fn a_report_names_each_change_and_says_nothing_of_files_when_there_is_none() {
+    for changed in [false, true] {
+        let mut working = Working::new("full-access");
+        let (parent, child) = (working.parent.clone(), working.child.clone());
+        if changed {
+            let path = working.pair.project.join("left-alone.md");
+            std::fs::write(&path, "one\n").unwrap();
+            std::fs::write(working.pair.project.join("by-command.md"), "one\n").unwrap();
+            working.pair.harness.push_event(HarnessEvent::FilesEdited {
+                thread_id: child.clone(),
+                paths: vec![path],
+            });
+            working.pair.service.on_harness_readable(&mut working.pair.log);
+        }
+        working.end(&child, 1);
+        working.end(&parent, 1);
+        let report = working.prompt_in(&parent, 2).unwrap();
+        assert!(report.starts_with("Results for turn 1.\n"), "{report}");
+        assert!(report.contains("\"comparison\":\"complete\""), "{report}");
+        for said in [
+            "\"reported\":[\"left-alone.md\"]",
+            "\"unattributed\":[\"by-command.md\"]",
+            "said to leave the project alone, tell the person which child",
+        ] {
+            assert_eq!(report.contains(said), changed, "{said}: {report}");
+        }
+    }
+}
+
+#[test]
 fn a_result_read_while_lever_still_compares_the_folder_comes_back_with_the_whole_comparison() {
     let mut working = Working::new("full-access");
     let (parent, child) = (working.parent.clone(), working.child.clone());

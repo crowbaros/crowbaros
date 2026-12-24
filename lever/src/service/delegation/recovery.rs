@@ -40,11 +40,13 @@ impl Service {
         active.recovery.as_ref()?.saved.session_instance.as_deref()
     }
 
-    pub(in crate::service) fn recovery_parent_starting(&self, child: &WorkingTurn) -> bool {
-        child
-            .recovery
-            .as_ref()
-            .is_some_and(|owner| self.turn_starting(&owner.thread))
+    /// Whether a delegate's message waits for its parent's session, which has to
+    /// confirm the access the delegate works under.
+    pub(in crate::service) fn parent_starting(&self, child: &str, active: &WorkingTurn) -> bool {
+        let owner = active.recovery.as_ref().map(|owner| owner.thread.as_str());
+        owner
+            .or_else(|| self.turns.attached_task_parent(child))
+            .is_some_and(|parent| self.turn_starting(parent))
     }
 
     /// Whether a turn of `thread` waits for its session, so its access is not

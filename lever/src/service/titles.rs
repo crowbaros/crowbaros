@@ -245,8 +245,8 @@ fn thread_so_far_for_title(record: &ThreadRecord) -> String {
             crowbar_protocol::lever::task_result_heading(&turn.message)
         } else if turn.origin == Some(TurnOrigin::Launch) {
             quoted("Agent launch", &turn.message)
-        } else if let Some(kind) = turn.origin.as_ref().and_then(TurnOrigin::assignment) {
-            quoted(&format!("{} brief", kind.label()), &turn.message)
+        } else if turn.origin.as_ref().is_some_and(TurnOrigin::is_assignment) {
+            quoted("Brief", &turn.message)
         } else {
             quoted("The person", &turn.message)
         }
@@ -324,8 +324,8 @@ pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
             says("Lever", &crowbar_protocol::lever::task_result_heading(&turn.message));
         } else if turn.origin == Some(TurnOrigin::Launch) {
             says("Agent launch", &turn.message);
-        } else if let Some(kind) = turn.origin.as_ref().and_then(TurnOrigin::assignment) {
-            says(&format!("{} brief", kind.label()), &turn.message);
+        } else if turn.origin.as_ref().is_some_and(TurnOrigin::is_assignment) {
+            says("Brief", &turn.message);
         } else {
             says("You", &turn.message);
         }
@@ -1201,16 +1201,15 @@ mod tests {
     #[test]
     fn copied_threads_and_titles_distinguish_briefs_from_a_personal_follow_up() {
         let mut first = turn(1, "Check the quantities.", "Three.");
-        first.origin = Some(TurnOrigin::Review);
+        first.origin = Some(TurnOrigin::Assignment);
         let mut next = turn(3, "Find the missing entry.", "No gaps.");
-        next.origin = Some(TurnOrigin::Research);
+        next.origin = Some(TurnOrigin::Assignment);
         let rec = record("Count", vec![first, turn(2, "Show me.", "Here."), next]);
-        for text in [thread_markdown(&rec), title_prompt(&rec, true)] {
-            assert!(
-                text.contains("Review brief") && text.contains("Research brief"),
-                "{text}"
-            );
+        let title = title_prompt(&rec, true);
+        for brief in ["Check the quantities.", "Find the missing entry."] {
+            assert!(title.contains(&format!("Brief: {brief}")), "{title}");
         }
+        assert_eq!(thread_markdown(&rec).matches("**Brief**").count(), 2);
         assert_eq!(thread_markdown(&rec).matches("**You**").count(), 1);
         assert_eq!(title_prompt(&rec, true).matches("The person:").count(), 1);
     }

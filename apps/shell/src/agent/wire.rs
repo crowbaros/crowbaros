@@ -206,7 +206,9 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(*resumed))),
         WireReply::Guidance(guidance) => Some(AgentEvent::Guidance(Box::new(guidance))),
         WireReply::GuidanceRefused { target, .. } => Some(AgentEvent::GuidanceRefused(target)),
-        WireReply::ReviewEvidence { thread, evidence } => Some(AgentEvent::ReviewEvidence { thread, evidence }),
+        WireReply::ReviewEvidence { thread, evidence } | WireReply::TaskEvidence { thread, evidence } => {
+            Some(AgentEvent::ReviewEvidence { thread, evidence })
+        }
         WireReply::Text(slice) if slice.text == TurnText::Message => Some(AgentEvent::MessageSlice(slice)),
         WireReply::Text(slice) if slice.text == TurnText::Answer => Some(AgentEvent::AnswerSlice(slice)),
         WireReply::Text(slice) if slice.text == TurnText::Thought => Some(AgentEvent::ThoughtSlice(slice)),
@@ -229,10 +231,12 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             link,
             source: source.map(|s| Box::new(resumed_from_wire(*s))),
         }),
-        WireReply::ReviewParent { thread, parent } => Some(AgentEvent::ReviewParent {
-            thread,
-            parent: parent.map(|p| Box::new(resumed_from_wire(*p))),
-        }),
+        WireReply::ReviewParent { thread, parent } | WireReply::TaskParent { thread, parent } => {
+            Some(AgentEvent::ReviewParent {
+                thread,
+                parent: parent.map(|p| Box::new(resumed_from_wire(*p))),
+            })
+        }
         WireReply::Changes {
             thread,
             turn,

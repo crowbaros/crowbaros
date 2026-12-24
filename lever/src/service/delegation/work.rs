@@ -51,7 +51,7 @@ impl Service {
         Ok(Giving {
             instance,
             mode: self.access_now(thread, &parent.mode),
-            in_copy: record.in_managed_copy(thread, &parent.cwd).map_err(storage)?,
+            in_copy: record.in_managed_copy(Some(thread), &parent.cwd).map_err(storage)?,
         })
     }
 
@@ -82,8 +82,8 @@ impl Service {
         }))
     }
 
-    /// Checks a work child's live session against its parent right before the
-    /// brief is sent, and gives the session that takes it.
+    /// Checks an ordinary delegate's live session against its parent right
+    /// before a brief or a recheck is sent, and gives the session that takes it.
     pub(in crate::service) fn verified_work_session(
         &self,
         child: &str,
@@ -94,6 +94,12 @@ impl Service {
         let changed = || refused(CHANGED);
         let record = self.recorded();
         let link = record.work_link(child).map_err(storage)?.ok_or_else(changed)?;
+        let assigned = record
+            .task_for_child(child)
+            .map_err(storage)?
+            .and_then(|(_, task)| task.child)
+            .ok_or_else(changed)?
+            .turn;
         let parent = record.meta(&link.parent).map_err(storage)?.ok_or_else(changed)?;
         if record.stop_pending(Some(child))
             || record.being_deleted(child)
@@ -117,7 +123,7 @@ impl Service {
                 .desired_effort
                 .as_deref()
                 .is_some_and(|effort| harness.session_effort(session).is_none_or(|now| now.current != effort))
-            || harness.planning() == Some(true)
+            || assigned == active.turn && harness.planning() == Some(true)
             || self.over_parent(&link, std::slice::from_ref(&active.mode))
             || active
                 .desired_model
@@ -134,7 +140,7 @@ impl Service {
         let folder = result.folder().ok_or_else(changed)?;
         if folder.cwd != active.cwd
             || !record
-                .task_folder_matches(child, folder, TaskEvidence::Assignment(active.turn))
+                .task_folder_matches(child, folder, TaskEvidence::Assignment(assigned))
                 .map_err(storage)?
         {
             return Err(changed());

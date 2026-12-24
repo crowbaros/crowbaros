@@ -175,7 +175,11 @@ for line in sys.stdin:
     elif method == "session/prompt":
         assert review and params["sessionId"] == sid
         prompt = req["id"]
-        text = params["prompt"][0]["text"]
+        guide = params["prompt"][:-1]
+        assert len(guide) <= 1 and all(block["text"].startswith("<delegated-task>") for block in guide)
+        text = params["prompt"][-1]["text"]
+        for block in guide:
+            note(block["text"].split("\n")[1])
         note(text)
         if checking:
             assert text.startswith("Check the session before review. Do not use tools or answer. ")

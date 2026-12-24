@@ -21,8 +21,8 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, DelegateAccess, HarnessKind, NotePlace, RecoveryState, SubagentState, TaskChild, TaskHistory, TaskKind,
-    TaskParent, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
+    ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskHistory, TaskKind, TaskParent,
+    TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -324,6 +324,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let return_pending = arrival == Arrival::Next || arrival == Arrival::Later && ended.is_none() && independent;
     let recovery = recovery::summary(r, independent, arrival)?;
     let retry = retries::summary(r, ended.is_none())?;
+    let maybe_sent: Option<bool> = r.get("prompt_may_have_been_sent")?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
         TaskState::Failed if child.is_some() => {
@@ -343,7 +344,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             );
             Some(explanation.into_owned())
         }
-        TaskState::Interrupted if child.is_some() && recovery.is_some_and(|r| r.state == RecoveryState::Unsent) => {
+        TaskState::Interrupted if child.is_some() && maybe_sent == Some(false) => {
             Some("The task was interrupted before its prompt was sent. No work had started for this assignment.".into())
         }
         TaskState::Interrupted if child.is_some() => {
@@ -390,7 +391,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         purpose: r.get(15)?,
         activity: first_line_preview(r.get(18)?),
         progress_turn: r.get::<_, Option<i64>>("progress_turn")?.map(|turn| turn as u64),
-        prompt_may_have_been_sent: r.get("prompt_may_have_been_sent")?,
+        prompt_may_have_been_sent: maybe_sent,
         excerpt: single_line_preview(r.get(19)?),
         at: r.get::<_, Option<i64>>(20)?.map(|at| at as u64),
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),

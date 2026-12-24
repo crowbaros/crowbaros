@@ -350,11 +350,19 @@ pub enum ClientRequest {
     ReviewParent {
         thread: String,
     },
+    /// The thread that gave a delegate its task, read beside the delegate.
+    TaskParent {
+        thread: String,
+    },
     Promote {
         thread: String,
         task: String,
     },
     ReviewEvidence {
+        thread: String,
+    },
+    /// How a delegate's folder compares with what it was when its answer began.
+    TaskEvidence {
         thread: String,
     },
     Recheck {
@@ -608,6 +616,10 @@ pub enum ClientRequest {
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// The thread will start in a copy of the project that does not exist
+        /// yet. `cwd` is then the folder the copy comes from.
+        #[serde(default, skip_serializing_if = "is_false")]
+        in_copy: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_instance: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -891,6 +903,16 @@ pub enum Reply {
         parent: Option<Box<ResumedWire>>,
     },
     ReviewEvidence {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Box<ReviewEvidence>>,
+    },
+    TaskParent {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<Box<ResumedWire>>,
+    },
+    TaskEvidence {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         evidence: Option<Box<ReviewEvidence>>,

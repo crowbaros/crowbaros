@@ -150,7 +150,9 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SideParent { .. }
         | ClientRequest::AskSide(_)
         | ClientRequest::ReviewParent { .. }
+        | ClientRequest::TaskParent { .. }
         | ClientRequest::ReviewEvidence { .. }
+        | ClientRequest::TaskEvidence { .. }
         | ClientRequest::Recheck { .. } => SURFACE,
         ClientRequest::McpListTools { .. } | ClientRequest::McpCall { .. } => TOOL,
     }
@@ -227,6 +229,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::SideParent { thread: thread() },
         ClientRequest::ReviewParent { thread: thread() },
+        ClientRequest::TaskParent { thread: thread() },
         ClientRequest::RecoverTasks(crowbar_protocol::lever::RecoverTasks {
             thread: thread(),
             group: "group".into(),
@@ -238,6 +241,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             task: "assigned".into(),
         },
         ClientRequest::ReviewEvidence { thread: thread() },
+        ClientRequest::TaskEvidence { thread: thread() },
         ClientRequest::Recheck {
             thread: thread(),
             task: "assigned".into(),
@@ -576,6 +580,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::DelegateTargets {
             thread: Some(thread()),
             cwd: None,
+            in_copy: false,
             parent_instance: None,
             parent_mode: None,
             instance: None,

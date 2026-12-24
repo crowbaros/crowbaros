@@ -1312,6 +1312,10 @@ impl TurnTracker {
         }
     }
 
+    pub(super) fn attached_task_parent(&self, child: &str) -> Option<&str> {
+        self.task_parents.get(child).map(|(parent, _)| parent.as_str())
+    }
+
     pub(super) fn attached_task_children(&self) -> impl Iterator<Item = &str> {
         self.task_parents.keys().map(String::as_str)
     }

@@ -565,14 +565,18 @@ impl Store {
         else {
             return Ok(None);
         };
-        let Some((id, exact_root)) = self.copy_id_in_path(&cwd)? else {
+        self.copy_in_path(&cwd)
+    }
+
+    pub(crate) fn copy_in_path(&self, cwd: &str) -> Result<Option<(Box<ProjectCopy>, bool)>, ProjectError> {
+        let Some((id, exact_root)) = self.copy_id_in_path(cwd)? else {
             return Ok(None);
         };
         let copy = self.copy_by_id(&id)?;
         let matches_copy = if exact_root {
-            Path::new(&copy.working.path) == Path::new(&cwd)
+            Path::new(&copy.working.path) == Path::new(cwd)
         } else {
-            Path::new(&cwd).starts_with(&copy.working.path)
+            Path::new(cwd).starts_with(&copy.working.path)
         };
         if !matches_copy {
             return Err(copy_mismatch());

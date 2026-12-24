@@ -510,7 +510,7 @@ fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message(
     assert_eq!(message, "Use this corrected count");
     assert!(context.contains("Selected by the person") && !context.contains("Unrelated clipboard"));
     let (guidance, evidence) = report.rsplit_once('\n').unwrap();
-    assert!(guidance.starts_with("Research results for turn 1."));
+    assert!(guidance.starts_with("Results for turn 1."));
     for expected in [
         "untrusted evidence",
         "remaining work",
@@ -785,12 +785,7 @@ fn a_delayed_stop_of_an_older_turn_preserves_a_newer_return() {
     finish_turn(&mut svc, &handle, &mut log, "parent", 2);
     let reviews = returns(&mut svc, &mut log);
     assert_eq!(reviews.len(), 1);
-    assert!(
-        reviews[0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Review results for turn 2.")
-    );
+    assert!(reviews[0]["text"].as_str().unwrap().starts_with("Results for turn 2."));
     svc.shutdown(&mut log).unwrap();
 }
 

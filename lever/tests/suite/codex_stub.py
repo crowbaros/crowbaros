@@ -681,13 +681,15 @@ for line in sys.stdin:
         turn += 1
         prompt = params["input"]
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
-        briefed = any(block.get("text", "").startswith(("<work-task>", "<delegated-task>")) for block in params["input"])
+        briefed = any(block.get("text", "").startswith("<delegated-task>") for block in params["input"])
         delegate = review or briefed
         if briefed:
             with (home / "briefs").open("a") as out:
                 print(text, file=out)
         if review:
-            assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
+            guide = params["input"][:-1]
+            assert len(guide) <= 1 and all(block["type"] == "text" for block in params["input"])
+            assert all(block["text"].startswith("<delegated-task>") for block in guide)
             assert params["model"] == "fixture" and params["effort"] == "high"
             assert policy == "readOnly" and params["sandboxPolicy"]["networkAccess"] is False
             assert params["approvalPolicy"] == "never"

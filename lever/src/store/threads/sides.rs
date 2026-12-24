@@ -347,7 +347,7 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn in_managed_copy(&self, thread: &str, cwd: &str) -> Result<bool, String> {
+    pub(crate) fn in_managed_copy(&self, thread: Option<&str>, cwd: &str) -> Result<bool, String> {
         let copies = self.copies_directory().map_err(|e| e.message().to_owned())?;
         let (owner, recorded) = self
             .conn

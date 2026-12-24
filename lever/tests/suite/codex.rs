@@ -1833,7 +1833,13 @@ fn review_discovery_explains_why_a_reviewer_cannot_give_work() {
         json!({"op":"review-targets","thread":receipt["child"],"instance":"fixture"}),
     );
     assert_eq!(response["code"], "refused", "{response}");
-    assert!(response["message"].as_str().unwrap().contains("cannot delegate"));
+    assert!(
+        response["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("A child can’t give work"),
+        "{response}"
+    );
 }
 
 #[test]

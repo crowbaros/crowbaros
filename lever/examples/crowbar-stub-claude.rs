@@ -1559,6 +1559,23 @@ fn default_models() -> Vec<Value> {
     ]
 }
 
+/// What Lever tells a delegate before its brief, and the brief.
+fn split_guide(val: &Value) -> (Option<String>, String) {
+    let mut val = val.clone();
+    let guide = val
+        .pointer_mut("/message/content")
+        .and_then(Value::as_array_mut)
+        .filter(|blocks| {
+            blocks
+                .first()
+                .and_then(|block| block["text"].as_str())
+                .is_some_and(|text| text.starts_with("<delegated-task>"))
+        })
+        .map(|blocks| blocks.remove(0));
+    let guide = guide.and_then(|block| block["text"].as_str().map(str::to_owned));
+    (guide, extract_prompt_text(&val))
+}
+
 fn extract_prompt_text(val: &Value) -> String {
     let content = val
         .get("message")
@@ -2180,14 +2197,18 @@ fn main() -> ExitCode {
                 }
             }
             Some("user") => {
-                let prompt = extract_prompt_text(&msg);
+                let (guide, prompt) = if review {
+                    split_guide(&msg)
+                } else {
+                    (None, extract_prompt_text(&msg))
+                };
                 let uuid = msg.get("uuid").and_then(Value::as_str).unwrap_or("").to_string();
                 let (lock, cv) = &*shared;
                 let mut guard = lock.lock().unwrap();
                 if review {
                     append_log(
                         guard.log_path.as_deref(),
-                        &json!({"event":"review","text":prompt,"pid":std::process::id(),"session_id":session_id}),
+                        &json!({"event":"review","text":prompt,"guide":guide,"pid":std::process::id(),"session_id":session_id}),
                     );
                     emit(&out, &init);
                     if prompt == "/cost" {

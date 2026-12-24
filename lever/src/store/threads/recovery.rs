@@ -77,6 +77,32 @@ impl Store {
         self.with_changes(changes)
     }
 
+    pub(crate) fn take_changed_children(&self) -> Result<Vec<(String, TaskSummary)>, String> {
+        let failed = |e| format!("could not read the children whose mode changed: {e}");
+        let changed = self
+            .conn
+            .prepare_cached("SELECT 1 FROM changed_children LIMIT 1")
+            .and_then(|mut q| q.exists([]))
+            .map_err(failed)?;
+        if !changed {
+            return Ok(Vec::new());
+        }
+        let tasks = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS} FROM changed_children c
+                 CROSS JOIN tasks t ON t.child_thread=c.id JOIN task_groups g ON g.id=t.group_id
+                 ORDER BY g.seq,t.position"
+            ))
+            .and_then(|mut q| {
+                q.query_map([], |r| Ok((r.get(0)?, task_summary(r)?)))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(failed)?;
+        self.conn.execute("DELETE FROM changed_children", []).map_err(failed)?;
+        self.with_changes(tasks)
+    }
+
     pub(crate) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .query_row(
