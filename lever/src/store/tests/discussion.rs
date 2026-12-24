@@ -279,6 +279,86 @@ fn membership_requires_the_same_live_attached_assignment_and_folder() {
 }
 
 #[test]
+fn one_rule_of_membership_holds_for_every_access_but_for_the_mode_of_an_ordinary_member() {
+    let modes = [
+        "UPDATE tasks SET access='full-access' WHERE child_thread='two'",
+        "UPDATE threads SET mode='ask-first' WHERE id='two'",
+        "UPDATE turns SET mode='ask-first' WHERE thread_id='two'",
+    ];
+    let leaves = [
+        "UPDATE tasks SET stop_scope='task' WHERE child_thread='two'",
+        "UPDATE tasks SET ended_at=12,state='done' WHERE child_thread='two'",
+        "UPDATE tasks SET instance='other' WHERE child_thread='two'",
+        "UPDATE tasks SET model='other' WHERE child_thread='two'",
+        "UPDATE tasks SET effort='low' WHERE child_thread='two'",
+        "UPDATE threads SET archived=1 WHERE id='two'",
+        "UPDATE turns SET origin=NULL WHERE thread_id='two'",
+        "UPDATE turns SET state='done',ended_at=12 WHERE thread_id='two'",
+        "UPDATE task_groups SET stopped=1,delivery='suppressed'",
+        "DELETE FROM task_discussions",
+    ];
+    for limit in ["parent", "files-only", "commands", "commands-with-scratch", "read-only"] {
+        let store = group();
+        store
+            .conn
+            .execute("UPDATE tasks SET limited_to=?1 WHERE child_thread='two'", [limit])
+            .unwrap();
+        for (change, stays) in std::iter::once(("", true))
+            .chain(modes.map(|change| (change, limit == "parent")))
+            .chain(leaves.map(|change| (change, false)))
+        {
+            store.conn.execute_batch("SAVEPOINT member").unwrap();
+            store.conn.execute_batch(change).unwrap();
+            let case = format!("{limit}: {change}");
+            assert_eq!(
+                store.discussion(&member("two"), &folder()).unwrap().is_some(),
+                stays,
+                "{case}"
+            );
+            let listed = store
+                .discussion(&member("parent"), &folder())
+                .unwrap()
+                .is_some_and(|page| page.open && page.members.contains(&member("two").sender));
+            assert_eq!(listed, stays, "{case}");
+            store.conn.execute_batch("ROLLBACK TO member; RELEASE member").unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_seat_is_the_open_attached_assignment_of_that_very_turn() {
+    let store = group();
+    let seat = |thread: &str, turn: u64| {
+        store
+            .discussion_seat(&TaskChild {
+                thread: thread.into(),
+                turn,
+            })
+            .unwrap()
+    };
+    let expected = |exchanges| {
+        Some(DiscussionSeat {
+            parent: "parent".into(),
+            group: "group".into(),
+            exchanges,
+        })
+    };
+    assert_eq!(seat("one", 1), expected(true));
+    assert_eq!(seat("one", 2), None);
+    assert_eq!(seat("parent", 1), None);
+    store.conn.execute_batch("DELETE FROM task_discussions").unwrap();
+    assert_eq!(seat("one", 1), expected(false));
+    store.promote("one", "first").unwrap();
+    assert_eq!(seat("one", 1), None);
+    store
+        .conn
+        .execute_batch("UPDATE tasks SET ended_at=12,state='done' WHERE child_thread='two'")
+        .unwrap();
+    assert_eq!(seat("two", 1), None);
+    assert_eq!(seat("three", 1), expected(false));
+}
+
+#[test]
 fn inheritance_selects_only_completed_person_and_agent_text() {
     let store = group();
     store

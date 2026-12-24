@@ -93,6 +93,13 @@ pub(crate) struct DiscussionScope {
     pub group: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DiscussionSeat {
+    pub parent: String,
+    pub group: String,
+    pub exchanges: bool,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NewTaskMessage {

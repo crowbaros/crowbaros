@@ -14,7 +14,7 @@ const CHILDREN: [(&str, &str, &str); 5] = [
     ("acp", "acp", "sample"),
 ];
 
-fn fleet(parent: HarnessKind, mode: &str) -> Pair {
+pub(super) fn fleet(parent: HarnessKind, mode: &str) -> Pair {
     let mut pair = Pair::build(mode, None, |store, harness, fulcrum, dir, log| {
         let mut instances = vec![json!({"id":"fake","name":"Fake","kind":parent,"program":"fake-harness"})];
         for (id, kind, _) in CHILDREN {
@@ -78,7 +78,7 @@ fn offer_model(pair: &mut Pair, instance: &str, model: &str) {
     });
 }
 
-fn assign(instance: &str) -> Value {
+pub(super) fn assign(instance: &str) -> Value {
     let model = CHILDREN
         .iter()
         .find(|(id, ..)| *id == instance)
@@ -94,11 +94,11 @@ fn with(instance: &str, fields: &Value) -> Value {
     assignment
 }
 
-fn asks(instance: &str, access: &str) -> Value {
+pub(super) fn asks(instance: &str, access: &str) -> Value {
     with(instance, &json!({"access":access}))
 }
 
-fn request(key: &str, assignments: &[Value]) -> Value {
+pub(super) fn request(key: &str, assignments: &[Value]) -> Value {
     json!({"key":key,"assignments":assignments})
 }
 
@@ -136,7 +136,7 @@ fn card(pair: &mut Pair, arguments: Value) -> Value {
     }
 }
 
-fn receipt(reply: &Value) -> Value {
+pub(super) fn receipt(reply: &Value) -> Value {
     assert_eq!(reply["ok"], true, "{reply}");
     let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(receipt["reply"], "delegated", "{receipt}");

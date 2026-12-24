@@ -5,6 +5,7 @@ use super::*;
 mod asking;
 mod authors;
 mod groups;
+mod messages;
 mod overlaps;
 mod starts;
 

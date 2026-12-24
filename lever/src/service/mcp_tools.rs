@@ -356,6 +356,14 @@ impl Service {
         self.mcp_tool_list(owner, Ok(None))
     }
 
+    fn kept_from(&self, tool: &str, thread: &str) -> bool {
+        if mcp::DISCUSSION_TOOLS.contains(&tool) {
+            return !self.may_discuss(thread);
+        }
+        (mcp::delegates(tool) || mcp::reaches_past_the_child(tool) && self.began_as_delegate(thread))
+            && !self.may_delegate(thread)
+    }
+
     fn assignment_tools(&self, thread: &str) -> Option<Vec<Value>> {
         if !self.restricted_bridge(thread) {
             return None;
@@ -373,8 +381,10 @@ impl Service {
         if self.offers_main_tools(thread) {
             if self.may_delegate(thread) {
                 tools.extend(mcp::review_tool_definitions());
-                tools.extend(mcp::discussion_tool_definitions());
                 tools.push(mcp::launch_tool_definition());
+            }
+            if self.may_discuss(thread) {
+                tools.extend(mcp::discussion_tool_definitions());
             }
             if !self.began_as_delegate(thread) {
                 tools.extend(mcp::thread_action_definitions());
@@ -507,10 +517,7 @@ impl Service {
         if tool.is_empty() {
             return mcp_error("Missing tool name.");
         }
-        if (mcp::delegates(tool) || mcp::reaches_past_the_child(tool) && self.began_as_delegate(&owner_tid))
-            && matches!(self.recorded().read_only_thread(&owner_tid), Ok(None))
-            && !self.may_delegate(&owner_tid)
-        {
+        if self.kept_from(tool, &owner_tid) && matches!(self.recorded().read_only_thread(&owner_tid), Ok(None)) {
             return mcp_error(self.cannot_delegate(&owner_tid));
         }
 
