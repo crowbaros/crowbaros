@@ -1885,17 +1885,18 @@ SVLOGD_STAMP = re.compile(r"\d{4}-\d\d-\d\d_\d\d:\d\d:\d\d\.\d+ ")
 
 
 def desktop_logs_kept(out):
-    """Whether svlogd keeps every desktop service's log, with the size and
-    number of files to rotate at, each line timestamped, Fulcrum's too, which
-    reaches it from Fulcrum's own virtual terminal; the person reads
-    every one but the root helper's, and the kernel's messages from the boot;
-    what an app writes into the apps' pipe reaches the apps' log; and no
-    service still writes a log of its own."""
+    """Whether svlogd keeps every desktop service's log, behind the limit on
+    floods, with the size and number of files to rotate at, each line
+    timestamped, Fulcrum's too, which reaches it from Fulcrum's own virtual
+    terminal; the person reads every one but the root helper's, and the
+    kernel's messages from the boot; what an app writes into the apps' pipe
+    reaches the apps' log; and no service still writes a log of its own."""
     lines = labelled(out)
     first = only(lines, "first") or ""
     return (set(lines.get("reads", [])) == set(LOGGED_SERVICES) - {"root-helper"}
             and lines.get("denied", []) == ["root-helper"]
             and set(lines.get("svlogd", [])) == set(LOGGED_SERVICES)
+            and set(lines.get("limit", [])) == set(LOGGED_SERVICES)
             and only(lines, "config") == f"{LOG_SIZE} {LOG_FILES} {LOG_FILES_ON_A_FULL_DISK}"
             and SVLOGD_STAMP.match(first) is not None
             and only(lines, "apps") == "1" and only(lines, "dmesg") == "0"
@@ -2824,7 +2825,8 @@ CHECKS = [
     ("svlogd keeps the desktop's logs, and the person reads all but the root helper's",
      f"for s in {' '.join(LOGGED_SERVICES)}; do "
      "if [ -r /var/log/crowbar-$s/current ]; then echo \"reads $s\"; else echo \"denied $s\"; fi; "
-     "pgrep -x -f \"svlogd -tt /var/log/crowbar-$s\" >/dev/null && echo \"svlogd $s\"; done; "
+     "pgrep -x -f \"svlogd -tt /var/log/crowbar-$s\" >/dev/null && echo \"svlogd $s\"; "
+     "pgrep -x -f \"/usr/local/bin/crowbar-log-limit /var/log/crowbar-$s\" >/dev/null && echo \"limit $s\"; done; "
      "echo \"config $(tr '\\n' ' ' < /var/log/crowbar-shell/config | sed 's/ $//')\"; "
      "echo \"first $(head -n 1 /var/log/crowbar-compositor/current)\"; "
      "p=apps-probe-$$; timeout 5 sh -c \"echo $p > /run/crowbar-apps-output\"; "
