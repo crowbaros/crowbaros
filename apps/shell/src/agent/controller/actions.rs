@@ -3,6 +3,7 @@ use crowbar_actions::{ActionError, git::CloneField};
 use crowbar_protocol::lever::{CONTINUE_MESSAGE, RequestLink, SendRetry, TaskSummary};
 
 use super::super::types::{AgentCommand, RequestView, ThreadSource, request_view};
+use super::composer::work_folders::Desk;
 use super::*;
 
 impl AgentController {
@@ -26,6 +27,23 @@ impl AgentController {
             self.in_hand.review.begin_launch(&self.state, thread, id, started)
         };
         accepted.then_some(started)
+    }
+
+    pub(super) fn move_draft(&mut self, change: impl FnOnce(&mut AgentState), effects: &mut Vec<AgentEffect>) {
+        let recheck = self.state.folder_choices_shown();
+        change(&mut self.state);
+        if recheck || self.state.new_thread_model().is_some() || self.state.new_thread_effort().is_some() {
+            self.fetches.recheck_destination(&mut self.state, effects);
+        }
+    }
+
+    pub(super) fn folder_action(&mut self, action: FolderAction, effects: &mut Vec<AgentEffect>) -> bool {
+        let mut desk = Desk {
+            movable: self.can_change_destination(),
+            state: &mut self.state,
+            project: &self.project,
+        };
+        self.composer.folder_act(action, &mut desk, effects)
     }
 
     /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
@@ -439,14 +457,7 @@ impl AgentController {
                 };
                 self.in_hand.forks.begin(request, Some(text), &self.state, effects);
             }
-            ThreadAction::ForkFolder(action) => {
-                let key = (action == FolderAction::Create)
-                    .then(|| self.composer.operation_key())
-                    .flatten();
-                self.in_hand
-                    .forks
-                    .folder_action(action, key, &self.state, &self.project, effects);
-            }
+            ThreadAction::WorkFolder(action) => return self.folder_action(action, effects),
             ThreadAction::List => {
                 let previous = self.current_destination();
                 self.unfolded.changes = None;
@@ -544,12 +555,10 @@ impl AgentController {
                     None => None,
                 };
                 self.project.close();
-                let recheck =
-                    self.state.offer_known() || self.state.modes_loading() || self.state.new_thread_model().is_some();
-                self.state.choose_destination(project);
-                if recheck || self.state.new_thread_model().is_some() || self.state.new_thread_effort().is_some() {
-                    self.fetches.recheck_destination(&mut self.state, effects);
+                if self.state.draft_project().map(|draft| &draft.id) != project.as_ref().map(|chosen| &chosen.id) {
+                    self.composer.leave_workspace();
                 }
+                self.move_draft(|state| state.choose_destination(project), effects);
                 self.composer.refresh_active_unsent_meta(&self.state);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }

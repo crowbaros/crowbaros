@@ -4,8 +4,8 @@
 
 use super::super::Store;
 use super::super::records::{WorkFiles, shown_path};
-use crate::project::Folder;
 use crate::project::history::common_base;
+use crate::project::{Folder, ThreadAtWork};
 use crowbar_protocol::lever::{ChangedFile, OverlapEvidence};
 use rusqlite::{Row, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -152,8 +152,19 @@ impl Store {
 
     /// Saves the files a harness said it changed. Each keeps the newest turn
     /// that had begun by then, which orders edits and turns within a second.
-    pub(crate) fn files_edited(&self, thread: &str, turn: u64, paths: &[PathBuf], now: i64) -> Result<(), String> {
+    /// Whether any is new to the turn.
+    pub(crate) fn files_edited(&self, thread: &str, turn: u64, paths: &[PathBuf], now: i64) -> Result<bool, String> {
         let folder = self.working_folder(thread)?;
+        let known = || {
+            self.conn
+                .prepare_cached(
+                    "SELECT count(*) FROM turn_edits e JOIN turns t ON t.id=e.turn_id
+                     WHERE t.thread_id=?1 AND t.turn_number=?2",
+                )
+                .and_then(|mut q| q.query_row(params![thread, turn as i64], |row| row.get::<_, i64>(0)))
+                .map_err(failed)
+        };
+        let before = known()?;
         for path in paths.iter().filter_map(|path| full_path(&folder, path)) {
             self.conn
                 .prepare_cached(
@@ -166,7 +177,7 @@ impl Store {
                 .and_then(|mut q| q.execute(params![thread, turn as i64, path, now, MAX_EDITS]))
                 .map_err(failed)?;
         }
-        Ok(())
+        Ok(known()? > before)
     }
 
     /// Saves the files a parent expects a child to change.
@@ -197,6 +208,47 @@ impl Store {
             ))
             .and_then(|mut q| q.query_map(params, Writer::read)?.collect())
             .map_err(failed)
+    }
+
+    /// Threads with work under way, in the order that work began, and the files
+    /// it has changed or was given to change.
+    pub(crate) fn at_work(&self, threads: &BTreeSet<&String>) -> Result<Vec<ThreadAtWork>, String> {
+        let mut found = Vec::new();
+        for thread in threads {
+            let writers = self.writers(
+                "w.thread_id=?1 AND (w.state='working'
+                    OR EXISTS (SELECT 1 FROM subagents s WHERE s.thread_id=w.thread_id
+                        AND s.turn_number=w.turn_number AND s.state='working')
+                    OR EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=w.thread_id
+                        AND a.turn_number=w.turn_number AND a.state='background'))
+                 ORDER BY w.id",
+                [thread],
+            )?;
+            let mut files = BTreeSet::new();
+            for writer in &writers {
+                files.extend(self.edits_beside(writer, writer)?);
+                files.extend(writer.expected.iter().cloned());
+            }
+            let row = self
+                .conn
+                .query_row(
+                    "SELECT title,cwd,coalesce(mode,'') FROM threads WHERE id=?1",
+                    [thread],
+                    |row| {
+                        Ok(ThreadAtWork {
+                            title: row.get(0)?,
+                            cwd: row.get(1)?,
+                            mode: row.get(2)?,
+                            thread: (*thread).clone(),
+                            files,
+                        })
+                    },
+                )
+                .map_err(failed)?;
+            found.push((writers.first().map(|writer| writer.id), row));
+        }
+        found.sort_by_key(|(began, _)| *began);
+        Ok(found.into_iter().map(|(_, thread)| thread).collect())
     }
 
     /// What is known of the files a child changed, named from its folder.

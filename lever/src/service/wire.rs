@@ -200,6 +200,13 @@ pub(super) fn notes_changed(project: String) -> Broadcast {
     }
 }
 
+pub(super) fn files_edited(thread: String) -> Broadcast {
+    Broadcast {
+        thread_id: PROJECTS_SUBSCRIPTION.to_string(),
+        message: wire::Event::FilesEdited { thread }.into(),
+    }
+}
+
 pub(super) fn ok_reply() -> ReplyFrame {
     wire::Reply::Ok.into()
 }

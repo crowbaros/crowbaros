@@ -9,7 +9,9 @@ pub(crate) use notes::NoteFilter;
 use super::{HistoryAccess, LaunchProject, Store, ThreadPlace, ThreadSummary, read_switches, switches_column};
 use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker, ProjectPaths};
 use crate::sys;
-use crowbar_protocol::lever::{DirectoryIdentity, ProjectIcon, ProjectStart, ProjectSummary, SetProjectStart};
+use crowbar_protocol::lever::{
+    DirectoryIdentity, LaunchWorkspace, ProjectIcon, ProjectStart, ProjectSummary, SetProjectStart,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -333,9 +335,16 @@ impl Store {
     pub(crate) fn project_for_new_thread(
         &self,
         requested: Option<&str>,
+        workspace: Option<&LaunchWorkspace>,
         folders: &[Folder],
     ) -> Result<crate::store::ThreadProject, ProjectError> {
+        if let (Some(project), Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. })) = (requested, workspace) {
+            return self.project_for_copy(project, id, folders);
+        }
         self.check_direct_folder(folders)?;
+        if let (Some(project), Some(LaunchWorkspace::Root { .. })) = (requested, workspace) {
+            return self.chosen_project(project, folders.first(), false);
+        }
         self.starting_project(requested, folders)
     }
 
@@ -572,9 +581,7 @@ impl Store {
             workspace: row.get(8)?,
         };
         if rows.next()?.is_some() {
-            return Err(ProjectError::Invalid(
-                "Several projects match. Choose one by its project ID.".into(),
-            ));
+            return Err(ProjectError::Ambiguous);
         }
         if !available {
             return Err(unavailable());

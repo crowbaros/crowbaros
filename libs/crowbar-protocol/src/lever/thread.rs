@@ -12,7 +12,7 @@ use super::starts::ProjectStart;
 use super::task_retry::TaskRetry;
 use super::words::{
     ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind,
-    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState,
+    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -379,10 +379,6 @@ impl WorkOverlap {
             OverlapEvidence::Expected => format!("{files} may also be changed by {other}."),
         }
     }
-}
-
-fn on_one_line(text: &str) -> String {
-    text.replace(char::is_control, " ")
 }
 
 pub fn task_result_heading(message: &str) -> &str {

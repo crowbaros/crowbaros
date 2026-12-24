@@ -11,7 +11,9 @@ use crate::agent::types::ListSnapshot;
 pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
     pub(crate) undo: Option<&'static str>,
-    pub(crate) fork_folders: Option<ForkFolders>,
+    pub(crate) folder_picker: Option<FolderPicker>,
+    pub(crate) work_place: Option<WorkPlace>,
+    pub(crate) fork_left_out: Option<String>,
     pub(crate) forking: bool,
     pub(crate) launch: Option<LaunchNotice>,
     pub(crate) place: Option<ReadingPlace>,
@@ -179,18 +181,25 @@ impl AgentRenderSnapshot {
         {
             Some("Choose access before sending")
         } else {
-            self.recheck.and_then(review::RecheckState::blocker)
+            self.work_place
+                .as_ref()
+                .and_then(|place| place.workspace.blocker())
+                .or_else(|| self.recheck.and_then(review::RecheckState::blocker))
         }
     }
 }
 
 impl AgentController {
-    pub(crate) fn fork_folders_open(&self) -> bool {
-        self.in_hand.forks.folders_for(&self.state).is_some()
+    pub(crate) fn folder_picker_open(&self) -> bool {
+        self.composer.folder_picker(&self.state).is_some()
+    }
+
+    pub(crate) fn draft_copy(&self) -> Option<&crowbar_protocol::lever::ProjectCopy> {
+        self.composer.draft_copy(&self.state)
     }
 
     pub(super) fn panel_covers_thread(&self) -> bool {
-        self.project_form_open() || self.confirm_promotion() || self.fork_folders_open()
+        self.project_form_open() || self.confirm_promotion() || self.folder_picker_open()
     }
 
     pub(crate) fn confirming_retry(&self) -> bool {
@@ -217,10 +226,10 @@ impl AgentController {
         let mut unsent_threads = self.composer.unsent_threads.clone();
         unsent_threads.retain(|draft| !self.project.draft_in_archive(draft));
         for draft in &mut unsent_threads {
-            let folder = draft.project.as_ref().map(|p| p.primary.as_str());
+            let in_view = self.composer.draft_folder(draft) == self.state.cwd();
             self.state.draft_labels(
                 draft.project.as_ref().map(|p| &p.start),
-                folder == self.state.cwd(),
+                in_view,
                 draft.inherited_instance,
                 &mut draft.instance,
                 &mut draft.model,
@@ -229,7 +238,9 @@ impl AgentController {
         AgentRenderSnapshot {
             state: self.state.clone(),
             stopping: self.stopping_threads().clone(),
-            fork_folders: self.in_hand.forks.folders_for(&self.state).cloned(),
+            folder_picker: self.composer.folder_picker(&self.state).cloned(),
+            work_place: self.composer.work_place(&self.state),
+            fork_left_out: self.composer.fork_left_out(&self.state),
             forking: self.forking(),
             launch: self.in_hand.launch.notice(),
             place: self.in_hand.place(&self.state),

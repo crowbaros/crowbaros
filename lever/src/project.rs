@@ -6,8 +6,8 @@ pub(crate) mod history;
 mod identity;
 
 pub(crate) use folders::{
-    CheckedFolders, CheckedMove, CopyReturn, FolderJob, ForkChoice, PreparedProject, ProjectPaths, ProjectTarget,
-    RecoveredFolder,
+    CheckedFolders, CheckedMove, CopyReturn, FolderJob, FolderVisit, ForkChoice, PreparedProject, ProjectPaths,
+    ProjectTarget, RecoveredFolder, ThreadAtWork,
 };
 pub(crate) use identity::{Folder, FolderFingerprint, SavedFingerprint, SavedFolder, open_unfollowed};
 
@@ -32,6 +32,7 @@ impl ProjectMaker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectError {
     Cancelled,
+    Ambiguous,
     Invalid(String),
     MissingFolder(String),
     Filesystem(String),
@@ -48,7 +49,7 @@ impl ProjectError {
         match self {
             Self::Cancelled => ErrorCode::Cancelled,
             Self::Storage(_) => ErrorCode::StorageError,
-            Self::Invalid(_) => ErrorCode::InvalidRequest,
+            Self::Ambiguous | Self::Invalid(_) => ErrorCode::InvalidRequest,
             Self::Changed(_) => ErrorCode::ProjectChanged,
             Self::MissingFolder(_) | Self::Filesystem(_) => ErrorCode::ProjectError,
         }
@@ -57,6 +58,7 @@ impl ProjectError {
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Cancelled => "The copy was cancelled. The original is unchanged.",
+            Self::Ambiguous => "Several projects match. Choose one by its project ID.",
             Self::Changed(msg) => msg,
             Self::Invalid(msg) | Self::MissingFolder(msg) | Self::Filesystem(msg) | Self::Storage(msg) => msg,
         }

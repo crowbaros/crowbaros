@@ -60,6 +60,10 @@ pub struct TurnAttachments<'a> {
     pub from_person: bool,
     /// The turn whose message this one sends again.
     pub retried_turn: Option<u64>,
+    pub(crate) copy: Option<(
+        &'a crowbar_protocol::lever::ThreadLaunch,
+        crate::project::FolderFingerprint,
+    )>,
 }
 
 pub(crate) struct NewSteer<'a> {
@@ -211,6 +215,10 @@ impl Store {
         }
         if let Some(thread) = new_thread {
             self.create_thread(thread_id, &thread, now)?;
+        }
+        if let Some((receipt, folder)) = attachments.copy {
+            self.claim_copy(receipt, folder)
+                .map_err(|error| error.message().to_owned())?;
         }
         if let Some(mode) = mode {
             self.choose_turn_mode(thread_id, mode)?;

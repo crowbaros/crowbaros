@@ -42,7 +42,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `follow-up`, `follow-up-taken`, `follow-up-runs-on`, `follow-up-list`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `reviews-retrying`, `reviews-retry-spent`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-brief`, `review-brief-whole`, `review-child-retrying`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -1996,9 +1996,10 @@ exercise the choices and verify which prompts reach the harness.
   queued messages, Shares and root allowance. The fork starts in the
   source's mode, so a source in **Full access** makes a fork in Full
   access. Stop applies to the thread you are looking at.
-- Both threads work in the same folder unless you choose **Separate copy**
-  in the fork before its first send. Choose a saved copy or ask to create
-  one. Only creating a copy can create a Git branch or worktree. Forking
+- Both threads work in the same folder unless you choose **Separate copy…**
+  in the fork before its first send. It opens the [same choice](#where-a-draft-works)
+  as in a new draft, for the folder the source works in. Once you choose a
+  copy, the fork says what it leaves out. Only creating a copy can create a Git branch or worktree. Forking
   copies conversation text and leaves the files alone. If the harness
   cannot fork at the chosen reply, a new session starts with up to 64 KiB
   of that text. The Agent can read more of the saved conversation on demand.
@@ -2039,6 +2040,8 @@ exercise the choices and verify which prompts reach the harness.
   **Draft** row for it. You can have several in the same project. Open a
   row to keep typing, even with the harness turned off. A draft waits
   for you to send it. A queued message already belongs to a thread.
+- A line above the message box says [where the draft works](#where-a-draft-works)
+  and offers a separate copy when another thread works there.
 - After the shell or Lever restarts, the drawer restores the list or
   draft you left open. Each draft keeps its destination, text, quotes,
   attachments and the harness, Model, effort, switches and mode you picked for it.
@@ -2412,6 +2415,54 @@ from before Void are archived and are not installed.
 The [desktop acceptance record](../../docs/development/void-desktop-smoke-2026-11-15.md)
 covers the desktop as it was on that date. Accessibility and input methods are
 not established yet.
+
+### Where a draft works
+
+In a project's draft, the line above the message box names the folder the
+new thread will work in. That is the project's primary folder until you
+choose another place. If other threads work there or in a folder that
+contains it, a second line names one of them and the files it is known to
+have changed, and counts the rest. A thread that works in your home folder
+is named once it changes a file there. Lever
+can't tell what else they will change, and says so. **Use a separate copy**
+makes one from the current files. Nothing keeps you from sending without it.
+The line follows the work: it changes when a thread starts, ends or changes
+another file. If Lever can't check the folder, the line says why and offers
+**Check again**. You can still send. The line names only the project folder
+until Lever has said whether the project starts there or in a copy, and a
+later check that fails doesn't change that.
+
+**Change** opens **Where to work**. Choose with Tab and Enter, and leave
+with Escape.
+
+- **Project folder** lists the folders of a project that has several. A copy
+  covers the one you choose.
+- **Work in the folder itself** shares it with whoever works there.
+- **New separate copy** starts from **Current work**, with edits that are not
+  committed. A Git folder also offers the last commit, the default branch of
+  `origin` as it was last fetched and the other local branches. An earlier
+  recovery point isn't offered, because Lever keeps none yet.
+- **Saved copies** shows each copy's folder, its new branch and what it
+  leaves out. One that another thread uses, or whose folder is missing, says
+  so and can't be chosen.
+
+A copy is made before you send. Keep typing meanwhile, open other threads or
+press **Cancel copy**. When it is ready the line says what it leaves out,
+such as a file with a sensitive name, and where the copy is. In a short drawer,
+point to the line to see where. Then send. Setup
+actions don't run in such a copy. The line names them so that you can run them
+from the project's menu, which starts with this copy.
+
+If a copy can't be made, for example because the disk is full, the line says
+why. The draft and its attachments stay, and Send waits until you try again
+or choose another place. The same holds after you cancel, or when the shell
+or Lever restarts meanwhile. A message never goes to the project's folder in
+place of a copy you asked for. A project that starts work in copies makes
+one when you first press Send, and waits for you to look and send again.
+Discarding the draft or choosing another project stops a copy being made. A
+new attempt starts once the stopped one is gone. If you leave a fork while its
+copy is made, the fork still moves to the copy, or says why it could not when
+you return. A finished copy stays with the project.
 
 ## Ask Agent
 

@@ -3,8 +3,11 @@ use super::{
     SendRequest, SendTarget, Service, ThreadChange, TurnDispatch, TurnFiles, WireReply, error_outcome, store_failed,
     thread_updated,
 };
-use crate::project::FolderFingerprint;
+use crate::project::copies::CopyLimits;
+use crate::project::{FolderFingerprint, ProjectError};
+use crate::service::workspace::Workspace;
 use crate::store::LaunchRecord;
+use crowbar_protocol::lever::{ClientRequest, LaunchWorkspace, ThreadLaunch, ThreadState, thread_link};
 
 impl Service {
     pub(super) fn launch_prompt(
@@ -12,7 +15,7 @@ impl Service {
         origin: SendOrigin<'_>,
         target: &SendTarget,
         chose_mode: bool,
-        catalog_folder: Option<FolderFingerprint>,
+        request: &SendRequest,
     ) -> Result<Option<Box<LaunchStart>>, RequestOutcome> {
         if self.project_action_before_start(&target.thread_id) {
             return Err(error_outcome(
@@ -20,6 +23,7 @@ impl Service {
                 "Wait for the project action to finish or stop it before sending the first message.",
             ));
         }
+        let catalog_folder = request.catalog_folder;
         let (saved, revision, first, configured_access, project_baseline) = match origin {
             SendOrigin::Launch { record, revision } => (
                 FolderFingerprint::checked(record.folders).saved(),
@@ -28,7 +32,34 @@ impl Service {
                 record.configured_access,
                 record.project_baseline.map(str::to_owned),
             ),
-            _ if target.new_thread => return Ok(None),
+            _ if target.new_thread => {
+                if request.first_copy().is_none() {
+                    return Ok(None);
+                }
+                let allowed = request
+                    .copy_limits
+                    .as_ref()
+                    .ok_or_else(CopyLimits::unchecked)
+                    .and_then(|limits| limits.permits(self.project_revision(), &target.instance_id))
+                    .map_err(|error| error_outcome(error.code(), error.message()))?;
+                if !allowed {
+                    return Err(error_outcome(
+                        ErrorCode::Refused,
+                        &format!(
+                            "{} is not allowed in this project’s folder. Choose another harness.",
+                            target.harness_name
+                        ),
+                    ));
+                }
+                return Ok(Some(Box::new(LaunchStart {
+                    project_baseline: None,
+                    instance: target.instance_id.clone(),
+                    cwd: target.cwd.clone(),
+                    session: None,
+                    fingerprint: catalog_folder,
+                    revision: self.project_revision(),
+                })));
+            }
             _ => {
                 let Some(folder) = self
                     .recorded()
@@ -82,6 +113,89 @@ impl Service {
                 .or_else(|| self.session_catalog_folder(&target.thread_id)),
             revision,
         })))
+    }
+
+    pub(super) fn place_first_message(&self, request: &mut ClientRequest) -> Result<(), RequestOutcome> {
+        let ClientRequest::Send {
+            thread: None,
+            project: Some(project),
+            cwd: Some(cwd),
+            workspace,
+            ..
+        } = request
+        else {
+            return Ok(());
+        };
+        let record = self.recorded();
+        if let Some(LaunchWorkspace::ExistingCopy { id: Some(id), .. }) = &*workspace
+            && record
+                .managed_copy(project, id)
+                .is_ok_and(|copy| copy.working.path == *cwd)
+        {
+            return Ok(());
+        }
+        let folder = if workspace.is_some() {
+            cwd.clone()
+        } else {
+            match record.launch_project(Some(project), None) {
+                Ok(found) => found.folder.path,
+                Err(_) => return Ok(()),
+            }
+        };
+        match self.resolve_workspace(project, &folder, workspace.as_ref())? {
+            Workspace::Root(_) if workspace.is_none() => {}
+            Workspace::Root(folder) => *cwd = folder,
+            Workspace::Create(_) => {
+                return Err(error_outcome(
+                    ErrorCode::ProjectError,
+                    "This project starts in separate copies. Choose a copy or the project folder before sending.",
+                ));
+            }
+            Workspace::Managed(copy) => {
+                if copy.source.path != *cwd {
+                    return Err(error_outcome(
+                        ErrorCode::ProjectError,
+                        "This copy came from another project folder. Check the source.",
+                    ));
+                }
+                cwd.clone_from(&copy.working.path);
+                *workspace = Some(LaunchWorkspace::ExistingCopy {
+                    id: Some(copy.id.clone()),
+                    path: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn copy_receipt(
+        &self,
+        request: &SendRequest,
+        target: &SendTarget,
+        title: Option<&str>,
+    ) -> Result<Option<ThreadLaunch>, ProjectError> {
+        let (Some((project, id)), Some(title)) = (request.first_copy(), title) else {
+            return Ok(None);
+        };
+        let copy = self.recorded().managed_copy(project, id)?;
+        Ok(Some(ThreadLaunch {
+            thread_id: target.thread_id.clone(),
+            title: title.to_owned(),
+            link: thread_link(&target.thread_id, title).unwrap_or_default(),
+            project_id: Some(project.to_owned()),
+            cwd: target.cwd.clone(),
+            copy: Some(Box::new(copy.as_ref().into())),
+            copy_start: Some(copy.start.clone()),
+            copy_exclusions: copy.exclusions.iter().map(|e| (e.reason, e.count)).collect(),
+            instance: target.instance_id.clone(),
+            harness_name: target.harness_name.clone(),
+            model: target.desired_model.clone().unwrap_or_default(),
+            effort: target.desired_effort.clone(),
+            switches: target.switches.clone(),
+            mode: target.mode.clone(),
+            state: ThreadState::Working,
+            turn: Some(1),
+        }))
     }
 
     pub(in super::super) fn start_independent_thread(

@@ -10,10 +10,10 @@ use super::wire::{
 };
 use crate::log::Log;
 use crate::project::copies::{self, CopyPlan};
-use crate::project::{CheckedFolders, FolderJob, ProjectError};
+use crate::project::{CheckedFolders, FolderJob, FolderVisit, ProjectError};
 use crowbar_protocol::lever::{
-    CancelProjectCopy, ChooseForkCopy, CreateProjectCopy, DirectoryIdentity, ErrorCode, Event, ForkThread,
-    ProjectCopies, Reply, SetProjectStart,
+    CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyFolder, CreateProjectCopy, DirectoryIdentity, ErrorCode,
+    Event, ForkThread, ProjectCopies, Reply, SetProjectStart,
 };
 
 fn answer(reply: Reply) -> RequestOutcome {
@@ -86,15 +86,56 @@ impl Service {
         }
     }
 
-    pub(super) fn list_project_copies(&mut self, peer: u64, request: ProjectCopies) -> RequestOutcome {
+    pub(super) fn list_project_copies(&mut self, peer: u64, mut request: ProjectCopies) -> RequestOutcome {
+        match self.recorded().launch_project(Some(&request.project), None) {
+            Ok(found) => request.project = found.id,
+            Err(error @ ProjectError::Ambiguous) => return error_outcome(error.code(), error.message()),
+            Err(_) => {}
+        }
         if !copies::valid_id(&request.project)
             || request.id.iter().chain(&request.before).any(|id| !copies::valid_id(id))
         {
             return error_outcome(ErrorCode::InvalidRequest, "Check the project and copy IDs.");
         }
         let pending = self.pending_copy_key(&request.project);
-        match self.recorded().project_copies(&request, pending) {
-            Ok(page) => self.check_folders(peer, FolderJob::InspectCopies(page)),
+        let record = self.recorded();
+        let page = record
+            .project_copies(&request, pending)
+            .and_then(|page| record.copy_uses(&page).map(|uses| (page, uses)));
+        match page {
+            Ok((page, uses)) => self.check_folders(peer, FolderJob::InspectCopies(page, uses)),
+            Err(error) => error_outcome(error.code(), error.message()),
+        }
+    }
+
+    pub(super) fn check_work_folder(&mut self, peer: u64, request: &CheckWorkFolder) -> RequestOutcome {
+        if !copies::valid_id(&request.project) {
+            return error_outcome(ErrorCode::InvalidRequest, "Check the project ID.");
+        }
+        let record = self.recorded();
+        let visit = record
+            .launch_project(Some(&request.project), request.folder.as_deref())
+            .and_then(|project| {
+                let copy_by_default = project.starts_in_copies();
+                let folder = CopyFolder {
+                    path: project.folder.path,
+                    identity: project.folder.identity,
+                };
+                let earlier = request.request_id.as_deref();
+                Ok(FolderVisit {
+                    earlier: earlier
+                        .map(|id| record.earlier_launch(&project.id, id))
+                        .transpose()?
+                        .flatten(),
+                    setup: record.action_project(&project.id)?.setup_in(&folder),
+                    project: project.id,
+                    folder,
+                    copy_by_default,
+                    at_work: record.threads_writing().map_err(ProjectError::Storage)?,
+                })
+            });
+        match visit {
+            Ok(visit) => self.check_folders(peer, FolderJob::Visit(Box::new(visit))),
             Err(error) => error_outcome(error.code(), error.message()),
         }
     }
@@ -281,6 +322,7 @@ impl Service {
                 return self.apply_project_move(*request, &checked, returning.as_deref(), log);
             }
             CheckedFolders::Copies { copies, before } => return Ok(answer(Reply::ProjectCopies { copies, before })),
+            CheckedFolders::Visited(folder) => return Ok(answer(Reply::WorkFolder(folder))),
             CheckedFolders::ReopenedCopy(copy) => return Ok(answer(Reply::ProjectCopy { copy })),
             CheckedFolders::ForkCopy(checked, folders) => {
                 if self.checking_thread_send(&checked.choice.thread) {

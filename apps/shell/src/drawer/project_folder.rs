@@ -3,12 +3,15 @@ use super::{AgentIntent, AgentSurface, PROJECT_NAME_FIELD};
 use crate::theme::Palette;
 use crowbar_fs::new_folder::PROJECTS_PLACE;
 use crowbar_ui::{TextInput, TextInputEvent};
-use gpui::{App, AppContext, Context, Entity, Focusable, Pixels, ScrollHandle, Subscription, Window};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, Pixels, ScrollHandle, Subscription, Window};
 
 pub(super) struct ProjectFolderInput {
     pub(super) remote: Entity<TextInput>,
     pub(super) parent: Entity<TextInput>,
     pub(super) review_scroll: ScrollHandle,
+    pub(super) branches: FocusHandle,
+    pub(super) work_place: FocusHandle,
+    pub(super) work_place_focused: bool,
     pub(super) note: NoteForm,
     _remote_sub: Subscription,
     _parent_sub: Subscription,
@@ -51,6 +54,9 @@ impl ProjectFolderInput {
             parent,
             note: NoteForm::new(palette, review_scroll.clone(), AgentSurface::note_typed, cx),
             review_scroll,
+            branches: cx.focus_handle().tab_stop(true),
+            work_place: cx.focus_handle(),
+            work_place_focused: false,
             _remote_sub: remote_sub,
             _parent_sub: parent_sub,
         }

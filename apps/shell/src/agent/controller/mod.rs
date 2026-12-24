@@ -36,13 +36,13 @@ use asks::{Asks, PendingQuestionState, QueuedAsk};
 pub(crate) use composer::compose_message_with_quotes;
 #[cfg(test)]
 pub(crate) use composer::reconcile_draft_on_sent;
+pub(crate) use composer::work_folders::{FolderPicker, StartsIn, WorkPlace, left_out};
 use composer::{Composer, collect_send_documents, collect_send_images, draft_key};
 use desktop::Desktop;
 use fetches::CatalogFetches;
 pub(crate) use fetches::GuidanceRead;
 #[cfg(test)]
 pub(crate) use fetches::should_reset_offer_on_menu_close;
-pub(crate) use forks::ForkFolders;
 pub(crate) use launch::LaunchNotice;
 use organization::Undo;
 pub(crate) use project::{CloneStep, ProjectFormState, ProjectPanel, display_folder_path, validate_project_form};

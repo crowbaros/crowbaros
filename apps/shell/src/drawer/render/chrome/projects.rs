@@ -216,6 +216,7 @@ impl ProjectCursor {
 fn project_items(
     proj: &ProjectFormState,
     state: &agent::AgentState,
+    draft: Option<&crowbar_protocol::lever::ProjectCopy>,
     scripts: &crate::model::Scripts,
     reading: Reading,
     query: &str,
@@ -364,7 +365,7 @@ fn project_items(
             if !hidden {
                 items.extend(actions::in_project(
                     project,
-                    state,
+                    actions::working_copy(state, draft),
                     scripts,
                     proj.browse_home.as_deref(),
                 ));
@@ -508,6 +509,7 @@ impl AgentSurface {
         project_items(
             m.agent.project(),
             m.agent.state(),
+            m.agent.draft_copy(),
             &m.scripts,
             actions::reading(self, w, cx),
             query,
@@ -773,11 +775,6 @@ impl AgentSurface {
     ) -> Div {
         let state = &controller.state;
         let proj = &controller.project;
-        if matches!(proj.panel, ProjectPanel::Run(_)) {
-            self.project_row
-                .restore_focus
-                .get_or_insert_with(|| cx.on_focus_lost(window, actions::restore_focus));
-        }
         let home = proj.browse_home.as_deref();
         let step = self.project_step;
         let query = self.project_search.read(cx).text().to_string();

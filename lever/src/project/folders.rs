@@ -1,12 +1,12 @@
-use super::copies::{self, CopyPage};
+use super::copies::{self, CopyPage, CopyUse};
 use super::{
     Folder, FolderFingerprint, ProjectError, ProjectMaker, SavedFolder, expand_tilde_candidate, list_subdirectories,
     open_unfollowed,
 };
 use crowbar_fs::new_folder::NewFolderParent;
 use crowbar_protocol::lever::{
-    ChooseForkCopy, DirEntry, DirListing, DirectoryIdentity, FolderRecovery, MoveToProject, ProjectCopy,
-    ProjectCopyStatus, RecoverProjectFolder, same_folder,
+    ChooseForkCopy, CopyFolder, DirEntry, DirListing, DirectoryIdentity, EarlierLaunch, FolderRecovery, FolderWriter,
+    MoveToProject, ProjectCopy, ProjectCopyStatus, RecoverProjectFolder, WorkFolder, same_folder,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,6 +14,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectPaths {
@@ -573,11 +574,115 @@ impl ForkChoice {
 }
 
 #[derive(Clone)]
+pub(crate) struct ThreadAtWork {
+    pub(crate) thread: String,
+    pub(crate) title: String,
+    pub(crate) cwd: String,
+    pub(crate) mode: String,
+    pub(crate) files: BTreeSet<String>,
+}
+
+struct RealPaths {
+    lookups: usize,
+    until: Instant,
+}
+
+impl RealPaths {
+    fn new() -> Self {
+        Self {
+            lookups: 4096,
+            until: Instant::now() + Duration::from_secs(2),
+        }
+    }
+
+    fn find(&mut self, path: &Path) -> Option<PathBuf> {
+        for known in path.ancestors() {
+            self.lookups = self.lookups.checked_sub(1)?;
+            if Instant::now() >= self.until {
+                return None;
+            }
+            match known.canonicalize() {
+                Ok(real) if known == path => return Some(real),
+                Ok(real) => return Some(real.join(path.strip_prefix(known).ok()?)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
+impl ThreadAtWork {
+    fn in_folder(&self, folder: &Path, home: &Path, paths: &mut RealPaths) -> Option<FolderWriter> {
+        let within = |path: &Path| {
+            let file = path.strip_prefix(folder).ok()?;
+            Some(if file.as_os_str().is_empty() {
+                ".".to_owned()
+            } else {
+                file.to_string_lossy().into_owned()
+            })
+        };
+        let files: BTreeSet<_> = self
+            .files
+            .iter()
+            .filter_map(|file| within(Path::new(file)).or_else(|| within(&paths.find(Path::new(file))?)))
+            .collect();
+        let cwd = Path::new(&self.cwd).canonicalize().ok();
+        let here = cwd.as_ref().is_some_and(|cwd| cwd.starts_with(folder));
+        let around = !here && cwd.is_some_and(|cwd| folder.starts_with(&cwd) && cwd != home);
+        if !here && !around && files.is_empty() {
+            return None;
+        }
+        let count = files.len() as u32;
+        Some(FolderWriter {
+            thread: self.thread.clone(),
+            title: self.title.clone(),
+            files: files.into_iter().take(FolderWriter::NAMED).collect(),
+            count,
+            around,
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct FolderVisit {
+    pub(crate) project: String,
+    pub(crate) folder: CopyFolder,
+    pub(crate) copy_by_default: bool,
+    pub(crate) earlier: Option<EarlierLaunch>,
+    pub(crate) setup: Vec<String>,
+    pub(crate) at_work: Vec<ThreadAtWork>,
+}
+
+impl FolderVisit {
+    fn check(self, home: &Path) -> Result<WorkFolder, ProjectError> {
+        copies::verify(&self.folder)?;
+        let path = Path::new(&self.folder.path);
+        let home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+        let mut paths = RealPaths::new();
+        Ok(WorkFolder {
+            git: copies::starts(path).unwrap_or_default(),
+            writers: self
+                .at_work
+                .iter()
+                .filter_map(|thread| thread.in_folder(path, &home, &mut paths))
+                .collect(),
+            project: self.project,
+            copy_by_default: self.copy_by_default,
+            earlier: self.earlier,
+            setup: self.setup,
+            folder: self.folder.path,
+        })
+    }
+}
+
+#[derive(Clone)]
 pub(crate) enum FolderJob {
     Availability(MatchBatch, BTreeMap<String, ProjectPaths>),
     Recover(Box<RecoverProjectFolder>, Vec<Folder>, BTreeSet<String>),
     Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
-    InspectCopies(CopyPage),
+    InspectCopies(CopyPage, Vec<CopyUse>),
+    Visit(Box<FolderVisit>),
     ReopenCopy(Box<ProjectCopy>),
     ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Browse {
@@ -612,6 +717,7 @@ pub(crate) enum CheckedFolders {
         before: Option<String>,
     },
     ReopenedCopy(Box<ProjectCopy>),
+    Visited(Box<WorkFolder>),
     ForkCopy(Box<ForkChoice>, Vec<Folder>),
     Listing(DirListing),
     Opened {
@@ -690,8 +796,14 @@ impl FolderJob {
                     .map(|folders| FolderFingerprint::checked(&folders));
                 CheckedFolders::Move(request, CheckedMove { folders, origin }, returning)
             }
-            Self::InspectCopies(page) => CheckedFolders::Copies {
-                copies: page.copies.into_iter().map(copies::inspect).collect(),
+            Self::Visit(visit) => CheckedFolders::Visited(Box::new(visit.check(home)?)),
+            Self::InspectCopies(page, uses) => CheckedFolders::Copies {
+                copies: page
+                    .copies
+                    .into_iter()
+                    .zip(uses)
+                    .map(|(copy, taken)| copies::inspect(copy, taken))
+                    .collect(),
                 before: page.before,
             },
             Self::ForkCopy(choice, reserved) => {

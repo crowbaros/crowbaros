@@ -280,14 +280,7 @@ impl Service {
                     client, request, cwd, ..
                 } => {
                     let key = request.draft_key();
-                    let mut outcome = self.checked_destination(
-                        client,
-                        *request,
-                        &cwd,
-                        result.destination,
-                        result.checked_copy.as_ref(),
-                        log,
-                    );
+                    let mut outcome = self.checked_destination(client, *request, &cwd, result, log);
                     outcome.reply = outcome.reply.map(|reply| reply.for_draft(key));
                     outcome
                 }
@@ -296,14 +289,7 @@ impl Service {
                     continue;
                 }
                 ProjectCheck::Capture { id, cwd, .. } => {
-                    self.checked_capture(
-                        id,
-                        &cwd,
-                        result.destination,
-                        result.checked_copy.as_ref(),
-                        &mut effects,
-                        log,
-                    );
+                    self.checked_capture(id, &cwd, result, &mut effects, log);
                     continue;
                 }
                 ProjectCheck::Catalog { .. } => {

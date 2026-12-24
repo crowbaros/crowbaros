@@ -30,7 +30,8 @@ In the [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop),
 at home with **No project**. The **+** on a saved project opens a draft
 in its primary folder. Change the destination in the draft header before
 sending. The first message starts an independent
-thread there, even while another thread works in that folder.
+thread there, even while another thread works in that folder. The draft
+then names that thread and offers a separate copy.
 **Add project** opens a folder, creates one
 or [clones a Git repository](../../libs/crowbar-actions/README.md#clone-a-git-repository)
 before the first message. Review the remote and destination before cloning.
@@ -128,8 +129,13 @@ preparations. An [independent launch](../../lever/README.md#launch-thread)
 from either socket or the Crowbar bridge can use the project folder,
 prepare a separate copy or continue in an available managed copy.
 Lever checks both the source and working folder, and keeps the copy
-when a thread is deleted. Choosing a copy in the drawer and bringing
-work back belong to [stage 5](lever-project-issues.md#5-concurrent-work).
+when a thread is deleted. A draft and a fork in the
+[drawer](../../apps/shell/README.md#where-a-draft-works) and
+[`crowbar-agent launch`](../../lever/client/README.md#using-it) offer the
+same choice of the project folder, a new copy or an available one. Before
+sending they show the real folder, [who else works there](../../lever/README.md#check-work-folder)
+and what a copy leaves out. Bringing work back belongs to
+[stage 5](lever-project-issues.md#5-concurrent-work).
 
 T3 Code's [thread guide](https://github.com/pingdotgg/t3code/blob/eadde95c0b5bbd1658f97f5a17e3c0ca8cabb394/docs/user/thread-sidebar.md)
 separates starting in a project from grouping threads by project. The
@@ -364,6 +370,7 @@ stops all Agent work.
   including intended uncommitted edits. Show exclusions for sensitive
   or generated material. Where available, offer a clean revision, branch,
   latest remote default branch, existing copy or earlier recovery point.
+  Earlier recovery points wait for [#1579](https://github.com/crowbaros/crowbaros/issues/1579).
   Reveal worktree and branch details for Git. Support ordinary folders too.
 - **P33. Bring work back.** Inspect changes, compare and try versions,
   then **Keep**, **Combine**, **Continue working** or **Discard**. Show
