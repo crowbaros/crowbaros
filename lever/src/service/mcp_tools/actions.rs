@@ -59,6 +59,7 @@ struct Target {
     children: Vec<String>,
     waits: Vec<String>,
     subagents: Vec<String>,
+    moved_commands: Vec<String>,
     steers: Vec<u64>,
     live_model: Option<String>,
     live_effort: Option<String>,
@@ -126,6 +127,7 @@ impl Target {
             live_effort: live_effort.map(str::to_owned),
             access: record.access_config(id).ok()?,
             subagents,
+            moved_commands: service.turns.moved_command_calls(id),
             steers,
             launch_folder,
             meta,
@@ -467,7 +469,9 @@ impl Action {
                 (None, _) => "Start a new turn",
                 (_, Delivery::Steer) => "Steer the running turn",
                 (_, Delivery::Queue) => "Queue behind the running turn",
-                (_, Delivery::Restart) => "Stop the running turn and its subagents, then start a new turn",
+                (_, Delivery::Restart) => {
+                    "Stop the running turn, its subagents and its background commands, then start a new turn"
+                }
                 (_, Delivery::Auto) => "Steer if possible, otherwise queue",
             };
             let _ = write!(detail, "\nDelivery  {description}");
@@ -478,8 +482,9 @@ impl Action {
         } else {
             let _ = write!(
                 detail,
-                "\n\nStop the turn, {} and {}. Drop {} and hold {} until the person's next message.",
+                "\n\nStop the turn, {}, {} and {}. Drop {} and hold {} until the person's next message.",
                 count(target.subagents.len(), "subagent"),
+                count(target.moved_commands.len(), "background command"),
                 count(target.children.len(), "attached task"),
                 count(target.queue.len() + target.steers.len(), "queued message"),
                 count(target.waits.len(), "wait")
@@ -645,6 +650,7 @@ impl Action {
             }
             self.target.meta.working_turn = None;
             self.target.subagents.clear();
+            self.target.moved_commands.clear();
             self.stage = Stage::Checking(PermissionCheck::default());
         }
         if self.confirming() {

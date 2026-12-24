@@ -1934,6 +1934,30 @@ impl Pair {
 }
 
 #[test]
+fn an_approval_names_the_background_commands_it_ends_and_no_others() {
+    for restart in [false, true] {
+        let mut pair = Pair::new("ask-first");
+        let moved = work_beside_a_turn(&pair.target)[1].clone();
+        let act = if restart { pair.send("restart") } else { pair.stop() };
+        let earlier = pair.request(&act);
+        pair.harness.push_events(moved);
+        pair.service.on_harness_readable(&mut pair.log);
+        assert_eq!(pair.answer(&earlier, "once")["reply"], "ok");
+        assert_eq!(pair.next()["ok"], false);
+        assert!(pair.harness.take_stopped_commands().is_empty());
+        let current = pair.request(&act);
+        let named = [
+            (&earlier, ["0 background commands", "its background commands"]),
+            (&current, ["1 background command ", "its background commands"]),
+        ];
+        for (request, words) in named {
+            let detail = request["detail"].as_str().unwrap();
+            assert!(detail.contains(words[usize::from(restart)]), "{detail}");
+        }
+    }
+}
+
+#[test]
 fn stop_withdraws_the_actual_subagent_and_holds_the_wait_named_by_the_request() {
     let mut pair = Pair::new("ask-first");
     let stale = pair.request(&pair.stop());

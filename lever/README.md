@@ -4539,7 +4539,8 @@ Use the returned link verbatim in a reply.
 ```
 
 `stop_thread` takes only `thread_id`. It uses the thread's Stop, including
-attached work and subagents, drops queued messages and holds waits.
+attached work, subagents and background commands, drops queued messages and holds
+waits.
 The result includes `thread_id`, `link`, `state` and `stopped`. A true
 `stopped` means there was work to stop. The state can still be `stopping`
 while a harness cancels. A thread's Stop stands until the person sends

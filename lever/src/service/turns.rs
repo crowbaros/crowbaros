@@ -866,6 +866,13 @@ impl TurnTracker {
         self.moved_commands.contains_key(thread_id)
     }
 
+    pub(super) fn moved_command_calls(&self, thread_id: &str) -> Vec<String> {
+        let commands = self.moved_commands.get(thread_id).into_iter().flatten();
+        let mut calls: Vec<_> = commands.map(|(call_id, _)| call_id.clone()).collect();
+        calls.sort_unstable();
+        calls
+    }
+
     pub(super) fn take_moved_commands(&mut self, thread_id: &str) -> Vec<(String, u64, bool)> {
         let commands = self.moved_commands.remove(thread_id).unwrap_or_default();
         commands
