@@ -245,15 +245,15 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `crowbar-agent --resume PARENT --model MODEL` for another Model on the
   same harness. To change harness, run
   `crowbar-agent --resume PARENT --harness ID --model MODEL`. If asked,
-  choose compatible access with `crowbar-agent --resume PARENT --mode MODE`.
+  choose access with `crowbar-agent --resume PARENT --mode MODE`.
   Send the parent a message to continue, or select the original harness
   and Model to cancel. Children keep working in the same folder. Answer
   each question in the child that asked. The new parent session gets
   progress and available answers only after Lever checks its access.
 - **[Give a research task](../README.md#research).** A plain folder works.
-  Choose a turn and an available target from `reviewers`. If access is
-  unclear, choose a compatible mode on the parent and confirm it in that
-  folder. To include a specific piece of text, pass `--context TEXT` before
+  Choose a turn and an available target from `reviewers`. If Lever
+  cannot confirm the parent's access, check its mode in that folder before
+  trying again. To include a specific piece of text, pass `--context TEXT` before
   the brief. The child gets that text and the brief, with no parent history
   or desktop shares.
 

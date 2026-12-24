@@ -20,16 +20,19 @@ fn parent_of_codex(mode: &str) -> Pair {
             DEFAULT_WAKE_QUIET,
             DEFAULT_DISCOVERY_DEBOUNCE,
         );
-        let add =
-            json!({"op":"add-instance","instance":{"id":"codex","name":"Codex","kind":"codex","program":"/bin/true"}});
-        let added = service.handle_request(10, true, false, &add, log).reply.unwrap();
-        assert_eq!(added["reply"], "instance", "{added}");
-        catalog::settle_instances(&mut service, log);
+        add_codex(&mut service, log, "codex");
         service
     });
     offer_models(&mut pair, "codex");
     pair.harness.take_calls();
     pair
+}
+
+fn add_codex(service: &mut Service, log: &mut Log, id: &str) {
+    let add = json!({"op":"add-instance","instance":{"id":id,"name":id,"kind":"codex","program":"/bin/true"}});
+    let added = service.handle_request(10, true, false, &add, log).reply.unwrap();
+    assert_eq!(added["reply"], "instance", "{added}");
+    catalog::settle_instances(service, log);
 }
 
 fn assignment(brief: &str) -> Value {
@@ -228,4 +231,136 @@ fn a_parent_that_must_ask_can_have_another_harness_read_and_hear_what_it_found()
     working.end(&parent, 1);
     let results = working.prompt_in(&parent, 2).unwrap();
     assert!(results.contains("Twelve pages"), "{results}");
+}
+
+#[test]
+fn a_member_refused_at_any_point_of_the_check_leaves_the_others_to_start() {
+    for checks in 0..3 {
+        let mut pair = parent_of_codex("full-access");
+        add_codex(&mut pair.service, &mut pair.log, "second");
+        let beside = thread_on(&mut pair, "second");
+        offer(&mut pair, &beside, MODEL);
+        let members = ["codex", "second"].map(|instance| {
+            let mut one = assignment("Read the pages.");
+            one["instance"] = json!(instance);
+            one["tools"] = json!("commands");
+            one
+        });
+        let call = tool(&pair, "main", "delegate", json!({"key":"read","assignments":members}));
+        let idle = pair.service.wait_poll_fds().len();
+        let mut reply = pair.begin(&call);
+        for _ in 0..checks {
+            assert!(reply.is_none(), "{checks} {reply:?}");
+            reply = after_one_check(&mut pair, idle);
+        }
+        offer(&mut pair, &beside, "newer");
+        assert_eq!(reply.is_some(), checks == 2, "{checks} {reply:?}");
+        let reply = reply.unwrap_or_else(|| pair.next());
+        assert_eq!(reply["ok"], true, "{checks} {reply}");
+        let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+        assert!(receipt["tasks"][0]["child"].is_string(), "{checks} {receipt}");
+        assert_eq!(
+            receipt["tasks"][1]["child"].is_string(),
+            checks == 2,
+            "{checks} {receipt}"
+        );
+    }
+}
+
+fn thread_on(pair: &mut Pair, instance: &str) -> String {
+    let send = json!({"op":"send","text":"Look","cwd":pair.project,"mode":READS,"instance":instance});
+    let reply = person(pair, &send);
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    let thread = reply["thread"].as_str().unwrap().to_owned();
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        &thread,
+        "beside",
+        READS,
+    );
+    wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &thread, 1);
+    thread
+}
+
+fn offer(pair: &mut Pair, thread: &str, model: &str) {
+    let mut catalog = one_model_catalog(model);
+    let high = EffortOption {
+        id: "high".into(),
+        name: "High".into(),
+    };
+    catalog.efforts.insert(model.into(), vec![high]);
+    pair.selected(HarnessEvent::CatalogUpdated {
+        thread_id: thread.to_owned(),
+        catalog: Some(catalog),
+        current_model: None,
+        current_mode: None,
+        effort_changed: false,
+    });
+}
+
+fn after_one_check(pair: &mut Pair, idle: usize) -> Option<Value> {
+    let mut waiting: Vec<_> = pair.service.wait_poll_fds()[idle..]
+        .iter()
+        .map(|&fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    assert!(crowbar_lever::sys::poll(&mut waiting, 3000).unwrap() > 0);
+    let effects = pair.service.on_wake(&mut pair.log);
+    effects
+        .replies
+        .into_iter()
+        .find(|reply| reply.peer_id == TOOL)
+        .map(|reply| reply.message)
+}
+
+#[test]
+fn a_child_that_only_reads_stays_that_way_when_it_is_given_work() {
+    let mut pair = parent_of_codex("full-access");
+    let mut reader = assignment("Read the pages.");
+    reader["tools"] = json!("commands");
+    let call = tool(&pair, "main", "delegate", json!({"key":"read","assignments":[reader]}));
+    let reply = pair.response(&call);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    let child = receipt["child"].as_str().unwrap().to_owned();
+    let mut working = Working {
+        parent: pair.caller.clone(),
+        pair,
+        child: child.clone(),
+    };
+    open(&mut working, &child, "reader", READS);
+    assert!(working.prompt_in(&child, 1).is_some());
+    working.end(&child, 1);
+    let account = format!("codex:{}", "a".repeat(64));
+    let bind = "UPDATE threads SET session_continuation_key=?2 WHERE id=?1";
+    working.pair.db.execute(bind, [&child, &account]).unwrap();
+    let give = |pair: &Pair, key: &str, files: Value| {
+        let work = json!({"reuse_child":child,"files":files});
+        let assignments = [assignment("Count the pages.")];
+        tool(
+            pair,
+            "main",
+            "delegate",
+            json!({"key":key,"work":work,"assignments":assignments}),
+        )
+    };
+    let call = give(&working.pair, "files", json!(["pages.md"]));
+    refused(&working.pair.response(&call), "could only read");
+    let call = give(&working.pair, "again", json!([]));
+    assert_eq!(accepted(&working.pair.response(&call)), child);
+    open(&mut working, &child, "reader", READS);
+    let prompt = working.prompt_in(&child, 2).unwrap();
+    assert!(prompt.starts_with("Count the pages."), "{prompt}");
+    assert!(!prompt.contains("<work-task>"), "{prompt}");
+    let given = "SELECT group_concat(limited_to||' '||access) FROM tasks WHERE child_thread=?1";
+    assert_eq!(
+        working.text(given, &child),
+        format!("commands {READS},commands {READS}")
+    );
+    assert_eq!(working.mode(), READS);
 }

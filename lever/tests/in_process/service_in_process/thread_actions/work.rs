@@ -546,13 +546,24 @@ fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_its_own_acces
     let targets: Value = serde_json::from_str(targets["text"].as_str().unwrap()).unwrap();
     assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
     assert_eq!(targets["targets"][0]["capabilities"]["project_writes"], false);
-    let request = json!({"op":"work","thread":pair.caller,"turn":1,"key":"k","instance":"fake","model":MODEL,"effort":"high","brief":"Fix it"});
+    let mut request = json!({"op":"work","thread":pair.caller,"turn":1,"key":"k","instance":"fake","model":MODEL,"effort":"high","brief":"Fix it"});
     assert_eq!(person(&mut pair, &request)["code"], "unsupported");
-    let reply = pair
-        .service
-        .handle_request(PERSON, true, false, &request, &mut pair.log)
-        .reply
-        .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON));
+    let by_person = |pair: &mut Pair, request: &Value| {
+        pair.service
+            .handle_request(PERSON, true, false, request, &mut pair.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON))
+    };
+    request["files"] = json!(["chapter-two.md"]);
+    let refusal = by_person(&mut pair, &request);
+    assert_eq!(refusal["code"], "refused", "{refusal}");
+    assert!(
+        refusal["message"].as_str().unwrap().contains("could only read"),
+        "{refusal}"
+    );
+    assert_eq!(children(&pair), 0);
+    request.as_object_mut().unwrap().remove("files");
+    let reply = by_person(&mut pair, &request);
     assert_eq!(reply["reply"], "work-accepted", "{reply}");
     let mut planning = Working {
         parent: pair.caller.clone(),
@@ -560,7 +571,24 @@ fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_its_own_acces
         child: reply["child"].as_str().unwrap().to_owned(),
     };
     assert_eq!(planning.mode(), "plan");
-    assert!(planning.open(1, "plan").is_some());
+    let prompt = planning.open(1, "plan").unwrap();
+    assert!(prompt.contains("You can’t change files"), "{prompt}");
+}
+
+#[test]
+fn a_child_lowered_to_planning_takes_no_files_to_change_and_is_told_so() {
+    let mut working = Working::new("full-access");
+    let child = working.child.clone();
+    working.end(&child, 1);
+    assert_eq!(working.choose_mode(&child, "plan")["reply"], "mode-set");
+    let mut again = give(&working.pair, "two", Some(&child));
+    again["arguments"]["work"]["files"] = json!(["chapter-two.md"]);
+    refused(&working.pair.response(&again), "could only read");
+    let again = give(&working.pair, "three", Some(&child));
+    assert_eq!(accepted(&working.pair.response(&again)), child);
+    working.pair.harness.set_session_mode("child", "plan");
+    let prompt = working.prompt(2).unwrap();
+    assert!(prompt.contains("You can’t change files"), "{prompt}");
 }
 
 #[test]
@@ -700,10 +728,10 @@ fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() 
         )
         .unwrap();
     let mut reader = give(&working.pair, "five", Some(&child));
-    assert_eq!(working.pair.response(&reader)["ok"], false);
+    refused(&working.pair.response(&reader), "No harness can take this task");
     reader["arguments"]["key"] = json!("six");
     reader["arguments"]["work"]["files"] = json!(["chapter-two.md"]);
-    assert_eq!(working.pair.response(&reader)["ok"], false);
+    refused(&working.pair.response(&reader), "No harness can take this task");
     let turns = "SELECT CAST(count(*) AS TEXT) FROM turns WHERE thread_id=?1";
     assert_eq!(working.text(turns, &child), "2");
 }

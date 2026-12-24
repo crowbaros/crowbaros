@@ -8,7 +8,7 @@ use super::{
 };
 use crate::store::ReviewGroup;
 use crowbar_protocol::lever::{
-    Assignment, DelegateAccess, ErrorCode, HarnessInstanceConfig, ProjectDelegation, TurnDelegate,
+    Assignment, DelegateAccess, ErrorCode, HarnessInstanceConfig, ProjectDelegation, TurnDelegate, mode_can_write,
 };
 
 const BUSY: &str = "This child is busy. Wait for it to finish or start fresh.";
@@ -46,6 +46,14 @@ impl From<RequestOutcome> for Refusal {
 
 fn denied(reason: impl Into<String>) -> Refusal {
     Refusal::Access(reason.into())
+}
+
+fn takes_files(choice: &Assignment, can_write: bool) -> Result<(), Refusal> {
+    if can_write || choice.files.is_empty() {
+        Ok(())
+    } else {
+        Err(denied(CANNOT_WRITE))
+    }
 }
 
 struct Planning<'a> {
@@ -183,7 +191,7 @@ impl Service {
         require_capacity(self.review_capacity(&request.thread)?, count)?;
         let catalog = planning.directory.folders.map(FolderFingerprint::checked);
         if let Some((original, expected)) = &check.targets {
-            if original != folder || expected != &targets || !result.bindings_current(self, &targets) {
+            if original != folder || !targets.is_subset(expected) || !result.bindings_current(self, &targets) {
                 return Err(
                     requester.unavailable("The folder or sign-in could not be verified. Check the assignment again.")
                 );
@@ -231,9 +239,7 @@ impl Service {
         };
         match given {
             Given::Limited(access, _) => {
-                if !choice.files.is_empty() {
-                    return Err(denied(CANNOT_WRITE));
-                }
+                takes_files(choice, false)?;
                 if planning.request.messages && !factory::can_collaborate(inst.kind) {
                     return Err(Refusal::Request(refused(CANNOT_EXCHANGE)));
                 }
@@ -262,13 +268,16 @@ impl Service {
                         let needed = needs_parent.then_some(mode.as_str());
                         self.continue_ordinary(planning, choice, child, needed, name)
                     }
-                    None => Ok(ReviewPlan::Parent {
-                        child: format!("t-{}", crate::sys::random_hex(6)),
-                        name,
-                        own_mode: mode.clone(),
-                        mode,
-                        session_id: None,
-                    }),
+                    None => {
+                        takes_files(choice, mode_can_write(&mode))?;
+                        Ok(ReviewPlan::Parent {
+                            child: format!("t-{}", crate::sys::random_hex(6)),
+                            name,
+                            own_mode: mode.clone(),
+                            mode,
+                            session_id: None,
+                        })
+                    }
                 }
             }
         }
@@ -366,6 +375,7 @@ impl Service {
             .map_err(storage)?
             .ok_or_else(|| denied(NOT_CONTINUED))?;
         let mode = continued_mode(&link.own_mode, self.side_mode(&link)?, needed).map_err(denied)?;
+        takes_files(choice, mode_can_write(&mode))?;
         Ok(ReviewPlan::Parent {
             child: child.into(),
             name,

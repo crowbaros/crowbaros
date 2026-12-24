@@ -40,7 +40,7 @@ use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DocumentAttachmentWire, ErrorCode,
     Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState,
     Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire,
-    ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage, mode_can_write,
 };
 use std::collections::HashSet;
 
@@ -4123,6 +4123,7 @@ impl Service {
                 return self.fail_turn(child, turn, why, log);
             }
         };
+        let can_write = mode_can_write(&active.mode);
         let Some(source) = result.observation.as_ref() else {
             return self.fail_turn(child, turn, "Could not check the folder for this work.", log);
         };
@@ -4134,7 +4135,7 @@ impl Service {
             Err(err) => return self.fail_turn(child, turn, &err, log),
         };
         let guide = match self.recorded().work_link(child) {
-            Ok(link) => link.map(|link| handoff::work_guide(&link.parent, &expected)),
+            Ok(link) => link.map(|link| handoff::work_guide(&link.parent, &expected, can_write)),
             Err(err) => return self.fail_turn(child, turn, &err, log),
         };
         self.send_ready_prompt(child, session, guide, log)

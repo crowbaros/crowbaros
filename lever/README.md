@@ -3741,7 +3741,8 @@ one assignment. The folder needs no Git repository or registered project.
 - **Expected files.** `files` can name up to 32 files or folders the parent
   expects the child to change, relative to its folder. They restrict
   nothing. The child is told what they are, and they let Lever warn before
-  either thread has edited anything.
+  either thread has edited anything. Lever refuses an assignment that names
+  files if the child could only read or plan.
 - **Corrections.** `reuse_child` gives the next step to an idle work child of
   this parent, with its conversation, in the same folder, harness, Model and
   effort. It keeps its own mode as far as the parent allows then, so a
@@ -4149,7 +4150,7 @@ show how each one takes a notice.
 Between parent turns, choose another Model on the same harness as usual.
 To use a different harness while a review or research task runs, select
 the instance and Model in the drawer or use [`set-model`](#set-model).
-Choose compatible access if Lever asks. Send a message to start the move,
+Choose access if Lever asks. Send a message to start the move,
 or choose the original instance to cancel. You can also give the instance,
 Model and mode with [`send`](#send).
 
@@ -7174,8 +7175,10 @@ mode first, and the reply comes once the harness takes it. Until then the
 thread takes no message and no other mode (`working`).
 
 During a [parent move](#moving-a-parent), this choice applies to the
-destination. It must cover the active tasks. The source keeps its access
-until Lever commits the move.
+destination. Lever accepts any mode it knows. Children that can only
+read go on, and children with the parent's access are held to the new
+mode once the move is done. The source keeps its access until Lever commits
+the move.
 
 Request:
 
