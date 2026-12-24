@@ -404,11 +404,12 @@ fn side_refuses_stale_choices_extra_authority_and_non_surface_launches() {
     for mut request in [
         json!({"op":"send","mode":"danger-full-access+never","text":"Wider"}),
         json!({"op":"send","text":"Another","instance":"other"}),
-        json!({"op":"send","text":"Another","delegate":{"instance":"fixture","model":"fixture","effort":"high"}}),
+        json!({"op":"send","text":"Another","delegate":{"kind":"exact","access":"commands","instance":"fixture","model":"fixture","effort":"high"}}),
     ] {
         request["thread"] = json!(child);
         let reply = call(&mut drawer, request.clone());
         assert_eq!(reply["reply"], "error", "{request} {reply}");
+        assert_ne!(reply["code"], "invalid-request", "{request} {reply}");
     }
     assert_eq!(resume(&mut drawer, &child)["turns"].as_array().unwrap().len(), 1);
 }

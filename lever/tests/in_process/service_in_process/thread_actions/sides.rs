@@ -726,7 +726,7 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
         json!({"op":"recover-tasks","thread":parent,"group":"group","revision":1,"action":{"kind":"return-results"}}),
         json!({"op":"fork-thread","thread":side,"key":"k"}),
         json!({"op":"send","text":"New thread"}),
-        json!({"op":"send","thread":side,"text":"Ask it","delegate":{"instance":"fake","model":"m","effort":"high"}}),
+        json!({"op":"send","thread":side,"text":"Ask it","delegate":{"kind":"exact","access":"commands","instance":"fake","model":"m","effort":"high"}}),
         json!({"op":"delegate-targets","thread":side}),
     ] {
         let reply = beside
@@ -736,6 +736,7 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
             .reply
             .unwrap();
         assert_eq!(reply["reply"], "error", "{request} {reply}");
+        assert_ne!(reply["code"], "invalid-request", "{request} {reply}");
     }
     let by_person = beside.person(json!({"op":"delegate-targets","thread":side}));
     assert_eq!(by_person["message"], REFUSED, "{by_person}");
