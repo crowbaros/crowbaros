@@ -3704,3 +3704,7 @@ CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
 do. `Rust` tests Lever on a runner of its own, and `Interface` does the same for
 Viewer. The other leg of each job lints every crate and saves the build cache.
+
+[`Harness releases`](../.github/workflows/harnesses.yml) runs every day, apart
+from CI. It tests Lever on the latest release of each harness and reports what
+fails [on an issue](development/lever-harness-releases.md).

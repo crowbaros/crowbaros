@@ -173,6 +173,8 @@ SCRIPT_TEST_SOURCES = {
     b"libs/crowbar-theme/src/builtin.rs",
 }
 
+LEVER_JOB_INPUTS = (b".github/workflows/harness_releases.json", b".github/workflows/harnesses.py")
+
 # Base's image carries the stub model for its boot check, though the file lives with the lab's scripts.
 BOOT_CHECK_INPUTS = (b"lab/void/stub_model.py",)
 
@@ -400,6 +402,9 @@ def classify(repo_root, env):
 
         if f in BOOT_ROOT_EXACT:
             boot = True
+
+        if f in LEVER_JOB_INPUTS:
+            seed_pkgs.update(all_pkgs.intersection({"crowbar-lever"}))
 
         if f in (b"rustfmt.toml", b"clippy.toml", b"compositor/deny.toml", b"compositor/clippy.toml"):
             if f in (b"rustfmt.toml", b"clippy.toml") and "xtask" in all_pkgs:
