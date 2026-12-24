@@ -66,13 +66,20 @@ pub struct TaskParent {
 }
 
 impl TaskParent {
-    pub fn promotion_explanation(&self) -> &'static str {
-        if !self.access.limited() {
+    /// What to tell the person before the child becomes independent.
+    /// `gave_work` says whether delegates of its own are attached to it.
+    pub fn promotion_explanation(&self, gave_work: bool) -> String {
+        let explanation = if !self.access.limited() {
             "This thread will keep the access it has now, unless Lever can’t compare it with the parent’s access or keep to both. \
              In that case it asks first, and a Codex thread only reads, until you pick another mode. The parent’s access will no longer limit it. \
              Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
         } else {
             PROMOTION_EXPLANATION
+        };
+        if gave_work {
+            format!("{explanation} The threads it gave work to go with it.")
+        } else {
+            explanation.into()
         }
     }
 }
@@ -266,8 +273,12 @@ pub struct TaskSummary {
     /// Present once a start of this assignment failed before its prompt was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<TaskRetry>,
+    /// Whether the child, or a delegate under it, waits for the person.
     #[serde(default, skip_serializing_if = "is_false")]
     pub waiting: bool,
+    /// Work given out under this assignment that has not come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegates: Option<TaskDelegates>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
     pub id: String,
@@ -289,6 +300,8 @@ pub struct TaskSummary {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The child and the turn whose answer goes to the parent. The turn moves
+    /// forward when the child goes on with results it waited for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child: Option<TaskChild>,
     pub started: i64,
@@ -318,6 +331,16 @@ pub struct TaskSummary {
     /// thread that worked at the same time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<TaskOverlap>,
+}
+
+/// What a child gave to other threads under its assignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDelegates {
+    /// Attached tasks under this one that have not ended, at every level.
+    pub working: u32,
+    /// Whether the child ended its turn and waits for their results.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub awaited: bool,
 }
 
 /// How Lever knows that two threads work on the same file.
@@ -466,6 +489,21 @@ impl TaskSummary {
         )
     }
 
+    /// What the child of an unfinished task waits for or has others do.
+    pub fn delegates_status(&self) -> Option<String> {
+        let delegates = self.delegates.filter(|_| self.state.is_active())?;
+        let count = match delegates.working {
+            1 => "1 delegate".into(),
+            n => format!("{n} delegates"),
+        };
+        match (delegates.awaited, delegates.working) {
+            (true, 0) => Some("Waiting for its delegates".into()),
+            (true, _) => Some(format!("Waiting for {count}")),
+            (false, 0) => None,
+            (false, _) => Some(format!("{count} working")),
+        }
+    }
+
     pub fn active_and_attached(&self) -> bool {
         !self.independent && self.state.is_active()
     }
@@ -545,6 +583,12 @@ impl TaskSummary {
         let before = previous.recovery.map_or(0, |r| r.revision);
         let arrival = self.recovery.and_then(|r| r.state.arrival());
         let prior_arrival = previous.recovery.and_then(|r| r.state.arrival());
+        let next_turn = previous
+            .child
+            .as_ref()
+            .zip(self.child.as_ref())
+            .is_some_and(|(old, new)| old.thread == new.thread && old.turn < new.turn);
+        let went_on = previous.state.is_active() && next_turn;
         let resumed = revision > before
             && !previous.group_stopped
             && !previous.return_pending
@@ -553,11 +597,7 @@ impl TaskSummary {
                 .recovery
                 .is_some_and(|r| matches!(r.state, RecoveryState::Unsent | RecoveryState::Uncertain))
             && !previous.independent
-            && previous
-                .child
-                .as_ref()
-                .zip(self.child.as_ref())
-                .is_some_and(|(old, new)| old.thread == new.thread && old.turn < new.turn);
+            && next_turn;
         self.id == previous.id
             && revision >= before
             && (revision > before || arrival >= prior_arrival)
@@ -568,7 +608,7 @@ impl TaskSummary {
             && self != previous
             && (!previous.group_stopped || self.group_stopped)
             && !(self.group_stopped && self.return_pending)
-            && (self.child.is_none() || self.child == previous.child || resumed)
+            && (self.child.is_none() || self.child == previous.child || resumed || went_on)
             && (!previous.independent || self.independent || self.child.is_none())
             && if previous.state.is_active() {
                 !(previous.state == TaskState::Working && self.state == TaskState::Starting)
@@ -948,6 +988,15 @@ pub struct ThreadSummary {
     /// Archiving or deleting the thread waits for these windows to close.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closing: Option<Box<WindowsClosing>>,
+}
+
+impl ThreadSummary {
+    /// Whether `thread` gave this one its work and still holds it.
+    pub fn is_delegate_of(&self, thread: &str) -> bool {
+        self.parent
+            .as_ref()
+            .is_some_and(|parent| !parent.independent && parent.thread == thread)
+    }
 }
 
 /// One act on the wire (inside a turn, subagent, `act` event, or `subagent-act` event).
@@ -1900,6 +1949,7 @@ mod proofs {
             recovery: None,
             retry: None,
             waiting: false,
+            delegates: None,
             independent: false,
             id: String::new(),
             group: String::new(),
@@ -1949,5 +1999,31 @@ mod proofs {
             _ => after > before,
         };
         assert!(update.supersedes(&old) == expected);
+    }
+
+    /// A row that keeps its child never goes back to an earlier turn of it,
+    /// and its turn moves forward only while the task is unfinished. Covers
+    /// every pair of u64 turns, all task states and one unknown state on both
+    /// sides. Discussion revisions, strings and other metadata are fixed, and
+    /// there is no recovery. Unwind 3 covers comparisons of the empty
+    /// collections. No assumptions or stubs.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn an_accepted_update_never_has_an_earlier_child_turn() {
+        let at = |state, turn| TaskSummary {
+            child: Some(TaskChild {
+                thread: String::new(),
+                turn,
+            }),
+            ..member(state, 0, false)
+        };
+        let before: u64 = kani::any();
+        let after: u64 = kani::any();
+        let old = at(kani::any(), before);
+        let update = at(kani::any(), after);
+        if update.supersedes(&old) {
+            assert!(after >= before);
+            assert!(after == before || old.state.is_active());
+        }
     }
 }

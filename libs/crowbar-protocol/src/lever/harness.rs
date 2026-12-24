@@ -4,6 +4,7 @@ use super::serde_helpers::{default_true, deserialize_lenient_vec, is_false};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 /// Lever's canonical mode IDs and their human-readable names.
@@ -834,11 +835,37 @@ impl DelegationWhen {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelegationSettings {
     pub when: DelegationWhen,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled: BTreeSet<String>,
+    /// How many levels of delegates can work below an originating thread.
+    #[serde(skip_serializing_if = "default_levels")]
+    pub levels: u8,
+    /// How many delegates can be at work at once under an originating
+    /// thread, counting every level.
+    #[serde(skip_serializing_if = "default_active")]
+    pub active: u8,
+}
+
+impl Default for DelegationSettings {
+    fn default() -> Self {
+        Self {
+            when: DelegationWhen::default(),
+            disabled: BTreeSet::new(),
+            levels: Self::DEFAULT_LEVELS,
+            active: Self::DEFAULT_ACTIVE,
+        }
+    }
+}
+
+fn default_levels(levels: &u8) -> bool {
+    *levels == DelegationSettings::DEFAULT_LEVELS
+}
+
+fn default_active(active: &u8) -> bool {
+    *active == DelegationSettings::DEFAULT_ACTIVE
 }
 
 impl<'de> Deserialize<'de> for DelegationSettings {
@@ -848,6 +875,8 @@ impl<'de> Deserialize<'de> for DelegationSettings {
         struct Fields {
             when: DelegationWhen,
             disabled: BTreeSet<String>,
+            levels: u8,
+            active: u8,
         }
 
         struct Object;
@@ -868,8 +897,20 @@ impl<'de> Deserialize<'de> for DelegationSettings {
 }
 
 impl DelegationSettings {
+    /// The choices for `levels`. With one, a delegate gives no work to others.
+    pub const LEVELS: RangeInclusive<u8> = 1..=5;
+    pub const DEFAULT_LEVELS: u8 = 3;
+    /// The choices for `active`.
+    pub const ACTIVE: RangeInclusive<u8> = 1..=16;
+    pub const DEFAULT_ACTIVE: u8 = 8;
+
     pub fn is_default(&self) -> bool {
-        self.when == DelegationWhen::WheneverUseful && self.disabled.is_empty()
+        *self == Self::default()
+    }
+
+    /// Whether both limits are the ones Lever starts with.
+    pub fn default_limits(&self) -> bool {
+        default_levels(&self.levels) && default_active(&self.active)
     }
 }
 
@@ -1080,9 +1121,33 @@ impl DelegateStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelegateCapacity {
+    /// The parent's own places.
     pub limit: usize,
     pub active: usize,
+    /// How many delegates can start now, within the parent's places and the
+    /// room under its originating thread. Zero at the last level.
     pub available: usize,
+    /// The delegates at work under the originating thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<BranchCapacity>,
+    #[serde(flatten)]
+    pub depth: Option<DelegateDepth>,
+}
+
+/// Delegates under an originating thread, at every level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchCapacity {
+    pub limit: usize,
+    pub active: usize,
+}
+
+/// How far below its originating thread a thread is, and how far delegates
+/// can go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegateDepth {
+    /// Zero for an originating thread.
+    pub level: u8,
+    pub levels: u8,
 }
 
 /// Switches by ID, each on or off. One that is absent has not been chosen.

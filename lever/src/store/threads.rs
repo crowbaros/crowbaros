@@ -371,6 +371,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         recovery,
         retry,
         waiting: r.get("waiting_for_person")?,
+        delegates: None,
         independent,
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,

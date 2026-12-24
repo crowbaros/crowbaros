@@ -1782,6 +1782,15 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                             "parent":{"thread":receipt["thread"],"turn":receipt["turn"],"access":"parent",
                             "group":receipt["group"],"task":source["task"]}}),
                     );
+                    assert_eq!(read_framed(&mut stream)["op"], "list");
+                    let row = |thread: &str, parent: &Value| {
+                        json!({"thread":thread,"title":"","parent":{"thread":parent,"turn":1,"access":"parent",
+                            "group":"group-b","task":thread}})
+                    };
+                    write_framed(
+                        &mut stream,
+                        &json!({"reply":"list","threads":[row("t-below", &source["child"])]}),
+                    );
                     let confirmed = read_framed(&mut stream);
                     assert_eq!(confirmed, promotion);
                     ops_ref.lock().unwrap().insert("promote".into());
@@ -2126,7 +2135,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
             "task-a from t-01a2b3c4d5e6 · turn 1 · group-a · the parent’s access\nThis thread will keep the access"
         ) && independent
             .err
-            .contains("In that case it asks first, and a Codex thread only reads"),
+            .contains("In that case it asks first, and a Codex thread only reads")
+            && independent
+                .err
+                .contains("once. The threads it gave work to go with it."),
         "{independent:?}"
     );
     assert!(

@@ -817,7 +817,16 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
         return Ok(Ended::Refused);
     };
     eprintln!("{} · {}", plain(thread), task_origin(&source));
-    eprintln!("{}", source.promotion_explanation());
+    let reply = lever.request(&ClientRequest::List {
+        watch: false,
+        archived: false,
+    })?;
+    let Reply::List { threads } = reply else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    let gave_work = threads.iter().any(|listed| listed.is_delegate_of(thread));
+    eprintln!("{}", source.promotion_explanation(gave_work));
     if let Some(ended) = confirm(lever, "Make this thread independent?", None)? {
         return Ok(ended);
     }

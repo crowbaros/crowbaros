@@ -533,6 +533,8 @@ impl Service {
             limit: MAX_ACTIVE_DELEGATES,
             active,
             available: MAX_ACTIVE_DELEGATES.saturating_sub(active),
+            branch: None,
+            depth: None,
         })
     }
 

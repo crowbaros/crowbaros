@@ -519,7 +519,8 @@ impl AgentSurface {
             }
             return Some(row);
         }
-        let explanation = source.promotion_explanation();
+        let gave_work = state.threads().iter().any(|listed| listed.is_delegate_of(thread));
+        let explanation = SharedString::from(source.promotion_explanation(gave_work));
         let panel = div()
             .w_full()
             .mt(px(6.))
@@ -543,9 +544,9 @@ impl AgentSurface {
                 div()
                     .id("promotion-explanation")
                     .role(Role::Label)
-                    .aria_label(explanation)
+                    .aria_label(explanation.clone())
                     .text_color(rgb(p.text))
-                    .child(explanation),
+                    .child(explanation.clone()),
             )
             .child(
                 div()

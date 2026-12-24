@@ -1468,6 +1468,7 @@ mod tests {
             recovery: None,
             retry: None,
             waiting: false,
+            delegates: None,
             group_stopped: false,
             return_pending: false,
             report: Default::default(),

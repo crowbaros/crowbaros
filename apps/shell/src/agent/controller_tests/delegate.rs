@@ -611,6 +611,8 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
             limit: 3,
             active,
             available: 3 - active,
+            branch: None,
+            depth: None,
         }),
         targets: sample_delegate_targets(),
     };
