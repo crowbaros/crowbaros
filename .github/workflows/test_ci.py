@@ -130,7 +130,7 @@ class Changes(unittest.TestCase):
             self.log = log.getvalue()
         outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
         self.interface_legs = [leg['suite'] for leg in json.loads(outputs.pop('interface_legs'))]
-        self.rust_legs = [leg['suite'] for leg in json.loads(outputs.pop('rust_legs'))]
+        self.rust_legs = json.loads(outputs.pop('rust_legs'))
         return outputs
 
     def test_docs_alone_need_no_job(self):
@@ -712,7 +712,7 @@ class Changes(unittest.TestCase):
 
     def test_the_rust_legs_together_test_every_package_but_xtask(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
-        self.assertIn('include: ${{ fromJSON(needs.changes.outputs.rust_legs) }}', job)
+        self.assertIn('suite: ${{ fromJSON(needs.changes.outputs.rust_legs) }}', job)
         self.assertIn('fail-fast: false', job)
         for step, leg in [('Lint', 'Crates'), ('Test', 'Crates'),
                           ('Test Lever on real Codex', 'Codex')]:
@@ -858,44 +858,34 @@ class Changes(unittest.TestCase):
 
     def test_main_caches_every_interface_build_the_legs_restore(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        guard = ("if: (matrix.suite == 'Lint' || matrix.suite == 'Depot cache') && github.event_name != 'pull_request' "
+        guard = ("if: matrix.suite == 'Lint' && github.event_name != 'pull_request' "
                  "&& steps.cache.outputs.cache-hit != 'true'\n")
         for name in ('Prepare the Interface cache', 'Save Cargo cache'):
             self.assertIn(f'- name: {name}\n        {guard}', job)
         self.assertLess(job.index('Prepare the Interface cache'), job.index('Save Cargo cache'))
 
-    def test_depot_never_runs_a_fork_and_main_uses_it_only_to_refresh_its_cache(self):
-        legs = ['Crates', 'Lever 1 of 3', 'Codex', 'Lint', 'Apps', 'Shell', 'Viewer', 'Desktop']
-        small, large, free_of_charge = classify.DEPOT_SMALL, classify.DEPOT, classify.GITHUB
-        ours = {'REPO': 'crowbaros/crowbaros'}
+    def test_depot_runs_only_our_own_pull_requests_and_only_while_it_is_on(self):
+        legs = ['Lint', 'Apps', 'Shell', 'Viewer', 'Desktop']
         for switch in ('on', 'off', '', 'true', None):
-            for event in ('pull_request', 'push', 'schedule'):
-                for source in ('crowbaros/crowbaros', 'example/crowbaros', '', None):
-                    env = {**ours, 'EVENT': event, 'CI_DEPOT': switch, 'PR_REPO': source}
-                    env = {name: value for name, value in env.items() if value is not None}
-                    with self.subTest(**env):
-                        chosen = [(leg['suite'], leg['runner']) for leg in classify.with_runners(legs, env)]
-                        free = [(leg, classify.GITHUB) for leg in legs]
-                        if switch != 'on':
-                            self.assertEqual(chosen, free)
-                        elif event != 'pull_request':
-                            self.assertEqual(chosen, [*free, ('Depot cache', classify.DEPOT)])
-                        elif source == ours['REPO']:
-                            self.assertEqual([runner for _, runner in chosen], [
-                                free_of_charge, free_of_charge, small, large, free_of_charge, large, large, large])
-                        else:
-                            self.assertEqual(chosen, free)
-                        self.assertEqual(classify.with_runners([], env), [])
-        self.assertEqual({leg['runner'] for leg in classify.with_runners(legs, {'EVENT': 'pull_request', 'CI_DEPOT': 'on'})},
-                         {classify.GITHUB})
+            for event in ('pull_request', 'push', 'schedule', None):
+                for repo in ('crowbaros/crowbaros', '', None):
+                    for source in ('crowbaros/crowbaros', 'example/crowbaros', '', None):
+                        env = {'EVENT': event, 'CI_DEPOT': switch, 'REPO': repo, 'PR_REPO': source}
+                        env = {name: value for name, value in env.items() if value is not None}
+                        ours = (switch, event, repo, source) == ('on', 'pull_request', *['crowbaros/crowbaros'] * 2)
+                        with self.subTest(**env):
+                            self.assertEqual(classify.with_runners(legs, env), [
+                                {'suite': leg, 'runner': classify.DEPOT if ours and leg != 'Apps' else classify.GITHUB}
+                                for leg in legs])
 
-    def test_only_rust_and_interface_can_run_on_depot(self):
+    def test_only_interface_can_run_on_depot(self):
         workflow = WORKFLOW.read_text()
-        self.assertEqual(workflow.count('runs-on: ${{ matrix.runner }}'), 2)
+        interface = workflow.split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
+        self.assertIn('    runs-on: ${{ matrix.runner }}\n', interface)
+        self.assertEqual(workflow.count('runs-on: ${{ matrix.runner }}'), 1)
         self.assertEqual(set(re.findall(r'runs-on: (.*)', workflow + COMPOSITOR_WORKFLOW.read_text())),
                          {'ubuntu-24.04', '${{ matrix.runner }}'})
-        self.assertIn("PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}\n", workflow)
-        self.assertEqual(workflow.count("continue-on-error: ${{ matrix.suite == 'Depot cache' }}"), 2)
+        self.assertIn('PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}\n', workflow)
 
     def test_transfer_engine_changes_run_the_service_without_the_desktop_apps(self):
         head = self.commit({'libs/crowbar-transfer/src/writer.rs': 'pub fn ok() {}\n'})
@@ -1102,7 +1092,7 @@ class Changes(unittest.TestCase):
 
     def test_only_main_clears_incompatible_workspace_builds_before_rebuilding_interface(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        guard = ("if: (matrix.suite == 'Lint' || matrix.suite == 'Depot cache') && github.event_name != 'pull_request' "
+        guard = ("if: matrix.suite == 'Lint' && github.event_name != 'pull_request' "
                  "&& steps.cache.outputs.cache-hit != 'true' "
                  "&& steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'")
         clean = 'run: cargo clean --workspace --locked'
@@ -1221,7 +1211,7 @@ class Changes(unittest.TestCase):
     def test_the_main_cache_contains_the_lever_only_build_before_recording_its_revision(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         step = 'Prepare the Rust cache'
-        guard = ("if: (matrix.suite == 'Crates' || matrix.suite == 'Depot cache') && github.event_name != 'pull_request' "
+        guard = ("if: matrix.suite == 'Crates' && github.event_name != 'pull_request' "
                  "&& steps.selection.outputs.save == 'true'")
         for name in (step, 'Save Cargo cache'):
             self.assertIn(f'- name: {name}\n        {guard}\n', job)

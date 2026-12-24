@@ -307,34 +307,20 @@ def transitive_dependents(seeds, rev_deps):
 
 LEVER_SHARES = 3
 DEPOT = "depot-ubuntu-24.04-8"
-DEPOT_SMALL = "depot-ubuntu-24.04-4"
 GITHUB = "ubuntu-24.04"
 
 
 def on_depot(env):
-    """Whether Depot is switched on and may run this event, which a fork's pull request may not."""
-    if env.get("CI_DEPOT") != "on":
-        return False
-    return env.get("EVENT") != "pull_request" or bool(env.get("REPO")) and env.get("PR_REPO") == env.get("REPO")
-
-
-def depot_runner(leg):
-    """The runner for a leg while Depot is on. Some tests in Crates, Lever and Apps need
-    a newer kernel than Depot's Linux 6.12. The Codex leg mostly waits on Codex."""
-    if leg.startswith(("Crates", "Lever", "Apps")):
-        return GITHUB
-    return DEPOT_SMALL if leg == "Codex" else DEPOT
+    """Whether Depot is switched on and may run this event: a pull request from this
+    repository. A fork's may not, and main runs on GitHub for free."""
+    return (env.get("CI_DEPOT") == "on" and env.get("EVENT") == "pull_request"
+            and bool(env.get("REPO")) and env.get("PR_REPO") == env.get("REPO"))
 
 
 def with_runners(legs, env):
-    """Each leg with its runner. Depot runs a pull request's legs. On main it only
-    refreshes its own cache, in a leg of its own, and GitHub runs the rest for free."""
+    """Each leg with its runner. Some tests in Apps need a newer kernel than Depot's Linux 6.12."""
     depot = on_depot(env)
-    pull_request = env.get("EVENT") == "pull_request"
-    chosen = [{"suite": leg, "runner": depot_runner(leg) if depot and pull_request else GITHUB} for leg in legs]
-    if chosen and depot and not pull_request:
-        chosen.append({"suite": "Depot cache", "runner": DEPOT})
-    return chosen
+    return [{"suite": leg, "runner": DEPOT if depot and leg != "Apps" else GITHUB} for leg in legs]
 
 
 def rust_legs(outputs):
@@ -573,8 +559,8 @@ def classify(repo_root, env):
 def main():
     repo_root = Path(os.environ.get("CLASSIFY_REPO", str(Path.cwd()))).resolve()
     outputs, logs = classify(repo_root, os.environ)
-    rust, interface = rust_legs(outputs), interface_legs(outputs, os.environ.get("EVENT"))
-    outputs["rust_legs"] = json.dumps(with_runners(rust, os.environ))
+    outputs["rust_legs"] = json.dumps(rust_legs(outputs))
+    interface = interface_legs(outputs, os.environ.get("EVENT"))
     outputs["interface_legs"] = json.dumps(with_runners(interface, os.environ))
     for line in logs:
         print(line)
