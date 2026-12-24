@@ -116,7 +116,7 @@ impl Compositor {
         agent: Option<u32>,
         style: crowbar_theme::style::SurfaceStyle,
         icons: Option<crowbar_theme::icons::Treatment>,
-        cursor: Option<crowbar_theme::cursor::Selection>,
+        cursor: Option<crowbar_theme::cursor::Cursor>,
     ) -> Result<()> {
         let reply = self.request(&ControlRequest::SetFrameStyle {
             version: 1,
@@ -125,7 +125,7 @@ impl Compositor {
             border: style.frame_border,
             radius: style.corners,
             shadow: style.shadow,
-            opacity: style.opacity.value,
+            opacity: 100,
             icons,
             cursor_family: cursor.map(|c| c.family),
             cursor_size: cursor.map(|c| c.size),
@@ -249,13 +249,13 @@ impl Adapter for Compositor {
 
     fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()> {
         if let Ok(caps) = self.frame_capabilities() {
-            let mut style = theme.contrast.surface_style(theme.visuals, caps.blur);
+            let mut style = theme.contrast.surface_style(theme.visuals);
             if !caps.shadows {
                 style.shadow = 0;
             }
             let agent = caps.agent.then(|| theme.colors.agent());
-            let icons = caps.icons.then(|| theme.icons.resolve(theme.studio).treatment.value);
-            let cursor = caps.cursor.then(|| theme.cursor.selection());
+            let icons = caps.icons.then_some(theme.icons.treatment);
+            let cursor = caps.cursor.then_some(theme.cursor);
             if self.set_frame_style(&theme.colors, agent, style, icons, cursor).is_ok() {
                 return Ok(());
             }

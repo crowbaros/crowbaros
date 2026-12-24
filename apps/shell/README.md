@@ -167,9 +167,8 @@ exercise the choices and verify which prompts reach the harness.
   wallpaper visible below it within the same 24-pixel strip. The bar
   uses the frame border along its lower edge when the controls leave
   room. The dock keeps its 40-pixel height as the outline and corners
-  change. Only the background can become translucent. A solid fill
-  keeps labels and focus readable over light and dark wallpaper.
-  The timer uses the focus or text color if the accent would be hard
+  change. Both are opaque, so labels and focus stay readable over any
+  wallpaper. The timer uses the focus or text color if the accent would be hard
   to read.
   [Sharp and Compact at 300%](docs/assets/dock-sharp-compact.webp) ·
   [Soft and Spacious at 300%](docs/assets/dock-soft-spacious.webp)
@@ -545,16 +544,15 @@ exercise the choices and verify which prompts reach the harness.
 - A still desktop draws nothing: the bar, dock, lock screen, and wallpaper
   commit only when what they show changes.
 - Each connected display has its own full-size wallpaper layer. All show the
-  same artwork or Studio Mode canvas. The [shell](src/chrome/background.rs)
+  same artwork. The [shell](src/chrome/background.rs)
   targets each layer by GPUI display ID and follows display events. Moving
   a display keeps its layer. A mode change updates the layer's size in device
   pixels, while Fulcrum configures its logical size. A disconnected display
   leaves no layer behind.
 - A personal picture pinned from Viewer, Files, Studio Settings or the
   terminal stays across themes. The shell fetches bounded, already-decoded
-  pixels through the launcher when the picture header changes. Studio Mode
-  keeps its neutral background. The shell keeps the pin visible even if
-  the pixels fail to arrive.
+  pixels through the launcher when the picture header changes. It keeps
+  the pin visible even if the pixels fail to arrive.
 - The theme switcher marks bundled artwork when the displayed pixels match
   the revision saved for that background. For a built-in wallpaper it checks
   which entries the launcher identified as the shell's own artwork. Personal
@@ -2553,10 +2551,10 @@ apps can preview a theme independently.
 
 A later notice during a picture transfer displaces the stale result.
 The shell rejects queued pictures and colors after replacement, dismissal
-or expiry. Escape and a return to the saved tile restore the committed
-desktop even if the preview was ready for its first draw. Keep and
-Customize hold the preview until the launcher answers, even if you
-close the switcher. A saved choice stays on screen while you dismiss
+or expiry. Escape, Customize and a return to the saved tile restore the
+committed desktop even if the preview was ready for its first draw. Keep
+holds the preview until the launcher answers, even if you close the
+switcher. A saved choice stays on screen while you dismiss
 an application warning. If the launcher refuses the request after
 you close the switcher, the desktop returns to the saved choice.
 
@@ -2564,8 +2562,7 @@ A lost subscription retires its receipts immediately. The next launcher
 can start again at sequence one. On disconnect or a stale saved revision
 the shell uses the cached committed choice for that revision or a newer
 one. Without a matching save it shows the built-in fallback with the
-latest Studio Mode, high contrast and motion settings until a fresh
-snapshot arrives.
+latest motion setting until a fresh snapshot arrives.
 
 A separate [lock reporter](src/theme_catalog/locks.rs) writes Fulcrum's
 lock state back over the open watch even during picture transfers.
@@ -2580,13 +2577,12 @@ for startup, idle behavior, reconnection and missed updates.
 ## Wallpaper transitions
 
 **Reduced motion preference** in Studio Settings is on by default.
-When reduced motion and high contrast are both off, a settled change
-fades the previous wallpaper over the new one for 240 ms. All shell text
+When it is off, a settled change fades the previous wallpaper over the new one for 240 ms. All shell text
 and surface colors switch together as the fade starts. A palette change
 that keeps the same picture needs no fade.
 
-Rapid arrow presses, a return from a preview, the shell recovery shortcut
-and Studio Mode take effect immediately. An outgoing picture with transparent
+Rapid arrow presses, a return from a preview and the shell recovery
+shortcut take effect immediately. An outgoing picture with transparent
 pixels also switches immediately so the next picture cannot show through.
 A display only fades a picture it has drawn. While a replacement loads,
 a display can keep showing the previous preview. A screen that never
@@ -2596,8 +2592,8 @@ picture is still loading, the shell shows it directly when ready.
 
 A second rapid arrow press ends a fade even if you return to the live
 tile before the next preview starts. Changing the picture again ends
-the previous fade. Locking the desktop, losing the compositor or enabling
-either access switch releases the old frames and prevents another fade while
+the previous fade. Locking the desktop, losing the compositor or turning
+reduced motion on releases the old frames and prevents another fade while
 that condition lasts. An output without an exact backing size shows
 the current picture directly. A new output never inherits another
 screen's transition.
@@ -2610,14 +2606,13 @@ schedules no more frames. Run `cargo test --locked --all-features
 
 ## Native wallpapers
 
-Choose an original in the theme switcher with Studio Mode off. The
-launcher supplies the ordinary bounded picture and, for a verified
+Choose an original in the theme switcher. The launcher supplies the ordinary bounded picture and, for a verified
 system original, its theme ID, family and filename. The shell waits for
 the same family, theme, filename and revision in the active selection. A
 [built-in painter](../../libs/crowbar-theme/README.md#procedural-wallpaper)
 then draws the centered crop at the display's physical dimensions.
 Personal pictures, local overrides, unmarked pixels and artwork with no
-painter keep their ordinary rendering. Studio Mode hides both frames.
+painter keep their ordinary rendering.
 
 - The [worker](src/wallpaper/native.rs) runs one job at a time, including
   cache I/O and conversion for GPUI. It keeps at most four distinct
@@ -2629,8 +2624,7 @@ painter keep their ordinary rendering. Studio Mode hides both frames.
   needs an exact backing size within the GPU texture limit. The display
   surfaces, GPU textures and ordinary fallback are separate from the
   worker's memory budget.
-- Changing the picture, entering Studio Mode or losing a target cancels
-  obsolete work. A late result cannot replace a newer selection. A failed
+- Changing the picture or losing a target cancels obsolete work. A late result cannot replace a newer selection. A failed
   draw leaves the fallback in place without an idle retry loop. Only the
   layers awaiting that size need a redraw when a frame arrives.
 
@@ -2647,7 +2641,7 @@ or unwritable cache still allows an uncached render.
 Run `cargo test --locked --all-features -p crowbaros-shell wallpaper`
 for the worker, cache and wallpaper transfers. The GPUI tests under
 `chrome::background::tests` exercise display changes, fractional rounding,
-Studio Mode, delayed updates, image eviction and idle frame requests.
+delayed updates, image eviction and idle frame requests.
 
 ## Licensing
 
@@ -2674,12 +2668,12 @@ the preview. Moving or typing away from the previewed design restores
 the saved desktop. In **Themes**, Escape, Backspace with an empty search
 or the back arrow cancels the preview and returns to the previous search.
 Losing focus closes the launcher. Closing cancels a preview but lets
-a save or transfer to Settings finish.
+a save finish.
 
 On a theme row, press Tab to apply it, mark or unmark it as a favorite,
-or open Theme Studio. **Customize in Studio Settings** carries the visible
-preview into Appearance. Marking a favorite leaves the preview open and
-does not save the design as the desktop theme.
+or open it with **Customize in Theme Studio**. Customize ends the
+preview. Marking a favorite leaves the preview open and does not save the
+design as the desktop theme.
 
 The launcher and [Quick Themes](#quick-theme-switcher) use the same
 connected preview. If another app is previewing a design, finish that
@@ -2698,15 +2692,14 @@ or scroll over the strip to try a choice. The arrows at either end
 appear when there are more choices. **Keep** appears when the desktop
 has shown the preview. A check mark follows the selection.
 
-Open **•••** for favorites, recent choices, the author's defaults and
-**Create theme…**. Use the arrow keys in the menu. Escape dismisses
+Open **•••** for favorites, recent choices and **Create theme…**. Use the arrow keys in the menu. Escape dismisses
 the menu first and a second Escape leaves the switcher.
 
 On a small desktop, the arrows frame one choice. Use the picture button
 beside search for **Wallpapers** and **‹ Themes** to return. On the
 shortest screens the name and check mark take the place of the thumbnail.
 Open **•••** for **Customize**. In a short menu, **Edit** names the
-preview or saved theme that opens in Appearance. The favorites action
+preview or saved theme that opens in Theme Studio. The favorites action
 names the search result it affects. If a search hides the preview, clear
 the search to bring back **Keep**, or choose **Cancel** to go back to
 the saved desktop. **Keep** stays hidden for a wallpaper the desktop
@@ -2725,7 +2718,7 @@ could not preview, even when you return to **Themes**.
 | Ctrl+D | Add or remove a favorite |
 | Ctrl+L | Clear the search and filters |
 | Enter on a displayed preview or **Keep** | Save that preview once |
-| Ctrl+E or **Customize** | Open Appearance with the current preview as a draft |
+| Ctrl+E or **Customize** | End the preview and open its theme in Theme Studio. Without a preview, open the saved theme |
 | Escape or a click outside | Drop the preview and return to your work |
 
 The outer ring marks keyboard focus. Tab and Shift+Tab move it without
@@ -2736,25 +2729,19 @@ the search field. Press Ctrl+F to return to the same search. An empty
 result keeps the preview in place. Choose **Show all themes** to clear
 both the query and the filter.
 **Create theme…** opens Theme Studio. For example, try **Ember**, then
-press Down and Right to browse its five studies. Studio Mode keeps the
-desktop neutral. Each card previews the saved desktop style and density.
-**See theme defaults** previews the author's colors and first wallpaper
-with Crowbar style, Comfortable density and Automatic effects. The cards
-still respect high contrast and readability checks. Pins and the desktop
-stay unchanged.
+press Down and Right to browse its five studies. Each card shows its own
+colors in the saved desktop style and density.
 
-The cards show [personal accents](../studio-settings/README.md#personal-accents)
-when you have chosen one for a design or locked one across themes.
-In the full strip, the line beneath the cards explains the desktop's
-adjustment or lock and any effect of contrast or Studio Mode. Searching
-leaves this line with the desktop until you try a result.
-**See theme defaults** lets you look past Studio Mode on the cards.
+**Edited** marks the applied theme when its colors, name or tone changed
+after you applied it. Press Enter to preview the new version, then
+**Keep** it.
+
 [**Contrast adjusted**](docs/assets/contrast-adjusted.webp) identifies
 a design that needs more legible ink. On a narrow desktop, look for
 **Safer colors** beside **Keep**. If a search hides the preview, the
 footer names the design still on the desktop. On **Follow theme
 wallpaper**, it warns that the action unpins your picture.
-Cancel returns to the latest saved desktop, including access preferences
+Cancel returns to the latest saved desktop, including preferences
 changed during the trial.
 
 | Trying a private theme at 300% | Releasing a pinned picture in high contrast |
@@ -2765,7 +2752,7 @@ The shell, window frames and participating apps follow a
 [connected preview](../../base/launcher/README.md#desktop-previews).
 Only one app can preview the desktop at a time. If another app has a
 preview open, finish it before trying a theme here. In Studio Settings,
-you can leave Appearance to release the desktop and keep your draft.
+you can leave Appearance to release the desktop and keep your edits.
 Terminals and GTK apps wait for a save and may need reopening. A lock,
 dismissal or expiry brings back the latest saved desktop. If a preview
 does not reach the desktop within ten seconds of the launcher reply,

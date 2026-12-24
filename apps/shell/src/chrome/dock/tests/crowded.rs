@@ -769,13 +769,11 @@ fn dock_material_and_frame_weight_leave_the_icons_and_input_strip_in_place(cx: &
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
     let initial = win.update(|_, cx| dock.read(cx).input_region.unwrap());
-    for (style, radius, border, opacity) in [
-        (Style::Sharp, 0., 1., 1.),
-        (Style::Soft, 14., 0., 1.),
-        (Style::Classic, 2., 2., 1.),
-        (Style::Glass, 10., 1., 0.9),
-        (Style::Minimal, 4., 0., 1.),
-        (Style::Crowbar, 8., 1., 1.),
+    for (style, radius, border) in [
+        (Style::Sharp, 0., 1.),
+        (Style::Soft, 14., 0.),
+        (Style::Minimal, 4., 0.),
+        (Style::Crowbar, 8., 1.),
     ] {
         model.update(win, |m, cx| {
             let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
@@ -810,7 +808,7 @@ fn dock_material_and_frame_weight_leave_the_icons_and_input_strip_in_place(cx: &
                 outline.map(|q| q.border_widths.left.0).fold(0., f32::max)
             };
             assert_eq!(weight, border * scale, "{style:?}");
-            assert!((pill.background.as_solid().unwrap().a - opacity).abs() < 0.001);
+            assert_eq!(pill.background.as_solid(), Some(gpui::rgb(0).into()));
         });
     }
 }

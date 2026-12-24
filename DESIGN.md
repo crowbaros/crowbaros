@@ -442,7 +442,7 @@ The Agent asks to record on a share card headed **Record window?**, **Record dis
 
 ### Theme choices
 
-The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop. **Close** reads **Cancel** during the trial and stays in place. Show the theme name in place of search on the **Wallpapers** tab.
+The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop. **Close** reads **Cancel** during the trial and stays in place. Show the theme name in place of search on the **Wallpapers** tab.
 
 On a narrow or short desktop, show one choice between the arrows. Put the sample beside the name when space allows and leave just the name and selection mark when it does not. Keep the bar clear. Move **Customize** into the options menu and group the filters in one row on short screens. Name the theme each action affects, since the filtered choice and the desktop can differ. Offer **Keep** only while the visible choice identifies the live preview.
 

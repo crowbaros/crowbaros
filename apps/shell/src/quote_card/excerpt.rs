@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn the_words_are_marked_between_the_dimmed_text_around_them() {
-        let p = Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral());
+        let p = Palette::from_colors(&crowbar_theme::builtin::nullkeel_mono().colors);
         let ground = tokens::block_fill(p);
         let text = format!("{} the second option and wait.", "w".repeat(40));
         let start = text.find("the second option").unwrap();

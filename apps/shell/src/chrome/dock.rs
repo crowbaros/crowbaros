@@ -250,7 +250,7 @@ impl Render for Dock {
         let pins = m.dock.pins.clone();
         let slots = m.dock.slots.clone();
         let minimized_order = m.dock.minimized_order.clone();
-        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
+        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(m.palette()).into()));
         let shelf_entries = crate::dock::minimized_shelf_entries(&pins, &apps, &minimized_order, &snapshot);
         let (visible_shelf, overflow_shelf) = crate::dock::shelf_split(&shelf_entries);
         let shelf_slots = crate::dock::shelf_slot_count(shelf_entries.len());
@@ -615,9 +615,9 @@ impl Render for Dock {
                     .px(px(DOCK_INSET - border))
                     .py(px(4. - border))
                     .rounded(px(f32::from(style.corners)))
-                    .bg(p.surface_fill(style))
+                    .bg(rgb(p.canvas))
                     .border(px(border))
-                    .border_color(rgb(p.surface_edge(style)))
+                    .border_color(rgb(p.line))
                     .when(style.shadow > 0, |d| {
                         d.shadow(vec![
                             BoxShadow::new(px(0.), px(1.), rgba(0x00000030).into())

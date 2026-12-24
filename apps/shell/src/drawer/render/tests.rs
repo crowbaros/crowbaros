@@ -1503,7 +1503,6 @@ fn large_text_drawer(
     let model = setup(&mut cx);
     model.update(&mut cx, |m, _| {
         let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-        catalog.active = crate::theme::embedded(&m.preferences);
         catalog.active.text_size = text_size(20);
         m.themes = Some(catalog);
     });
@@ -4628,7 +4627,6 @@ fn drawer_test_model(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model
         events,
         launcher_client::LauncherClient,
         model::{Model, ModelInit},
-        theme::before_any_is_read,
         unlock::UnlockClient,
     };
     use gpui::AppContext;
@@ -4642,7 +4640,6 @@ fn drawer_test_model(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model
     }));
     cx.new(|_| {
         Model::new(ModelInit {
-            preferences: before_any_is_read(),
             agent: controller,
             agent_tx: None,
             agent_view,
@@ -4753,7 +4750,6 @@ fn toggle_from_bar_restores_minimized_popped_out_agent_window_and_puts_visible_a
         events,
         launcher_client::LauncherClient,
         model::{Model, ModelInit},
-        theme::before_any_is_read,
         unlock::UnlockClient,
     };
     use gpui::{AppContext, VisualContext};
@@ -4767,7 +4763,6 @@ fn toggle_from_bar_restores_minimized_popped_out_agent_window_and_puts_visible_a
     }));
     let model = cx.new(|_| {
         Model::new(ModelInit {
-            preferences: before_any_is_read(),
             agent: controller,
             agent_tx: None,
             agent_view,
@@ -9816,7 +9811,7 @@ fn shimmer_math_and_wait_helpers_cover_reduced_motion_bounds_and_all_wait_kinds(
     assert!(peak_early > 0.5 && peak_late > 0.5);
     assert!(shimmer_weight(0.25, 0.95) < peak_early);
 
-    let palette = Palette::for_preferences(&crate::theme::before_any_is_read());
+    let palette = Palette::default();
     assert!(shimmer_highlights("Formatting multiline code", palette, None).is_empty());
     assert_eq!(shimmer_icon_color(palette, None), palette.muted);
     let runs = shimmer_highlights("Formatting multiline code", palette, Some(0.5));

@@ -260,7 +260,6 @@ pub(crate) struct Model {
 }
 
 pub(crate) struct ModelInit {
-    pub(crate) preferences: theme::Preferences,
     pub(crate) agent: agent::AgentController,
     pub(crate) agent_tx: Option<agent::CommandSender>,
     pub(crate) agent_view: Arc<Mutex<agent::AgentViewSnapshot>>,
@@ -293,7 +292,7 @@ impl Model {
             wallpaper_info: None,
             native: crate::wallpaper::native::Native::new(),
             motion: motion::Motion::default(),
-            preferences: init.preferences,
+            preferences: Default::default(),
             themes: None,
             fonts: crowbar_ui::FontBook::default(),
             appearance_revision: 0,
@@ -396,15 +395,20 @@ impl Model {
         self.themes.as_ref().map_or_default(|catalog| catalog.active.visuals)
     }
 
+    pub(crate) fn builtin_wallpaper(&self) -> theme::Wallpaper {
+        self.themes
+            .as_ref()
+            .map_or_default(|catalog| catalog.active.builtin_wallpaper)
+    }
+
     pub(crate) fn surface_style(&self) -> crowbar_theme::style::SurfaceStyle {
         self.palette().surface_style(self.visuals())
     }
 
     pub(crate) fn palette(&self) -> theme::Palette {
-        self.themes.as_ref().map_or_else(
-            || theme::Palette::for_preferences(&self.preferences),
-            |t| theme::Palette::from_active(&t.active, &self.fonts),
-        )
+        self.themes.as_ref().map_or_else(theme::Palette::default, |t| {
+            theme::Palette::from_active(&t.active, &self.fonts)
+        })
     }
 
     /// The open popover's window, if the popover is a `V`.

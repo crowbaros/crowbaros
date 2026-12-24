@@ -205,7 +205,7 @@ impl Workspaces {
 
     fn inline(self, model: &Entity<Model>, p: Palette, space: f32, cx: &App) -> Stateful<Div> {
         let m = model.read(cx);
-        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
+        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(m.palette()).into()));
         let compositor = m.compositor.clone();
         let thread_controls = self.threads.into_iter().map(|chip| {
             let show = m.compositor.clone();
@@ -275,20 +275,18 @@ impl Workspaces {
     }
 }
 
-fn timer_ink(p: Palette, opacity: u8) -> u32 {
-    let fill = |backdrop| crowbar_theme::mix(backdrop, p.canvas, f64::from(opacity) / 100.);
-    let surfaces = [fill(0), fill(0xffffff), p.surface, p.surface_elevated];
+fn timer_ink(p: Palette) -> u32 {
     [p.accent, p.focus]
         .into_iter()
         .find(|&ink| {
-            surfaces
+            [p.canvas, p.surface, p.surface_elevated]
                 .into_iter()
                 .all(|bg| crowbar_theme::contrast_ratio(ink, bg) >= 4.5)
         })
         .unwrap_or(p.text)
 }
 
-fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Option<Stateful<Div>> {
+fn timer_button(timer: QuickTimer, fit: Layout, p: Palette) -> Option<Stateful<Div>> {
     let compact = fit.timer <= 48.;
     let (label, value, icon) = match timer.phase {
         Phase::Ready => return None,
@@ -303,7 +301,7 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Opti
     let finished = timer.phase == Phase::Finished;
     let paused = timer.phase == Phase::Paused;
     let face = if finished { p.interface } else { p.mono };
-    let color = timer_ink(p, opacity);
+    let color = timer_ink(p);
     let name = if finished {
         label.to_owned()
     } else {
@@ -537,7 +535,7 @@ impl Render for Bar {
         let fit_mark = |pill| status(pill, fit.mark, fit.compact_status, p);
         let (pill, preview) = activity_mark(&self.model, strip, true, fit_mark, window, cx);
         let m = self.model.read(cx);
-        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
+        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(m.palette()).into()));
         let workspaces = Workspaces::read(m);
         let title = if m.snapshot.connected {
             m.snapshot.active.title.clone()
@@ -546,12 +544,8 @@ impl Render for Bar {
         };
         let calendar = m.popover::<calendar::CalendarPopover>().is_some();
         let style = m.surface_style();
-        let timer = if calendar {
-            None
-        } else {
-            timer_button(m.timer, fit, p, style.opacity.value)
-        }
-        .map(|t| t.on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))));
+        let timer = if calendar { None } else { timer_button(m.timer, fit, p) }
+            .map(|t| t.on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))));
         let (before, after, below) = if fit.timer == 0. {
             (None, None, timer)
         } else if fit.timer_left {
@@ -648,7 +642,7 @@ impl Render for Bar {
             .text_size(p.interface.px(11.5))
             .line_height(p.interface.line(15.))
             .text_color(rgb(p.text))
-            .bg(p.surface_fill(style))
+            .bg(rgb(p.canvas))
             .when(designed > 20. && (!stacked || designed > 22.), |d| {
                 d.border_b(px(f32::from(style.frame_border))).border_color(rgb(
                     if p.contrast == crowbar_theme::accessibility::ContrastMode::High {
