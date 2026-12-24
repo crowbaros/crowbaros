@@ -15,11 +15,14 @@ fn claude_review_command_isolation_lets_two_long_commands_finish() {
     let within = json!([{"id":"one","ms":3500},{"id":"two","ms":4000}]);
     let reporting = json!([{"id":"one","ms":3500},{"id":"two","ms":30500}]);
     let past = json!([{"id":"one","ms":9000,"limit_ms":3500}]);
+    let past_early = json!([{"id":"one","ms":9000,"limit_ms":2000}]);
     for (run, background_always_on, state) in [
         (&within, false, "done"),
         (&reporting, true, "done"),
         (&past, false, "done"),
         (&past, true, "failed"),
+        (&past_early, false, "done"),
+        (&past_early, true, "failed"),
     ] {
         let dir = TempDir::new();
         let (lever, mut peer, parent) = sandbox_parent(&dir.0);
@@ -40,7 +43,9 @@ fn claude_review_command_isolation_lets_two_long_commands_finish() {
             let reason = task["error"].as_str().unwrap();
             assert!(reason.contains("moved a command to the background"), "{reason}");
             wait_until("the log to name the message", || {
-                lever.log_text().contains("read-only session: system task_updated")
+                lever
+                    .log_text()
+                    .contains("read-only session: system background_tasks_changed")
             });
             let harness = format!("{}/work", dir.0.display());
             wait_until("the delegate’s processes to end", || running(&harness).is_empty());

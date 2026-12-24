@@ -22,16 +22,18 @@ versions sent the same messages.
 | Runs for longer | `task_started` at 3 seconds with `task_type` `local_bash` and `is_backgrounded` false. `task_notification` when it ends, before the tool result. |
 | Runs for 30 seconds or longer | Also `tool_progress` every 30 seconds, with the command’s own call as `parent_tool_use_id` |
 | Two at once | Each sends its own, matched by `tool_use_id` and then `task_id` |
-| Passes its time limit | `task_updated` with `is_backgrounded` true. The command goes on after the answer. |
-| Asked to run in the background | `task_started` with `is_backgrounded` true. The command goes on after the answer, and its end starts a turn nobody asked for. |
+| Passes a time limit of more than three seconds | `background_tasks_changed` with the command in `tasks`, then `task_updated` with `is_backgrounded` true. The command goes on after the answer. |
+| Passes a time limit of three seconds or less | `background_tasks_changed` with the command in `tasks`, then `task_started` with `is_backgrounded` true. Checked on 2.1.358 only. |
+| Asked to run in the background | `background_tasks_changed` with the command in `tasks`, then `task_started` with `is_backgrounded` true. The command goes on after the answer, and its end starts a turn nobody asked for. |
 | Stopped with the turn | `task_notification` with `status` `stopped` |
 
 `tool_progress` was a second fault. Lever took its `parent_tool_use_id` for
 a helper, so a command would still have ended the session at 30 seconds.
 Claude Code sends it for any tool, with the tool’s name. A Read of a slow
 file and, with its time limit raised, a Grep of a very large one did so on
-2.1.358. Lever accepts it only for a call the session is waiting for, and only
-with that call’s tool.
+2.1.358. Every one named its own call as `parent_tool_use_id`. Lever accepts it
+only for a call the session is waiting for, and only with that call’s tool. One
+that names no call ends the session.
 
 ## With background commands off
 
@@ -46,7 +48,8 @@ Lever now starts these sessions with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`.
 After both of the last two, no process of the command was left while the
 session was still open. Lever still checks task messages, because a version
 that sent them despite the setting would bring the fault back. If one moves
-a command to the background, Lever ends the session and its processes. With
+a command to the background, or lists any background work, Lever ends the
+session and its processes. With
 the setting taken out of Lever, 2.1.354 finished the 30-second commands, and
 the one asked to run in the background ended the session with that reason.
 

@@ -2409,7 +2409,7 @@ fn review_pid(log: &Path) -> u32 {
 }
 
 #[test]
-fn claude_review_ends_the_process_if_access_widens_or_a_helper_starts() {
+fn claude_review_ends_the_process_if_access_widens_or_other_work_starts() {
     for (step, reason, message) in [
         (
             json!({"step":"permission_mode","mode":"bypassPermissions"}),
@@ -2420,6 +2420,12 @@ fn claude_review_ends_the_process_if_access_widens_or_a_helper_starts() {
             json!({"step":"subagent","task_id":"helper","tool_use_id":"call","description":"helper","prompt":"read","steps":[]}),
             "started a helper",
             "system task_started",
+        ),
+        (
+            json!({"step":"emit","message":{"type":"system","subtype":"background_tasks_changed","tasks":[
+                {"task_id":"command","task_type":"local_bash","description":"probe"}]}}),
+            "moved a command to the background",
+            "system background_tasks_changed",
         ),
     ] {
         let dir = TempDir::new();

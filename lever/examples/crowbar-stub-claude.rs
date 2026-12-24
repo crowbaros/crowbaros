@@ -1229,6 +1229,10 @@ fn command_steps(run: &[LongCommand], backgrounds: bool) -> Vec<Step> {
             json!({"type":"user","message":{"role":"user","content":[
                 {"type":"tool_result","tool_use_id":id,"content":content,"is_error":is_error}]}})
         };
+        let started = |is_backgrounded: bool| {
+            json!({"type":"system","subtype":"task_started","task_id":task,"tool_use_id":id,
+                "description":"probe","is_backgrounded":is_backgrounded,"task_type":"local_bash"})
+        };
         due.push((
             0,
             json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":id,
@@ -1237,11 +1241,7 @@ fn command_steps(run: &[LongCommand], backgrounds: bool) -> Vec<Step> {
         let end = *ms.min(limit_ms);
         let reported = backgrounds && end > 3000;
         if reported {
-            due.push((
-                3000,
-                json!({"type":"system","subtype":"task_started","task_id":task,"tool_use_id":id,
-                    "description":"probe","is_backgrounded":false,"task_type":"local_bash"}),
-            ));
+            due.push((3000, started(false)));
         }
         for beat in 1..=end / 30_000 {
             due.push((
@@ -1261,16 +1261,18 @@ fn command_steps(run: &[LongCommand], backgrounds: bool) -> Vec<Step> {
             }
             due.push((end, returned("ok".into(), false)));
         } else if backgrounds {
+            let moved = if reported {
+                json!({"type":"system","subtype":"task_updated","task_id":task,"patch":{"is_backgrounded":true}})
+            } else {
+                started(true)
+            };
             due.extend([
                 (
                     end,
                     json!({"type":"system","subtype":"background_tasks_changed","tasks":[
                         {"task_id":task,"task_type":"local_bash","description":"probe"}]}),
                 ),
-                (
-                    end,
-                    json!({"type":"system","subtype":"task_updated","task_id":task,"patch":{"is_backgrounded":true}}),
-                ),
+                (end, moved),
                 (
                     end,
                     returned(

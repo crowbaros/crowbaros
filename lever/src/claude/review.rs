@@ -40,7 +40,7 @@ pub(super) fn message_name(msg: &Value) -> String {
     let word = |value: &Value| {
         value
             .as_str()
-            .filter(|word| word.len() <= 40 && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+            .filter(|word| (1..=40).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
             .unwrap_or("unknown")
             .to_owned()
     };
@@ -70,9 +70,23 @@ pub(super) enum Progress {
     Forward,
 }
 
+#[derive(PartialEq)]
+enum Task {
+    Unreported,
+    Running(String),
+    Over,
+}
+
 struct Call {
     tool: &'static str,
-    task: Option<String>,
+    waiting: bool,
+    task: Task,
+}
+
+impl Call {
+    fn runs(&self, task: &str) -> bool {
+        matches!(&self.task, Task::Running(running) if running == task)
+    }
 }
 
 pub(super) struct Review {
@@ -235,10 +249,15 @@ impl Review {
         {
             return Err(review_failure::SANDBOX);
         }
-        if let Some(parent) = msg.get("parent_tool_use_id").filter(|parent| !parent.is_null()) {
-            let waiting = parent.as_str().and_then(|call| self.running.get(call));
-            let heartbeat = msg["type"] == "tool_progress" && waiting.is_some_and(|call| msg["tool_name"] == call.tool);
-            return if heartbeat { Ok(()) } else { Err(review_failure::HELPER) };
+        if msg["type"] == "tool_progress" {
+            let call = msg["parent_tool_use_id"].as_str().and_then(|id| self.running.get(id));
+            return call
+                .filter(|call| call.waiting && msg["tool_name"] == call.tool)
+                .map(|_| ())
+                .ok_or(review_failure::HELPER);
+        }
+        if !msg["parent_tool_use_id"].is_null() {
+            return Err(review_failure::HELPER);
         }
         if msg["type"] != "system" {
             self.follow_calls(msg);
@@ -251,6 +270,7 @@ impl Review {
             Some("settings_changed") => Err(review_failure::SETTINGS_CHANGED),
             Some("tools_changed" | "commands_changed") => Err(review_failure::TOOLS_CHANGED),
             Some("mcp_servers_changed") => Err(review_failure::SERVERS_CHANGED),
+            Some("background_tasks_changed") if msg["tasks"] != json!([]) => Err(review_failure::BACKGROUND),
             Some(subtype) if subtype.starts_with("task_") => self.verify_task(subtype, msg),
             _ => Ok(()),
         }
@@ -267,12 +287,24 @@ impl Review {
                 && let Some(tool) = allowed_tools(&self.session).iter().find(|tool| block["name"] == **tool)
                 && let Some(id) = block["id"].as_str().filter(|id| !id.is_empty())
             {
-                self.running.entry(id.to_owned()).or_insert(Call { tool, task: None });
-            } else if msg["type"] == "user" && block["type"] == "tool_result" {
-                self.running
-                    .retain(|id, call| call.task.is_some() || block["tool_use_id"] != *id);
+                self.running.entry(id.to_owned()).or_insert(Call {
+                    tool,
+                    waiting: true,
+                    task: Task::Unreported,
+                });
+            } else if msg["type"] == "user"
+                && block["type"] == "tool_result"
+                && let Some(call) = block["tool_use_id"].as_str().and_then(|id| self.running.get_mut(id))
+            {
+                call.waiting = false;
             }
         }
+        self.forget_finished_calls();
+    }
+
+    fn forget_finished_calls(&mut self) {
+        self.running
+            .retain(|_, call| call.waiting || matches!(call.task, Task::Running(_)));
     }
 
     fn verify_task(&mut self, subtype: &str, msg: &Value) -> Result<(), &'static str> {
@@ -285,23 +317,24 @@ impl Review {
         }
         let unseen = review_failure::UNSEEN_WORK;
         let task = msg["task_id"].as_str().filter(|id| !id.is_empty()).ok_or(unseen)?;
-        let accepted = self.running.values().any(|call| call.task.as_deref() == Some(task));
-        match subtype {
-            "task_started" if !accepted && msg["is_backgrounded"] == false => {
+        let known = self.running.values_mut().find(|call| call.runs(task));
+        match (subtype, known) {
+            ("task_started", None) if msg["is_backgrounded"] == false => {
                 let id = msg["tool_use_id"].as_str().ok_or(unseen)?;
                 let command = self.running.get_mut(id);
-                let command = command.filter(|call| call.tool == "Bash" && call.task.is_none());
-                command.ok_or(unseen)?.task = Some(task.to_owned());
-                Ok(())
+                let command =
+                    command.filter(|call| call.tool == "Bash" && call.waiting && call.task == Task::Unreported);
+                command.ok_or(unseen)?.task = Task::Running(task.to_owned());
             }
-            "task_progress" if accepted => Ok(()),
-            "task_updated" if accepted && msg["patch"].is_object() => Ok(()),
-            "task_notification" if accepted => {
-                self.running.retain(|_, call| call.task.as_deref() != Some(task));
-                Ok(())
+            ("task_progress", Some(_)) => {}
+            ("task_updated", Some(_)) if msg["patch"].is_object() => {}
+            ("task_notification", Some(call)) => {
+                call.task = Task::Over;
+                self.forget_finished_calls();
             }
-            _ => Err(unseen),
+            _ => return Err(unseen),
         }
+        Ok(())
     }
 
     pub(super) fn check(&mut self, msg: &Value, transport: &mut ClaudeTransport) -> Result<Progress, &'static str> {
@@ -528,6 +561,14 @@ mod tests {
         progress("Bash", call)
     }
 
+    fn without_parent(mut message: Value, instead: Option<Value>) -> Value {
+        match instead {
+            Some(parent) => message["parent_tool_use_id"] = parent,
+            None => drop(message.as_object_mut().unwrap().remove("parent_tool_use_id")),
+        }
+        message
+    }
+
     fn returned(call: &str) -> Value {
         json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[
             {"type":"tool_result","tool_use_id":call,"content":"ok","is_error":false}]}})
@@ -564,10 +605,13 @@ mod tests {
             heartbeat("a"),
             heartbeat("b"),
             ended("a", "completed"),
+            heartbeat("a"),
             returned("a"),
             heartbeat("b"),
-            ended("b", "stopped"),
             returned("b"),
+            task("task_updated", "b", &json!({"patch":{"status":"completed"}})),
+            ended("b", "stopped"),
+            json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
         ] {
             assert_eq!(hear(&mut harness, &message), Ok(()), "{message}");
         }
@@ -599,6 +643,11 @@ mod tests {
                 (vec![called("Read", "a")], progress("Grep", "a")),
                 (vec![called("Agent", "a")], progress("Agent", "a")),
                 (vec![called("Read", "a"), returned("a")], progress("Read", "a")),
+                (vec![called("Read", "a")], without_parent(progress("Read", "a"), None)),
+                (
+                    vec![called("Read", "a")],
+                    without_parent(progress("Read", "a"), Some(Value::Null)),
+                ),
             ] {
                 let mut harness = working(tools);
                 for before in before {
@@ -634,6 +683,10 @@ mod tests {
             (started("read"), review_failure::UNSEEN_WORK),
             (started("unseen"), review_failure::UNSEEN_WORK),
             (started("a"), review_failure::UNSEEN_WORK),
+            (heartbeat("returned"), review_failure::HELPER),
+            (started("returned"), review_failure::UNSEEN_WORK),
+            (started("over"), review_failure::UNSEEN_WORK),
+            (ended("over", "completed"), review_failure::UNSEEN_WORK),
             (ended("unseen", "completed"), review_failure::UNSEEN_WORK),
             (ended("b", "completed"), review_failure::UNSEEN_WORK),
             (task("task_unknown", "a", &json!({})), review_failure::UNSEEN_WORK),
@@ -654,13 +707,44 @@ mod tests {
         }
         for (message, reason) in bad {
             let mut harness = working(ReviewTools::CommandsWithScratch);
-            for before in [command("a"), command("b"), called("Read", "read"), started("a")] {
+            for before in [
+                command("a"),
+                command("b"),
+                called("Read", "read"),
+                started("a"),
+                command("returned"),
+                started("returned"),
+                returned("returned"),
+                command("over"),
+                started("over"),
+                ended("over", "completed"),
+            ] {
                 assert_eq!(hear(&mut harness, &before), Ok(()));
             }
             let (told, logged) = hear(&mut harness, &message).expect_err(&message.to_string());
             assert_eq!(told, reason, "{message}");
             assert!(logged.ends_with(&message_name(&message)), "{message} {logged}");
             assert!(!logged.contains("task-") && !logged.contains("probe"), "{logged}");
+        }
+    }
+
+    #[test]
+    fn a_session_ends_when_background_work_is_running_or_cannot_be_read() {
+        for tools in [ReviewTools::FilesOnly, ReviewTools::CommandsWithScratch] {
+            for rest in [
+                json!({"tasks":[{"task_id":"task-a","task_type":"local_bash"}]}),
+                json!({"tasks":[{}]}),
+                json!({"tasks":{}}),
+                json!({"tasks":null}),
+                json!({}),
+            ] {
+                let mut harness = working(tools);
+                let message = task("background_tasks_changed", "a", &rest);
+                let (told, logged) = hear(&mut harness, &message).expect_err(&message.to_string());
+                assert_eq!(told, review_failure::BACKGROUND, "{message}");
+                assert!(logged.ends_with("system background_tasks_changed"), "{logged}");
+                assert!(!harness.has_background_work());
+            }
         }
     }
 
@@ -710,6 +794,8 @@ mod tests {
             (json!({"type":"system","subtype":"Private words"}), "system unknown"),
             (json!({"type":"system","subtype":"a".repeat(41)}), "system unknown"),
             (json!({"type":"system","subtype":null}), "system unknown"),
+            (json!({"type":"system","subtype":""}), "system unknown"),
+            (json!({"type":""}), "unknown"),
         ] {
             assert_eq!(message_name(&message), name);
         }
@@ -717,40 +803,60 @@ mod tests {
 
     proptest! {
         #[test]
-        fn a_task_message_passes_only_whole_and_about_a_command_the_session_is_running(
-            order in proptest::collection::vec(0_usize..5, 1..40),
+        fn a_message_about_work_passes_only_whole_and_while_that_work_goes_on(
+            order in proptest::collection::vec((0_usize..3, 0_usize..7), 20..80),
             spoiled in any::<proptest::sample::Index>(),
             field in any::<proptest::sample::Index>(),
             value in proptest::sample::select(vec![
                 None, Some(Value::Null), Some(json!("")), Some(json!(7)), Some(json!(true)), Some(json!("other")),
             ]),
         ) {
-            let mut left: Vec<_> = (0..5)
-                .map(|call| {
-                    let call = call.to_string();
-                    vec![
-                        returned(&call),
-                        ended(&call, "completed"),
-                        task("task_updated", &call, &json!({"patch":{"status":"completed"}})),
-                        task("task_progress", &call, &json!({})),
-                        heartbeat(&call),
-                        started(&call),
-                        command(&call),
-                    ]
-                })
-                .collect();
-            let mut messages: Vec<_> = order.into_iter().filter_map(|call| left[call].pop()).collect();
-            for mut rest in left {
-                rest.reverse();
-                messages.extend(rest);
-            }
+            const COMMAND: usize = 0;
+            const STARTED: usize = 1;
+            const ENDED: usize = 2;
+            const RETURNED: usize = 3;
+            const HEARTBEAT: usize = 4;
             let mut review = commands();
-            for message in &messages {
-                prop_assert_eq!(review.verify_event(message), Ok(()), "{}", message);
+            let mut seen = std::collections::HashSet::new();
+            let mut messages = Vec::new();
+            for (call, kind) in order {
+                let had = |kind| seen.contains(&(call, kind));
+                if kind == COMMAND && had(COMMAND) || kind == RETURNED && !had(COMMAND) {
+                    continue;
+                }
+                let waiting = had(COMMAND) && !had(RETURNED);
+                let passes = match kind {
+                    COMMAND | RETURNED => true,
+                    HEARTBEAT => waiting,
+                    STARTED => waiting && !had(STARTED),
+                    _ => had(STARTED) && !had(ENDED),
+                };
+                let id = call.to_string();
+                let message = match kind {
+                    COMMAND => command(&id),
+                    STARTED => started(&id),
+                    ENDED => ended(&id, "completed"),
+                    RETURNED => returned(&id),
+                    HEARTBEAT => heartbeat(&id),
+                    5 => task("task_updated", &id, &json!({"patch":{"status":"completed"}})),
+                    _ => task("task_progress", &id, &json!({})),
+                };
+                prop_assert_eq!(review.verify_event(&message).is_ok(), passes, "{} after {:?}", message, messages);
+                if passes {
+                    seen.insert((call, kind));
+                    messages.push(message);
+                }
             }
-            prop_assert!(review.running.is_empty());
+            for call in 0..3 {
+                let had = |kind| seen.contains(&(call, kind));
+                let going = had(COMMAND) && !had(RETURNED) || had(STARTED) && !had(ENDED);
+                prop_assert_eq!(review.running.contains_key(&call.to_string()), going);
+            }
 
             let tasks: Vec<_> = (0..messages.len()).filter(|at| messages[*at]["type"] == "system").collect();
+            if tasks.is_empty() {
+                return Ok(());
+            }
             let at = *spoiled.get(&tasks);
             let mut message = messages[at].clone();
             let needed: &[&str] = match message["subtype"].as_str().unwrap() {
