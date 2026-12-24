@@ -171,10 +171,53 @@ fn a_report_names_each_change_and_says_nothing_of_files_when_there_is_none() {
             "\"reported\":[\"left-alone.md\"]",
             "\"unattributed\":[\"by-command.md\"]",
             "said to leave the project alone, tell the person which child",
+            "Check what a child changed",
         ] {
             assert_eq!(report.contains(said), changed, "{said}: {report}");
         }
     }
+}
+
+#[test]
+fn a_file_changed_when_background_work_reports_back_belongs_to_the_task() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    let helper = |state: &str| HarnessEvent::SubagentUpdated {
+        thread_id: child.clone(),
+        harness_subagent_id: "helper".into(),
+        title: Some("Count the pages".into()),
+        state: Some(state.into()),
+        error: None,
+        from_launcher: false,
+    };
+    working.pair.harness.push_event(helper("working"));
+    working.pair.service.on_harness_readable(&mut working.pair.log);
+    let pair = &mut working.pair;
+    finish_turn(&mut pair.service, &pair.harness, &mut pair.log, &child, 1);
+    working.pair.service.on_wake(&mut working.pair.log);
+    assert_eq!(working.task(), "working");
+    let path = working.pair.project.join("pages.md");
+    std::fs::write(&path, "twelve\n").unwrap();
+    working.pair.harness.push_events([
+        helper("done"),
+        HarnessEvent::TextChunk {
+            thread_id: child.clone(),
+            text: "Twelve pages".into(),
+        },
+        HarnessEvent::FilesEdited {
+            thread_id: child.clone(),
+            paths: vec![path],
+        },
+    ]);
+    working.pair.service.on_harness_readable(&mut working.pair.log);
+    working.end(&child, 2);
+    let task = person(&mut working.pair, &json!({"op":"tasks","thread":parent}))["tasks"][0].clone();
+    assert_eq!(task["changes"]["reported"], json!(["pages.md"]), "{task}");
+    working.end(&parent, 1);
+    let report = working.prompt_in(&parent, 2).unwrap();
+    assert!(report.contains("\"reported\":[\"pages.md\"]"), "{report}");
+    assert!(report.contains("\"comparison\":\"partial\""), "{report}");
+    assert!(report.contains("some changes may be missing"), "{report}");
 }
 
 #[test]

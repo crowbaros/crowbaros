@@ -2,7 +2,7 @@ use super::super::proposed::{Given, Proposed};
 use super::super::thread_access::acts_freely;
 use super::{ReviewRequester, Service, ThreadMeta};
 use crate::store::ReviewGroup;
-use crowbar_protocol::lever::{AccessMode, Assignment, DelegationWhen, TurnDelegate, mode_description, mode_name};
+use crowbar_protocol::lever::{Assignment, DelegationWhen, TurnDelegate, full_mode_name, mode_description};
 use std::fmt::Write as _;
 
 pub(in crate::service) struct Proposal {
@@ -36,10 +36,6 @@ fn target_names(assignments: &[Assignment]) -> String {
         1 => targets,
         count => format!("{count} assignments ({targets})"),
     }
-}
-
-pub(super) fn access_name(mode: &str) -> String {
-    AccessMode::parse(mode).map_or_else(|| mode_name(mode, &[]), AccessMode::display_name)
 }
 
 fn same_target(target: &TurnDelegate, choice: &Assignment) -> bool {
@@ -104,7 +100,7 @@ impl Service {
                 Proposed::Start { given, chosen } => (given, chosen),
             };
             let (access, allows, why) = match given {
-                Given::Parent(mode) => (access_name(mode), mode_description(mode), None),
+                Given::Parent(mode) => (full_mode_name(mode), mode_description(mode), None),
                 Given::Limited(access, why) => (access.label().to_owned(), access.description().to_owned(), *why),
             };
             let _ = write!(text, "{}\nAccess: {access}\n{allows}", parent.cwd);

@@ -95,6 +95,7 @@ fn opencode_reassignment_loads_the_review_session_and_checks_the_policy_again() 
         ("session.get", 1),
         ("/api/config", 2),
         ("Check the count", 1),
+        ("run commands or change anything.", 2),
     ] {
         assert_eq!(log.matches(name).count(), count, "{log}");
     }

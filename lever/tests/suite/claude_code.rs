@@ -2117,6 +2117,17 @@ fn claude_reassignment_keeps_the_childs_conversation() {
     assert_eq!(result["task"]["child"]["turn"], 2);
     let child = resume(&mut peer, first["child"].as_str().unwrap());
     assert_eq!(child["turns"][1]["answer"], "Stub reply (prior=1): Check the count");
+    let log = live_log_entries(&dir.0.join("log"));
+    let guides: Vec<_> = log
+        .iter()
+        .filter(|entry| entry["event"] == "review" && !entry["guide"].is_null())
+        .map(|entry| (entry["text"].as_str().unwrap(), entry["guide"].as_str().unwrap()))
+        .collect();
+    assert_eq!(guides.len(), 2, "{log:?}");
+    for ((text, guide), brief) in guides.iter().zip(["Review fixture", "Check the count"]) {
+        assert_eq!(*text, brief);
+        assert!(guide.contains("You can’t run commands or change anything."), "{guide}");
+    }
 }
 
 #[test]

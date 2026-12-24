@@ -57,6 +57,8 @@ fn research_in_a_plain_folder_returns_once_and_shares_only_the_selected_text() {
         std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
         format!("{brief}\n")
     );
+    let guide = std::fs::read_to_string(dir.0.join("guides")).unwrap();
+    assert_eq!(guide.matches("run commands that change nothing").count(), 1, "{guide}");
     let beside = call(&mut drawer, json!({"op":"review-parent","thread":child}));
     assert_eq!(beside["parent"]["turns"][0]["tasks"], json!([task]));
     for field in ["instance", "cwd", "model", "mode", "effort"] {

@@ -1,9 +1,8 @@
 use super::super::delegate_access::reopened;
 use super::super::thread_access::has_full_access;
 use super::Service;
-use super::card::access_name;
 use crate::handoff::DelegateGuide;
-use crowbar_protocol::lever::{AccessMode, DelegateAccess, HarnessKind, Review, mode_can_write};
+use crowbar_protocol::lever::{AccessMode, DelegateAccess, HarnessKind, Review, full_mode_name, mode_can_write};
 
 const FULL: &str = "You have the parent’s access: files, commands, network and the tools this harness has.";
 const NO_CHANGES: &str = " You can’t change files.";
@@ -31,7 +30,7 @@ fn ordinary_access(kind: HarnessKind, mode: &str, parent: Option<&str>) -> Strin
     if has_full_access(kind, mode) {
         return FULL.to_owned();
     }
-    let name = access_name(mode);
+    let name = full_mode_name(mode);
     let mut text = if parent == Some(mode) {
         format!("You have the parent’s access, {name}.")
     } else {

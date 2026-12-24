@@ -616,8 +616,8 @@ pub enum ClientRequest {
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
-        /// The thread will start in a copy of the project that does not exist
-        /// yet. `cwd` is then the folder the copy comes from.
+        /// The thread has not started yet and will work in a project copy,
+        /// which may not exist either.
         #[serde(default, skip_serializing_if = "is_false")]
         in_copy: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

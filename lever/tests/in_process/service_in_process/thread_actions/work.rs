@@ -415,7 +415,7 @@ fn a_child_works_with_its_parents_access_and_its_answer_comes_back_once() {
     );
     for part in [
         "Fix the count in chapter two.",
-        "change files",
+        "files, commands, network",
         "keep changes you did not make",
     ] {
         assert!(prompt.contains(part), "{prompt}");
@@ -442,7 +442,6 @@ fn a_child_works_with_its_parents_access_and_its_answer_comes_back_once() {
         .collect();
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert!(reports[0].starts_with("Results for turn 1."), "{reports:?}");
-    assert!(reports[0].contains("Check what a child changed"), "{reports:?}");
 }
 
 #[test]

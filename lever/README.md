@@ -3256,6 +3256,10 @@ is why the latest failed start failed. A task that worked in the end keeps
 `retry` in its history. When every start is used, the task is `failed` and its
 group reports to the parent.
 
+If the parent's own harness is starting when a brief is ready, the brief waits
+for the parent's session, which has to confirm its access first. That wait
+uses up no start.
+
 #### `recover-tasks`
 
 After an interruption, open the parent in the drawer or run
@@ -6615,6 +6619,8 @@ A `sent` reply means Lever has saved the turn. If it cannot save the turn,
 it sends no prompt and tries to remove the snapshots made for that
 attempt. A queued message keeps its saved attachments for the next
 attempt. If the harness fails to start, the same turn ends as `failed`.
+A message to an attached child takes one of its parent's three places. Lever
+refuses it while three others of that parent work.
 
 A message sent while a turn of the person's works is taken into that turn
 where the harness can steer one, as [the harness](#the-harness) says. The
@@ -7279,6 +7285,14 @@ destination. Lever accepts any mode it knows. Children that can only
 read go on, and children with the parent's access are held to the new
 mode once the move is done. The source keeps its access until Lever commits
 the move.
+
+A mode the person picks in an attached child or Side holds when its parent's
+mode changes. Lever lowers the thread as far as the parent allows then, and
+raises it again when the parent can do more. Two Codex modes can differ in when
+they ask the person, so that no mode keeps to both. The thread then stays as it
+is, and Lever refuses its next message and says why, so it never stops asking
+because its parent changed. Made independent then, it only reads and still
+asks. The parent gets a [`task` event](#tasks) with the child's new mode.
 
 Request:
 

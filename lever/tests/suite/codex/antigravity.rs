@@ -289,6 +289,7 @@ fn antigravity_checks_the_effective_session_before_every_prompt() {
         ("Review fixture", 1),
         ("Follow up 2", 1),
         ("Follow up", 1),
+        ("You can’t run commands or change anything.", 1),
         ("Private parent", 0),
     ] {
         assert_eq!(log.matches(item).count(), count, "{item} {log}");
@@ -736,8 +737,9 @@ fn work_from_a_full_access_antigravity_parent_starts_on_codex_unasked_and_stops_
     assert_eq!(given["task"]["access"], "parent", "{given}");
     assert_eq!(given["task"]["mode"], "unrestricted", "{given}");
     let access = caller.dir.0.join("access");
-    crate::common::wait_until("the brief to reach Codex", || access.exists());
-    assert_eq!(std::fs::read_to_string(access).unwrap(), "dangerFullAccess/never");
+    let access = || std::fs::read_to_string(&access).unwrap_or_default();
+    crate::common::wait_until("the brief to reach Codex", || !access().is_empty());
+    assert_eq!(access(), "dangerFullAccess/never");
     assert_eq!(caller.tasks()[0]["state"], "working");
     std::fs::write(caller.dir.0.join("lower"), "").unwrap();
     crate::common::wait_until("the work to stop", || caller.tasks()[0]["state"] == "stopped");

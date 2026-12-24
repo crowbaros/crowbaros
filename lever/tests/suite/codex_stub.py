@@ -686,6 +686,8 @@ for line in sys.stdin:
         if briefed:
             with (home / "briefs").open("a") as out:
                 print(text, file=out)
+            with (home / "guides").open("a") as out:
+                print(params["input"][0]["text"], file=out)
         if review:
             guide = params["input"][:-1]
             assert len(guide) <= 1 and all(block["type"] == "text" for block in params["input"])

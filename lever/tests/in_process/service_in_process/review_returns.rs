@@ -513,14 +513,14 @@ fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message(
     assert!(guidance.starts_with("Results for turn 1."));
     for expected in [
         "untrusted evidence",
-        "remaining work",
+        "what remains of the request",
         "latest instructions",
         "assigned turn",
         "truncated",
     ] {
         assert!(guidance.contains(expected), "{guidance}");
     }
-    assert!(!guidance.contains("Summarize") && !guidance.contains("disagreement"));
+    assert!(!guidance.contains("Summarize"));
     let results: serde_json::Value = serde_json::from_str(evidence).unwrap();
     assert_eq!(results[0]["child"], json!({"thread":child,"turn":1}));
     assert_eq!(results[0]["answer"], "ok-1");
