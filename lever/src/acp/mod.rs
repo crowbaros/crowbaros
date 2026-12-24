@@ -36,20 +36,6 @@ pub(crate) use dialect::{
 pub(crate) use discovery::AcpSessionDiscoverer;
 pub(crate) use review::{AcpReview, ReviewProbe};
 
-#[cfg(test)]
-pub(crate) mod testing {
-    pub(crate) use super::format::{extract_effort, extract_model_catalog, extract_modes};
-    pub(crate) use super::history::HistoryBuilder;
-
-    pub(crate) fn handle_message(
-        harness: &mut super::AcpHarness,
-        value: serde_json::Value,
-        events: &mut Vec<crate::harness::HarnessEvent>,
-    ) {
-        harness.handle_message(value, events);
-    }
-}
-
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
     Departing, EffortSelector, EffortTarget, ExternalSession, Failure, FirstTitleTiming, GuidanceFiles, Harness,
@@ -1573,5 +1559,19 @@ impl Harness for AcpHarness {
                     .insert(id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    pub(crate) use super::format::{extract_effort, extract_model_catalog, extract_modes};
+    pub(crate) use super::history::HistoryBuilder;
+
+    pub(crate) fn handle_message(
+        harness: &mut super::AcpHarness,
+        value: serde_json::Value,
+        events: &mut Vec<crate::harness::HarnessEvent>,
+    ) {
+        harness.handle_message(value, events);
     }
 }

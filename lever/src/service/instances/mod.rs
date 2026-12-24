@@ -301,7 +301,7 @@ impl InstanceCoordinator {
     pub(super) fn keyring_probed(&self, inst: &HarnessInstanceConfig) -> bool {
         self.probed
             .get(&inst.id)
-            .map_or_else(|| inst.sensitive_env.is_empty(), |p| p.keyring_probed)
+            .map_or(inst.sensitive_env.is_empty(), |p| p.keyring_probed)
     }
 
     /// Reads an instance's secrets from the keyring, as the environment its
