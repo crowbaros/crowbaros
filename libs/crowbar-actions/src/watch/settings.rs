@@ -6,7 +6,7 @@ use crowbar_fs::dir_watcher::{ChangeSource, SnapshotWatcher};
 use crowbar_theme::{ActiveTheme, ThemeWatcher};
 
 use super::inotify::DirFileWatcher;
-use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences, AppearanceRevision};
+use crate::appearance::{self, Appearance, AppearancePaths, AppearanceRevision};
 use crate::apps::FolderApps;
 use crate::error::ActionError;
 use crate::idle_art::{self, IDLE_ART_FILE_NAME, IdleArtPaths, IdleArtSettings};
@@ -20,8 +20,6 @@ use crate::zone_suggestions::{self, ZONE_SUGGESTIONS_FILE_NAME, ZoneSuggestions,
 #[derive(Clone, Debug)]
 pub struct AppearanceSnapshot {
     pub revision: Result<AppearanceRevision, ActionError>,
-    /// Committed preferences, or `None` before the first save.
-    pub preferences: Result<Option<AppearancePreferences>, ActionError>,
     /// Effective appearance or a diagnostic for an invalid revision.
     pub appearance: Result<Appearance, ActionError>,
     /// Live `ActiveTheme` resolved by `crowbar-theme`.
@@ -34,29 +32,19 @@ impl AppearanceSnapshot {
             Ok((revision, active)) => (Ok(revision), active),
             Err(error) => (Err(error), ActiveTheme::fallback()),
         };
-        let preferences = revision
-            .as_ref()
-            .map(|value| value.saved().cloned())
-            .map_err(Clone::clone);
         let appearance = revision
             .as_ref()
             .map(|value| Appearance::from_saved(value.choice(), &paths.theme_store()))
             .map_err(Clone::clone);
         Self {
             revision,
-            preferences,
             appearance,
             active_theme,
         }
     }
 
     fn matches_observed(&self, other: &Self) -> bool {
-        self.revision == other.revision
-            && self.appearance == other.appearance
-            && self.active_theme.theme_id == other.active_theme.theme_id
-            && self.active_theme.studio == other.active_theme.studio
-            && self.active_theme.background == other.active_theme.background
-            && self.active_theme.colors == other.active_theme.colors
+        self.revision == other.revision && self.appearance == other.appearance
     }
 }
 

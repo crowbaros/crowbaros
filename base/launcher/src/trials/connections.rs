@@ -3,7 +3,9 @@
 mod live;
 
 use crate::{Account, InFlight, PersonServer, ShellServer, SystemRunner, WriteLocks, tests::Home};
-use crowbar_actions::appearance::{self, AppearancePaths, AppearanceSetArgs};
+use crowbar_actions::appearance::{
+    self, Appearance, AppearanceChange, AppearancePaths, PreferenceEdits, WallpaperChange,
+};
 use crowbar_ipc::line::write_json_line;
 use crowbar_protocol::launcher::{PersonRequest, Request, TrialCommand, TrialLock};
 use serde_json::Value;
@@ -96,7 +98,6 @@ fn appearance_journey_editor() {
     let owner = appearance::connected_trial(
         &AppearancePaths::for_user().unwrap(),
         &appearance::ThemePreviewArgs {
-            draft: None,
             id: "nullkeel-light".into(),
             background: None,
         },
@@ -190,6 +191,27 @@ impl Desktop {
     fn paths(&self) -> AppearancePaths {
         AppearancePaths::from(&self.home.store())
     }
+
+    fn revision(&self) -> u64 {
+        self.home.store().display_appearance().unwrap().revision()
+    }
+
+    fn apply(&self, id: &str, background: Option<&str>) -> Appearance {
+        let change = AppearanceChange {
+            theme: Some(id.into()),
+            wallpaper: background.map(|name| WallpaperChange::Background(name.into())),
+            ..Default::default()
+        };
+        appearance::apply(&self.paths(), &change).unwrap().appearance
+    }
+
+    fn set(&self, preferences: PreferenceEdits) -> Appearance {
+        let change = AppearanceChange {
+            preferences,
+            ..Default::default()
+        };
+        appearance::apply(&self.paths(), &change).unwrap().appearance
+    }
 }
 
 fn preview(connected: bool) -> TrialCommand {
@@ -236,55 +258,42 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     assert_eq!(image["ok"], true);
     assert!(!d.home.store().appearance_directory().exists());
     assert!(!d.home.folder().join("ghostty.conf").exists());
-    assert!(!d.home.folder().join("appearance.lock").exists());
-    let saved = appearance::set(
-        &d.paths(),
-        &AppearanceSetArgs {
-            reduced_motion: Some(false),
-            high_contrast: Some(true),
-            cursor: crowbar_theme::cursor::CursorEdits {
-                family: Some(crowbar_theme::cursor::Family::Solid),
-                size: Some(crowbar_theme::cursor::Size::try_from(40).unwrap()),
-                lock_size: Some(true),
-                ..Default::default()
-            },
-            icons: crowbar_theme::icons::IconEdits {
-                treatment: Some(crowbar_theme::icons::Treatment::Duotone),
-                folder: Some(crowbar_theme::icons::FolderColor::Blue),
-                lock: Some(true),
-                ..Default::default()
-            },
-            typography: crowbar_theme::typography::FontEdits {
-                pairing: Some(crowbar_theme::typography::Pairing::Modern),
-                lock_monospace: Some(true),
-                ..Default::default()
-            },
-            visuals: crowbar_theme::style::StyleEdits {
-                style: Some(crowbar_theme::style::Style::Sharp),
-                ..Default::default()
-            },
+    let saved = d.set(PreferenceEdits {
+        reduced_motion: Some(false),
+        cursor: crowbar_theme::cursor::CursorEdits {
+            family: Some(crowbar_theme::cursor::Family::Solid),
+            size: Some(crowbar_theme::cursor::Size::try_from(40).unwrap()),
+        },
+        icons: crowbar_theme::icons::IconEdits {
+            treatment: Some(crowbar_theme::icons::Treatment::Duotone),
+            folder: Some(crowbar_theme::icons::FolderColor::Blue),
+        },
+        typography: crowbar_theme::typography::FontEdits {
+            pairing: Some(crowbar_theme::typography::Pairing::Modern),
             ..Default::default()
         },
-    )
-    .unwrap();
+        visuals: crowbar_theme::style::StyleEdits {
+            style: Some(crowbar_theme::style::Style::Sharp),
+            ..Default::default()
+        },
+        text_size: crowbar_theme::typography::TextSize::new(16),
+    });
     assert_eq!(next(&mut watch)["revision"], saved.revision);
-    assert_eq!(d.snapshot()["active"]["theme_id"], "harbor");
-    assert_eq!(d.snapshot()["active"]["visuals"]["style"], "sharp");
-    assert_eq!(d.snapshot()["preferences"]["high_contrast"], true);
-    assert_eq!(d.snapshot()["active"]["contrast"], "high");
-    assert_ne!(d.snapshot()["active"]["colors"], palette["active"]["colors"]);
-    assert_eq!(palette["active"]["contrast"], "standard");
-    let typography = &d.snapshot()["active"]["typography"];
-    assert_eq!(typography["locked"]["monospace"]["family"], "jetbrains-mono");
-    assert!(typography["adjustment"]["interface"].is_null());
-    let icons = &d.snapshot()["active"]["icons"];
-    assert_eq!(icons["locked"]["treatment"], "duotone");
-    assert_eq!(icons["locked"]["folder"], "blue");
-    assert!(icons["adjustment"]["treatment"].is_null());
-    let cursor = &d.snapshot()["active"]["cursor"];
-    assert_eq!(cursor["locked"]["size"], 40);
-    assert!(cursor["adjustment"]["family"].is_null());
-    assert!(cursor["locked"]["family"].is_null());
+    let shown = d.snapshot();
+    assert_eq!(shown["active"]["theme_id"], "harbor");
+    assert_eq!(shown["active"]["colors"], palette["active"]["colors"]);
+    assert_eq!(shown["preferences"]["reduced_motion"], false);
+    let choices = [
+        ("visuals", serde_json::json!(saved.visuals)),
+        ("typography", serde_json::json!(saved.typography)),
+        ("text_size", serde_json::json!(16)),
+        ("icons", serde_json::json!({"treatment":"duotone","folder":"blue"})),
+        ("cursor", serde_json::json!({"family":"solid","size":40})),
+    ];
+    for (name, value) in &choices {
+        assert_eq!(shown["active"][name], *value, "{name}");
+        assert_eq!(shown["preferences"][name], *value, "{name}");
+    }
     let canceled = d.command(TrialCommand::Cancel {
         trial_id: id.to_owned(),
     });
@@ -293,17 +302,9 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     assert_eq!(next(&mut watch)["revision"], saved.revision);
     let after = d.snapshot();
     assert_eq!(after["active"]["theme_id"], saved.theme_id);
-    assert_eq!(after["active"]["visuals"]["style"], "sharp");
-    assert_eq!(
-        after["active"]["typography"]["adjustment"]["interface"]["family"],
-        "inter"
-    );
-    assert_eq!(after["preferences"]["reduced_motion"], false);
-    assert_eq!(after["preferences"]["high_contrast"], true);
-    assert_eq!(after["active"]["contrast"], "high");
-    assert_eq!(after["active"]["colors"]["canvas"], "#000000");
+    assert_eq!(after["preferences"], shown["preferences"]);
     assert_eq!(next(&mut d.shell(Request::WallpaperPixels { revision }))["ok"], false);
-    assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
+    assert_eq!(d.revision(), 1);
     assert_eq!(appearance::get(&d.paths()).unwrap(), saved);
 }
 
@@ -401,7 +402,7 @@ fn applying_a_trial_publishes_the_transferred_pixels_once_and_rejects_replay() {
     assert_eq!(result["appearance"]["selected_background"], "west.png");
     assert!(d.snapshot()["trial_sequence"].is_null());
     assert_eq!(d.command(apply)["ok"], false);
-    assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
+    assert_eq!(d.revision(), 1);
     assert_eq!(next(&mut d.shell(Request::WallpaperPixels { revision })), before);
     assert!(d.home.folder().join("ghostty.conf").is_file());
 }
@@ -430,19 +431,17 @@ fn the_switcher_gets_path_free_browsing_hints_and_only_the_reviewed_catalog_art(
     };
     let mark = harbor(&catalog);
     assert_eq!(mark["favorite"], false);
-    assert_eq!(mark["personal_theme"], true);
     assert_eq!(mark["background"], "east.png");
     assert!(mark["recent_rank"].is_null());
     let design = &mark["design"];
-    let favorite =
-        |expected: &Value| ask(json!({"op":"favorite_theme","id":"harbor","design":expected,"favorite":true}));
+    let favorite = |id: &str| ask(json!({"op":"favorite_theme","id":id,"favorite":true}));
     let tile = |expected: &Value, file: &str| {
         ask(json!({
             "op":"theme_thumbnail","id":"harbor","design":expected,"background":file
         }))
     };
     let wrong = json!([0u8; 32].to_vec());
-    assert_eq!(favorite(&wrong)["ok"], false);
+    assert_eq!(favorite("missing")["error"], "Theme not found.");
     assert_eq!(tile(&wrong, "west.png")["ok"], false);
     for name in ["../west.png", "not-listed.png", "/west.png"] {
         assert_eq!(tile(design, name)["ok"], false);
@@ -457,12 +456,11 @@ fn the_switcher_gets_path_free_browsing_hints_and_only_the_reviewed_catalog_art(
         .decode(picture["rgba"].as_str().unwrap())
         .unwrap();
     assert_eq!(rgba, [170, 30, 60, 255, 170, 30, 60, 255]);
-    assert_eq!(favorite(design)["ok"], true);
+    assert_eq!(favorite("harbor")["ok"], true);
     assert_eq!(harbor(&browse())["favorite"], true);
     assert!(!d.home.store().appearance_directory().exists());
-    let paths = d.paths();
-    appearance::apply_theme_result(&paths, "harbor", Some("west.png")).unwrap();
-    appearance::apply_theme_result(&paths, "nord", None).unwrap();
+    d.apply("harbor", Some("west.png"));
+    d.apply("nord", None);
     let later = browse();
     assert_eq!(later["revision"], 2);
     assert_eq!(harbor(&later)["recent_rank"], 2);
@@ -503,7 +501,7 @@ fn a_live_tile_must_match_the_reviewed_design_picture_and_saved_revision() {
     }
     assert!(!d.home.store().appearance_directory().exists());
     drop(owner);
-    appearance::apply_theme_result(&paths, "harbor", Some("east.png")).unwrap();
+    d.apply("harbor", Some("east.png"));
     let mut change = d.shell_line(request(1, design, digest, true));
     let photo = next(&mut change);
     assert_eq!(photo["ok"], true, "{photo}");
@@ -517,7 +515,7 @@ fn a_live_tile_must_match_the_reviewed_design_picture_and_saved_revision() {
     assert_eq!(applied["ok"], true, "{applied}");
     assert_eq!(applied["appearance"]["revision"], 2);
     assert_eq!(applied["appearance"]["selected_background"], "west.png");
-    assert_eq!(d.home.store().appearance_history().unwrap().len(), 2);
+    assert_eq!(d.revision(), 2);
 }
 
 #[test]
@@ -541,90 +539,20 @@ fn switcher_arrows_replace_a_connected_preview_and_only_enter_can_commit_it_once
     assert_eq!(saved.appearance.selected_background.as_deref(), Some("west.png"));
     assert!(next(&mut native)["active"].is_null());
     assert!(west.apply_on(d.shell_socket()).is_err());
-    assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
+    assert_eq!(d.revision(), 1);
     let dismissed = d.browse("east.png");
     assert_eq!(next(&mut native)["active"]["background"], "east.png");
-    let latest = appearance::set(
-        &d.paths(),
-        &AppearanceSetArgs {
-            reduced_motion: Some(false),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let latest = d.set(PreferenceEdits {
+        reduced_motion: Some(false),
+        ..Default::default()
+    });
     drop(dismissed);
     assert!(next(&mut native)["active"].is_null());
     let restored = d.snapshot();
     assert_eq!(restored["revision"], latest.revision);
     assert_eq!(restored["active"]["background"], "west.png");
     assert_eq!(restored["preferences"]["reduced_motion"], false);
-    assert_eq!(d.home.store().appearance_history().unwrap().len(), 2);
-}
-
-#[test]
-fn customize_hands_the_exact_picture_to_settings_without_publishing_or_flashing_the_saved_theme() {
-    let d = Desktop::new();
-    let _watch = d.watch();
-    let original = d.browse("west.png");
-    let shown = d.snapshot();
-    let id = &original.info().trial_id;
-    let launch = &d.shell.writes.trials;
-    assert!(launch.customize(id, |_| Err("Cannot launch.".into())).is_err());
-    assert_eq!(d.snapshot(), shown);
-    let (paths, worker) = d.endpoint(3);
-    let mut editor = None;
-    launch
-        .customize(id, |invitation| {
-            let token = "0123abcd".to_owned().try_into().unwrap();
-            let command = crate::app::customize_command(&d.shell.person, invitation, Some(&token));
-            assert!(
-                command
-                    .get_envs()
-                    .any(|(name, value)| name == "XDG_ACTIVATION_TOKEN" && value == Some("0123abcd".as_ref()))
-            );
-            assert_eq!(command.get_program(), "/usr/bin/gio");
-            assert_eq!(
-                command.get_args().collect::<Vec<_>>(),
-                ["launch", crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP]
-            );
-            assert!(
-                command
-                    .get_envs()
-                    .any(|(name, value)| name == crowbar_protocol::launcher::TRIAL_INVITATION_ENV
-                        && value == Some(invitation.as_ref()))
-            );
-            assert!(appearance::accept_trial(&paths, invitation, 1).is_err());
-            let accepted = appearance::accept_trial(&paths, invitation, 0).unwrap();
-            assert!(appearance::accept_trial(&paths, invitation, 0).is_err());
-            editor = Some(accepted);
-            Ok(())
-        })
-        .unwrap();
-    drop(original);
-    let accepted = editor.unwrap();
-    assert_eq!(accepted.design.id, "harbor");
-    assert_eq!(accepted.owner.info().background.as_deref(), Some("west.png"));
-    assert_eq!(
-        accepted.digest,
-        Some(
-            appearance::preview_background(&paths, &accepted.design, "west.png")
-                .unwrap()
-                .digest
-        )
-    );
-    let transferred = d.snapshot();
-    assert_eq!(transferred["wallpaper"], shown["wallpaper"]);
-    assert_eq!(transferred["active"], shown["active"]);
-    assert_eq!(transferred["revision"], 0);
-    assert_eq!(transferred["trial_sequence"], accepted.owner.info().sequence);
-    assert!(transferred.get("requires_receipt").is_none());
-    assert!(!d.home.store().appearance_directory().exists());
-    let mut native = d.person(PersonRequest::WatchThemeTrial {});
-    assert_eq!(next(&mut native)["active"]["background"], "west.png");
-    drop(accepted);
-    assert!(next(&mut native)["active"].is_null());
-    assert!(!d.home.store().appearance_directory().exists());
-    worker.join().unwrap();
+    assert_eq!(d.revision(), 2);
 }
 
 #[test]
@@ -708,7 +636,7 @@ fn a_lock_while_two_callers_wait_to_apply_the_same_ticket_prevents_publication()
 }
 
 #[test]
-fn competing_apply_requests_commit_a_single_history_record() {
+fn competing_apply_requests_save_a_single_revision() {
     let d = Desktop::new();
     let _watch = d.watch();
     let opened = d.command(preview(false));
@@ -722,7 +650,7 @@ fn competing_apply_requests_commit_a_single_history_record() {
     let mut candidates = [d.person(apply.clone()), d.person(apply)];
     let results = candidates.each_mut().map(next);
     assert_eq!(results.iter().filter(|v| v["ok"] == true).count(), 1);
-    assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
+    assert_eq!(d.revision(), 1);
     assert_eq!(d.snapshot()["revision"], 1);
 }
 
@@ -737,7 +665,6 @@ impl Desktop {
 
 fn selection(file: Option<&str>) -> appearance::ThemePreviewArgs {
     appearance::ThemePreviewArgs {
-        draft: None,
         id: "harbor".into(),
         background: file.map(str::to_owned),
     }
@@ -745,7 +672,6 @@ fn selection(file: Option<&str>) -> appearance::ThemePreviewArgs {
 
 fn keep(trial: &appearance::TrialInfo) -> appearance::ThemeApplyArgs {
     appearance::ThemeApplyArgs {
-        draft: None,
         id: trial.theme_id.clone(),
         background: None,
         trial_id: Some(trial.trial_id.clone()),
@@ -795,7 +721,7 @@ fn actions_share_a_live_preview_and_only_the_newest_receipt_can_be_kept() {
     assert!(appearance::current_trial(&paths).unwrap().is_none());
     assert!(appearance::apply_named_theme(&paths, &keep(&last)).is_err());
     worker.join().unwrap();
-    assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
+    assert_eq!(d.revision(), 1);
 }
 
 #[test]
@@ -815,7 +741,7 @@ fn a_personal_photo_survives_preview_apply_and_an_explicit_wallpaper_can_be_canc
     assert_eq!(applied.appearance.revision, 2);
     assert_eq!(applied.appearance.wallpaper_origin, appearance::WallpaperKind::Personal);
     assert_eq!(d.snapshot()["wallpaper"], photo);
-    let before = d.home.store().appearance_history().unwrap();
+    let before = d.home.store().saved_appearance().unwrap();
     let picture = appearance::preview_theme(&paths, &selection(Some("west.png"))).unwrap();
     assert!(!picture.keeps_photo);
     assert_ne!(d.snapshot()["wallpaper"], photo);
@@ -828,7 +754,7 @@ fn a_personal_photo_survives_preview_apply_and_an_explicit_wallpaper_can_be_canc
     .unwrap();
     assert_eq!(canceled.revision, 2);
     worker.join().unwrap();
-    assert_eq!(d.home.store().appearance_history().unwrap(), before);
+    assert_eq!(d.home.store().saved_appearance().unwrap(), before);
     assert_eq!(d.snapshot()["wallpaper"], photo);
     assert_eq!(appearance::get(&paths).unwrap(), applied.appearance);
 }
@@ -850,7 +776,7 @@ fn implicit_apply_keeps_the_preview_and_a_different_choice_resolves_fresh() {
     args.background = Some("west.png".into());
     let replaced = appearance::apply_named_theme(&paths, &args).unwrap();
     worker.join().unwrap();
-    assert_eq!(replaced.appearance.revision, 2);
+    assert_eq!(replaced.appearance.revision, 1);
     assert_eq!(replaced.appearance.selected_background.as_deref(), Some("west.png"));
     assert_ne!(d.snapshot()["wallpaper"], other);
     assert!(d.snapshot()["trial_sequence"].is_null());
@@ -880,7 +806,9 @@ fn recovery_refusal_names_the_revision_visible_before_a_later_save() {
 fn recovery_refusal_omits_a_boundary_it_cannot_verify() {
     let d = Desktop::new();
     appearance::reset(&d.paths()).unwrap();
-    let active = d.home.store().active_path();
+    let store = d.home.store();
+    let active = store.active_path();
+    let _held = store.lock_appearance().unwrap();
     std::fs::write(&active, b"invalid").unwrap();
     let refusal = next(&mut d.shell(Request::ResetAppearance {}));
     assert_eq!(refusal["ok"], false);
@@ -901,13 +829,14 @@ fn recovery_refresh_reports_the_saved_revision_even_when_the_lock_state_is_uncha
 }
 
 #[test]
-fn a_stale_follow_cannot_release_a_pin_on_a_personal_copy_of_the_same_design() {
+fn a_stale_follow_cannot_release_a_pin_once_the_edited_theme_is_applied() {
     let d = Desktop::new();
     let paths = d.paths();
     let (base, _) = appearance::load_for_edit(&paths).unwrap();
     appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[13, 45, 67, 255]).unwrap();
     let shown = d.snapshot();
-    let theme = crowbar_theme::builtin::nullkeel_dark();
+    let mut theme = crowbar_theme::builtin::nullkeel_dark();
+    theme.colors.accent = 0xff8800;
     let folder = d.home.store().user_themes_dir().join(&theme.id);
     std::fs::create_dir_all(folder.join("backgrounds")).unwrap();
     std::fs::copy(
@@ -916,10 +845,8 @@ fn a_stale_follow_cannot_release_a_pin_on_a_personal_copy_of_the_same_design() {
     )
     .unwrap();
     std::fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
-    let changed = appearance::apply_theme_result(&paths, &theme.id, None)
-        .unwrap()
-        .appearance;
-    assert!(changed.personal_theme && changed.wallpaper_pinned);
+    let changed = d.apply(&theme.id, None);
+    assert!(changed.wallpaper_pinned && changed.accent.rgb() == 0xff8800);
     let fresh = d.snapshot();
     assert_ne!(shown["revision"], fresh["revision"]);
     assert_eq!(shown["active"]["theme_id"], fresh["active"]["theme_id"]);
@@ -936,7 +863,7 @@ fn a_stale_follow_cannot_release_a_pin_on_a_personal_copy_of_the_same_design() {
     assert_eq!(appearance::get(&paths).unwrap(), changed);
     assert_eq!(follow(&fresh)["revision"], changed.revision + 1);
     let saved = appearance::get(&paths).unwrap();
-    assert!(saved.personal_theme && !saved.wallpaper_pinned);
+    assert_eq!(saved.wallpaper_origin, appearance::WallpaperKind::Bundled);
 }
 
 #[test]
@@ -958,7 +885,7 @@ fn a_stale_switcher_cannot_replace_a_new_pin_or_release_another_picture() {
         appearance::set_personal_wallpaper(&paths, &expected, 1, 1, &[red, 21, 73, 255]).unwrap();
         appearance::get(&paths).unwrap()
     };
-    appearance::apply_theme_result(&paths, "harbor", Some("west.png")).unwrap();
+    d.apply("harbor", Some("west.png"));
     let first = pin(23);
     assert_eq!(choose("east.png")["ok"], false);
     assert_eq!(next(&mut d.shell(Request::CycleBackground {}))["ok"], false);
@@ -984,7 +911,7 @@ fn a_stale_switcher_cannot_replace_a_new_pin_or_release_another_picture() {
 }
 
 #[test]
-fn recovery_rechecks_the_design_before_a_named_shell_background_edit() {
+fn recovery_offers_the_backgrounds_of_the_theme_it_applied_and_no_other() {
     let d = Desktop::new();
     let store = d.home.store();
     let choose = || {
@@ -997,22 +924,24 @@ fn recovery_rechecks_the_design_before_a_named_shell_background_edit() {
     assert_eq!(d.snapshot()["active"]["background"], "nightwatch.png");
     assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 3);
     assert_eq!(d.snapshot()["active_in_catalog"], true);
-    let theme = crowbar_theme::builtin::nullkeel_dark();
+    let mut theme = crowbar_theme::builtin::nullkeel_dark();
+    theme.colors.accent = 0xff8800;
     let folder = store.user_themes_dir().join(&theme.id);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
-    assert!(!store.get_theme(&theme.id).unwrap().builtin);
-    assert_eq!(d.snapshot()["active_in_catalog"], false);
-    assert_eq!(choose()["ok"], false);
-    assert_eq!(d.snapshot()["revision"], 3);
-    assert_eq!(d.snapshot()["active"]["background"], "signal-feather.png");
-    assert!(!appearance::get(&d.paths()).unwrap().personal_theme);
-    appearance::apply_theme_result(&d.paths(), "harbor", None).unwrap();
+    let before = d.snapshot();
+    assert_eq!(before["active_in_catalog"], true);
+    assert_eq!(choose()["revision"], 4);
+    let after = d.snapshot();
+    assert_eq!(after["active"]["background"], "nightwatch.png");
+    assert_eq!(after["active"]["colors"], before["active"]["colors"]);
+    assert!(appearance::get(&d.paths()).unwrap().theme_changed);
+    d.apply("harbor", None);
     let foreign = next(&mut d.shell_line(serde_json::json!({
         "op":"set_background","id":"nullkeel-dark","background":"west.png"
     })));
     assert_eq!(foreign["ok"], false);
-    assert_eq!(d.snapshot()["revision"], 4);
+    assert_eq!(d.snapshot()["revision"], 5);
 }
 
 #[test]
@@ -1030,7 +959,7 @@ fn recovery_allows_a_new_wallpaper_from_the_shell() {
 }
 
 #[test]
-fn recovery_marks_the_embedded_background_even_when_a_personal_theme_shadows_dark() {
+fn recovery_marks_the_embedded_background_even_when_the_person_edited_dark() {
     let d = Desktop::new();
     let store = d.home.store();
     let mut theme = crowbar_theme::builtin::nullkeel_dark();
@@ -1044,7 +973,8 @@ fn recovery_marks_the_embedded_background_even_when_a_personal_theme_shadows_dar
     let saved = appearance::get(&d.paths()).unwrap();
     let snapshot = d.snapshot();
     assert_eq!(snapshot["active"]["theme_name"], "Nullkeel Dark");
-    assert_eq!(snapshot["active_in_catalog"], false);
+    assert_eq!(snapshot["active_in_catalog"], true);
+    assert!(saved.theme_changed);
     assert_eq!(saved.selected_background.as_deref(), Some("signal-feather.png"));
     assert_eq!(
         snapshot["shipped_backgrounds"],
@@ -1074,14 +1004,10 @@ fn both_recovery_paths_discard_a_connected_preview_and_disable_its_receipt() {
             assert!(!receipt.to_string().contains(d.home.path().to_str().unwrap()));
         } else {
             appearance::reset(&d.paths()).unwrap();
-            appearance::set(
-                &d.paths(),
-                &AppearanceSetArgs {
-                    reduced_motion: Some(false),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+            d.set(PreferenceEdits {
+                reduced_motion: Some(false),
+                ..Default::default()
+            });
         }
         assert!(next(&mut native)["active"].is_null());
         let snapshot = d.snapshot();
@@ -1107,32 +1033,19 @@ fn both_recovery_paths_discard_a_connected_preview_and_disable_its_receipt() {
 }
 
 #[test]
-fn a_locked_accent_reaches_the_switcher_trial_clients_and_saved_app_files() {
-    use serde_json::json;
+fn an_unreadable_accent_is_repaired_alike_for_the_shell_trial_clients_and_app_files() {
     let d = Desktop::new();
-    let paths = d.paths();
-    let saved = appearance::set(
-        &paths,
-        &AppearanceSetArgs {
-            accent: Some(appearance::AccentEdit::Set("#ff8c42".parse().unwrap())),
-            lock_accent: Some(true),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let store = d.home.store();
+    let mut theme = store.get_theme("harbor").unwrap();
+    theme.colors.accent = 0xff8c42;
+    let folder = theme.root_dir.clone().unwrap();
+    std::fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
     let guide = next(&mut d.shell(Request::BrowseThemes {}));
-    assert_eq!(guide["revision"], saved.revision);
-    let harbor = guide["choices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == "harbor")
-        .unwrap();
-    assert_eq!(harbor["accent"], json!({"rgb":[255, 140, 66],"locked":true}));
-    let before = d.home.store().get_theme("harbor").unwrap();
+    let choices = guide["choices"].as_array().unwrap();
+    let harbor = choices.iter().find(|entry| entry["id"] == "harbor").unwrap();
     assert_eq!(
         harbor["design"],
-        json!(appearance::catalog_fingerprint(&before).unwrap())
+        serde_json::json!(appearance::catalog_fingerprint(&theme).unwrap())
     );
     let _watch = d.watch();
     let mut native = d.person(PersonRequest::WatchThemeTrial {});
@@ -1142,20 +1055,17 @@ fn a_locked_accent_reaches_the_switcher_trial_clients_and_saved_app_files() {
     let palette = next(&mut native);
     assert_eq!(shell["active"]["colors"]["accent"], "#ff9149");
     assert_eq!(shell["active"]["colors"], palette["active"]["colors"]);
-    assert_eq!(appearance::get(&paths).unwrap(), saved);
+    assert_eq!(d.revision(), 0);
     let applied = d.command(TrialCommand::Apply {
         id: "harbor".into(),
         background: None,
         trial_id: Some(trial["trial_id"].as_str().unwrap().into()),
     });
     assert_eq!(applied["ok"], true, "{applied}");
-    assert_eq!(applied["appearance"]["accent"]["value"], "#ff9149");
-    assert_eq!(applied["appearance"]["accent"]["choice"], "#ff8c42");
-    assert_eq!(applied["appearance"]["accent"]["choice_source"], "locked");
-    let store = d.home.store();
-    assert_eq!(store.get_theme("harbor").unwrap(), before);
+    assert_eq!(applied["appearance"]["accent"], "#ff9149");
+    assert_eq!(applied["appearance"]["contrast_adjusted"], true);
+    assert_eq!(store.get_theme("harbor").unwrap(), theme);
     assert_eq!(d.snapshot()["active"]["colors"], shell["active"]["colors"]);
-    assert_eq!(store.appearance_history().unwrap().len(), 2);
     let ghostty = std::fs::read_to_string(d.home.folder().join("ghostty.conf")).unwrap();
     assert!(ghostty.contains("#ff9149"));
     for gtk in ["gtk-3.0", "gtk-4.0"] {
@@ -1165,137 +1075,18 @@ fn a_locked_accent_reaches_the_switcher_trial_clients_and_saved_app_files() {
 }
 
 #[test]
-fn a_private_trial_can_be_canceled_but_never_kept_as_a_same_named_theme() {
-    use appearance::drafts::{Draft, PictureUse, save_as_theme, save_draft, summaries};
-
-    let desktop = Desktop::new();
-    let paths = desktop.paths();
-    let mut draft = Draft::blank();
-    draft.name = "Seabird".into();
-    draft
-        .picture(&desktop.home.path().join("west.png"), PictureUse::Add)
-        .unwrap();
-    let draft = save_draft(&paths, &draft).unwrap();
-    save_as_theme(&paths, &draft, &draft.name).unwrap();
-    let review = draft.saved().unwrap().review(crowbar_theme::Appearance::Light).unwrap();
-    let command = TrialCommand::PreviewDraft {
-        review: review.clone(),
-        connected: false,
-    };
-    let before = appearance::apply_theme(&paths, "harbor", Some("east.png")).unwrap();
-    let saved = appearance::get(&paths).unwrap();
-    let history = desktop.home.store().appearance_history().unwrap();
-    let drafts = summaries(&paths).unwrap();
-    assert_eq!(desktop.command(command.clone())["ok"], false);
-    let mut watch = desktop.watch();
-    let mut native = desktop.person(PersonRequest::WatchThemeTrial {});
-    assert!(next(&mut native)["active"].is_null());
-    let opened = desktop.command(command);
-    assert_eq!(opened["ok"], true, "{opened}");
-    assert_eq!(opened["base_revision"], saved.revision);
-    assert_eq!(opened["draft"], serde_json::to_value(&review.choice).unwrap());
-    assert_eq!(opened["theme_id"], review.preview_id());
-    let token = opened["trial_id"].as_str().unwrap();
-    assert_eq!(next(&mut watch)["revision"], saved.revision);
-    let snapshot = desktop.snapshot();
-    assert_eq!(snapshot["active"]["theme_id"], review.preview_id());
-    assert_eq!(snapshot["active"]["appearance"], "light");
-    assert_eq!(snapshot["active_in_catalog"], false);
-    assert_eq!(next(&mut native)["active"]["appearance"], "light");
-    assert!(!snapshot["active"].to_string().contains("west.png"));
-    assert!(!snapshot["active"].to_string().contains("seabird"));
-    let revision = snapshot["wallpaper"]["revision"].as_str().unwrap().to_owned();
-    assert_eq!(
-        next(&mut desktop.shell(Request::WallpaperPixels {
-            revision: revision.clone()
-        }))["ok"],
-        true
-    );
-    for id in [review.preview_id(), "seabird".into()] {
-        for trial_id in [Some(token.to_owned()), None] {
-            assert_eq!(
-                desktop.command(TrialCommand::Apply {
-                    id: id.clone(),
-                    background: None,
-                    trial_id
-                })["ok"],
-                false
-            );
-        }
-    }
-    let mut stale = review;
-    stale.fingerprint[5] ^= 0x80;
-    let refused = desktop.command(TrialCommand::PreviewDraft {
-        review: stale,
-        connected: false,
-    });
-    assert_eq!(refused["ok"], false);
-    assert_eq!(desktop.command(TrialCommand::Current {})["trial"]["trial_id"], token);
-    let canceled = desktop.command(TrialCommand::Cancel {
-        trial_id: token.to_owned(),
-    });
-    assert_eq!(canceled["revision"], saved.revision);
-    assert_eq!(next(&mut watch)["revision"], saved.revision);
-    assert!(next(&mut native)["active"].is_null());
-    assert_eq!(desktop.snapshot()["active"]["theme_id"], before.theme_id);
-    assert_eq!(
-        next(&mut desktop.shell(Request::WallpaperPixels { revision }))["ok"],
-        false
-    );
-    assert_eq!(appearance::get(&paths).unwrap(), saved);
-    assert_eq!(desktop.home.store().appearance_history().unwrap(), history);
-    assert_eq!(summaries(&paths).unwrap(), drafts);
-}
-
-#[test]
-fn a_connected_simulator_follows_locks_and_releases_the_preview_on_drop_or_lock() {
-    use appearance::drafts::{Draft, save_draft};
-    use std::sync::mpsc;
-
+fn a_text_size_change_leaves_a_trial_of_a_theme_on_screen_and_a_theme_change_ends_it() {
     let d = Desktop::new();
-    let mut watch = d.watch();
-    let (paths, worker) = d.endpoint(2);
-    let mut design = Draft::blank();
-    design.name = "Beacon".into();
-    let saved = save_draft(&paths, &design).unwrap();
-    let row = saved.saved().unwrap();
-    let before = appearance::set(
-        &paths,
-        &AppearanceSetArgs {
-            accent: Some(appearance::AccentEdit::Set("#ff8c42".parse().unwrap())),
-            lock_accent: Some(true),
-            high_contrast: Some(true),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let history = d.home.store().appearance_history().unwrap();
-    for lock in [false, true] {
-        let (tx, rx) = mpsc::channel();
-        let connection = appearance::connect_draft_trial(&paths, row, crowbar_theme::Appearance::Light).unwrap();
-        assert!(d.snapshot()["trial_sequence"].is_null());
-        let owner = connection.watch(move |state| tx.send(state).unwrap()).unwrap();
-        let info = rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap().unwrap();
-        assert_eq!(info.draft.unwrap().id, "beacon");
-        assert_eq!(info.base_revision, before.revision);
-        let shown = d.snapshot();
-        assert_eq!(shown["active"]["contrast"], "high");
-        assert_eq!(shown["active"]["colors"]["canvas"], "#ffffff");
-        assert_eq!(shown["trial_sequence"], info.sequence);
-        if lock {
-            write_json_line(watch.get_mut(), &TrialLock { locked: true }).unwrap();
-            assert!(rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap().is_none());
-            drop(owner);
-        } else {
-            drop(owner);
-            assert!(rx.recv_timeout(Duration::from_secs(4)).unwrap().unwrap().is_none());
-            while !d.snapshot()["trial_sequence"].is_null() {
-                let _ = next(&mut watch);
-            }
-        }
-        assert!(d.snapshot()["trial_sequence"].is_null());
-        assert_eq!(d.home.store().appearance_history().unwrap(), history);
-        assert_eq!(appearance::get(&paths).unwrap(), before);
-    }
-    worker.join().unwrap();
+    let _watch = d.watch();
+    let opened = d.command(preview(false));
+    let sized = next(&mut d.shell(Request::SetTextSize { px: 18 }));
+    assert_eq!(sized["revision"], 1, "{sized}");
+    let shown = d.snapshot();
+    assert_eq!(shown["trial_sequence"], opened["sequence"]);
+    assert_eq!(shown["active"]["theme_id"], "harbor");
+    assert_eq!(shown["active"]["text_size"], 18);
+    d.apply("nord", None);
+    let current = d.command(TrialCommand::Current {});
+    assert!(current["trial"].is_null(), "{current}");
+    assert_eq!(d.snapshot()["active"]["theme_id"], "nord");
 }

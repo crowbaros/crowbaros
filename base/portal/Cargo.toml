@@ -21,6 +21,7 @@ zbus = { workspace = true, features = ["async-io"] }
 zvariant = { workspace = true }
 
 [dev-dependencies]
+crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }
 tempfile = { workspace = true }
 
 [lints]

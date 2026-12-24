@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Generator, Recipe, Studio};
-use crowbar_actions::appearance::drafts::WallpaperStudy;
+use crowbar_actions::appearance::library::WallpaperStudy;
 use crowbar_ui::render_image_from_rgba;
 use gpui::{Context, RenderImage, Task, Window};
 use std::sync::{

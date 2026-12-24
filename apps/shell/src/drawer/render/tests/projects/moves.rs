@@ -60,7 +60,6 @@ fn a_saved_thread_waiting_for_project_metadata_does_not_offer_draft_actions(cx: 
     for scale in [11, 13, 20] {
         model.update(win, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = super::super::text_size(scale);
             m.themes = Some(catalog);
         });
@@ -675,7 +674,6 @@ fn a_narrow_project_menu_falls_back_to_paths_only_where_the_folder_name_would_be
         let model = view.read_with(win, |v, _| v.model.clone());
         model.update(win, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = super::super::text_size(scale);
             m.themes = Some(catalog);
         });

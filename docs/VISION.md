@@ -57,16 +57,18 @@ turn without opening the details.
 ## Appearance
 
 The person can try a theme on the desktop, keep it or go back. They can
-lock a choice such as a font or wallpaper across themes, save a combination
-as a profile, and create and share a theme in Theme Studio. One text size,
+create, edit and share a theme in Theme Studio, and every theme, including
+the ones CrowbarOS ships, is edited the same way. Fonts, style, icons and
+cursors hold across themes, and so does a picture of their own. One text size,
 separate from display scale and from the theme, sets how large type is on
 every surface, and Quick Settings changes it in a step. Studio Settings
 and the shell offer the same choices where the person uses them.
 
 The Agent uses the same actions. Asked for alternatives, it can prepare
-drafts without changing the saved desktop. A change the person keeps can
-be undone. A theme cannot change how the desktop behaves, the person's
-accessibility requirements or how Fulcrum asks for a yes.
+themes without changing the saved desktop. One Undo reverses the last
+change to the desktop, whoever made it. A theme cannot change how the
+desktop behaves, the person's text size and reduced motion or how Fulcrum
+asks for a yes.
 
 The [Appearance plan](appearance/README.md) describes the work in stages.
 

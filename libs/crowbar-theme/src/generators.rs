@@ -34,11 +34,7 @@ fn foot_font(size: TextSize) -> Option<String> {
 /// Render `<xdg_config>/foot/theme.ini` for the Foot Wayland terminal.
 pub fn render_foot_ini(active: &ActiveTheme) -> String {
     let c = &active.colors;
-    let initial = if active.studio || active.appearance.is_dark() {
-        "dark"
-    } else {
-        "light"
-    };
+    let initial = active.appearance.as_str();
 
     let mut body = String::with_capacity(640);
     let _ = writeln!(body, "background={}", hex_bare(c.canvas));

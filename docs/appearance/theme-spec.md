@@ -8,7 +8,7 @@ cover local palettes, artwork and family defaults.
 Use `crowbar theme validate` to check a bundle offline with at most one
 explicitly supplied standalone parent. The
 [theme library](../../libs/crowbar-theme/README.md#resolve-a-local-family)
-also resolves chains of local releases and flattens private v2 drafts.
+also resolves chains of local releases and flattens private v2 bundles.
 Use [`crowbar theme export`](../../libs/crowbar-actions/README.md#export-a-theme)
 to review and write a [portable folder](#portable-folders).
 Use [`crowbar theme install`](../../libs/crowbar-actions/README.md#install-a-theme)
@@ -17,22 +17,22 @@ Base installs [seven original and eight community families](collection.md#offlin
 as v2 bundles. The catalog presents their variants through the same
 [theme type](../../libs/crowbar-theme/src/lib.rs) as v1 bundles such as
 [Nullkeel Dark](../../base/desktop/themes/nullkeel-dark/theme.json).
-Saved personal preferences have a separate version history. The sections
+The saved desktop has a separate format. The sections
 below also describe planned capabilities. The schema lists the fields
 the validator accepts today.
 
 ## A complete theme
 
-The [private working draft](architecture.md#editable-drafts) has its
-own format. **Save as new theme…** writes a single-variant v1 catalog
-bundle with a complete palette and any selected artwork. The optional
+A theme has one tone, Dark or Light. A theme made in Theme Studio is a
+single v1 catalog bundle with a complete palette and any artwork added to
+it. It is its colors, name, credits and pictures, and nothing else is kept
+beside it. The [theme library](../../libs/crowbar-theme/README.md#the-theme-library)
+says where those folders are and how an edited theme keeps the pictures of
+its original. The optional
 `credits` field carries the source palette's credit, a nonblank string
 of up to 128 characters without controls. A duplicate copies the chosen
 variant and its credits. The v2 family manifest and its other variants
-stay untouched. Keep private draft folders and their original picture
-copies out of shared packages. [Comparing draft tones](../../apps/theme-studio/README.md#compare-drafts)
-and trying one on the desktop create no bundle. The temporary preview
-ID has no place in a family manifest or a saved desktop choice.
+stay untouched. Trying unsaved colors on the desktop creates no bundle.
 
 A folder with a UTF-8 `theme.json` and a complete palette suffices. This
 example defines one variant without images, downloads or dependencies.
@@ -85,14 +85,13 @@ example defines one variant without images, downloads or dependencies.
 | `style`, `typography`, `icons`, `cursor`, `applications` | Optional typed defaults. Variants can override them. Missing groups use desktop defaults |
 | `wallpapers`, `previews` | Optional named assets. A variant can select an ordered list of wallpaper IDs and a default in that list |
 
-A variant's `appearance` is `dark`, `light` or `warm-paper`. Black and Mono
-can both use dark while remaining distinct variants. Studio Mode neutralizes
-the desktop independently of the variant. A theme cannot turn Studio Mode
-or accessibility settings on or off.
+A variant's `appearance` is `dark` or `light`. Black and Mono can both use
+dark while remaining distinct variants. Each variant is listed as a theme of
+its own. Older bundles may say `warm-paper`, which reads as `light`. A theme
+cannot change the person's fonts, style, text size or motion.
 
 The color object above gives the required roles after resolution. Store
-opaque colors as `#rrggbb` in sRGB. Keep opacity as a separate bounded style
-value. ANSI entries run from black through white, then bright black through
+opaque colors as `#rrggbb` in sRGB. ANSI entries run from black through white, then bright black through
 bright white.
 
 ### Optional color details
@@ -116,10 +115,9 @@ Check explicit control fills against their labels and three backgrounds,
 and syntax inks against canvas and surface. Check the selection edge at
 3:1 against the composited selection on each background. An edge below
 target follows the display's focus color. Keep the original colors
-when applying the readable display mapping. The [private draft](architecture.md#editable-drafts)
-keeps locks, tone links and the study. Saving a personal theme writes
-the selected palette with its explicit details. A duplicate can relink
-those details. It starts without private locks or history.
+when applying the readable display mapping. Saving a theme writes its
+palette with the explicit details. Opening it again keeps each of them as a
+choice that can be linked again.
 
 ## A derived theme
 
@@ -246,13 +244,13 @@ required. Reject duplicate or unknown keys and unsupported versions.
   until unpinned. Rollback restores the previous catalog selection.
   Apply and desktop Undo remain separate.
   Flattening must resolve references and copy permitted assets without local
-  paths, personal photos, private settings or history. Show excluded items
+  paths, personal photos or private settings. Show excluded items
   before export and verify the result in an empty catalog.
 
 ### Omarchy import
 
 Choose a local theme folder, its `colors.toml` or a public GitHub
-repository for [an editable draft](architecture.md#local-color-imports).
+repository to [start a theme from it](architecture.md#local-color-imports).
 Use `https://github.com/OWNER/REPO` for the default branch or append
 `/tree/REF` for a branch, tag or commit. Read one resolved commit and
 show it in the report. Import only the root palette, optional marker
@@ -344,7 +342,7 @@ as text, so `base00: 001122` keeps both leading zeros. Quote a leading
 `#`, as in `base0D: "#88baf3"`. An unquoted `#` after a space starts a
 comment.
 
-| Base16 | Draft roles |
+| Base16 | Theme roles |
 | --- | --- |
 | `00`, `01`, `02` | Canvas, Surface, Elevated. Selection also uses `02` |
 | `03`, `04`, `05` | Line and Comment, Muted, Text |
@@ -359,7 +357,7 @@ and bright white (`base07`). The six chromatic slots repeat because
 Base16 supplies one set of hues. For On accent, use whichever of black
 and white gives better contrast. Hover and Pressed follow the
 [linked fills](#optional-color-details).
-The draft keeps the source values even when the display corrects contrast.
+The theme keeps the source values even when the display corrects contrast.
 
 The reader accepts a limited subset of UTF-8 YAML up to 256 KiB.
 Use a single document with one field per line, up to 128 fields counting
@@ -375,7 +373,7 @@ The scheme name and optional `author`, `credits` and `license` form a
 public credit of up to 128 characters. When only the scheme name is
 present, **Source** says “No credit supplied” and the credit keeps just
 the name. Use plain labels without paths, addresses or controls.
-Renaming a draft preserves that credit. Check permission before sharing.
+Renaming a theme preserves that credit. Check permission before sharing.
 
 The report names skipped metadata without copying its values. Only the
 selected regular file is read. Links, extra hard links and executable
@@ -444,7 +442,7 @@ hyphens or underscores. Allow up to 128 settings besides palette entries.
 Use six hex digits with an optional `#` for RGB. Named X11 colors,
 inline comments on colors and script headers are unsupported.
 
-| Ghostty setting | Draft roles |
+| Ghostty setting | Theme roles |
 | --- | --- |
 | `background`, `foreground` | Canvas and Text. Both are required. Higher luminance for Text gives Dark, otherwise Light |
 | `cursor-color` | Accent and initial Focus. Fall back to ANSI 4, then Text |
@@ -481,8 +479,8 @@ For attribution use `# Name:` or `# Theme:`, `# Author:`, `# Credits:`
 and `# License:` headers, or the settings `name`, `author`, `credits`
 and `license`. Give each label at most once. Keep the combined public
 credit within 128 characters and omit paths, addresses and controls.
-Without a name, the draft can suggest a suitable filename stem. The
-credit uses “Ghostty” in that case. Check the draft name and sharing
+Without a name, the import can suggest a suitable filename stem. The
+credit uses “Ghostty” in that case. Check the name and sharing
 rights before export. Other settings contribute only their names to
 **Skipped**. The reader never follows `theme` or `config-file`, runs
 commands or imports neighboring files.
@@ -538,11 +536,10 @@ Keep any `wallpapers/` directory and license files beside the manifest.
 
 | Source | Palettes and identity | Artwork |
 | --- | --- | --- |
-| Saved draft | Dark, Light and Warm Paper with the saved tone as the default. The ID comes from the public draft name. Version `1.0.0`. | Opt in to share recipes generated in the draft. Imported pictures and copied recipes stay private. |
 | Local v2 family | All resolved variants and the original default, ID and release. Supply up to seven exact local parents, nearest first. | Choose up to 16 distinct wallpaper IDs. Only selected, referenced works with public attribution and supported terms can travel. |
-| Local v1 theme | The original tone, colors, name and ID. Version `1.0.0`. Preserve the existing author and palette credits. | The format has no per-picture terms. Omit all backgrounds. |
+| Theme from the library | One variant named for its tone, with its colors, name and ID. Version `1.0.0`. Preserve the existing author and palette credits. | The format has no per-picture terms. Omit all backgrounds, including generated recipes. |
 
-For drafts and v1, supply a public author and either `CC-BY-4.0` or
+For a theme from the library, supply a public author and either `CC-BY-4.0` or
 `CC0-1.0` for work you can license. In v2, each design and each included
 wallpaper needs an author or credit and one of `CC0`, `CC0-1.0`,
 `CC-BY-4.0`, `CC-BY-SA-4.0` or `MIT`. A derived design requires the
@@ -569,7 +566,6 @@ The [file limits](../../libs/crowbar-theme/README.md#theme-bundles)
 and 128 MiB combined artwork budget also apply to the new copy.
 
 The [review and confirmation](architecture.md#portable-export) stay
-local. Personal wallpaper pins, desktop preferences, history, draft
-paths and revisions, device data and the review code stay outside the
-folder. Changing the design or its assets for distribution requires
+local. Personal wallpaper pins, desktop preferences, device data and the
+review code stay outside the folder. Changing the design or its assets for distribution requires
 checking the rights and assigning the appropriate release version.

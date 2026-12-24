@@ -360,7 +360,7 @@ impl Render for AgentSurface {
             let m = self.model.read(cx);
             (
                 fitted,
-                bar_mark_asset(&m.preferences),
+                bar_mark_asset(m.palette()),
                 std::rc::Rc::new(m.agent.render_snapshot()),
                 m.agent_view.clone(),
                 m.drawer_columns,

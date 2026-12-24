@@ -96,7 +96,7 @@ catalog, checks both orders and defaults, and verifies attribution, terms,
 dimensions and the flattened manifest and bytes. A palette-only export
 also resolves offline with no wallpaper references.
 
-Both variants pass all 76 pairs in `review::checks`, including all 16 ANSI
+Both variants pass all 70 pairs in `review::checks`, including all 16 ANSI
 inks, syntax, status, focus, selection and overlay fallbacks. The lowest
 ratios for text and edges occur on terminal selections and control
 boundaries respectively. Measurements below round down to three decimals.

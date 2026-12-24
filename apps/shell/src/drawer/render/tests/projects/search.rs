@@ -4,6 +4,7 @@ mod timing;
 use super::*;
 use crate::agent::{CommandSender, ThreadAction, types::AgentCommand};
 use crowbar_protocol::lever::{ForkMessage, ForkPoint, HistoryLink, HistoryQuery};
+use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
 use std::sync::mpsc::Receiver;
 
 const EXCERPT: &str = "The blue heron rests by the water.";
@@ -183,8 +184,7 @@ fn old_visible(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
 
 #[test]
 fn older_reply_opens_from_two_search_scopes_and_back_restores_the_same_result_query_and_draft_selection() {
-    use crate::theme::Theme;
-    for theme in [Theme::Dark, Theme::Light] {
+    for theme in [nullkeel_dark(), nullkeel_light()] {
         for (width, popped, pointer) in [
             (360., false, false),
             (759., true, true),
@@ -192,18 +192,17 @@ fn older_reply_opens_from_two_search_scopes_and_back_restores_the_same_result_qu
             (1023., false, false),
             (1024., true, false),
         ] {
-            check_older_reply(width, popped, pointer, theme);
+            check_older_reply(width, popped, pointer, &theme);
         }
     }
 }
 
-fn check_older_reply(width: f32, popped: bool, pointer: bool, theme: crate::theme::Theme) {
+fn check_older_reply(width: f32, popped: bool, pointer: bool, theme: &crowbar_theme::Theme) {
     let (mut cx, model) = super::super::large_text_drawer(model);
     model.update(&mut cx, |m, _| {
-        m.preferences.theme = theme;
-        let mut active = crate::theme::embedded(&m.preferences);
-        active.text_size = super::super::text_size(20);
-        m.themes.as_mut().unwrap().active = active;
+        let mut catalog = crate::theme_catalog::showing(theme);
+        catalog.active.text_size = super::super::text_size(20);
+        m.themes = Some(catalog);
         m.drawer_place.popped = popped;
     });
     let (view, win, commands) = setup(&mut cx, model, width);

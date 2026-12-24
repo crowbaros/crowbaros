@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::compact::{focused, resize};
-use super::tests::{click_control, fake_backends, keypress, notify};
+use super::tests::{click_control, fake_backends, keypress, notify, palettes, set};
 use super::typography::{assert_text_size, step_to};
 use crate::Settings;
-use crowbar_actions::appearance::{self, AppearanceField, AppearanceSetArgs, TextSize};
+use crowbar_actions::appearance::{self, PreferenceEdits, TextSize};
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, VisualTestContext};
 
@@ -93,20 +93,14 @@ fn save_writes_each_stop_as_the_text_size_and_nothing_else(cx: &mut TestAppConte
     let mut expected = appearance::get(&paths).unwrap();
     for size in TextSize::STOPS.into_iter().rev() {
         step_to(cx, size);
-        let (frame, preview) = cx.read(|cx| {
-            view.read(cx)
-                .pages
-                .appearance
-                .palettes(&crowbar_ui::FontBook::current(cx))
-        });
+        let (frame, preview) = palettes(cx, &view);
         assert_eq!((frame.text_size(), preview.text_size()), (size, size));
         assert_eq!(appearance::get(&paths).unwrap(), expected);
         keypress(cx, "ctrl-s");
         expected.text_size = size;
         expected.revision += 1;
+        expected.can_undo = true;
         assert_eq!(appearance::get(&paths).unwrap(), expected);
-        let history = appearance::history(&paths, &Default::default()).unwrap();
-        assert_eq!(history.entries[0].fields, [AppearanceField::TextSize]);
         assert_text_size(cx, size);
         assert!(assert_window_tree(cx).find(Role::Button, "Save changes").is_none());
     }
@@ -127,11 +121,6 @@ fn a_theme_change_in_the_same_draft_leaves_the_text_size_alone(cx: &mut TestAppC
         cx.simulate_input(name);
         keypress(cx, "enter");
     };
-    let top_fields = || {
-        appearance::history(&paths, &Default::default()).unwrap().entries[0]
-            .fields
-            .clone()
-    };
     for (size, name, id) in [(18, "nullkeel light", "nullkeel-light"), (11, "nord", "nord")] {
         let size = TextSize::new(size).unwrap();
         step_to(cx, size);
@@ -140,7 +129,6 @@ fn a_theme_change_in_the_same_draft_leaves_the_text_size_alone(cx: &mut TestAppC
         keypress(cx, "ctrl-s");
         let saved = appearance::get(&paths).unwrap();
         assert_eq!((saved.theme_id.as_str(), saved.text_size), (id, size));
-        assert!(top_fields().contains(&AppearanceField::TextSize));
         assert_text_size(cx, size);
     }
     for (name, id) in [("nullkeel dark", "nullkeel-dark"), ("tokyo night", "tokyo-night")] {
@@ -149,10 +137,7 @@ fn a_theme_change_in_the_same_draft_leaves_the_text_size_alone(cx: &mut TestAppC
         keypress(cx, "ctrl-s");
         let saved = appearance::get(&paths).unwrap();
         assert_eq!((saved.theme_id.as_str(), saved.text_size), (id, TextSize::STOPS[0]));
-        assert!(!top_fields().contains(&AppearanceField::TextSize));
     }
-    keypress(cx, "alt-r");
-    assert_text_size(cx, TextSize::STOPS[0]);
 }
 
 #[gpui::test]
@@ -164,18 +149,17 @@ fn a_text_size_chosen_elsewhere_is_followed_until_the_draft_disagrees_with_it(cx
     resize(cx, 1280., 940.);
     keypress(cx, "ctrl-shift-t");
     let elsewhere = |cx: &mut VisualTestContext, size: u8| {
-        let saved = appearance::set(
+        set(
             &paths,
-            &AppearanceSetArgs {
+            PreferenceEdits {
                 text_size: TextSize::new(size),
                 ..Default::default()
             },
-        )
-        .unwrap();
-        notify(cx, &view, &paths);
-        saved
+        );
+        notify(cx, &view);
+        appearance::get(&paths).unwrap()
     };
-    click_control(cx, Role::Switch, "Lock interface font");
+    super::styles::choose(cx, "Interface weight", "Bold");
     let other = elsewhere(cx, 18);
     assert_text_size(cx, other.text_size);
     keypress(cx, "ctrl-s");
@@ -187,21 +171,11 @@ fn a_text_size_chosen_elsewhere_is_followed_until_the_draft_disagrees_with_it(cx
     step_to(cx, draft);
     let other = elsewhere(cx, 12);
     assert_text_size(cx, draft);
-    keypress(cx, "ctrl-s");
-    assert_eq!(appearance::get(&paths).unwrap(), other);
-    let report = assert_window_tree(cx);
-    assert!(
-        report
-            .controls
-            .iter()
-            .any(|item| item.role == Role::Status && item.name.contains("text size")),
-        "{:?}",
-        report.controls.iter().map(|c| &c.name).collect::<Vec<_>>()
-    );
-    assert_text_size(cx, draft);
     keypress(cx, "ctrl-z");
     assert_text_size(cx, other.text_size);
-    assert_eq!(appearance::get(&paths).unwrap(), other);
+    step_to(cx, draft);
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().text_size, draft);
 }
 
 #[gpui::test]
@@ -232,7 +206,6 @@ async fn a_step_shows_the_draft_size_on_the_desktop_until_it_is_undone_or_saved(
         cx.condition(&view, |s, _| showing(s)).await;
         let shown = peer.join().unwrap();
         assert_eq!(shown.edit.active.text_size, larger);
-        assert_eq!(shown.edit.settings.editor.as_ref(), Some(&shown.edit.active));
         assert_eq!(shown.edit.active.theme_id, before.theme_id);
         assert!(shown.edit.keep_wallpaper);
         assert_eq!(appearance::get(&paths).unwrap(), before);
@@ -273,22 +246,12 @@ const FRAME: [Label; 10] = [
     label(Role::Tab, "Storage", "Storage", 13., 44.),
 ];
 
-const TYPOGRAPHY: [Label; 9] = [
+const TYPOGRAPHY: [Label; 5] = [
     label(Role::Button, "Customize", "Customize", 13., 40.),
-    label(Role::Button, "History", "History", 13., 20.),
     label(Role::Button, "Theme details", "Theme details", 13., 40.),
     label(Role::Button, "Font pair: Crowbar", "Font pairCrowbar", 13., 44.),
-    label(Role::Switch, "Lock interface font", "Lock", 13., 62.),
     label(Role::Button, "Interface family: Manrope", "FamilyManrope", 13., 44.),
     label(Role::Button, "Interface weight: Regular", "WeightRegular", 13., 44.),
-    label(
-        Role::Status,
-        "Interface: CrowbarOS default",
-        "CrowbarOS default",
-        12.,
-        16.,
-    ),
-    label(Role::Switch, "Lock monospace font", "Lock", 13., 62.),
 ];
 
 const DISPLAYS: [Label; 10] = [
@@ -415,15 +378,14 @@ fn at_the_smallest_default_and_largest_text_every_label_fits_its_control_and_non
         resize(cx, width, height);
         let mut measured = Vec::new();
         for size in [11, 13, 20] {
-            appearance::set(
+            set(
                 &paths,
-                &AppearanceSetArgs {
+                PreferenceEdits {
                     text_size: TextSize::new(size),
                     ..Default::default()
                 },
-            )
-            .unwrap();
-            notify(cx, &view, &paths);
+            );
+            notify(cx, &view);
             let mut heights = Vec::new();
             for (page, labels) in [
                 ("Appearance", &TYPOGRAPHY[..]),

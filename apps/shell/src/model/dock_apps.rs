@@ -138,7 +138,6 @@ mod tests {
         events,
         launcher_client::LauncherClient,
         model::{Model, ModelInit},
-        theme::before_any_is_read,
         unlock::UnlockClient,
     };
     use gpui::AppContext;
@@ -180,7 +179,6 @@ mod tests {
         }));
         cx.new(|_| {
             Model::new(ModelInit {
-                preferences: before_any_is_read(),
                 agent: controller,
                 agent_tx: None,
                 agent_view,

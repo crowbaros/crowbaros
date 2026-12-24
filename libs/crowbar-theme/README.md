@@ -4,18 +4,18 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 
 ## What it provides
 
-- **Built-in palettes** (`src/builtin.rs`): [Nullkeel](../../docs/appearance/nullkeel.md) Dark, Light, Black, Paper and Mono, Warm Paper, neutral Studio Mode and community palettes.
+- **Built-in palettes** (`src/builtin.rs`): [Nullkeel](../../docs/appearance/nullkeel.md) Dark, Light, Black, Paper and Mono, Warm Paper, [High Contrast](../../docs/appearance/nullkeel.md#high-contrast) Dark and Light, and community palettes. Every theme has one tone, Dark or Light.
 - **WCAG 2.1 contrast helpers** (`src/color.rs`): RGB/HSL conversion, hex formatting/parsing, `relative_luminance`, `contrast_ratio`, and hue-preserving `ensure_contrast`.
 - **[The Agent's color](src/agent.rs)**: `ThemeColors::agent` derives the [color of a thread's window](../../DESIGN.md#the-agents-color) for each palette, apart from its accent, focus and line.
-- **[Offline color studies](src/extract.rs)** turn an image sample into Natural, Muted, Vivid or Monochrome colors for dark, light or warm paper. [Theme Studio](../../apps/theme-studio/README.md) and the [draft actions](../crowbar-actions/README.md#editable-theme-drafts) use the same generator.
-- **[Warmer palettes](src/editing/warmth.rs)** use OKLCH to tint surfaces and neutral inks toward Honey, Clay or Rosewood. A personal accent lock leaves the underlying accent out of the tint. The [suggestion action](../crowbar-actions/README.md#warmer-suggestions) compares readable colors in the original tone.
-- **[Semantic colors](src/editing/)** resolve the study, per-tone choices, shared locks and companion. The editor measures 80 foreground and background pairs, simulates three color vision deficiencies and previews a lock-aware correction. The [optional details](../../docs/appearance/theme-spec.md#optional-color-details) supply control fills, selection and Editor inks.
-- The [OKLCH color plane](src/editing/plane.rs) samples lightness from white to black and chroma from 0 to 0.4 at a fixed hue. `max_srgb_chroma` finds the first sRGB edge from neutral. Near blue, red can cross zero twice. `SrgbGamut` includes both intervals, clamps to the nearest edge and lets arrow keys cross the gap. `ColorPlane` returns RGBA pixels, the selectable gamut and WCAG pass and boundary masks. `ContrastTargets` uses a role’s measured pairs under the chosen Vision simulation or an accent sample’s 4.5:1 requirement on all three surfaces. `ColorPlan::contrast_targets` also follows linked button text, hover and pressed fills, focus, selected rows and terminal colors as the candidate changes. Explicit choices and locks stay in effect.
-- **[Review scenes](../../apps/theme-studio/README.md#review-scenes)** supply synthetic app and shell content, palette measurements and static accessibility and effect fallbacks for Theme Studio and its automated checks. [Draft comparison](src/editing/comparison.rs) pairs the same scenes and identifies a representative control for each changed role, including linked values, before display adjustments.
-- **Theme store** ([`src/store/`](src/store/)) discovers embedded, system (`/usr/share/crowbaros/themes`) and [installed releases](#installed-releases) alongside personal (`$XDG_CONFIG_HOME/crowbaros/themes`) bundles. It publishes one [saved revision](#saved-revisions) and tracks changes to its active reference.
+- **[Offline color studies](src/extract.rs)** turn an image sample into Natural, Muted, Vivid or Monochrome colors, dark or light. [Theme Studio](../../apps/theme-studio/README.md) and the [theme actions](../crowbar-actions/README.md) use the same generator.
+- **[Semantic colors](src/editing/)** resolve the colors chosen by hand in a `ColorPlan` against a base palette. The editor measures 80 foreground and background pairs, simulates three color vision deficiencies and previews a correction. `counterpart` gives the same design in the opposite tone. The [optional details](../../docs/appearance/theme-spec.md#optional-color-details) supply control fills, selection and Editor inks.
+- The [OKLCH color plane](src/editing/plane.rs) samples lightness from white to black and chroma from 0 to 0.4 at a fixed hue. `max_srgb_chroma` finds the first sRGB edge from neutral. Near blue, red can cross zero twice. `SrgbGamut` includes both intervals, clamps to the nearest edge and lets arrow keys cross the gap. `ColorPlane` returns RGBA pixels, the selectable gamut and WCAG pass and boundary masks. `ContrastTargets` uses a role’s measured pairs under the chosen Vision simulation or an accent sample’s 4.5:1 requirement on all three surfaces. `ColorPlan::contrast_targets` also follows linked button text, hover and pressed fills, focus, selected rows and terminal colors as the candidate changes. Explicit choices stay in effect.
+- **[Review scenes](../../apps/theme-studio/README.md#review-scenes)** supply synthetic app and shell content and palette measurements for Theme Studio and its automated checks. The [comparison](src/editing/comparison.rs) of two palettes identifies a representative control for each changed role, including linked values, before display adjustments.
+- **Theme store** ([`src/store/`](src/store/)) lists embedded, system (`/usr/share/crowbaros/themes`), [installed](#installed-releases) and personal themes as [one library](#the-theme-library). It publishes one [saved desktop](#saved-revisions) with one Undo and tells programs when either changes.
+- **Readable colors** ([`src/accessibility.rs`](src/accessibility.rs)): `display_colors` repairs what cannot be read and says when a palette is a [high contrast](../../DESIGN.md#high-contrast) one. The theme's own palette stays as its author wrote it.
 - **Offline validation** ([`src/validation/`](src/validation/)): Check a local v1 or v2 theme, its palette and referenced files through [`crowbar theme validate`](../crowbar-actions/README.md#theme-validation).
-- **Built-in choices** ([`src/preferences.rs`](src/preferences.rs)) give Studio Settings and the command their theme, wallpaper, motion and Studio Mode values. The saved record also keeps the selected design and its unmasked palette.
-- **Appearance identity** (`ThemeStore::load_identity`) pairs the active catalog ID and theme background with the built-in wallpaper choice or the revision and origin of the displayed pixels. Studio Mode neutralizes colors and keeps the catalog selection. The [shared cases](tests/fixtures/saved-appearance/README.md) cover two dark IDs, personal and bundled images, a retained image from a different theme and unmarked pixels.
+- **Preferences** ([`src/preferences.rs`](src/preferences.rs)): `AppearancePreferences` holds the style, fonts, text size, icons, cursor and motion that hold whichever theme is applied. `PreferenceEdits` names only the ones a change touches.
+- **Appearance identity** (`ThemeStore::load_identity`) pairs the applied theme's ID and background with the built-in wallpaper or the revision and origin of the displayed pixels. The [shared cases](tests/fixtures/saved-appearance/README.md) cover two dark IDs, personal and bundled images, a retained image from a different theme and unmarked pixels.
 - **Wallpaper** ([`src/wallpaper.rs`](src/wallpaper.rs)) defines bounded RGBA files. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. An unmarked `CBWPRG01` image has unknown origin. Viewer can restore the built-in selection through the appearance actions.
 - **[Wallpaper recipes](#wallpaper-recipes)** keep generated designs editable with a seed, bounded controls and six sRGB colors.
 - **[Procedural wallpaper](#procedural-wallpaper)** draws bundled artwork at the physical display size with the optional `procedural` feature.
@@ -26,15 +26,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 The shell's [Quick Theme Switcher](../../apps/shell/README.md#quick-theme-switcher)
 previews each design with its remembered wallpaper, initially the first
 of five. A pinned picture stays across designs. Enter saves the displayed
-choice. Studio Mode keeps the choice behind its neutral canvas.
-
-[Theme favorites](src/store/revisions/favorites.rs) live in the private
-`theme-favorites.json` file beside the appearance directory. The store
-keeps up to 128 unique pairs of catalog ID and personal or installed
-origin, newest first. It checks the catalog entry under the appearance
-lock and replaces the file atomically. A favorite creates no appearance
-revision or history entry. A personal copy and a built-in design with
-the same ID have independent stars.
+choice.
 
 | Default entry | First wallpaper | Other entry | First wallpaper |
 | --- | --- | --- | --- |
@@ -48,12 +40,12 @@ the same ID have independent stars.
 
 Both `Theme::variant_label` and `SavedAppearance::variant_label` report
 the installed variant, including community names such as Frappé and
-Moon. A personal v1 theme reports its tone even if it shares an ID with
-an installed variant.
+Moon. An edited theme keeps its variant's name. A standalone theme
+reports its tone.
 
 The default variant uses the family ID. The other uses its suffix,
 such as `ember-daylight` or `porcelain-dark`. A v1 system entry with
-the same ID takes precedence. A personal entry wins over both.
+the same ID takes precedence. The person's edit of a theme wins over both.
 
 [Base](../../base/host/install-originals.sh) and the
 [store](src/store/collection.rs) share the [list of originals](collection/originals.txt).
@@ -71,7 +63,7 @@ its MIT notices. Each family guide in the [inventory](../../docs/appearance/coll
 gives the installed IDs and default pictures. For example, `nord` opens
 on Long Night and `nord-light` opens on Short Day. One Dark and One Light
 use `one-dark` and `one-light`. Combined with Nullkeel and the originals
-there are 44 choices.
+there are 46 choices.
 
 Installed variants take the place of their embedded fallbacks by ID.
 If the family is absent, the embedded Catppuccin Mocha, Tokyo Night,
@@ -101,10 +93,10 @@ family. Without a [selection](src/store/releases/selection.rs) this is
 directory. `ThemeStore::installed_releases` keys the selected indexes by
 their immutable roots, including `versions/DIGEST`. Each index carries
 all the variants. Discovery reads no pictures and skips a family if a
-variant would shadow a system choice. Personal overrides keep their
-existing priority. Installed choices use the installed origin in the
-appearance store, so saving a personal copy leaves the author files
-intact. The catalog watcher follows publication, selection, index
+variant would shadow a system choice. An edit of an installed theme lives in
+the person's own folder and leaves the author files intact, so an update or a
+rollback of the release goes on underneath it. An index is identified by the
+SHA-256 of its bytes. The catalog watcher follows publication, selection, index
 replacement and changes in the chosen release's artwork folders.
 
 [Review and rollback](../crowbar-actions/README.md#review-theme-updates)
@@ -123,155 +115,99 @@ The [image helpers](src/images.rs) reduce catalog pictures to the
 desktop's dimensions and RGBA pixels before making thumbnails. Stored
 wallpapers use the same final reduction to at most 384 × 216 pixels.
 
+## The theme library
+
+`ThemeStore::library` lists every theme once by its ID, whoever made it. An
+entry has the theme, its origin (`Shipped`, `Installed` or `Personal`), whether
+the person changed it and whether it is hidden. `list_themes` gives the ones to
+offer. `get_theme` finds a hidden one too, and `original_theme` finds what is
+beneath an edit.
+
+| File in `$XDG_CONFIG_HOME/crowbaros/themes/` | Purpose |
+| --- | --- |
+| `<id>/theme.json` | A personal theme, or the person's edit of a shipped or installed one with that ID |
+| `<id>/backgrounds/` | The pictures added to it. The rest resolve in the original's folder |
+| `library.json` | Favorite and hidden theme IDs |
+
+[Saving a theme](src/store/bundles.rs) writes its new pictures beside the
+library first. `AppearanceLock::save_theme` then takes the version it was edited
+from, sixteen hexadecimal digits of the SHA-256 over the serialized theme, and
+refuses a theme that changed since. A new theme arrives as one folder with one
+rename. An edit replaces only `theme.json`, after its new pictures and before it
+removes the ones it no longer lists, and leaves other files in the folder alone.
+A name or an ID that any theme uses, even a hidden one, is refused for a new
+theme. An edit may keep a name, author or background filename that a new theme
+could not have. `ThemeStore::background_name` names an added picture so that it
+never meets a file in that folder, even one the same edit drops.
+
+`reset_theme` removes an edit. `delete_theme` removes a personal theme, and
+hides a shipped or installed one after removing its edit. `restore_theme` shows
+it again. None of these changes the desktop except deleting the theme it shows:
+the desktop then moves to embedded Nullkeel in the same tone, which one Undo
+reverses. If the original of an edited theme disappears, the edit is an ordinary
+personal theme.
+
+A theme in the person's folder lists only the backgrounds that resolve, because an
+original can rename or lose its pictures beneath an edit. An edit left with none of
+them lists those of its original.
+
+If `library.json` cannot be read, nothing is hidden, favorites are unavailable
+and nothing replaces the file.
+
 ## Saved revisions
 
-A new account uses Nullkeel Dark and Signal Feather with reduced motion
-on. Studio Mode and high contrast start off. `ThemeStore::display_appearance`
-returns this choice as revision zero until the first save. `saved_appearance` returns
-`None` for an empty account. Neither call writes files or takes the
-writer lock.
+A new account uses Nullkeel Dark and Signal Feather with reduced motion on.
+`ThemeStore::display_appearance` returns this as revision zero until the first
+save. `saved_appearance` returns `None` for an empty account. Neither call writes
+files or takes the writer lock.
 
-The [store](src/store/revisions/mod.rs) publishes choices in
+The [store](src/store/revisions/mod.rs) keeps the desktop in
 `$XDG_CONFIG_HOME/crowbaros/appearance/` (default
-`~/.config/crowbaros/appearance/`). It creates private directories with
-mode 0700 and files with mode 0600. Reads are bounded and require regular
-files owned by the person with a single link. Paths cannot traverse
-symbolic links.
+`~/.config/crowbaros/appearance/`). It creates private directories with mode 0700
+and files with mode 0600. Reads are bounded and require regular files owned by the
+person with a single link. Paths cannot traverse symbolic links.
 
 | File in `appearance/` | Purpose |
 | --- | --- |
-| `active.json` | Store schema version 2, revision number, SHA-256 of the committed record, pins and predecessor links for removed entries |
-| `revision-<sha256>.json` | Immutable selection, previous record ID, time, operation, prior values for changed fields, theme ID, name, tone, personal or installed origin, unmasked palette, personal accents and lock, selected background, wallpaper choice and pixel metadata, Studio Mode, reduced motion, high contrast and text size |
-| `wallpaper-<sha256>.rgba` | Immutable header and pixels for a personal or bundled image |
+| `active.json` | The whole record: schema version 3, the revision, the desktop, the desktop before it, and the last background and most recent themes |
+| `wallpaper-<sha256>.rgba` | Header and pixels of a picture the record names |
+| `foot.sha256`, `ghostty.sha256` | [Receipts](#application-settings) of the terminal palettes |
+| `active.unreadable.json` | The last record that a [recovery](#recovery) replaced because it could not be read |
 
-The [actions](../crowbar-actions/README.md#concurrent-edits) take
-`appearance.lock` beside the directory and check the draft against the
-current choice. The writer stages and verifies immutable objects. On
-the first save it renames the prepared directory into place without
-replacing any existing store. Later commits publish the new `active.json`
-with one atomic rename. A reader that already opened the old `active.json`
-can finish reading it after the rename removes its last link. The reader
-still checks ownership, the record digest and the wallpaper header. Saving or
-transferring pixels also checks the full digest.
+A desktop is a copy of the theme's ID, name, tone and colors, its wallpaper and the
+person's preferences. Changing or removing a theme's folder leaves it as it is.
+`SavedAppearance::is_theme` says whether a theme is the applied one, and
+`shows_edition` whether applying it again would change nothing.
 
-Studio Mode shows neutral colors and hides the wallpaper. Turning it off
-reveals the saved palette and picture. A missing catalog entry leaves the
-saved ID, colors and pixels intact. The store matches the recorded design
-and its `personal_theme` flag before using an installed path. A personal
-copy can share an ID with an installed theme. Applying the built-in
-explicitly still selects its embedded palette.
+`AppearanceLock::publish` saves a `DesktopChange`: a theme, a wallpaper,
+preferences or any of them together. The desktop it replaces is kept for
+`undo`, and a second Undo returns. A change that would leave the desktop as it is
+saves nothing, so it does not use up the Undo. A new picture is written before the
+record that names it, and one rename publishes the record. The pictures of the
+record before it stay until the next save, so a reader never has to hurry. A save
+reads only the header of a picture it keeps.
 
-### Personal accents
-
-The [field resolver](src/personalization.rs) gives the displayed
-`value` and its `source` alongside the underlying `choice` and
-`choice_source`. The [precedence tests](tests/personalization.rs)
-exercise a locked font, an app preference, a profile and the remaining
-[levels](../../docs/appearance/architecture.md#which-value-wins).
-Protected surfaces, accessibility, Studio Mode and display fallbacks
-can override presentation without erasing the choice.
-
-Accent is the first field you can edit in the
-[inspector](../../apps/studio-settings/README.md#personal-accents).
-A lock wins across themes. Unlocking reveals the selected theme's
-adjustment or the author's color. `SavedAppearance::colors` keeps the
-author's palette for catalog matching. `accent` explains which color
-wins. `effective_colors` produces the palette for display and app files.
-For a personal accent, the contrast target is 4.5 to 1 against the
-canvas and both surfaces and for the label against its fill. If adjusting
-the requested color for individual surfaces falls short, the resolver
-tries the author's accent and shades of gray. If none reach the target,
-it uses the candidate with the strongest contrast on its weakest surface.
-The requested color stays saved.
-
-[Display colors](src/accessibility.rs) check the result across the
-canvas and both surfaces. Text, muted and status ink must also work
-on the selection tint composited over each surface. The focus color
-defines that tint. Adjust it before checking the other roles. A design
-without usable ink or with incompatible backgrounds falls back to
-Nullkeel Dark or Light for display. The original palette, personal
-adjustments and locks remain available. `ContrastMode::Adjusted`
-identifies a readability repair.
-
-[Extraction](src/extract.rs) chooses the control edge against the
-raised surface, then the focus color against that edge. It uses the
-resulting selection tint for text and status colors. All 16 terminal
-colors must be readable against the canvas.
-
-`AppearancePreferences::display_colors` applies Studio Mode and the
-person's high contrast choice to each preview or saved design. High
-contrast uses a dedicated palette for the tone. Its surface style
-has full opacity, a two-pixel frame border and no shadow.
-`skip_transitions` takes effect when either reduced motion or high
-contrast is on. [Recovery](#recovery) preserves both switches.
-Restore and Undo can change them as part of an explicit history edit.
-
-The [store](src/store/revisions/personalization.rs) keeps adjustments for
-up to 128 designs, keyed by ID and installed or personal origin. Entries
-survive switching themes and temporarily losing a catalog entry. A full
-list requires clearing an adjustment before adding one for another
-design. `AppearanceLock::stage_personalization` merges edits to different
-designs under the writer lock. Two edits to the same design's accent
-or to the lock require review. A conflicting field stays in the draft
-even if the person picks its original value. All the draft's changes
-publish together. A failed commit consumes its staged adjustments, so
-the next attempt needs its own draft.
-
-Restore takes the selected design's adjustment and the saved lock,
-preserving other designs' choices. Undo checks each edited design and
-the lock separately for later changes. **Reset theme** in Settings
-clears the selected design's adjustment. Desktop [recovery](#recovery)
-clears all adjustments and the lock.
+A record with an older schema version counts as nothing saved, and the next save
+replaces it. One with a newer version is left alone. The desktop shows Nullkeel Dark,
+and only a reset replaces it.
 
 ### Desktop style and density
 
 [`StyleSettings`](src/style.rs) keeps the style, density and individual
-overrides across palette changes. The default is Crowbar at Comfortable
-density with Automatic effects. The style supplies borders, corners,
-shadows and surface opacity. Density supplies gaps, bar height, dock
-icon size and the sample's title height. Fulcrum owns the actual
-titlebar height. An override stays in effect until the person selects
-**Inherit** or **Reset style**. A solid background protects contrast
-without changing the requested opacity. Automatic and Full resolve to
-supported effects.
-Minimal suppresses shadows and forces opaque surfaces without changing
-either underlying choice.
-
-Records without style settings load with the defaults. An older style
-record with no `effects` field uses Automatic. Upgrade readers and writers
-together. Older readers reject the new field in saved settings and
-history, even when its value is Automatic. To roll back, restore a
-copy of the store made before the upgrade.
-
-The [edit](src/style/edits.rs) names only the settings to write. A draft
-follows saved changes to the other controls. A later edit to the same
-control needs review before saving or undoing a change. Restore brings
-back the style, density, effects and overrides at the selected revision.
+overrides. The default is Crowbar at Comfortable density. The style supplies
+borders, corners and shadows. Density supplies gaps, bar height, dock icon size
+and the sample's title height. Fulcrum owns the actual titlebar height. An
+override stays in effect until the person selects **Inherit**. A high contrast
+palette gives windows a 2px border and no shadow without changing the choice.
 
 ### Typography
 
-[Typography](src/typography.rs) keeps a family and weight for each
-of two roles. A [pair](../../apps/studio-settings/README.md#typography)
-chooses both families. Per-role edits keep the other role intact.
-Manrope and IBM Plex Mono at Regular are the defaults.
-
-The [store](src/store/revisions/personalization/fonts.rs) tracks up to
-128 designs by ID and installed or personal origin, plus a separate
-lock for each role. A lock holds the requested font even if this app
-has to use a bundled family. `Typography::requested` returns the saved
-choices. `Typography::resolve` takes a local availability check and can
-replace a family for display while retaining the weight.
-
-Changes to different roles, locks or designs can be saved and undone
-independently. A concurrent change to the same role in the same place
-requires review. Restore takes the selected revision's locks and its
-design's own settings. Other designs retain their choices. Recovery
-clears all font adjustments and locks.
-
-Empty font maps are omitted. Records without font settings use the
-defaults. Earlier readers reject font fields in saved settings and
-history. Upgrade readers and writers together and keep a copy of the
-store from before the first font edit if you need to roll back.
+[Typography](src/typography.rs) keeps a family and weight for each of two
+roles. A [pair](../../apps/studio-settings/README.md#typography) chooses both
+families. Manrope and IBM Plex Mono at Regular are the defaults. The record
+holds a family by its name, and an unfamiliar one reads as the default.
+`Typography::shown` takes a local availability check and replaces a missing
+family for display while retaining the weight. The saved choice stays.
 
 ### Text size
 
@@ -282,17 +218,9 @@ rounded to a whole pixel, never below 9 px for a size designed at 9 or
 more. `grow` is the same measure for something that holds text, and
 never returns less than the design.
 
-It is one field of the saved appearance beside reduced motion, not part
-of a theme or of the per-design font choices, so selecting a theme keeps
-it. `ActiveTheme` and `AppearancePreferences` both carry it to readers.
-History names a change `text-size` and undoes it like the switches.
-Recovery returns it to 13 px, as it does every other size. A
-record at the default omits the field, and a record without it reads as
-13. Font records written with a size of their own still load, and that
-size is dropped. Earlier readers reject the text size in saved settings
-and history, and need the size each font record used to carry. Upgrade
-readers and writers together and keep a copy of the store from before
-the upgrade if you need to roll back.
+It is one of the desktop-wide preferences, so selecting a theme keeps it.
+`ActiveTheme` and `AppearancePreferences` both carry it to readers. Recovery
+returns it to 13 px.
 
 `gtk_text_scaling_factor` is GTK's factor for a text size, and
 `GTK_INTERFACE_SETTINGS` and `GTK_TEXT_SCALING_KEY` name where GTK reads
@@ -317,165 +245,40 @@ effect at the next change of theme, colors or text size, at
 
 ### Icons
 
-[Icon settings](src/icons.rs) keep an optional treatment and folder
-color for each design and one lock for the pair. The [store](src/store/revisions/personalization/icons.rs)
-distinguishes personal and installed designs with the same ID. An
-empty map with no lock needs no entry in the saved settings. Without
-an adjustment, the bundled choice is Outline with Accent folders.
-Studio Mode resolves the folder color to Neutral without changing
-the requested pair.
-
-Editing one local field follows unrelated changes to the other.
-A competing edit to the same field or to a lock in the draft needs
-review. Undo tracks those changes separately. Restore brings back
-the selected design's settings and the lock. Other designs keep
-their own choices. A desktop trial takes the target design's values
-and follows the saved lock.
-
-Records without icon settings read as defaults. Earlier readers can
-reject icon fields in saved settings and history. Upgrade readers
-and writers together and keep a copy of the store from before the
-first icon edit for rollback.
+[Icon settings](src/icons.rs) keep a treatment and a folder color. The
+default is Outline with Accent folders.
 
 ### Cursors
 
-[Cursor](src/cursor.rs) keeps family and size independent of icon
-settings and of each other. The default is Outline at 24 logical pixels.
-`Cursor::resolve` reports each field's value and source. The lock takes
-precedence over the theme's local choice and then the default.
-`Cursor::selection` gives the effective pair for the compositor.
-
-The [store](src/store/revisions/personalization/pairs.rs) keeps up to
-128 installed or personal designs and one lock per field. A trial
-uses the target design's choices and follows both saved locks. A
-[history change](src/store/revisions/personalization/cursor.rs) tracks
-only edited fields. Another design, the other field or a different
-lock can change independently. Restore takes the selected design's
-settings and both locks. Recovery clears every cursor setting.
-
-The store omits an empty cursor map. Older records use the defaults.
-An earlier reader can reject a saved cursor choice or its Undo data.
-Keep a copy of the store before the first cursor edit for rollback.
+[Cursor](src/cursor.rs) keeps family and size. The default is Outline at 24
+logical pixels.
 
 ### Pictures across themes
 
-A personal picture or an image with an unverified origin stays pinned
-over the theme's own background. The active record keeps its selected
-filename alongside the pinned pixels. [Follow theme wallpaper](../crowbar-actions/README.md#personal-pictures)
-uses that name to restore the theme's picture. For Follow, a personal
-bundle must supply its own picture, even when a shipped picture has the
-same filename. An explicit selection can use the v1 mapping to shipped
-artwork. For a built-in wallpaper, Follow checks the asset the shell draws. A missing or damaged picture leaves the pin intact. Saving a pin
-requires no reference to the original photo's path.
+A personal picture or an image with an unverified origin stays pinned over the
+theme's own background. The record keeps the background's filename beneath the
+pinned pixels, so following the theme again can restore it. Saving a pin requires
+no reference to the original photo's path.
 
-The [remembered backgrounds](src/store/revisions/remembered.rs) in each
-record hold up to 128 other designs, most recently used first. Each
-entry pairs a digest of the design's ID, origin, name, tone and palette
-with a filename. A returning design must still list that name. This
-list survives the local history limit. A remembered filename keeps
-no extra pixels and grants no access to the original image.
-
-Version 2 records saved before background recall have no `remembered`
-field. The reader treats that omission as an empty list and keeps the
-selected picture. Reading leaves the record and its history links intact.
-
-### Named appearance profiles
-
-The [profile store](src/store/revisions/profiles.rs) saves a private,
-versioned `appearance-profiles.json` next to the appearance directory.
-The writer checks each name and replaces the library atomically under
-`appearance.lock`. Profiles survive history pruning and recovery.
-The library holds catalog identities, style settings, a theme picture
-selection and adjustments for accent, typography, icons and cursor.
-It contains no picture bytes, private image paths, author palettes,
-app preferences, locks, text size, access switches or display assignments.
-
-A plan resolves the saved ID, personal or installed origin and tone.
-It copies the selected adjustments onto the current appearance and
-resolves app choices against that design. The [actions](../crowbar-actions/README.md#appearance-profiles)
-check the artwork. A pin stays in front of the chosen background.
-A picture kept from a different design has no selection in the new
-theme, so a profile saved there leaves the current picture alone.
-The writer checks the plan again and publishes one undoable revision.
-The theme bundle and the named combination stay unchanged.
-
-### Local history
-
-[`ThemeStore::appearance_history`](src/store/revisions/history.rs) follows
-the active record back through the latest 30 committed appearances and
-includes older pins, newest first. For a single page, `appearance_history_page`
-selects the revision numbers before reading their records. Recent entries
-follow the digest chain from the active record. Older pins use the digests
-in the verified reference. Each entry reports the revision, time in Unix
-seconds, local time with its UTC offset when available, operation, pin
-state, affected fields and choices before and after.
-The operation identifies an appearance edit, theme selection, wallpaper
-edit, restore or Undo. The `from_agent` flag records whether the action
-ran in an Agent thread. This is a display hint and grants no authority.
-History stays in the person's account. It contains no thread identifiers,
-source image paths, window contents or screenshots. Unpublished objects,
-drafts and previews never appear in this list. See the
-[history commands](../crowbar-actions/README.md#history-and-undo).
-
-`ThemeStore::search_appearance_history` visits the retained records under
-one committed reference. It counts all matches and holds only the requested
-page, in revision order even if the clock moved back. An unreadable record
-fails the search so that a partial result cannot look like a single match.
-Time conversion happens on read. The stored timestamp stays in Unix seconds.
-
-`AppearanceLock::set_pinned` updates the active reference atomically
-without committing a new choice. Up to 2,048 pins fit within the 256 KiB
-reference limit even with the longest revision numbers. Removing an older
-pin releases the record and any pictures used only by that change.
-
-`AppearanceLock::remove_history` removes a prior unpinned choice without
-renumbering any revisions. The active reference keeps the predecessor
-digest for each removed entry still inside the recent window. Readers
-skip that entry and follow the link to the next retained change. The
-link expires as the window moves on. Publishing the reference comes
-before cleanup. `ThemeStore::history_choice` reads a retained choice by
-number for [comparison](../../apps/studio-settings/README.md#appearance-history).
-Both comparisons and page reads retry if the reference changes while a
-reader follows a link to a record that cleanup has removed.
-
-Each record keeps prior values for its changed fields so even the oldest
-entry can be undone. Pictures before and after the edit share the same
-digest store. Each distinct picture can hold up to 16 MiB of pixels.
-[Cleanup](src/store/revisions/retention.rs) skips unknown files, links and
-objects with a mismatched digest. If it cannot verify the retained chain,
-it leaves the files in place. A later save retries cleanup.
-
-`ThemeStore::review_undo` reads the current choice and prepares an Undo
-plan without acquiring the writer lock. The plan identifies the source
-of the edit, the changes that can be reversed independently and the
-values that replacing later edits would restore. The action checks the
-source and reviewed revision again when applying the decision.
-
-`prepare_restore` selects the recorded design and pixels even if the
-catalog has changed. `prepare_undo` reverses only fields that still match
-the named change and reports overlaps separately. To include those fields,
-`prepare_undo_including_conflicts` requires the active revision the person
-reviewed. A later picture keeps its own origin when the design changes.
-`apply_history` verifies the plan and commits one new revision under the
-writer lock. An empty plan leaves the revision unchanged. The
-[history tests](tests/history.rs) cover both paths across restart and
-eviction.
+The record also holds the last background chosen for each of up to 128 themes by
+ID. A returning theme must still list that name. A remembered filename keeps no
+extra pixels and grants no access to the original image.
 
 ## Change notifications
 
 [`ThemeSubscription`](src/store/watch.rs) watches the first publication
-and the active reference before reading the initial choice. A worker waits
+and the record before reading the initial choice. A worker waits
 on `inotify` while idle. After a burst of changes or a queue overflow it
 rereads the published choice. It skips duplicates and older revisions.
 The final placement of both required watches determines whether the
 subscription is usable. A worker that loses a watch reconnects with
 increasing delays up to two seconds, then reads the latest choice.
 A healthy subscription has no retry timer.
-A missing store returns to revision zero. A damaged reference gives the
+A missing store returns to revision zero. A damaged record gives the
 subscription its fallback with no revision. Native apps keep their last
-verified palette and Studio Mode setting through a failed read.
+verified palette through a failed read.
 
-Use `spawn_with_revision` when combining a saved palette with a temporary
+Use `spawn_with_choice` when combining a saved palette with a temporary
 one. The revision number and colors come from the same snapshot.
 The [native UI](../crowbar-ui/README.md#following-appearance) follows
 trial palettes separately. The portal subscribes to the store alone, so
@@ -490,70 +293,43 @@ The launcher uses `ThemeWatcher::with_catalog` to include installed and
 personal themes. It watches the catalog roots before listing their
 entries. In each root it follows up to 128 bundle directories, including
 their manifests and artwork folders. In a larger root it gives priority
-to the first 128 choices in the sorted catalog. A personal override can
-refresh the shell's catalog even when the saved revision stays
-the same.
+to the first 128 choices in the sorted catalog. An edit, a reset, a hidden or
+restored theme and a favorite all refresh the shell's catalog while the saved
+revision stays the same.
 
 ## Recovery
 
-A missing reference in an existing store, an unsupported schema, a
-damaged active record or a missing active picture blocks ordinary edits. A display
-that cannot read the active revision can fall back to embedded Nullkeel
-Dark. A strict query such as `crowbar appearance get` reports an error.
-A failed pixel digest check prevents transfer or ordinary replacement. A missing
-or damaged historical picture blocks restoring that picture. The person
-can still list changes, remove a pin and make unrelated edits.
+A record that is missing from an existing folder, damaged or from a newer
+version, whose revision is 2^53 or more, or whose picture is missing, blocks
+ordinary edits. A display that cannot
+read it shows embedded Nullkeel Dark. A strict query such as
+`crowbar appearance get` reports an error.
 
 [`crowbar appearance reset`](../crowbar-actions/README.md#recover-a-readable-desktop)
-can replace the displayed picture with built-in Signal Feather even when
-the previous pixels are unreadable. It checks the reference and active
-record before publishing embedded Nullkeel Dark. It leaves damaged objects
-in place. `last_reset` holds the latest reset revision, or zero. A later
-save, Restore or Undo keeps that number and the pause on automation.
+works whatever state the files are in. It publishes embedded Nullkeel Dark with
+built-in Signal Feather and the default preferences, keeps the person's reduced
+motion choice, and needs no catalog lookup. A record that could be read becomes the
+desktop to Undo to. One that could not is renamed `active.unreadable.json`, in
+place of an older one. A reset of a desktop that a reset left
+keeps the Undo of the first one. If no revision
+is left to continue from, the next one is the time in seconds, because running
+programs ignore a revision older than the one they show.
 
-Recovery keeps high contrast and reduced motion. It clears personal
-adjustments and locks. Fonts return to Manrope and IBM Plex Mono, icons
-to Outline with Accent folders and the cursor to Outline at 24 px.
-Displaying the reset revision needs no catalog lookup. The person can
-choose another wallpaper immediately. That edit checks that the catalog
-still lists the saved design and wallpaper. If a personal theme shadows
-Nullkeel Dark, choose a design explicitly before changing its wallpaper.
+`last_reset` holds the latest reset revision, or zero. A later save or Undo keeps
+that number and the pause on automation.
 
-If an older pinned record is missing or damaged, the page containing it
-reports its revision and stops. Other pages, Undo and Restore of healthy
-changes remain available. Restore the record from a trusted backup to
-keep it. To release it, use `crowbar appearance pin REV --remove`. This
-checks the active reference and removes only the named pin. Cleanup waits
-until all retained records are readable. A recent record remains part of
-the chain even after unpinning.
-
-For a damaged store, stop desktop clients and writers. Keep a private
-copy of the entire configuration directory. Restore a complete known-good
-`appearance/` directory with its referenced objects from a trusted backup
-as the person, then restart the session. Generated app files cannot
-repair an active revision. Open a future schema with a version that
-understands it.
-
-The [revision tests](tests/revisions.rs) cover fresh starts, restarts,
-interrupted saves, writer races, missing and damaged files and retention.
+The [recovery tests](tests/recovery.rs) reset over arbitrary bytes, future records,
+links and folders. The [revision](tests/revisions.rs) and [Undo](tests/undo.rs)
+tests cover fresh starts, interrupted saves, writer
+races, missing and damaged files and retention.
 
 ## Application settings
 
-[App choices](src/applications.rs) live in the same private revision
-as the desktop. An absent choice means Follow desktop. Each program
-has its own history field. A specific choice includes the catalog ID
-and the installed or personal origin. The revision retains the selected
-palette so changing catalog files cannot change app colors. A desktop
-switch resolves dark and light variants for the new design.
-Older records need no conversion.
-Upgrade readers together because older readers can reject app fields.
-
 After publication, `AppearanceLock::project_app_files` verifies the current
-revision and renders its effective palette, including personal accents
-and Studio Mode. The lock orders file updates with later saves. Each
-app can succeed independently.
-Matching files keep their existing contents and inode. An interrupted write
-can be [retried](../crowbar-actions/README.md#retrying-application-settings)
+record and renders its displayed palette. The lock orders file updates with later
+saves. Each app can succeed independently. Matching files keep their existing
+contents and inode. An interrupted write can be
+[retried](../crowbar-actions/README.md#retrying-application-settings)
 without publishing another choice.
 
 Foot reads `foot/theme.ini`. GTK 3 and GTK 4 import `colors.css` in their
@@ -570,16 +346,11 @@ Ghostty can include
 configuration without the include receives no palette update or reload
 request. The same rule protects a personal `foot.ini` without its palette
 include. A private SHA-256 receipt identifies the last generated file.
-The store recognizes palettes from earlier releases by comparing their
-bytes with known generated output. An edit to a managed palette blocks
+Without a receipt the store recognizes a palette by comparing its bytes
+with what it writes for the desktop and the one before it. An edit to a managed palette blocks
 replacement. To resume updates, move the edited palette to a safe
 place, check the include in the entry file and run `crowbar appearance sync`.
 Retry checks the latest files again.
-
-**Leave unchanged** skips writes and reloads even during recovery or
-sync. Choosing another mode resumes updates for that terminal when
-the files are still managed. App-only edits skip unrelated projections.
-GTK and the Settings portal continue to follow the desktop.
 
 ## Theme bundles
 
@@ -645,15 +416,15 @@ can occupy up to 128 MiB encoded, including previews. The per-file limits
 above also apply. The CLI applies the same combined limits to the bundle
 and its optional standalone parent, discarding each image after validation.
 
-`ResolvedBundle::flatten(&["bay"])` returns a private v2 draft in memory.
+`ResolvedBundle::flatten(&["bay"])` returns a private v2 bundle in memory.
 Write its `manifest` as JSON and its `wallpapers` by filename under
 `wallpapers/` in a fresh folder. Only selected IDs on the supplied list
 with attribution and terms survive. Pass `&[]` for palettes alone.
-The draft omits previews and drops any excluded wallpaper default. It
+The bundle omits previews and drops any excluded wallpaper default. It
 keeps ancestor credits and leaves the license unset when design terms
 differ or attribution or terms are incomplete. It refuses more than 16
 selected wallpapers or combined credits longer than 128 characters.
-The private draft keeps the child's ID and version. Give a changed design a
+The private bundle keeps the child's ID and version. Give a changed design a
 new release and review rights before publication. V1 imports have no release
 version and cannot be flattened directly.
 
@@ -672,8 +443,8 @@ design terms across the chain. See the [interchange rules](../../docs/appearance
 `LocalCatalog` and checks the flattened manifest, artwork bytes, notices
 and directory contents against the review. The
 [export action](../crowbar-actions/README.md#export-a-theme) owns
-confirmation and publication. It can also prepare a release from a saved
-draft or a v1 source with explicit author and license details.
+confirmation and publication. It can also prepare a release from a theme in
+the library or a v1 source with explicit author and license details.
 
 ## Wallpaper recipes
 

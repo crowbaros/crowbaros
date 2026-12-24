@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 mod view;
-use crowbar_actions::appearance::{AppearancePaths, drafts::DraftSummary};
+use crowbar_actions::appearance::AppearancePaths;
 pub(super) use view::panel;
 
-use super::{Action, ControlSpec, Draft, Studio, StudioControl as Control, toggled};
+use super::{Action, ControlSpec, Studio, StudioControl as Control, WorkingTheme, toggled};
 use crowbar_actions::appearance::export::{ExportReport, ExportSource, ThemeExportArgs, credit_error};
 use crowbar_ui::{FocusPool, scroll};
 use gpui::{prelude::*, *};
@@ -17,7 +17,6 @@ pub(super) enum Command {
     Back,
     Credit,
     Zero,
-    Artwork,
     Choose,
     Write,
 }
@@ -36,8 +35,6 @@ pub(super) struct Workspace {
     author: Entity<InputState>,
     _credit: Subscription,
     zero: bool,
-    generated: usize,
-    include: bool,
     review: Option<Box<Review>>,
     error: Option<Failure>,
     scroll: ScrollHandle,
@@ -62,10 +59,8 @@ impl Workspace {
             }
         } else {
             handles.push(self.author.read(cx).focus_handle(cx));
-            for command in [Command::Credit, Command::Zero, Command::Artwork, Command::Choose] {
-                if command != Command::Artwork || self.generated > 0 {
-                    handles.push(controls.handle(Control::Export(command), cx));
-                }
+            for command in [Command::Credit, Command::Zero, Command::Choose] {
+                handles.push(controls.handle(Control::Export(command), cx));
             }
         }
         let n = handles.len();
@@ -89,12 +84,7 @@ pub(super) enum Outcome {
 }
 
 impl Workspace {
-    pub(super) fn new(draft: &Draft, w: &mut Window, cx: &mut Context<Studio>) -> Self {
-        let generated = draft
-            .pictures()
-            .iter()
-            .filter(|art| art.authored_recipe().is_some())
-            .count();
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Studio>) -> Self {
         let author = cx.new(|cx| {
             InputState::new(w, cx)
                 .placeholder("Public credit")
@@ -114,8 +104,6 @@ impl Workspace {
             author,
             _credit: credit,
             zero: false,
-            generated,
-            include: false,
             review: None,
             error: None,
             scroll: ScrollHandle::new(),
@@ -126,7 +114,7 @@ impl Workspace {
         &mut self,
         command: Command,
         paths: &AppearancePaths,
-        saved: &DraftSummary,
+        theme: &WorkingTheme,
         w: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Outcome {
@@ -147,12 +135,11 @@ impl Workspace {
                 {
                     let mut args = review.args.clone();
                     args.confirm = Some(review.report.review.clone());
-                    return Self::run(args, paths.clone(), saved.clone(), w, cx);
+                    return Self::run(args, paths.clone(), &theme.name, w, cx);
                 }
             }
             _ if self.review.is_some() => (),
             Command::Credit | Command::Zero => self.zero = command == Command::Zero,
-            Command::Artwork if self.generated > 0 => self.include = !self.include,
             Command::Choose => {
                 let author = self.author.read(cx).value().trim().to_owned();
                 if let Some(error) = credit_error(&author) {
@@ -161,21 +148,23 @@ impl Workspace {
                     return Outcome::Stay;
                 }
                 self.error = None;
-                let source = ExportSource::Draft {
-                    draft: saved.info.id.clone(),
-                    expected_revision: saved.info.revision,
+                let Some((id, version)) = theme.id().zip(theme.version()) else {
+                    return Outcome::Stay;
+                };
+                let source = ExportSource::Theme {
+                    theme: id.to_owned(),
+                    expected_version: version,
                     author,
                     license: self.license().into(),
-                    include_generated: self.include,
                 };
                 let args = ThemeExportArgs {
                     source,
                     destination: PathBuf::new(),
                     confirm: None,
                 };
-                return Self::run(args, paths.clone(), saved.clone(), w, cx);
+                return Self::run(args, paths.clone(), &theme.name, w, cx);
             }
-            _ => (),
+            Command::Open => (),
         }
         Outcome::Stay
     }
@@ -183,13 +172,13 @@ impl Workspace {
     fn run(
         mut args: ThemeExportArgs,
         paths: AppearancePaths,
-        saved: DraftSummary,
+        name: &str,
         w: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Outcome {
         let picker = args.confirm.is_none().then(|| {
             let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-            let name = crowbar_theme::slugify(&saved.info.name);
+            let name = crowbar_theme::slugify(name);
             cx.prompt_for_new_path(&home, Some(&name))
         });
         cx.spawn_in(w, async move |this, cx| {
@@ -203,7 +192,7 @@ impl Workspace {
                 }
                 cx.background_executor()
                     .spawn(async move {
-                        crowbar_actions::appearance::export::export_saved(&paths, &args, &saved)
+                        crowbar_actions::appearance::export::export(&paths, &args)
                             .map(|report| Some(Box::new(Review { args, report })))
                             .map_err(|error| error.message)
                     })

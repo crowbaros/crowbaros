@@ -83,22 +83,29 @@ The person's account an image gets with no account file, and the one the checks 
 ## Appearance
 
 **Theme**:
-A named visual design the person can install, edit and share. It supplies a
-palette and may include artwork, type, icons and defaults for apps.
+A named visual design in one tone, dark or light, that the person can
+install, edit and share. It supplies a palette and may include wallpapers.
+_Avoid_: Draft, skin
 
 **Variant**:
-One interpretation of a theme, such as Nullkeel Light or Nullkeel Dark.
+A theme that belongs to a family of designs, such as Nullkeel Light or
+Nullkeel Dark. Each is a theme of its own in the library.
+
+**Original**:
+A shipped or installed theme as its author made it. The person's edits of
+it are kept apart, so resetting the theme brings the original back.
+
+**Hidden theme**:
+A shipped or installed theme the person deleted. It is no longer offered,
+and restoring it lists it again.
 
 **Style**:
 The shape, spacing and materials of the desktop. The person can combine a
 style with any theme.
 
 **Personalization**:
-The person's adjustments to a theme and the choices they lock across themes.
-
-**Appearance profile**:
-A named combination of a theme, variant, style and personal choices the
-person can restore together.
+The person's own choices that hold for every theme: style, density, fonts,
+text size, icons, cursor, reduced motion and a pinned picture.
 
 **Display scale**:
 How large one display draws everything on it, as a percentage. Each

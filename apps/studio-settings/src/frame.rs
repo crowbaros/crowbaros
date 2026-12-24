@@ -200,14 +200,7 @@ impl Settings {
             .px(px(5.))
             .flex_none()
             .bg(rgb(p.surface));
-        let history = self.page == PageId::Appearance && self.pages.appearance.browsing_history();
-        let label = if history {
-            "History"
-        } else if self.page == PageId::Appearance && self.pages.appearance.browsing_profiles() {
-            "Profiles"
-        } else {
-            self.page.label()
-        };
+        let label = self.page.label();
         if single {
             return row
                 .flex_1()
@@ -265,9 +258,6 @@ impl Settings {
                     .child(disclosure(p, false))
             });
         row.h(p.grow(Layout::PAGE_BAR))
-            .when(history && !open, |row| {
-                row.children(self.pages.appearance.history_back(p, w, cx))
-            })
             .child(select)
             .when(open, |row| {
                 row.child(
@@ -512,10 +502,6 @@ impl Settings {
         let page = self.pages.active(self.page);
         let message = page.error()?;
         let status = match (layout, self.page) {
-            (Layout::Compact, PageId::Appearance) => {
-                let rows = self.pages.appearance.state.personalization_conflicts();
-                (!rows.is_empty()).then(|| rows.join("\n"))
-            }
             (Layout::Compact, PageId::Displays) => Some(page.footer_status()),
             (Layout::Compact, PageId::Storage) => self.pages.storage.snapshot_result(),
             _ => None,

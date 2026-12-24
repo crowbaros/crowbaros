@@ -94,11 +94,7 @@ fn palette(accent: u32, appearance: Appearance, study: Study) -> ThemeColors {
     let dark = appearance.is_dark();
     let (hue, saturation, _) = rgb_to_hsl(accent);
     let ground_saturation = study.saturation(saturation.min(0.18)).min(0.28);
-    let ground = |low, high| match appearance {
-        Appearance::Dark => hsl_to_rgb(hue, ground_saturation, low),
-        Appearance::Light => hsl_to_rgb(hue, ground_saturation, high),
-        Appearance::WarmPaper => hsl_to_rgb(39., study.saturation(0.52), high - 0.02),
-    };
+    let ground = |low, high| hsl_to_rgb(hue, ground_saturation, if dark { low } else { high });
     let canvas = ground(0.045, 0.97);
     let surface = ground(0.085, 0.94);
     let surface_elevated = ground(0.13, 0.90);
@@ -163,23 +159,6 @@ mod tests {
         assert!(dominant_colors(&[0; 4]).is_err());
     }
     #[test]
-    fn paper_uses_warm_surfaces_or_their_monochrome_tones() {
-        for study in Study::ALL {
-            let paper = study.palette(0x3489cd, Appearance::WarmPaper);
-            let light = study.palette(0x3489cd, Appearance::Light);
-            assert_ne!(paper.canvas, light.canvas);
-            for color in [paper.canvas, paper.surface, paper.surface_elevated] {
-                let (red, green, blue) = crate::rgb_components(color);
-                if study == Study::Monochrome {
-                    assert_eq!((red, green), (blue, blue));
-                } else {
-                    assert!(red > green && green > blue);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn every_candidate_and_mode_meets_contrast_contract() {
         for appearance in Appearance::ALL {
             for accent in (0..=0xffffff)
@@ -199,11 +178,7 @@ mod tests {
                     for pair in crate::review::checks(&c) {
                         assert!(pair.passes(), "{appearance:?} {study:?} {accent:06x} {pair}");
                     }
-                    let displayed = crate::preferences::AppearancePreferences::default().display_colors(
-                        appearance,
-                        &c,
-                        Default::default(),
-                    );
+                    let displayed = crate::accessibility::display_colors(appearance, &c);
                     assert_eq!(displayed.colors, c, "{appearance:?} {study:?} {accent:06x}");
                 }
             }

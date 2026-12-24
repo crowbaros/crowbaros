@@ -54,7 +54,6 @@ fn desk(cx: &mut TestAppContext, large: bool) -> (Entity<crate::model::Model>, R
             .handle_intent(AgentIntent::Action(ThreadAction::NewInProject("one".into())));
         if large {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = text_size(20);
             m.themes = Some(catalog);
         }

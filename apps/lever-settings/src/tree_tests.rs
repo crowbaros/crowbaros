@@ -3620,7 +3620,6 @@ fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts
             v.handle_external_navigation(
                 ControlRequest::Navigate {
                     target: Some("crowbar-lever-settings://projects/proj-99".into()),
-                    trial_invitation: None,
                 },
                 window,
                 cx,
@@ -3643,7 +3642,6 @@ fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts
             v.handle_external_navigation(
                 ControlRequest::Navigate {
                     target: Some("crowbar-lever-settings://projects/proj-100".into()),
-                    trial_invitation: None,
                 },
                 window,
                 cx,
@@ -3666,7 +3664,6 @@ fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts
             v.handle_external_navigation(
                 ControlRequest::Navigate {
                     target: Some("crowbar-lever-settings://harnesses".into()),
-                    trial_invitation: None,
                 },
                 window,
                 cx,
@@ -3691,7 +3688,6 @@ fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts
             v.handle_external_navigation(
                 ControlRequest::Navigate {
                     target: Some("crowbar-lever-settings://general".into()),
-                    trial_invitation: None,
                 },
                 window,
                 cx,
@@ -3725,7 +3721,6 @@ fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts
             v.handle_external_navigation(
                 ControlRequest::Navigate {
                     target: Some("crowbar-lever-settings://general".into()),
-                    trial_invitation: None,
                 },
                 w,
                 cx,
@@ -3757,7 +3752,6 @@ fn external_navigation_switches_pages_selects_projects_and_guards_unsaved_drafts
             v.handle_external_navigation(
                 ControlRequest::Navigate {
                     target: Some("crowbar-lever-settings://capabilities".into()),
-                    trial_invitation: None,
                 },
                 window,
                 cx,
@@ -3794,7 +3788,6 @@ fn a_forwarded_project_survives_the_provider_discard_prompt(cx: &mut TestAppCont
                 v.handle_external_navigation(
                     ControlRequest::Navigate {
                         target: Some(format!("crowbar-lever-settings://projects/{project}")),
-                        trial_invitation: None,
                     },
                     window,
                     cx,

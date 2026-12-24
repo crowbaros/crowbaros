@@ -152,8 +152,7 @@ field code as `%f`. It passes `--` before the desktop entry path and arguments
 to `gio launch` so a filename starting with `-` is never parsed as an option.
 
 On the shell's socket, `launch`, `launch_action`, `open_folder`,
-`open_terminal`, `open_browser` and `customize_theme` also take an optional
-`activation_token`: Fulcrum's one-use token for that launch, 1 to 128 ASCII
+`open_terminal` and `open_browser` also take an optional `activation_token`: Fulcrum's one-use token for that launch, 1 to 128 ASCII
 letters and digits. The launcher puts it in the app's environment as
 `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`, so an app that hands the
 launch to a copy already running can hand on the token too, and Fulcrum brings
@@ -340,54 +339,40 @@ trial. It uses the [appearance actions](../../libs/crowbar-actions/README.md#des
 and returns the saved revision and application report. The switcher's
 direct writes cannot silently replace another person's active trial.
 
-Only the person's socket accepts `preview_draft`. The [draft action](../../libs/crowbar-actions/README.md#preview-a-saved-draft)
-checks the reviewed manifest and chosen tone. It decodes the selected
-picture after checking its digest, unless a pinned photo stays in place.
-The owner sees the draft ID, revision and tone. The display uses an
-opaque ID, the name **Draft preview** and a generic wallpaper name.
-This choice stays in memory. An owner must end the draft preview before
-applying a catalog theme.
+A trial of a theme shows the latest saved preferences. It ends when the saved
+theme or wallpaper changes, after a reset, and when its owner cancels it or
+leaves. A change of a preference alone leaves it on screen.
 
-The person's socket also accepts `preview_edit` from a connected
+Only the person's socket accepts `preview_edit` from a connected
 personal editor. The launcher reserves the trial before it accepts the
 palette. It tells the same owner which wallpaper revision it can reuse.
 The editor sends up to 8 KiB of JSON and, for a new picture, exactly
 the declared number of bytes in the desktop wallpaper format. The
 launcher checks the size, pixel record, palette, absence of paths and
 saved base revision before publishing the preview. A different process
-cannot reuse the picture. A new saved revision ends the preview.
-The editor saves through its normal action. The preview receipt cannot
-be applied.
+cannot reuse the picture. An edit with `reduced_motion` holds unsaved
+preferences and ends with the next saved revision. One without it is a theme
+being edited and follows the saved preferences like any other trial. It shows
+the name **Theme preview** and a generic wallpaper name. The editor saves
+through its normal action. The preview receipt cannot be applied, and its owner
+must end it before applying a theme.
 
 The shell asks [the catalog](src/person_state/browse.rs) for
 `browse_themes` and requests individual pictures with `theme_thumbnail`.
-The first reply lists up to 128 designs with their fingerprints,
-remembered backgrounds, favorites and recent ranks. An optional
-`AccentHint` gives the requested RGB color for each design and whether
-it comes from a lock. The design fingerprint covers the author's
-design. The shell applies Studio Mode and contrast rules when it draws
+The first reply lists up to 128 themes with their fingerprints,
+remembered backgrounds, favorites and recent ranks. The fingerprint covers
+the theme as it is saved. The shell applies contrast rules when it draws
 the cards. A thumbnail reply carries at most 384 × 216 RGBA pixels in
 base64, the design fingerprint and a digest of the source bytes. Each
-reply fits in 512 KiB and omits paths. `favorite_theme` checks the
-fingerprint and changes the private list without publishing a desktop
-revision.
+reply fits in 512 KiB and omits paths. `favorite_theme` takes the theme's ID
+and changes the private list without publishing a desktop revision.
 
 Only the shell can issue the `browse` trial command. It names the reviewed
 design, base revision, optional picture digest and whether the change
 affects only the saved design's wallpaper. A disconnected request cannot
 reserve a new preview. The launcher checks the selection before showing
-it and again when applying it. A changed lock or local accent on the
-previewed design requires a fresh preview. Changes to another design's
-accent survive Keep. Browsing preserves a pinned picture.
-
-For **Customize**, the shell sends `customize_theme` with its connected
-trial ID. The launcher opens the system Studio Settings desktop entry
-with a single-use `CROWBAR_THEME_INVITATION` in the launch environment.
-The [invitation](src/trials/handoff.rs) expires within eight seconds.
-A person’s editor sends `accept` with the invitation and saved revision
-on its own connection. The staged choice stays visible under a fresh
-ID and sequence. The original deadline still applies. An unclaimed
-invitation leaves the shell in control.
+it and again when applying it. A theme edited since then requires a fresh
+preview. Browsing preserves a pinned picture.
 
 The [session](src/trials/mod.rs) starts locked. The shell sends
 `{"locked":false}` on its open `watch_appearance` connection when
@@ -414,11 +399,10 @@ seconds. Connected ones end on disconnect or after at most two minutes.
 On the person's socket, `watch_theme_trial` immediately sends the current
 palette and then any changes. Each line fits in 8 KiB and has a sequence
 and `active`, which is null when the overlay ends. The launcher sends
-readable trial colors. Apps combine catalog and saved draft trials with
-the latest saved Studio Mode and high contrast settings. Live edits
-include the reviewed base revision, motion preference and an optional
-Editor palette. The shell snapshot and palette watch omit the owner,
-trial ID and personal paths.
+readable trial colors. Apps combine a theme on trial with the latest saved
+preferences. An edit of preferences adds `edit` with its base revision and
+motion choice. The shell snapshot and palette watch omit the owner, trial ID
+and personal paths.
 
 ## What it serves the shell
 
@@ -443,15 +427,14 @@ the desktop is still and ends when the shell disconnects.
 The shell reads `appearance` on a separate connection. The launcher takes
 preferences, palette and picture header from one [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
 A trial adds `trial_sequence` and overlays its design and picture while
-keeping the committed revision, Studio Mode, high contrast and reduced
-motion settings.
+keeping the committed revision and preferences, unless the trial is an edit of
+those preferences.
 A connected shell trial also sets `requires_receipt`. The watch can
 announce the trial before the switcher gets its reply. The shell matches
-the sequence to that reply before showing the trial. After a handoff
-the new sequence belongs to Settings and the flag is absent.
-The reply includes up to 128 installed themes within a 512 KiB limit.
-Before the first save, revision zero gives Nullkeel Dark with Signal
-Feather and reduced motion on. Studio Mode and high contrast start off.
+the sequence to that reply before showing the trial.
+The reply includes up to 128 themes within a 512 KiB limit. Themes the person
+deleted are left out. Before the first save, revision zero gives Nullkeel Dark
+with Signal Feather and reduced motion on.
 Starting a session writes no appearance files. The launcher refuses a
 damaged revision.
 
@@ -469,7 +452,8 @@ reset cannot reuse an old preview while notification is pending.
 `set_text_size` takes `px`, the body text size in pixels, and saves it as
 the person's [text size](../../libs/crowbar-theme/README.md#text-size)
 through the appearance action. A value that is not one of the eight stops
-is refused. It changes no theme, wallpaper or display.
+is refused. It changes no theme, wallpaper or display, and leaves a theme on
+trial on screen.
 
 GTK 3 apps read text scaling from GSettings, not from the portal, which
 GTK 4 apps and Chromium follow. So whenever the saved text size changes, whoever changed it, and
@@ -486,16 +470,14 @@ configuration fails after the choice commits, the successful reply
 includes a short `notice` naming the app to check. Replies omit the person's file paths.
 
 The `appearance` reply includes the active catalog ID and palette and omits
-background paths. The launcher sets `active_in_catalog` when the catalog
-matches the active design, including its origin and colors under Studio
-Mode. A personal copy with the same ID cannot supply the recovered
-desktop's wallpaper controls. A `set_background` request names the
-design and file. The action rechecks the current design before saving
+background paths. The launcher sets `active_in_catalog` when the library lists
+a theme with that ID, whether or not it was edited since it was applied. A
+`set_background` request names the applied theme and a file. The action keeps
+the colors the theme was applied with and rechecks the desktop before saving
 the picture. A stale button cannot replace a pinned photo. While pinned,
 `cycle_background` also refuses to replace it. `follow_theme_wallpaper`
 requires `id`, `appearance_revision` and `wallpaper_revision` from the
-displayed snapshot. A stale request fails even if two designs share an
-ID and carry the same pin. The direct `apply_theme` request and the
+displayed snapshot. A stale request fails. The direct `apply_theme` request and the
 trial's `apply` command can select another design.
 
 The optional `shipped_backgrounds`
@@ -531,7 +513,8 @@ theme, family and file. Missing or overridden originals still get the
 bounded picture. The shell can [draw that study locally](../../apps/shell/README.md#native-wallpapers)
 without a decoder or personal path.
 The `appearance` reply also reports `original_family` from the current catalog
-without decoding artwork. A same-ID override clears that field.
+without decoding artwork. An edited theme keeps the field while the picture is
+still the original's.
 
 
 `launcher_entries` gives the shell the person's launcher entries and the

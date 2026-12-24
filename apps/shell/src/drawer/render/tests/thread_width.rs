@@ -22,7 +22,6 @@ fn drawer(cx: &mut TestAppContext, text: u8) -> (Entity<AgentSurface>, &mut Visu
     let model = new_thread_before_inventory(cx);
     model.update(cx, |m, _| {
         let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-        catalog.active = crate::theme::embedded(&m.preferences);
         catalog.active.text_size = text_size(text);
         m.themes = Some(catalog);
         m.drawer_columns.threads = NonZeroU16::new(442);

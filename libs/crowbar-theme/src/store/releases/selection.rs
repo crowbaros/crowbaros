@@ -41,10 +41,12 @@ pub struct Installation {
     pub root: PathBuf,
     pub selection: Selection,
     pub release: Release,
+    /// The SHA-256 of the index file, which a [`ReleaseRef`] to this edition names.
+    pub index: String,
 }
 
 impl Release {
-    /// Identify the catalog projection, including its parent pins and provenance.
+    /// Identify the index this release would be written as. An installed one has [`Installation::index`].
     pub fn index_digest(&self, id: &str) -> Option<String> {
         Some(files::digest(&self.index(id)?))
     }
@@ -74,8 +76,8 @@ impl ReleaseRef {
             root = root.join(VERSIONS).join(&self.index);
         }
         crowbar_fs::refuse_symlink_ancestors(&root).ok()?;
-        let release = Release::read(&root, id)?;
-        (release.index_digest(id)? == self.index).then_some((root, release))
+        let (release, digest) = Release::read(&root, id)?;
+        (digest == self.index).then_some((root, release))
     }
 }
 
@@ -108,16 +110,18 @@ impl Installation {
         validate_slug(id).ok()?;
         let dir = store.releases_dir().join(id);
         let selection = Selection::read(&dir)?;
-        let (root, release) = if let Some(current) = &selection.current {
-            current.read(store, id)?
+        let (root, release, index) = if let Some(current) = &selection.current {
+            let (root, release) = current.read(store, id)?;
+            (root, release, current.index.clone())
         } else {
-            let release = Release::read(&dir, id)?;
-            (dir, release)
+            let (release, index) = Release::read(&dir, id)?;
+            (dir, release, index)
         };
         Some(Installation {
             root,
             selection,
             release,
+            index,
         })
     }
 
@@ -136,7 +140,7 @@ impl Installation {
 }
 
 impl Selection {
-    /// Publish a single catalog decision without writing the active appearance or its history.
+    /// Publish a single catalog decision without writing the active appearance.
     pub fn publish(&self, writer: &AppearanceLock, id: &str, expected: &Installation) -> io::Result<()> {
         let changed = || io::Error::new(io::ErrorKind::WouldBlock, "The release changed. Review it again.");
         if writer.store.installation(id).as_ref() != Some(expected)

@@ -5,8 +5,6 @@ mod background;
 mod bar;
 mod dock;
 
-#[cfg(test)]
-pub(crate) use background::background_asset;
 pub(crate) use background::{finish_transition, open_backgrounds, sync_native, transition};
 pub(crate) use bar::{Bar, MarkRoom, recording_width};
 #[cfg(test)]
@@ -23,50 +21,20 @@ pub(crate) use dock::{toggle_dock_menu, toggle_minimized_overflow};
 #[cfg(test)]
 mod tests {
     use super::{
-        DockMenuWindow, DockPinState, WorkspaceOccupancy, background_asset, bar_workspaces, dock_menu_window_subtitle,
-        dock_menu_windows, dock_pin_state, workspace_occupancy,
+        DockMenuWindow, DockPinState, WorkspaceOccupancy, bar_workspaces, dock_menu_window_subtitle, dock_menu_windows,
+        dock_pin_state, workspace_occupancy,
     };
     use crate::catalog::AppEntry;
     use crate::compositor;
-    use crate::theme::{Preferences, Wallpaper};
+    use crate::theme::Wallpaper;
     use crate::ui::asset;
     use std::path::PathBuf;
 
     #[test]
-    fn background_asset_follows_wallpaper_and_studio_neutral_canvas() {
-        assert_eq!(background_asset(&Preferences::default(), None), Some("wallpaper.png"));
-        assert_eq!(
-            background_asset(
-                &Preferences {
-                    wallpaper: Wallpaper::Nightwatch,
-                    ..Default::default()
-                },
-                None
-            ),
-            Some("nightwatch.png")
-        );
-        assert_eq!(
-            background_asset(
-                &Preferences {
-                    wallpaper: Wallpaper::QuietSignal,
-                    ..Default::default()
-                },
-                None
-            ),
-            Some("quiet-signal.png")
-        );
-        assert_eq!(
-            background_asset(
-                &Preferences {
-                    wallpaper: Wallpaper::QuietSignal,
-                    studio: true,
-                    ..Default::default()
-                },
-                None
-            ),
-            None
-        );
-        assert!(asset("quiet-signal.png").is_file());
+    fn every_built_in_wallpaper_has_its_picture() {
+        for wallpaper in Wallpaper::ALL {
+            assert!(asset(wallpaper.asset_name()).is_file(), "{wallpaper}");
+        }
     }
 
     #[test]

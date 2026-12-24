@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context as _, bail};
 use crowbar_protocol::recorder::{Source, State, Target};
+use crowbar_theme::{Theme, builtin::nullkeel_dark};
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use super::bar::{bar_snapshot, bar_theme_catalog, bar_threads};
+use super::bar::{bar_snapshot, bar_theme_catalog, bar_threads, built_in_theme};
 use crate::{
     agent::{AgentController, AgentViewSnapshot},
     capture::FrozenOutput,
@@ -18,7 +19,7 @@ use crate::{
     model::{Model, ModelInit},
     record,
     recorder::{self, Client, Input, Sight},
-    theme::{Preferences, Theme},
+    theme::ThemeCatalog,
     ui::{self, Assets, BAR_HEIGHT, layer},
     unlock::UnlockClient,
 };
@@ -64,16 +65,13 @@ pub(super) fn record_options(args: Vec<String>) -> anyhow::Result<RecordOptions>
     }
     let mut out = RecordOptions {
         scene,
-        theme: Theme::Dark,
+        theme: nullkeel_dark(),
         large_text: false,
     };
     while let Some(flag) = args.next() {
         let value = args.next().with_context(|| format!("{flag} needs a value"))?;
         match (flag.as_str(), value.as_str()) {
-            ("--theme", "dark") => out.theme = Theme::Dark,
-            ("--theme", "light") => out.theme = Theme::Light,
-            ("--theme", "warm-paper") => out.theme = Theme::WarmPaper,
-            ("--theme", other) => bail!("No theme {other}: dark, light, or warm-paper"),
+            ("--theme", name) => out.theme = built_in_theme(name)?,
             ("--text", "default") => out.large_text = false,
             ("--text", "large") => out.large_text = true,
             ("--text", other) => bail!("No text size {other}: default or large"),
@@ -232,7 +230,7 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
 /// Shows recording in a scene: `--record-gallery <scene>`.
 pub(crate) fn run_record(args: Vec<String>) -> anyhow::Result<()> {
     let options = record_options(args)?;
-    let mut themes = bar_theme_catalog(options.theme)?;
+    let mut themes = bar_theme_catalog(&options.theme);
     if options.large_text {
         themes.active.text_size = crowbar_theme::typography::TextSize::STOPS[7];
     }
@@ -240,7 +238,7 @@ pub(crate) fn run_record(args: Vec<String>) -> anyhow::Result<()> {
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
         ui::bind_keys(cx);
-        let model = record_model(options.theme, themes, tx, cx);
+        let model = record_model(themes, tx, cx);
         let bar_model = model.clone();
         let _ = cx.open_window(
             layer(
@@ -262,12 +260,7 @@ pub(crate) fn run_record(args: Vec<String>) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) fn record_model(
-    theme: Theme,
-    themes: crate::theme::ThemeCatalog,
-    tx: events::Sender,
-    cx: &mut App,
-) -> Entity<Model> {
+pub(super) fn record_model(themes: ThemeCatalog, tx: events::Sender, cx: &mut App) -> Entity<Model> {
     let controller = AgentController::new(true);
     let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
         state: controller.state().clone(),
@@ -275,10 +268,6 @@ pub(super) fn record_model(
     }));
     let model = cx.new(|_| {
         Model::new(ModelInit {
-            preferences: Preferences {
-                theme,
-                ..crate::theme::before_any_is_read()
-            },
             agent: controller,
             agent_tx: None,
             agent_view,
@@ -298,7 +287,8 @@ pub(super) fn record_model(
 #[cfg(test)]
 mod tests {
     use super::{RECORD_SCENES, SETTLE, bar_theme_catalog, record_model, record_options, stage};
-    use crate::{chrome, events, recorder, theme::Theme};
+    use crate::{chrome, events, recorder};
+    use crowbar_theme::builtin::nullkeel_dark;
     use gpui::TestAppContext;
 
     #[test]
@@ -306,7 +296,10 @@ mod tests {
         for name in RECORD_SCENES {
             let args = [name, "--theme", "light", "--text", "large"].map(String::from);
             let options = record_options(args.to_vec()).unwrap();
-            assert_eq!((options.scene.as_str(), options.theme), (name, Theme::Light));
+            assert_eq!(
+                (options.scene.as_str(), options.theme.id.as_str()),
+                (name, "nullkeel-light")
+            );
             assert!(options.large_text);
         }
         for bad in [
@@ -328,7 +321,7 @@ mod tests {
             let (tx, _rx) = events::channel();
             let model = cx.update(|cx| {
                 crowbar_ui::load_fonts(cx);
-                record_model(Theme::Dark, bar_theme_catalog(Theme::Dark).unwrap(), tx, cx)
+                record_model(bar_theme_catalog(&nullkeel_dark()), tx, cx)
             });
             cx.add_window(|_, _| chrome::Bar { model: model.clone() });
             cx.update(|cx| stage(&model, name, cx)).unwrap();

@@ -416,14 +416,14 @@ def launcher_entries(session):
     with (session.backup_config(APPEARANCE_CONFIG),
           session.backup_config(('crowbaros/launcher.json',), under='.local/state')):
         portal._save_dark(session)
-        session.wait('the shell follows Dark', lambda: 'SHELL appearance theme=Dark' in session.shell_log())
+        session.wait('the shell follows Dark', lambda: 'SHELL theme=nullkeel-dark' in session.shell_log())
         _write_entry(session)
         try:
             _in_theme(session, 'dark')
             portal._open_settings(session)
             portal._choose(session, 'Light', [[('tab',), ('spc',)], [('tab',), ('tab',), ('spc',)]])
             portal._close_settings(session)
-            session.wait('the shell follows Light', lambda: 'SHELL appearance theme=Light' in session.shell_log())
+            session.wait('the shell follows Light', lambda: 'SHELL theme=nullkeel-light' in session.shell_log())
             time.sleep(2)
             session.run('sv restart crowbar-shell')
             session.ready()

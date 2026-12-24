@@ -5,15 +5,15 @@ use crate::{Icon, IconPalette};
 use crowbar_theme::{
     color::selection_background,
     contrast_ratio, ensure_contrast,
-    icons::{FolderColor, ResolvedIcons},
+    icons::{FolderColor, IconStyle},
 };
 use gpui::{Svg, prelude::*, px, rgb, svg};
 
 impl UiPalette {
-    pub fn with_icons(mut self, icons: ResolvedIcons) -> Self {
+    pub fn with_icons(mut self, icons: IconStyle) -> Self {
         self.icons = IconPalette {
-            treatment: icons.treatment.value,
-            folder: self.folder_ink(icons.folder.value),
+            treatment: icons.treatment,
+            folder: self.folder_ink(icons.folder),
         };
         self
     }

@@ -4,7 +4,7 @@ use super::{Browser, Choice};
 use crate::{
     compositor::CompositorClient,
     launcher_client::{
-        LauncherClient, THEME_STUDIO_DESKTOP,
+        LauncherClient,
         switcher::{PendingPreview, PictureKey},
     },
     theme_catalog::{Preview, Recovery},
@@ -13,7 +13,7 @@ use crowbar_actions::{
     ActionError, ErrorKind,
     appearance::{ConnectedTrial, ThemePreviewArgs},
 };
-use crowbar_protocol::launcher::{ThemeApplied, ThemeHint, TrialReview};
+use crowbar_protocol::launcher::{ThemeApplied, TrialReview};
 use gpui::{App, Context, Task, Window};
 use std::{sync::Arc, time::Duration};
 
@@ -93,24 +93,20 @@ impl Live {
 }
 
 pub(crate) enum Operation {
-    Favorite(ThemeHint, bool),
+    Favorite(String, bool),
     Follow { id: String, revision: u64, picture: String },
-    Customize(Option<Arc<ConnectedTrial>>),
-    Create,
+    ThemeStudio(Option<String>),
     Keep(Arc<ConnectedTrial>),
 }
 
 impl Operation {
     fn execute(&self, client: &LauncherClient, compositor: &CompositorClient) -> anyhow::Result<Option<ThemeApplied>> {
         match self {
-            Self::Favorite(hint, favorite) => client.favorite_theme(hint, *favorite)?,
+            Self::Favorite(id, favorite) => client.favorite_theme(id, *favorite)?,
             Self::Follow { id, revision, picture } => {
                 return client.follow_theme_wallpaper(id, *revision, picture).map(Some);
             }
-            Self::Customize(owner) => {
-                client.customize(owner.as_ref().map(|trial| trial.info().trial_id.clone()), compositor)?;
-            }
-            Self::Create => client.launch_desktop_sync(THEME_STUDIO_DESKTOP, compositor)?,
+            Self::ThemeStudio(id) => client.launch_theme_studio(id.as_deref(), compositor)?,
             Self::Keep(owner) => return client.keep_preview(owner).map(Some),
         }
         Ok(None)
@@ -120,8 +116,7 @@ impl Operation {
         match self {
             Self::Favorite(..) => "Could not update favorites. Try again.",
             Self::Follow { .. } => "Could not restore the theme wallpaper. Check the picture and try again.",
-            Self::Customize(..) => "Could not open this choice in Appearance. Try again.",
-            Self::Create => "Could not open Theme Studio. Try again.",
+            Self::ThemeStudio(..) => "Could not open Theme Studio. Try again.",
             Self::Keep(..) => "Could not confirm the save. Check the current theme and try again.",
         }
     }
@@ -246,7 +241,7 @@ impl Browser {
             && catalog.active_in_catalog
             && catalog.active.theme_id == receipt.theme_id
             && catalog.active.background == receipt.background
-            && (receipt.keeps_photo || m.preferences.studio || pixels))
+            && (receipt.keeps_photo || pixels))
             .then_some(live)
     }
 
@@ -362,7 +357,6 @@ impl Browser {
         let choice = &pending.choice;
         let hint = self.hint(choice.index)?;
         let args = ThemePreviewArgs {
-            draft: None,
             id: hint.id.clone(),
             background: choice.background.clone(),
         };
@@ -395,12 +389,16 @@ impl Browser {
         if self.busy {
             return;
         }
-        let handoff = match &action {
-            Operation::Keep(owner) | Operation::Customize(Some(owner)) => {
+        let kept = match &action {
+            Operation::Keep(owner) => {
                 let Some(live) = self.displayed(cx).filter(|live| Arc::ptr_eq(&live.owner, owner)) else {
                     return;
                 };
                 Some(live.preview.clone())
+            }
+            Operation::ThemeStudio(_) => {
+                self.cancel(cx);
+                None
             }
             _ => None,
         };
@@ -413,16 +411,16 @@ impl Browser {
         let client = model.read(cx).launcher_client.clone();
         let compositor = model.read(cx).compositor.clone();
         let work = cx.background_executor().spawn(async move {
-            let result = if handoff.as_ref().is_some_and(|preview| !preview.current()) {
+            let result = if kept.as_ref().is_some_and(|preview| !preview.current()) {
                 Err(anyhow::anyhow!("Preview ended"))
             } else {
                 action.execute(&client, &compositor)
             };
-            (action, result, handoff)
+            (action, result, kept)
         });
         cx.spawn_in(w, async move |view, cx| {
-            let (action, result, handoff) = work.await;
-            if let Some(preview) = handoff {
+            let (action, result, kept) = work.await;
+            if let Some(preview) = kept {
                 model.update(cx, |m, cx| {
                     if m.cancellable_preview && m.trial_sequence.is_some_and(|seq| preview.matches(seq)) {
                         if result.is_ok() {
@@ -455,8 +453,8 @@ impl Browser {
                     }
                     (action, Ok(_)) => {
                         match &action {
-                            Operation::Favorite(hint, favorite) => browser.mark(hint, *favorite),
-                            Operation::Keep(_) | Operation::Customize(Some(_)) => browser.live = None,
+                            Operation::Favorite(id, favorite) => browser.mark(id, *favorite),
+                            Operation::Keep(_) => browser.live = None,
                             _ => {}
                         }
                         this.finished(action, w, cx);

@@ -110,7 +110,7 @@ cargo test --locked --all-features -p crowbar-theme --test families bundles::one
 
 The [family tests](../../tests/families/bundles/one_dark.rs) resolve both variants with an
 empty catalog, verify every mapped color and reopen flattened copies
-with and without art. Both variants pass all 76 shared checks, including
+with and without art. Both variants pass all 70 shared checks, including
 focus, status, terminal and overlay fallbacks. Validation reports no warnings.
 The table rounds ratios down to three decimals.
 

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-use super::revision::{lock, read_locked, store_error};
-use super::{
-    AppearanceError, AppearanceField, AppearancePaths, AppearanceRevision, PersonalPicture, SaveResult,
-    WallpaperOrigin, store::saved,
-};
+use super::{PersonalPicture, WallpaperOrigin};
 use crate::ActionError;
 use crowbar_theme::{
     artwork::{self, Recipe},
     images,
-    store::{WallpaperEdit, read_recipe},
+    store::read_recipe,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -197,16 +193,6 @@ pub(super) fn encode(origin: WallpaperOrigin, width: u32, height: u32, pixels: &
         .map_err(ActionError::invalid_input)
 }
 
-/// Pin a local image without keeping its source path.
-pub fn pin_wallpaper(
-    paths: &AppearancePaths,
-    expected: &AppearanceRevision,
-    path: &Path,
-) -> Result<SaveResult, AppearanceError> {
-    let photo = PersonalPicture::read(path)?;
-    replace_checked(paths, expected, Some(&photo.0), &[AppearanceField::Wallpaper])
-}
-
 impl PersonalPicture {
     pub fn preview(&self) -> Result<BackgroundPreview, ActionError> {
         BackgroundPreview::stored(&self.0)
@@ -223,60 +209,4 @@ impl PersonalPicture {
         let bytes = encode(WallpaperOrigin::Personal, image.width(), image.height(), image.as_raw())?;
         Ok(Self(Arc::new(bytes)))
     }
-}
-
-/// Publish bounded, normalized RGBA pixels supplied by the person.
-pub fn set_personal_wallpaper(
-    paths: &AppearancePaths,
-    expected: &AppearanceRevision,
-    width: u32,
-    height: u32,
-    pixels: &[u8],
-) -> Result<(), AppearanceError> {
-    let bytes = encode(WallpaperOrigin::Personal, width, height, pixels)?;
-    replace_checked(paths, expected, Some(&bytes), &[AppearanceField::Wallpaper]).map(drop)
-}
-
-/// Restore the built-in choice only if the picture has not changed.
-pub fn restore_wallpaper(paths: &AppearancePaths, expected: &AppearanceRevision) -> Result<(), AppearanceError> {
-    replace_checked(paths, expected, None, &[AppearanceField::Wallpaper]).map(drop)
-}
-
-pub(super) fn builtin_digest(asset: &Path) -> Result<[u8; 32], ActionError> {
-    let unavailable =
-        || ActionError::unavailable("The built-in wallpaper is missing or damaged. Your picture is still pinned.");
-    let bytes = images::read(asset).map_err(|_| unavailable())?;
-    images::validate(&bytes).map_err(|_| unavailable())?;
-    Ok(Sha256::digest(&bytes).into())
-}
-
-pub(super) fn follow_builtin(
-    paths: &AppearancePaths,
-    expected: &AppearanceRevision,
-    asset: &Path,
-) -> Result<SaveResult, AppearanceError> {
-    let digest = builtin_digest(asset)?;
-    let mut lock = lock(paths)?;
-    let (current, _) = read_locked(paths, &lock);
-    expected.check(&current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
-    if builtin_digest(asset)? != digest {
-        return Err(ActionError::conflict("The built-in wallpaper changed. Review it and try again.").into());
-    }
-    lock.commit(current.preferences(), None, WallpaperEdit::Restore)
-        .map_err(store_error)?;
-    Ok(saved(paths, lock, None))
-}
-
-fn replace_checked(
-    paths: &AppearancePaths,
-    expected: &AppearanceRevision,
-    bytes: Option<&[u8]>,
-    fields: &[AppearanceField],
-) -> Result<SaveResult, AppearanceError> {
-    let mut lock = lock(paths)?;
-    let (current, _) = read_locked(paths, &lock);
-    expected.check(&current, fields)?;
-    let change = bytes.map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
-    lock.commit(current.preferences(), None, change).map_err(store_error)?;
-    Ok(saved(paths, lock, None))
 }

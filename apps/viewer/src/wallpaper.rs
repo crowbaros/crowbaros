@@ -82,6 +82,7 @@ fn change_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_actions::appearance::{AppearanceChange, WallpaperChange};
     use crowbar_theme::wallpaper;
     use std::{fs, path::Path};
 
@@ -201,16 +202,18 @@ mod tests {
                 .unwrap();
         }
         let palette = crowbar_theme::builtin::nord();
-        let design = appearance::save_custom_theme(
+        let design = store
+            .save_custom_theme("Harbor", palette.colors, palette.appearance, &[first, second])
+            .unwrap();
+        appearance::apply(
             &paths,
-            "Harbor",
-            palette.colors,
-            palette.appearance,
-            &[first, second],
-            false,
+            &AppearanceChange {
+                theme: Some(design.id),
+                wallpaper: Some(WallpaperChange::Background("second.png".into())),
+                ..Default::default()
+            },
         )
         .unwrap();
-        appearance::apply_theme_result(&paths, &design.id, Some("second.png")).unwrap();
         save_in(&paths, &example(), 1).unwrap();
         let pinned = store.display_appearance().unwrap();
         assert!(pinned.wallpaper_pinned());

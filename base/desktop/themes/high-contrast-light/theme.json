@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "high-contrast-light",
+  "name": "High Contrast Light",
+  "author": "CrowbarOS",
+  "appearance": "light",
+  "colors": {
+    "canvas": "#ffffff",
+    "surface": "#f7f7f7",
+    "surface_elevated": "#f0f0f0",
+    "text": "#000000",
+    "muted": "#292929",
+    "line": "#6a6a6a",
+    "accent": "#003545",
+    "on_accent": "#ffffff",
+    "focus": "#00174d",
+    "danger": "#730019",
+    "warning": "#572b00",
+    "success": "#003e1f",
+    "ansi": [
+      "#000000",
+      "#870020",
+      "#005530",
+      "#693900",
+      "#003a87",
+      "#641972",
+      "#00515b",
+      "#404040",
+      "#202020",
+      "#630018",
+      "#003818",
+      "#4a2500",
+      "#002659",
+      "#440957",
+      "#003740",
+      "#545454"
+    ]
+  },
+  "backgrounds": [
+    "white.png",
+    "quiet-signal.png"
+  ]
+}

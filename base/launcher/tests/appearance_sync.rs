@@ -3,7 +3,7 @@
 mod bus;
 
 use bus::{Bus, OPT_IN};
-use crowbar_actions::appearance::{self, AppStatus, AppearancePaths, AppearanceSetArgs, NoAnimations, Theme};
+use crowbar_actions::appearance::{self, AppStatus, AppearanceChange, AppearancePaths};
 use std::{
     collections::HashMap,
     fs,
@@ -57,18 +57,14 @@ fn an_existing_terminal_can_refuse_a_reload_and_accept_a_retry_without_another_s
         "config-file = ../crowbaros/ghostty.conf\n",
     )
     .unwrap();
-    let save = |theme| {
-        appearance::set_with_motion(
-            &paths,
-            &AppearanceSetArgs {
-                theme: Some(theme),
-                ..Default::default()
-            },
-            &NoAnimations,
-        )
-        .unwrap()
+    let save = |theme: &str| {
+        let change = AppearanceChange {
+            theme: Some(theme.into()),
+            ..Default::default()
+        };
+        appearance::apply(&paths, &change).unwrap()
     };
-    assert_eq!(save(Theme::Dark).applications.unwrap().ghostty, AppStatus::NotRunning);
+    assert_eq!(save("nullkeel-dark").applications.ghostty, AppStatus::NotRunning);
     let reject = Arc::new(AtomicBool::new(true));
     let _service = zbus::blocking::connection::Builder::address(bus.address().as_str())
         .unwrap()
@@ -84,8 +80,8 @@ fn an_existing_terminal_can_refuse_a_reload_and_accept_a_retry_without_another_s
         .unwrap()
         .build()
         .unwrap();
-    let saved = save(Theme::Light);
-    assert_eq!(saved.applications.unwrap().ghostty, AppStatus::ReloadFailed);
+    let saved = save("nullkeel-light");
+    assert_eq!(saved.applications.ghostty, AppStatus::ReloadFailed);
     let warning = saved.theme_sync_warning.unwrap();
     assert!(warning.contains("Appearance saved") && warning.contains("Ghostty") && warning.contains("restart"));
     assert!(!warning.contains('/') && !warning.contains("declined"));

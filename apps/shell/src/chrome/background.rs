@@ -90,7 +90,7 @@ pub(crate) fn transition(
     cx: &mut Context<Model>,
 ) {
     let switched = m.wallpaper_info != saved.wallpaper
-        || (picture.is_none() && m.preferences.wallpaper != saved.preferences.wallpaper);
+        || (picture.is_none() && m.builtin_wallpaper() != saved.catalog.active.builtin_wallpaper);
     let choice = switched
         || saved.trial_sequence != m.trial_sequence
         || m.themes
@@ -100,14 +100,12 @@ pub(crate) fn transition(
     let immediate = rapid
         || saved.wallpaper.as_ref() != picture.map(|p| &p.info)
         || m.wallpaper_info.as_ref() != m.wallpaper.as_ref().map(|p| &p.info)
-        || saved.preferences.skip_transitions()
+        || saved.preferences.reduced_motion
         || cx.reduce_motion()
         || m.lock.is_some()
         || !m.snapshot.connected
         || m.snapshot.locked
-        || returning
-        || native::in_studio(Some(&saved.catalog), saved.preferences.studio)
-        || native::in_studio(m.themes.as_ref(), m.preferences.studio);
+        || returning;
     if !choice && !immediate {
         return;
     }
@@ -122,10 +120,10 @@ pub(crate) fn transition(
     let old = match &m.wallpaper {
         Some(old) => Picture::Supplied(old.image.clone()),
         None => {
-            let Some(image) = builtin(m.preferences.wallpaper, cx) else {
+            let Some(image) = builtin(m.builtin_wallpaper(), cx) else {
                 return;
             };
-            Picture::Builtin(m.preferences.wallpaper, image)
+            Picture::Builtin(m.builtin_wallpaper(), image)
         }
     };
     let layers: Vec<_> = exact_layers(cx)
@@ -135,7 +133,7 @@ pub(crate) fn transition(
             (layer.shown == Some(image.as_ref().unwrap_or_else(|| old.image()).id)).then_some((handle, size))
         })
         .collect();
-    if layers.is_empty() || (picture.is_none() && builtin(saved.preferences.wallpaper, cx).is_none()) {
+    if layers.is_empty() || (picture.is_none() && builtin(saved.catalog.active.builtin_wallpaper, cx).is_none()) {
         return;
     }
     let timer = cx.background_executor().timer(FADE);
@@ -182,7 +180,7 @@ pub(crate) fn sync_native(model: &Entity<Model>, cx: &mut App) {
                 m.motion.finish(cx);
             }
         }
-        let art = native::selected(m.wallpaper.as_ref(), m.themes.as_ref(), m.preferences.studio);
+        let art = native::selected(m.wallpaper.as_ref(), m.themes.as_ref());
         m.native.sync(art, layers.into_iter().map(|(_, size)| size))
     });
     for image in evicted {
@@ -238,16 +236,6 @@ fn background_options(display_id: DisplayId) -> WindowOptions {
             KeyboardInteractivity::None,
         )
     }
-}
-
-pub(crate) fn background_asset(
-    preferences: &theme::Preferences,
-    catalog: Option<&theme::ThemeCatalog>,
-) -> Option<&'static str> {
-    if native::in_studio(catalog, preferences.studio) {
-        return None;
-    }
-    Some(preferences.wallpaper.asset_name())
 }
 
 struct Background {
@@ -324,13 +312,9 @@ impl Render for Background {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.shown.take();
         let m = self.model.read(cx);
-        if background_asset(&m.preferences, m.themes.as_ref()).is_none() {
-            self.retain_restored(None, window);
-            return div().size_full().bg(rgb(m.palette().canvas));
-        }
         let desktop = div().relative().size_full().overflow_hidden().bg(rgb(lock::LOCK_VOID));
         let mut picture = picture_for_layer(
-            m.preferences.wallpaper,
+            m.builtin_wallpaper(),
             m.wallpaper.as_ref().map(|current| current.image.clone()),
             window,
             cx,
@@ -343,12 +327,8 @@ impl Render for Background {
             native = native.filter(|frame| shown == Some(frame.id));
             if native.is_none() && picture.as_ref().is_none_or(|p| shown != Some(p.image().id)) {
                 let crate::theme_catalog::Update { saved, image } = m.committed_appearance(cx);
-                if native::in_studio(Some(&saved.catalog), saved.preferences.studio) {
-                    self.retain_restored(None, window);
-                    return div().size_full().bg(rgb(saved.catalog.active.colors.canvas));
-                }
                 restored = image.map(|image| image.image);
-                picture = picture_for_layer(saved.preferences.wallpaper, restored.clone(), window, cx);
+                picture = picture_for_layer(saved.catalog.active.builtin_wallpaper, restored.clone(), window, cx);
             }
         }
         self.retain_restored(restored, window);

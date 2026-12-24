@@ -51,8 +51,8 @@ fn a_folder_installs_all_variants_together_without_switching_the_desktop() {
             .iter()
             .find(|e| e["id"] == id)
             .unwrap();
-        assert_eq!(entry["personal_theme"], false);
-        assert_eq!(entry["theme"], tone);
+        assert_eq!(entry["origin"], "installed");
+        assert_eq!(entry["appearance"], tone);
     }
     let applied = success(&home, &["theme", "apply", "harbor-day", "--json"]);
     assert_eq!(applied["theme_id"], "harbor-day");
@@ -207,7 +207,7 @@ fn an_omarchy_folder_is_refused_with_the_import_that_accepts_it() {
     fs::create_dir_all(root.join("backgrounds")).unwrap();
     fs::write(
         root.join("colors.toml"),
-        include_str!("../../../../src/appearance/drafts/tests/omarchy/colors.toml"),
+        include_str!("../../../../src/appearance/library/tests/omarchy/colors.toml"),
     )
     .unwrap();
     fs::write(root.join("hyprland.conf"), "general {}").unwrap();
@@ -221,12 +221,17 @@ fn an_omarchy_folder_is_refused_with_the_import_that_accepts_it() {
     assert!(!message.contains(path));
     assert_eq!(success(&home, &["theme", "list", "--json"]), before);
 
-    let draft = success(
+    let theme = success(
         &home,
         &["theme", "create", "Bay", "--import", "omarchy", path, "--json"],
     );
-    assert_eq!(draft["id"], "bay");
-    assert_eq!(success(&home, &["theme", "list", "--json"]), before);
+    assert_eq!(theme["id"], "bay");
+    let after = success(&home, &["theme", "list", "--json"]);
+    assert_eq!(after["active"], before["active"]);
+    assert_eq!(
+        after["themes"].as_array().unwrap().len(),
+        before["themes"].as_array().unwrap().len() + 1
+    );
 
     fs::write(root.join("theme.json"), serde_json::to_vec(&harbor()).unwrap()).unwrap();
     let message = refuse(&home, &install, "invalid-input");
@@ -309,7 +314,7 @@ fn local_archives_pin_the_original_bytes_and_preserve_legacy_background_order() 
         fs::write(path, &bytes).unwrap();
         let report = success(&home, &args);
         assert_eq!(report["sha256"], digest);
-        assert_eq!(report["variants"], json!({"warm-paper":id}));
+        assert_eq!(report["variants"], json!({"light":id}));
         assert!(report["version"].is_null());
         let theme = store.get_theme(id).unwrap();
         assert_eq!(theme.backgrounds, ["z.png", "a.png"]);

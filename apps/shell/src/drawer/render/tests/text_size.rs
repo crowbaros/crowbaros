@@ -62,7 +62,6 @@ fn the_turns_the_composer_and_the_thread_list_follow_the_text_size_without_overl
         let model = new_thread_before_inventory(cx);
         model.update(cx, |m, _| {
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-            catalog.active = crate::theme::embedded(&m.preferences);
             catalog.active.text_size = text;
             m.themes = Some(catalog);
         });
@@ -339,7 +338,6 @@ fn staged(
     let model = new_thread_before_inventory(cx);
     model.update(cx, |m, _| {
         let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;
-        catalog.active = crate::theme::embedded(&m.preferences);
         catalog.active.text_size = text_size(stop);
         m.themes = Some(catalog);
     });

@@ -127,7 +127,7 @@ may produce different bytes.
 
 The [offline tests](../../tests/families/bundles/dracula.rs) check the mapping, both
 standalone palettes without art, credits and artwork. Each variant passed
-all 76 [review checks](../../src/review/mod.rs) without warnings, including
+all 70 [review checks](../../src/review/mod.rs) without warnings, including
 reduced effects, missing blur, reduced motion and high contrast.
 
 | Minimum contrast | Dracula Classic | Alucard Classic |

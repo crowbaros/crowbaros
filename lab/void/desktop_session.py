@@ -28,7 +28,7 @@ def service_log(service):
 void_base = guest.void_base
 APPEARANCE_CONFIG = void_base.boot_checks_mod.APPEARANCE_CONFIG
 
-CANVAS = {'dark': (0x08, 0x0d, 0x12), 'light': (0xf4, 0xf7, 0xf9), 'warm-paper': (0xf7, 0xf2, 0xe8)}
+CANVAS = {'dark': (0x08, 0x0d, 0x12), 'light': (0xf4, 0xf7, 0xf9), 'black': (0, 0, 0), 'warm-paper': (0xf7, 0xf2, 0xe8)}
 # Unobscured drawer-background pixel on 1280x960 (right third, below text, above footer).
 DRAWER_POINT = (1250, 700)
 AGENT_SUMMON = ('meta_l', 'l')
@@ -456,8 +456,8 @@ class DesktopSession:
         return self.crowbar_command('appearance', *args)
 
     def save_appearance(self, theme, reduced_motion):
-        self.run(self.appearance_command('set', '--theme', theme, '--wallpaper', 'signal-feather',
-                                         '--studio', 'false', '--reduced-motion', str(reduced_motion).lower()))
+        self.run(self.appearance_command('set', '--theme', 'nullkeel-' + theme, '--wallpaper', 'signal-feather.png',
+                                         '--reduced-motion', str(reduced_motion).lower()))
 
     def preferences(self):
         folder = shlex.quote(self.person()[1] + '/.config/crowbaros')
@@ -469,24 +469,15 @@ class DesktopSession:
         person, home = self.person()
         return json.loads(self.python(f"""
 from pathlib import Path
-import hashlib, json, re
+import json
 
-folder = Path({home!r}) / '.config/crowbaros/appearance'
-active = json.loads((folder / 'active.json').read_bytes())
-record = active['record']
-if not re.fullmatch('[0-9a-f]{{64}}', record):
-    raise ValueError('Invalid appearance record ID')
-data = (folder / f'revision-{{record}}.json').read_bytes()
-if hashlib.sha256(data).hexdigest() != record:
-    raise ValueError('Damaged appearance record')
-choice = json.loads(data)
-if active.get('schema_version') != 2 or choice.get('schema_version') != 2:
+saved = json.loads((Path({home!r}) / '.config/crowbaros/appearance/active.json').read_bytes())
+if saved.get('schema_version') != 3:
     raise ValueError('Unsupported appearance version')
-if choice['revision'] != active['revision']:
-    raise ValueError('The appearance revision does not match its reference')
-design = choice['design']
-print(json.dumps({{'revision': choice['revision'], 'theme_id': design['theme_id'], 'colors': design['colors'],
-                  'background': choice['background']['filename']}}))
+theme = saved['desktop']['theme']
+background = saved['desktop']['wallpaper']['background']
+print(json.dumps({{'revision': saved['revision'], 'theme_id': theme['id'], 'colors': theme['colors'],
+                  'background': background and background['filename']}}))
 """, person))
 
     def displays(self, request):

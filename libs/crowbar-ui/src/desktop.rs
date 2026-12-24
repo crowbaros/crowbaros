@@ -98,7 +98,7 @@ fn chrome(p: Palette, scale: f32, style: SurfaceStyle) -> Div {
                 .justify_between()
                 .h(s(f32::from(style.bar_height) * 0.375))
                 .px(s(6.))
-                .bg(p.surface_fill(style))
+                .bg(rgb(p.canvas))
                 .child(
                     div()
                         .flex()
@@ -110,14 +110,14 @@ fn chrome(p: Palette, scale: f32, style: SurfaceStyle) -> Div {
                 .child(line(20. * scale, 2. * scale, p.muted)),
         )
         .child(
-            material(div(), style, scale, p.surface_edge(style))
+            material(div(), style, scale, p.line)
                 .mb(s(3.))
                 .flex()
                 .items_center()
                 .gap(s(1. + f32::from(style.gap) / 2.))
                 .h(s(10.))
                 .px(s(3.))
-                .bg(p.surface_fill(style))
+                .bg(rgb(p.canvas))
                 .children(
                     [p.accent, p.text, p.muted, p.focus, p.text]
                         .map(|c| div().size(s(f32::from(style.dock_icon) / 4.)).rounded(s(1.)).bg(rgb(c))),
@@ -231,24 +231,18 @@ mod tests {
 
     #[gpui::test]
     fn the_scene_paints_the_window_edges_bar_and_dock_at_the_chosen_density(cx: &mut gpui::TestAppContext) {
-        use crowbar_theme::style::{
-            Density,
-            Effects::{Automatic, Full, Minimal},
-            Style, StyleSettings,
-        };
+        use crowbar_theme::style::{Density, Style, StyleSettings};
 
         let (sample, cx) = cx.add_window_view(|_, _| StyledSample(StyleSettings::default()));
-        for (style, density, effects, radius, border, bar, icon, alpha) in [
-            (Style::Classic, Density::Compact, Automatic, 2., 2., 15., 8., 1.),
-            (Style::Glass, Density::Spacious, Full, 10., 1., 18., 12., 0.9),
-            (Style::Glass, Density::Spacious, Minimal, 10., 1., 18., 12., 1.),
-            (Style::Sharp, Density::Comfortable, Automatic, 0., 1., 18., 10., 1.),
-            (Style::Soft, Density::Comfortable, Automatic, 14., 0., 18., 10., 1.),
+        for (style, density, radius, border, bar, icon) in [
+            (Style::Crowbar, Density::Compact, 8., 1., 15., 8.),
+            (Style::Minimal, Density::Spacious, 4., 0., 18., 12.),
+            (Style::Sharp, Density::Comfortable, 0., 1., 18., 10.),
+            (Style::Soft, Density::Comfortable, 14., 0., 18., 10.),
         ] {
             sample.update(cx, |sample, cx| {
                 sample.0.style = style;
                 sample.0.density = density;
-                sample.0.effects = effects;
                 cx.notify();
             });
             cx.run_until_parked();
@@ -293,7 +287,7 @@ mod tests {
                         q.bounds.size.width >= px(380.).scale(scale) && q.bounds.size.height == px(bar).scale(scale)
                     })
                     .unwrap();
-                assert!((top.background.as_solid().unwrap().a - alpha).abs() < 0.001);
+                assert_eq!(top.background.as_solid(), Some(rgb(0).into()));
                 assert_eq!(
                     quads
                         .iter()

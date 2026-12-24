@@ -97,31 +97,30 @@ links none of what is here (`xtask` checks it,
   reply before displaying the snapshot. Omission means false. The flag
   identifies a shell preview. Trial IDs stay private.
   The shell's `browse_themes` and `theme_thumbnail`
-  return a bounded `ThemeGuide` and `ThemePicture`. Each `ThemeHint` can
-  carry an `AccentHint` with three sRGB bytes and a lock flag. The hint
-  represents the requested color before Studio Mode or contrast adjustment.
-  Omission means the card uses the author's accent. `favorite_theme`
-  verifies the displayed design. `TrialCommand` supports preview, current,
-  apply and cancel. On the person's socket, `preview_draft` carries a
-  `DraftReview` with the draft ID, revision, tone and fingerprint. Only
-  the owner's `TrialInfo` includes the optional `draft` choice. A draft
-  receipt can cancel its trial and cannot commit a desktop change.
+  return a bounded `ThemeGuide` and `ThemePicture`. Each `ThemeHint` has the
+  theme's ID, a digest of its current edition, its favorite mark, its recent
+  rank and the background it would show. `favorite_theme` marks a theme by
+  its ID. `TrialCommand` supports preview, current, apply and cancel.
   A personal editor sends `preview_edit` and waits for `EditReady`
   before sending a bounded `EditPreview<Active>` line. A new picture
   follows as a wallpaper record with the declared length. A matching
   wallpaper revision in `EditReady` allows the editor to omit that
-  transfer. This trial also supports cancellation only.
-  The shell's connected `browse` adds a `TrialReview`
-  to check the staged choice. `customize_theme` invites Studio Settings
-  to send `accept` on the person's socket and receive a `TrialDraft`.
-  `ONE_SHOT_TRIAL` and `CONNECTED_TRIAL` bound the
+  transfer. This trial can be canceled or replaced, never applied. With
+  `reduced_motion` the edit holds unsaved preferences and ends at the next
+  saved revision. Without it the edit is a theme alone. It is shown with the
+  saved preferences and ends when the saved theme or wallpaper changes.
+  The shell's connected `browse` adds a `TrialReview` to check the staged
+  choice. `ONE_SHOT_TRIAL` and `CONNECTED_TRIAL` bound the
   lifetime. A native palette watch streams `Reply<TrialPalette<Active>>`
   lines up to 8 KiB with a sequence and a required nullable palette.
-  For live edits the optional `edit` field carries the base revision,
-  reduced motion preference and optional Editor palette.
+  For unsaved preferences the optional `edit` field carries the base
+  revision and the reduced motion choice.
+  Customize opens Theme Studio through `launch`, with `THEME_STUDIO_DESKTOP`
+  and the [`theme_link`](../../base/launcher/README.md#desktop-previews) of a
+  theme.
   The shell's `reset_appearance` request takes no arguments.
-  `Themes.active_in_catalog` records whether the displayed design matches
-  its catalog entry. The direct `set_background` request supplies its
+  `Themes.active_in_catalog` records whether the catalog still lists the
+  displayed theme with the same name, tone and colors. The direct `set_background` request supplies its
   ID and a filename. To release a pin, `follow_theme_wallpaper` supplies
   the displayed theme ID, `appearance_revision` and `wallpaper_revision`.
   After `reset_appearance`, `apply_theme`, `set_background`,

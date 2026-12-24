@@ -11,7 +11,6 @@ pub enum AppStatus {
     Unchanged,
     RestartRequired,
     NotConfigured,
-    OptedOut,
     NotRunning,
     ReloadRequested,
     PersonalConfig,
@@ -24,7 +23,6 @@ impl From<FileStatus> for AppStatus {
         match status {
             FileStatus::Written => Self::RestartRequired,
             FileStatus::Unchanged => Self::Unchanged,
-            FileStatus::OptedOut => Self::OptedOut,
             FileStatus::NotConfigured => Self::NotConfigured,
             FileStatus::Personal => Self::PersonalConfig,
             FileStatus::Failed => Self::WriteFailed,
@@ -37,18 +35,17 @@ impl AppStatus {
         match self {
             Self::Unchanged => "settings unchanged",
             Self::RestartRequired => "reopen running apps to use the new colors",
-            Self::OptedOut => "left unchanged by choice",
             Self::NotConfigured => "palette ready, no app configuration found",
             Self::NotRunning => "palette ready for next launch",
             Self::ReloadRequested => "reload requested",
-            Self::PersonalConfig => "check the personal configuration",
+            Self::PersonalConfig => "personal configuration left unchanged",
             Self::WriteFailed => "settings could not be written",
             Self::ReloadFailed => "reload failed, restart the app",
         }
     }
 
     fn needs_attention(self) -> bool {
-        matches!(self, Self::WriteFailed | Self::ReloadFailed | Self::PersonalConfig)
+        matches!(self, Self::WriteFailed | Self::ReloadFailed)
     }
 }
 
@@ -77,10 +74,7 @@ impl AppReport {
             .apps()
             .into_iter()
             .filter(|(_, status)| status.needs_attention())
-            .map(|(name, status)| match status {
-                AppStatus::PersonalConfig => format!("Check the personal configuration for {name}"),
-                _ => format!("{name} {}", status.message()),
-            })
+            .map(|(name, status)| format!("{name} {}", status.message()))
             .collect::<Vec<_>>();
         (!messages.is_empty()).then(|| format!("{}. Run crowbar appearance sync to retry.", messages.join(". ")))
     }

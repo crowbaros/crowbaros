@@ -4,12 +4,11 @@ use crate::{
     Appearance, ThemeColors, builtin,
     color::{Rgb, selection_background},
     contrast_ratio, ensure_contrast, mix,
-    personalization::{Accent, Field, Resolved, Source},
     style::{StyleSettings, SurfaceStyle},
 };
 use serde::{Deserialize, Serialize};
 
-/// How the displayed palette differs from the selected design.
+/// Whether the displayed palette was repaired, and whether it is a high contrast one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ContrastMode {
@@ -22,17 +21,14 @@ pub enum ContrastMode {
 impl ContrastMode {
     pub fn notice(self) -> Option<&'static str> {
         match self {
-            Self::Standard => None,
+            Self::Standard | Self::High => None,
             Self::Adjusted => Some("Contrast adjusted"),
-            Self::High => Some("High contrast"),
         }
     }
 
-    pub fn surface_style(self, settings: StyleSettings, translucent: bool) -> SurfaceStyle {
-        let mut style = settings.resolve(translucent);
+    pub fn surface_style(self, settings: StyleSettings) -> SurfaceStyle {
+        let mut style = settings.resolve();
         if self == Self::High {
-            style.opacity.value = 100;
-            style.opacity.source = Source::Accessibility;
             style.frame_border = 2;
             style.shadow = 0;
         }
@@ -40,72 +36,41 @@ impl ContrastMode {
     }
 }
 
-/// Live colors and their source, separate from the author's palette and personal edits.
+/// The colors on screen, which leave the theme's own palette as its author wrote it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayColors {
     pub is_dark: bool,
     pub colors: ThemeColors,
-    pub accent: Resolved<Accent>,
     pub contrast: ContrastMode,
 }
 
-impl DisplayColors {
-    pub(crate) fn resolve(
-        appearance: Appearance,
-        colors: &ThemeColors,
-        input: Field<Accent>,
-        studio: bool,
-        high_contrast: bool,
-    ) -> Self {
-        let mut accent = input.requested_accent(colors, studio);
-        let (mut colors, contrast) = if high_contrast {
-            (ThemeColors::high_contrast(appearance, studio), ContrastMode::High)
-        } else if studio {
-            (ThemeColors::studio_neutral(), ContrastMode::Standard)
-        } else {
-            let mut requested = colors.clone();
-            requested.accent = accent.readable_on(colors).value.rgb();
-            if requested.accent != colors.accent {
-                requested.on_accent = ensure_contrast(colors.on_accent, requested.accent, 4.5);
-            }
-            let repaired = if has_visible_ink(colors) {
-                repair(requested.clone())
-            } else {
-                None
-            };
-            match repaired {
-                Some(fixed) if fixed == requested => (fixed, ContrastMode::Standard),
-                Some(fixed) => (fixed, ContrastMode::Adjusted),
-                None => {
-                    let mut safe = if appearance.is_dark() {
-                        builtin::nullkeel_dark()
-                    } else {
-                        builtin::nullkeel_light()
-                    }
-                    .colors;
-                    let readable = accent.value.readable(&safe);
-                    if accent.source != Source::Author || readable == accent.value {
-                        safe.accent = readable.rgb();
-                        safe.on_accent = ensure_contrast(safe.on_accent, safe.accent, 4.5);
-                    }
-                    (safe, ContrastMode::Adjusted)
-                }
-            }
-        };
-        if accent.source == Source::Protected {
-            colors.accent = accent.value.rgb();
-            colors.on_accent = ensure_contrast(colors.on_accent, colors.accent, 4.5);
-        } else if high_contrast || colors.accent != accent.value.rgb() {
-            accent.value = Accent::from_color(colors.accent);
-            accent.source = Source::Accessibility;
-        }
-        Self {
-            is_dark: studio || appearance.is_dark(),
-            colors,
-            accent,
-            contrast,
-        }
+/// Repair what cannot be read. A palette with no readable repair gives way to
+/// Nullkeel in the same tone.
+pub fn display_colors(appearance: Appearance, colors: &ThemeColors) -> DisplayColors {
+    let repaired = has_visible_ink(colors).then(|| repair(colors.clone())).flatten();
+    let shown = repaired.unwrap_or_else(|| builtin::nullkeel(appearance).colors);
+    let contrast = if is_high_contrast(&shown) {
+        ContrastMode::High
+    } else if shown == *colors {
+        ContrastMode::Standard
+    } else {
+        ContrastMode::Adjusted
+    };
+    DisplayColors {
+        is_dark: appearance.is_dark(),
+        colors: shown,
+        contrast,
     }
+}
+
+fn is_high_contrast(c: &ThemeColors) -> bool {
+    [c.canvas, c.surface, c.surface_elevated].into_iter().all(|ground| {
+        let reaches = |ink, minimum| contrast_ratio(ink, ground) >= minimum;
+        reaches(c.line, 4.5)
+            && [c.text, c.muted, c.accent, c.focus, c.danger, c.warning, c.success]
+                .into_iter()
+                .all(|ink| reaches(ink, 7.))
+    })
 }
 
 fn has_visible_ink(colors: &ThemeColors) -> bool {

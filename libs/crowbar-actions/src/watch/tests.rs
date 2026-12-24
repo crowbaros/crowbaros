@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::appearance::{AppearancePaths, AppearanceSetArgs, Theme, Wallpaper, set};
+use crate::appearance::{AppearancePaths, AppearanceSetArgs, TextSize, apply};
 use crate::input::InputPaths;
 use crate::power::PowerPaths;
 
@@ -44,19 +44,21 @@ fn catalog_watcher_reports_personal_designs_without_an_appearance_save() {
 }
 
 #[test]
-fn catalog_watcher_reports_a_replacement_accent_without_an_intermediate_empty_store() {
-    let (root, paths) = temp_paths("replacement-accent");
-    let publish = |color: &str| {
-        set(
+fn catalog_watcher_reports_a_replacement_folder_without_an_intermediate_empty_store() {
+    let (root, paths) = temp_paths("replacement");
+    let publish = |px: u8| {
+        apply(
             &paths,
             &AppearanceSetArgs {
-                accent: Some(color.to_owned().try_into().unwrap()),
+                text_size: TextSize::new(px),
                 ..Default::default()
-            },
+            }
+            .into(),
         )
         .unwrap()
+        .appearance
     };
-    assert_eq!(publish("#ff8c42").revision, 1);
+    assert_eq!(publish(15).revision, 1);
     let (send, receive) = std::sync::mpsc::channel();
     let (resume, paused) = std::sync::mpsc::channel();
     let timeout = Duration::from_secs(5);
@@ -65,16 +67,16 @@ fn catalog_watcher_reports_a_replacement_accent_without_an_intermediate_empty_st
         send.send(snapshot.appearance).is_ok() && (!std::mem::take(&mut first) || paused.recv_timeout(timeout).is_ok())
     })
     .unwrap();
-    let blue = publish("#587dfb");
-    assert_eq!(receive.recv_timeout(timeout).unwrap().unwrap(), blue);
+    let before = publish(16);
+    assert_eq!(receive.recv_timeout(timeout).unwrap().unwrap(), before);
     fs::rename(paths.theme_store().appearance_directory(), root.join("prior")).unwrap();
-    let green = publish("#46c992");
-    assert!(green.revision < blue.revision);
+    let after = publish(18);
+    assert!(after.revision < before.revision);
     resume.send(()).unwrap();
     let observed = receive.recv_timeout(timeout);
     drop(handle);
     fs::remove_dir_all(root).unwrap();
-    assert_eq!(observed.unwrap().unwrap(), green);
+    assert_eq!(observed.unwrap().unwrap(), after);
 }
 
 #[test]
@@ -82,13 +84,14 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
     let (root, paths) = temp_paths("first-and-motion");
     let (handle, rx) = AppearanceWatcher::spawn(paths.clone()).unwrap();
 
-    set(
+    apply(
         &paths,
         &AppearanceSetArgs {
-            theme: Some(Theme::Light),
-            wallpaper: Some(Wallpaper::Nightwatch),
+            theme: Some("nullkeel-light".into()),
+            wallpaper: Some("nightwatch.png".into()),
             ..Default::default()
-        },
+        }
+        .into(),
     )
     .unwrap();
 
@@ -96,16 +99,17 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
         .recv_timeout(Duration::from_secs(2))
         .expect("watcher should report initial save");
     let app1 = snap1.appearance.unwrap();
-    assert_eq!(app1.theme, Theme::Light);
-    assert_eq!(app1.wallpaper, Wallpaper::Nightwatch);
+    assert_eq!(app1.theme_id, "nullkeel-light");
+    assert_eq!(app1.selected_background.as_deref(), Some("nightwatch.png"));
     assert_eq!(snap1.active_theme.theme_id, "nullkeel-light");
 
-    set(
+    apply(
         &paths,
         &AppearanceSetArgs {
             reduced_motion: Some(false),
             ..Default::default()
-        },
+        }
+        .into(),
     )
     .unwrap();
 
@@ -113,7 +117,7 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
         .recv_timeout(Duration::from_secs(2))
         .expect("watcher should report reduced_motion change");
     let app2 = snap2.appearance.unwrap();
-    assert_eq!(app2.theme, Theme::Light);
+    assert_eq!(app2.theme_id, "nullkeel-light");
     assert!(!app2.reduced_motion);
 
     drop(handle);
@@ -122,20 +126,23 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
 
 #[test]
 fn both_watchers_observe_the_first_commit_while_the_writer_still_holds_the_lock() {
-    use crowbar_theme::store::WallpaperEdit;
+    use crowbar_theme::store::DesktopChange;
     let (root, paths) = temp_paths("first-commit");
     let store = paths.theme_store();
     let mut writer = store.lock_appearance().unwrap();
     let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
     let (handle, rx) = AppearanceWatcher::spawn(paths.clone()).unwrap();
     assert!(!store.appearance_directory().exists());
-    let prefs = writer.current().preferences();
-    writer.commit_builtin(&prefs, WallpaperEdit::Restore).unwrap();
+    writer
+        .publish(DesktopChange {
+            theme: Some(&crowbar_theme::builtin::nullkeel_dark()),
+            ..Default::default()
+        })
+        .unwrap();
     for snapshot in [
         watcher.wait_change(Duration::from_secs(2)).unwrap(),
         rx.recv_timeout(Duration::from_secs(2)).unwrap(),
     ] {
-        assert_eq!(snapshot.preferences, Ok(Some(prefs.clone())));
         assert_eq!(snapshot.revision.unwrap().choice(), writer.current());
     }
     drop(writer);
@@ -147,17 +154,21 @@ fn both_watchers_observe_the_first_commit_while_the_writer_still_holds_the_lock(
 
 #[test]
 fn watching_a_published_choice_skips_unlock_and_observes_the_next_revision() {
-    use crowbar_theme::store::WallpaperEdit;
+    use crowbar_theme::store::DesktopChange;
     let (root, paths) = temp_paths("published-during-startup");
     let store = paths.theme_store();
-    store.apply_theme("nord", None, Some(false)).unwrap();
+    store.apply_theme("nord", None).unwrap();
     let mut writer = store.lock_appearance().unwrap();
     let (handle, rx) = AppearanceWatcher::spawn(paths.clone()).unwrap();
     let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
     assert!(watcher.wait_change(Duration::from_millis(120)).is_none());
     assert!(rx.try_recv().is_err());
-    let (active, prefs) = store.prepare_selection("tokyo-night", None, Some(false), None).unwrap();
-    writer.commit(&prefs, Some(active), WallpaperEdit::Restore).unwrap();
+    writer
+        .publish(DesktopChange {
+            theme: Some(&crowbar_theme::builtin::tokyo_night()),
+            ..Default::default()
+        })
+        .unwrap();
     for snapshot in [
         watcher.wait_change(Duration::from_secs(2)).unwrap(),
         rx.recv_timeout(Duration::from_secs(2)).unwrap(),
@@ -194,12 +205,13 @@ fn replacing_an_existing_personal_photo_delivers_a_new_revision() {
 #[test]
 fn watcher_rearms_when_config_dir_is_replaced_in_place() {
     let (root, paths) = temp_paths("dir-replaced");
-    set(
+    apply(
         &paths,
         &AppearanceSetArgs {
-            theme: Some(Theme::Light),
+            theme: Some("nullkeel-light".into()),
             ..Default::default()
-        },
+        }
+        .into(),
     )
     .unwrap();
 
@@ -212,19 +224,20 @@ fn watcher_rearms_when_config_dir_is_replaced_in_place() {
     // Drain any timing-dependent IN_MOVE_SELF snapshot before testing writes to the new directory.
     let _ = watcher.wait_change(Duration::from_millis(200));
 
-    set(
+    apply(
         &paths,
         &AppearanceSetArgs {
-            theme: Some(Theme::WarmPaper),
+            theme: Some("warm-paper".into()),
             ..Default::default()
-        },
+        }
+        .into(),
     )
     .unwrap();
 
     let snap = watcher
         .wait_change(Duration::from_secs(2))
         .expect("watcher must observe writes inside replacement directory");
-    assert_eq!(snap.appearance.unwrap().theme, Theme::WarmPaper);
+    assert_eq!(snap.appearance.unwrap().theme_id, "warm-paper");
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -402,12 +415,13 @@ fn dir_file_watcher_reports_a_change_when_the_kernel_queue_overflows() {
 #[test]
 fn appearance_watcher_reports_a_damaged_reference_and_its_recovery() {
     let (root, paths) = temp_paths("active-reference");
-    set(
+    apply(
         &paths,
         &AppearanceSetArgs {
-            theme: Some(Theme::Light),
+            theme: Some("nullkeel-light".into()),
             ..Default::default()
-        },
+        }
+        .into(),
     )
     .unwrap();
     let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
@@ -419,11 +433,10 @@ fn appearance_watcher_reports_a_damaged_reference_and_its_recovery() {
     let error = damaged.revision.unwrap_err();
     assert_eq!(error.kind, crate::ErrorKind::CorruptState);
     assert_eq!(damaged.appearance.unwrap_err(), error);
-    assert_eq!(damaged.preferences.unwrap_err(), error);
     assert_eq!(damaged.active_theme, crowbar_theme::ActiveTheme::fallback());
     fs::write(&reference, committed).unwrap();
     let restored = watcher.wait_change(Duration::from_secs(2)).unwrap();
-    assert_eq!(restored.appearance.unwrap().theme, Theme::Light);
+    assert_eq!(restored.appearance.unwrap().theme_id, "nullkeel-light");
     assert_eq!(restored.active_theme.theme_id, "nullkeel-light");
     assert_eq!(restored.revision.unwrap().choice().revision(), 1);
     fs::remove_dir_all(root).unwrap();
@@ -433,10 +446,10 @@ fn appearance_watcher_reports_a_damaged_reference_and_its_recovery() {
 fn a_late_revision_never_moves_an_open_draft_backwards() {
     let (root, paths) = temp_paths("old-event");
     let store = paths.theme_store();
-    store.apply_theme("nord", None, None).unwrap();
+    store.apply_theme("nord", None).unwrap();
     let head = store.active_path();
     let stale = fs::read(&head).unwrap();
-    store.apply_theme("tokyo-night", None, None).unwrap();
+    store.apply_theme("tokyo-night", None).unwrap();
     let mut watcher = AppearanceWatcher::new(paths).unwrap();
     let current = fs::read(&head).unwrap();
     fs::write(&head, &stale).unwrap();
@@ -446,7 +459,7 @@ fn a_late_revision_never_moves_an_open_draft_backwards() {
     fs::write(&head, stale).unwrap();
     assert!(watcher.wait_change(Duration::from_millis(200)).is_none());
     fs::write(&head, current).unwrap();
-    store.apply_theme("warm-paper", None, None).unwrap();
+    store.apply_theme("warm-paper", None).unwrap();
     let change = watcher.wait_change(Duration::from_secs(2)).unwrap();
     assert_eq!(change.revision.unwrap().choice().revision(), 3);
     fs::remove_dir_all(root).unwrap();

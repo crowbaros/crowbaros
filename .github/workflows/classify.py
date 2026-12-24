@@ -48,6 +48,7 @@ GLOBAL_FILES = {
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
     b".github/workflows/cache/zstdmt",
+    b".github/workflows/prune_builds.py",
 }
 GPUI_PATCH_PREFIXES = (b"third_party/gpui/patches/", b"third_party/gpui/packaging/")
 LAB_SCRIPT_PREFIXES = (
@@ -125,7 +126,7 @@ TEST_READ_PREFIXES = {
     b"apps/transfer/packaging/": ("crowbar-actions",),
     b"apps/viewer/packaging/": ("crowbar-actions",),
     b"base/desktop/icons/": ("crowbar-ui",),
-    b"base/desktop/themes/": ("crowbar-actions", "crowbar-theme"),
+    b"base/desktop/themes/": ("crowbar-theme",),
     b"compositor/assets/cursors/": ("crowbar-ui",),
     b"compositor/assets/icons/": ("crowbar-ui",),
 }

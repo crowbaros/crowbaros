@@ -829,8 +829,8 @@ PORTAL_APPEARANCE = (
     'mv "$config/$rel" "$backup/changed/$rel" || return 1; fi; '
     'if [ -e "$backup/saved/$rel" ] || [ -L "$backup/saved/$rel" ]; then '
     'mv "$backup/saved/$rel" "$config/$rel" || return 1; fi; done; rm -rf "$backup"; }; '
-    'save() { crowbar appearance set --theme "$1" --wallpaper signal-feather '
-    '--studio false --reduced-motion true >/dev/null; }; '
+    'save() { crowbar appearance set --theme "$1" --wallpaper signal-feather.png '
+    '--reduced-motion true >/dev/null; }; '
 )
 PORTAL_IN_GUEST = (
     "scheme() { dbus-send --session --print-reply=literal --reply-timeout=30000 "
@@ -2701,8 +2701,8 @@ CHECKS = [
      + wait_in_guest("i=$(scheme); [ \"$i\" = 1 ] || [ \"$i\" = 2 ]")
      + "mkdir -p \"$d\"; dbus-monitor --session \"type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'\" "
      "> \"$d/.portal-signals\" 2>&1 & m=$!; sleep 1; "
-     "save dark || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 1 ]", 10) + "k=$(scheme); "
-     "save light || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 2 ]", 10) + "l=$(scheme); "
+     "save nullkeel-dark || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 1 ]", 10) + "k=$(scheme); "
+     "save nullkeel-light || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 2 ]", 10) + "l=$(scheme); "
      "restore_appearance || exit 1; "
      + wait_in_guest("[ \"$(scheme)\" = \"$i\" ]", 10) + "r=$(scheme); sleep 1; kill \"$m\"; "
      "echo \"had $had\"; echo \"initial $i\"; echo \"dark $k\"; echo \"light $l\"; echo \"restored $r\"; "

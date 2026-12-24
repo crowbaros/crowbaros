@@ -1,35 +1,27 @@
 // SPDX-License-Identifier: MIT
 
-use super::Tools;
-use super::{AppearancePage, Palette, Settings, tab_focus};
-use crowbar_actions::appearance;
+use super::{
+    AppearancePage, AppearanceState,
+    tools::{Hint, Tools},
+};
+use crate::{Settings, pages::common::tab_focus};
+use crowbar_actions::{
+    ActionError,
+    appearance::{self, AppearancePaths, PersonalPicture},
+};
 use crowbar_theme::wallpaper::Status;
 use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px};
-
-enum Choice {
-    Pin(std::path::PathBuf),
-    FollowSaved,
-    FollowSelection,
-}
-
-impl Choice {
-    fn stage(
-        self,
-        paths: &appearance::AppearancePaths,
-        shown: Status,
-    ) -> Result<appearance::PhotoEdit, appearance::AppearanceError> {
-        let expected = appearance::load_wallpaper_for_edit(paths, shown)?;
-        match self {
-            Self::Pin(path) => Ok(appearance::PhotoEdit::Pin(appearance::PersonalPicture::read(&path)?)),
-            Self::FollowSaved => appearance::PhotoEdit::follow(paths, &expected),
-            Self::FollowSelection => Ok(appearance::PhotoEdit::FollowSelection),
-        }
-    }
-}
+use std::path::Path;
 
 pub(super) struct Controls {
     pin: FocusHandle,
     follow: FocusHandle,
+}
+
+fn read(paths: &AppearancePaths, shown: Status, path: &Path) -> Result<PersonalPicture, ActionError> {
+    let picture = PersonalPicture::read(path)?;
+    appearance::load_wallpaper_for_edit(paths, shown)?;
+    Ok(picture)
 }
 
 impl Controls {
@@ -40,25 +32,25 @@ impl Controls {
         }
     }
 
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Settings>) {
-        window.focus(&self.pin, cx);
-    }
-
     pub(super) fn render(
         &self,
-        page: &AppearancePage,
-        paged: bool,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
+        state: &AppearanceState,
+        (available, paged): (f32, bool),
+        tools: &Tools<'_, '_>,
     ) -> Div {
-        let state = &page.state;
-        let source = crowbar_ui::wallpaper_label(state.wallpaper_status());
-        let tools = Tools { palette: p, window, cx };
-        let enabled = state.can_change_picture();
-        let available = page.inspector.wallpaper_width(window, state.text_size());
+        let p = tools.palette;
+        let source = crowbar_ui::wallpaper_label(state.latest().map(|_| state.wallpaper_status()));
+        let enabled = state.editable();
+        let pinned = state.pinned();
         let compact = paged || available < 368.;
-        let heading = div()
+        let hint = "Preview a private picture across themes. Save changes to keep it. Ctrl+Shift+W";
+        let (label, name, width) = match (pinned, available < 248.) {
+            (true, true) => ("Replace…", "Replace pinned picture…", 68.),
+            (true, false) => ("Replace…", "Replace pinned picture…", 94.),
+            (false, true) => ("Choose image…", "Choose image…", 96.),
+            (false, false) => ("Choose image…", "Choose image…", 108.),
+        };
+        div()
             .flex()
             .items_center()
             .gap(px(if compact { 8. } else { 12. }))
@@ -70,40 +62,20 @@ impl Controls {
                     .flex_shrink_0()
                     .text_size(p.interface.px(13.))
                     .font_weight(p.interface.emphasis())
-                    .child(if state.photo_lock() { "Pinned" } else { "Wallpapers" }),
-            );
-        let hint = "Preview a private picture across themes. Save changes to keep it. Ctrl+Shift+W";
-        heading
+                    .child(if pinned { "Pinned" } else { "Wallpapers" }),
+            )
             .child(
                 tools
-                    .link(
-                        "pin-wallpaper",
-                        &self.pin,
-                        if state.photo_lock() {
-                            "Replace…"
-                        } else {
-                            "Choose image…"
-                        },
-                        enabled,
-                        |this, window, cx| this.pages.appearance.change_picture(false, window, cx),
-                    )
-                    .w(p.grow(if available < 248. {
-                        if state.photo_lock() { 68. } else { 96. }
-                    } else if state.photo_lock() {
-                        94.
-                    } else {
-                        108.
-                    }))
-                    .px_0()
-                    .aria_label(if state.photo_lock() {
-                        "Replace pinned picture…"
-                    } else {
-                        "Choose image…"
+                    .link("pin-wallpaper", &self.pin, label, enabled, |this, window, cx| {
+                        this.pages.appearance.pin_wallpaper(window, cx);
                     })
+                    .w(p.grow(width))
+                    .px_0()
+                    .aria_label(name)
                     .aria_description(hint)
-                    .tooltip(move |_, cx| cx.new(|_| super::Hint(hint.into(), p)).into()),
+                    .tooltip(move |_, cx| cx.new(|_| Hint(hint.into(), p)).into()),
             )
-            .when(state.photo_lock(), |d| {
+            .when(pinned, |d| {
                 d.child(
                     tools
                         .link(
@@ -111,7 +83,7 @@ impl Controls {
                             &self.follow,
                             "Unpin",
                             enabled,
-                            |this, window, cx| this.pages.appearance.change_picture(true, window, cx),
+                            |this, window, cx| this.pages.appearance.unpin_wallpaper(window, cx),
                         )
                         .aria_label("Unpin and follow theme wallpaper")
                         .aria_description("Preview the theme wallpaper. Save changes to release the pin. Ctrl Alt W"),
@@ -120,37 +92,45 @@ impl Controls {
     }
 }
 
-pub(super) fn stage(state: &super::AppearanceState, shown: Status, follow: bool, cx: &mut Context<Settings>) {
-    let paths = state.paths.clone();
-    let preview_epoch = state.preview_epoch;
-    let staged = state.selection.theme || state.selection.wallpaper;
-    let selection = (!follow).then(|| crowbar_ui::choose_file("Use across themes", cx));
-    cx.spawn(async move |this, cx| {
-        let choice = match selection {
-            None if staged => Ok(Some(Choice::FollowSelection)),
-            None => Ok(Some(Choice::FollowSaved)),
-            Some(picker) => match picker.await {
-                Ok(path) => Ok(path.map(Choice::Pin)),
-                Err(_) => Err(crowbar_actions::ActionError::unavailable(
+impl AppearancePage {
+    pub(crate) fn pin_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if !self.state.editable() {
+            return;
+        }
+        self.state.begin("Choose a picture to use across themes.");
+        window.focus(&self.wallpaper.pin, cx);
+        self.scroll.scroll_to_item(0);
+        cx.notify();
+        let paths = self.paths.clone();
+        let shown = self.state.saved().wallpaper_status();
+        let picker = crowbar_ui::choose_file("Use across themes", cx);
+        cx.spawn(async move |this, cx| {
+            let result = match picker.await {
+                Ok(Some(path)) => Some(
+                    cx.background_executor()
+                        .spawn(async move { read(&paths, shown, &path) })
+                        .await,
+                ),
+                Ok(None) => None,
+                Err(_) => Some(Err(ActionError::unavailable(
                     "Could not choose a picture. Try Files or Viewer.",
-                )),
-            },
-        };
-        let result = match choice {
-            Ok(Some(choice)) => Some(
-                cx.background_executor()
-                    .spawn(async move { choice.stage(&paths, shown) })
-                    .await,
-            ),
-            Ok(None) => None,
-            Err(e) => Some(Err(e.into())),
-        };
-        let _ = this.update(cx, |this, cx| {
-            let page = &mut this.pages.appearance;
-            page.state.finish_picture(result, preview_epoch);
-            page.check_store(cx);
+                ))),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.appearance;
+                page.state.picked(result);
+                page.catch_up(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn unpin_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.state.editable() && self.state.pinned() {
+            self.state.unpin();
+            window.focus(&self.wallpaper.pin, cx);
             cx.notify();
-        });
-    })
-    .detach();
+        }
+    }
 }

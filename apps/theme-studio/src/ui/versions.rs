@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Action, ControlSpec, Job, Section, Studio, StudioControl as Control};
+use super::WorkingTheme;
+use super::{Action, ControlSpec, Job, Studio, StudioControl as Control};
 use crowbar_actions::appearance::install::{Edition, Operation, ThemeUpdateArgs, UpdateReport};
 use crowbar_ui::{ButtonLabel, FocusPool, Icon, UiPalette, compact};
 use gpui::{prelude::*, *};
@@ -34,7 +35,7 @@ impl Workspace {
         let report = &self.report;
         if report.operation == Operation::Inspect {
             let mut buttons = vec![
-                (Command::Back, "Back to themes", Some(Icon::ArrowLeft)),
+                (Command::Back, "Back to theme", Some(Icon::ArrowLeft)),
                 (Command::Choose, "Choose update…", None),
                 (
                     Command::Pin,
@@ -82,13 +83,13 @@ impl Workspace {
     }
 
     pub(super) fn open(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
-        if studio.library.section != Section::Themes {
-            return;
-        }
-        let Some(theme) = studio.library.themes.get(studio.library.index) else {
-            return;
-        };
-        let Some(id) = studio.paths.theme_store().release_id(theme) else {
+        let entry = studio
+            .design
+            .as_ref()
+            .and_then(WorkingTheme::id)
+            .and_then(|id| studio.library.entry(id));
+        let store = studio.paths.theme_store();
+        let Some(id) = entry.and_then(|entry| store.release_id(&entry.theme)) else {
             return;
         };
         studio.run_job(
@@ -107,16 +108,7 @@ impl Workspace {
         studio.error = false;
         if self.report.accepted {
             studio.versions = None;
-            studio.refresh_accent(cx);
-            let family = studio
-                .library
-                .themes
-                .get(studio.library.index)
-                .and_then(|theme| studio.paths.theme_store().release_id(theme));
-            if family != Some(self.report.id.as_str()) {
-                studio.library.reveal(Section::Themes, Some(&self.report.id));
-            }
-            studio.browse(Section::Themes, w, cx);
+            leave(studio, w, cx);
             studio.message = match self.report.operation {
                 Operation::Pin => "Version pinned.",
                 Operation::Unpin => "Version unpinned.",
@@ -142,7 +134,7 @@ impl Workspace {
         match command {
             Command::Back => {
                 studio.versions = None;
-                studio.browse(Section::Themes, w, cx);
+                leave(studio, w, cx);
             }
             Command::Choose => {
                 studio.pick_file(
@@ -173,6 +165,16 @@ impl Workspace {
         }
         cx.notify();
     }
+}
+
+fn leave(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    studio.library.open = false;
+    let control = if studio.superseded() {
+        Control::EditCopy
+    } else {
+        Control::Version(Command::Open)
+    };
+    studio.controls.handle(control, cx).focus(w, cx);
 }
 
 fn status(id: &'static str, text: String, p: UiPalette) -> Stateful<Div> {
@@ -287,9 +289,9 @@ fn body(studio: &Studio, page: &Workspace, w: &Window) -> Div {
     let note = if inspect && report.pinned {
         "Unpin to update or roll back. You can still compare releases."
     } else if inspect {
-        "Choose a local theme.json to compare releases. Apply separately in Themes."
+        "Choose a local theme.json to compare releases. Apply separately."
     } else {
-        "Desktop unchanged. Apply separately in Themes."
+        "Desktop unchanged. Apply separately."
     };
     let intro = || status("release-intro", note.into(), p).text_color(rgb(p.muted));
     if wide {

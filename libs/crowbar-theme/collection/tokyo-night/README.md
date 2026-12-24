@@ -118,7 +118,7 @@ distribution.
 
 The [tests](../../tests/families/bundles/tokyo_night.rs) resolve with an empty catalog,
 check the embedded fallback and reopen flattened copies with both notices,
-with and without art. All 76 shared pairs passed in each variant with no
+with and without art. All 70 shared pairs passed in each variant with no
 validator warnings. Six syntax inks on all three selected surfaces add
 18 checks per variant. Minimum ratios by group are rounded down.
 

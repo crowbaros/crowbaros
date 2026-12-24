@@ -29,12 +29,6 @@ pub enum ColorPick {
 
 type Listener = Rc<dyn Fn(&ColorPick, &mut Window, &mut App)>;
 
-/// The color compared with the active surfaces in an expanded picker.
-pub enum AccentGuide<'a> {
-    Personal(&'a ThemeColors),
-    Sample(&'a ThemeColors),
-}
-
 struct Controls {
     plane: FocusHandle,
     hue: FocusHandle,
@@ -98,20 +92,17 @@ impl ColorPicker {
         )
     }
 
-    /// Compare an accent or starting sample with the active surfaces. Pass None for an independent accent.
+    /// Compare a study's starting color with these surfaces. Pass None for a sample that leaves the accent alone.
     pub fn expanded(
         &self,
         color: u32,
-        guide: Option<AccentGuide<'_>>,
+        surfaces: Option<&ThemeColors>,
         p: UiPalette,
         window: &Window,
         on_pick: impl Fn(&ColorPick, &mut Window, &mut App) + 'static,
     ) -> Stateful<Div> {
-        let (targets, labels) = match guide {
-            Some(AccentGuide::Personal(colors)) => {
-                (ContrastTargets::accent(colors), Some(("Meets 4.5:1", "Below 4.5:1")))
-            }
-            Some(AccentGuide::Sample(colors)) => (
+        let (targets, labels) = match surfaces {
+            Some(colors) => (
                 ContrastTargets::accent(colors),
                 Some(("Sample meets 4.5:1", "Sample below 4.5:1")),
             ),

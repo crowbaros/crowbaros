@@ -1,10 +1,10 @@
-use super::{Studio, ThemeStore, click, drop_at_editor, init, window};
+use super::{Studio, ThemeStore, click, drop_at_editor, init, keys, open, window};
 use crowbar_actions::appearance::{
     AppearancePaths, current_trial,
-    drafts::{self, artwork_fixture as fixture},
+    library::{self, artwork_fixture as fixture},
 };
 use crowbar_ui::{UiPalette, assert_window_tree, sync_component_theme};
-use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -47,7 +47,7 @@ impl Session {
         }
     }
 
-    fn open<'a>(&self, cx: &'a mut TestAppContext, light: bool) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    fn window<'a>(&self, cx: &'a mut TestAppContext, light: bool) -> (Entity<Studio>, &'a mut VisualTestContext) {
         let (studio, cx) = window(cx, self.paths.theme_store(), None);
         let palette = UiPalette::from_theme(&if light {
             crowbar_theme::builtin::nullkeel_light()
@@ -77,10 +77,16 @@ impl Session {
         });
     }
 
+    fn personal(&self) -> usize {
+        let library = self.paths.theme_store().library();
+        let personal = |entry: &&library::LibraryTheme| entry.origin == library::ThemeOrigin::Personal;
+        library.iter().filter(personal).count()
+    }
+
     fn unchanged(&self) {
         let store = self.paths.theme_store();
         assert!(store.saved_appearance().unwrap().is_none());
-        assert!(store.appearance_history().unwrap().is_empty());
+        assert_eq!(self.personal(), 0);
         assert!(current_trial(&self.paths).unwrap().is_none());
     }
 
@@ -99,13 +105,8 @@ impl Session {
     }
 }
 
-fn keys(cx: &mut VisualTestContext, keys: &str) {
-    cx.simulate_keystrokes(keys);
-    cx.run_until_parked();
-}
-
 #[gpui::test]
-async fn disclosure_and_explicit_input_lead_to_private_review_by_keyboard_and_pointer(cx: &mut TestAppContext) {
+async fn disclosure_and_explicit_input_lead_to_a_new_unsaved_theme_by_keyboard_and_pointer(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     cx.update(init);
     for (pointer, status, disclosure) in [
@@ -117,7 +118,7 @@ async fn disclosure_and_explicit_input_lead_to_private_review_by_keyboard_and_po
         (false, fixture::harness(), "Harness Work (work) · Model gemini-4-neon"),
     ] {
         let session = Session::new();
-        let (studio, cx) = session.open(cx, pointer);
+        let (studio, cx) = session.window(cx, pointer);
         session.check(cx, &status, pointer);
         let tree = assert_window_tree(cx);
         assert!(tree.find(Role::Button, "Generate").unwrap().disabled);
@@ -156,7 +157,7 @@ async fn disclosure_and_explicit_input_lead_to_private_review_by_keyboard_and_po
             keys(cx, "shift-tab tab tab");
         }
         assert!(!assert_window_tree(cx).find(Role::Button, "Generate").unwrap().disabled);
-        assert!(drafts::summaries(&session.paths).unwrap().is_empty());
+        assert_eq!(session.personal(), 0);
         let peer = session.serve(&status);
         if pointer {
             click(cx, "Generate");
@@ -180,36 +181,16 @@ async fn disclosure_and_explicit_input_lead_to_private_review_by_keyboard_and_po
             assert_eq!(request["model"], "gemini-4-neon");
             assert!(request.get("expected_provider").is_none());
         }
-        cx.condition(&studio, |s, _| s.reviewing_artwork() && !s.busy).await;
+        cx.condition(&studio, |s, _| s.design.is_some() && !s.busy).await;
         cx.run_until_parked();
-        let id = cx.read(|cx| {
+        cx.update(|w, cx| {
             let s = studio.read(cx);
-            assert!(s.live_edit(cx).is_none() && !s.desktop.showing());
+            let theme = s.design.as_ref().unwrap();
+            assert!(theme.id().is_none() && s.guard.is_dirty());
+            assert_eq!(theme.accent.rgb(), 0x1992b8);
             assert_eq!(s.previews.len(), 1);
-            s.design.as_ref().unwrap().id().unwrap().to_owned()
+            assert!(s.name.read(cx).focus_handle(cx).is_focused(w));
         });
-        for shortcut in ["ctrl-shift-a", "ctrl-shift-e", "ctrl-shift-s"] {
-            keys(cx, shortcut);
-            assert!(
-                assert_window_tree(cx)
-                    .find(Role::Status, "Keep the draft first.")
-                    .is_some()
-            );
-        }
-        let tree = assert_window_tree(cx);
-        for label in ["Keep draft", "Discard artwork…"] {
-            assert!(!tree.find(Role::Button, label).unwrap().hidden);
-        }
-        if pointer {
-            click(cx, "Discard artwork…");
-            click(cx, "Discard");
-            assert!(drafts::summaries(&session.paths).unwrap().is_empty());
-        } else {
-            keys(cx, "ctrl-s");
-            let draft = drafts::open_draft(&session.paths, &id).unwrap();
-            assert_eq!(draft.revision(), 2);
-            assert!(!draft.saved().unwrap().info.artwork);
-        }
         session.unchanged();
     }
 }
@@ -220,7 +201,7 @@ async fn cancelling_in_flight_stops_the_exact_run_and_drops_a_late_picture(cx: &
     cx.update(init);
     for (pointer, closing) in [(true, false), (false, false), (false, true)] {
         let session = Session::new();
-        let (studio, cx) = session.open(cx, pointer);
+        let (studio, cx) = session.window(cx, pointer);
         let launcher = session.reference.with_file_name("launcher");
         let desktop = UnixListener::bind(&launcher).unwrap();
         desktop.set_nonblocking(true).unwrap();
@@ -284,67 +265,64 @@ async fn cancelling_in_flight_stops_the_exact_run_and_drops_a_late_picture(cx: &
             assert!(!s.desktop.showing() && s.live_edit(cx).is_none());
         });
         assert_eq!(desktop.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
-        assert!(drafts::summaries(&session.paths).unwrap().is_empty());
+        assert_eq!(session.personal(), 0);
         session.unchanged();
     }
 }
 
 #[gpui::test]
-async fn the_last_window_waits_for_private_artwork_cleanup_even_after_escape(cx: &mut TestAppContext) {
+async fn the_last_window_waits_for_artwork_cleanup_even_after_escape(cx: &mut TestAppContext) {
     const CHILD: &str = "CROWBAR_TEST_ARTWORK_CLOSE";
     let Ok(keys_to_close) = std::env::var(CHILD) else {
         for keys in ["ctrl-q", "escape ctrl-q"] {
             let root = tempfile::tempdir().unwrap();
-            let store = ThemeStore::new(root.path().join("config"), root.path().join("system"));
-            let _writer = store.lock_appearance().unwrap();
             let child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "ui::tests::generation::the_last_window_waits_for_private_artwork_cleanup_even_after_escape",
+                    "ui::tests::generation::the_last_window_waits_for_artwork_cleanup_even_after_escape",
                 ])
                 .env(CHILD, keys)
                 .env("TMPDIR", root.path())
-                .env(crowbar_actions::root_helper::ENV_THREAD_ID, "opening-thread")
                 .output()
                 .unwrap();
             assert!(child.status.success(), "{child:?}");
-            let drafts = store.config_dir().join("theme-drafts");
-            assert!(fs::read_dir(drafts).unwrap().next().is_none());
-            assert!(
-                !fs::read_dir(root.path()).unwrap().any(|e| e
-                    .unwrap()
-                    .file_name()
-                    .as_encoded_bytes()
-                    .starts_with(b"artwork-"))
-            );
         }
         return;
     };
+    let staged = || {
+        fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .any(|e| e.unwrap().file_name().as_encoded_bytes().starts_with(b"artwork-"))
+    };
     cx.executor().allow_parking();
     cx.update(init);
-    let root = std::env::temp_dir();
-    let store = ThemeStore::new(root.join("config"), root.join("system"));
-    let session = Session::for_store(tempfile::tempdir().unwrap(), &store);
-    let (studio, cx) = session.open(cx, true);
+    let session = Session::new();
+    let (studio, cx) = session.window(cx, true);
     let status = fixture::provider();
     session.check(cx, &status, false);
     cx.simulate_input("Shoreline");
     cx.run_until_parked();
-    let peer = session.serve(&status);
-    click(cx, "Generate");
-    let request = peer.join().unwrap();
-    assert_eq!(request["prompt"], "Shoreline");
-    let drafts = store.config_dir().join("theme-drafts");
-    let until = Instant::now() + WAIT;
-    while !fs::read_dir(&drafts).is_ok_and(|mut entries| entries.next().is_some()) {
-        assert!(Instant::now() < until, "waiting for draft staging");
-        thread::sleep(Duration::from_millis(5));
-    }
-    keys(cx, &keys_to_close);
-    cx.simulate_resize(size(px(213.), px(104.)));
-    cx.run_until_parked();
-    assert!(assert_window_tree(cx).find(Role::Button, "Cancel").unwrap().disabled);
+    thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel();
+        let session = &session;
+        scope.spawn(move || {
+            let mut peer = fixture::status(&session.listener, &status).unwrap();
+            let until = Instant::now() + WAIT;
+            let request = peer.read_frame_before::<Value>(until).unwrap();
+            assert_eq!(request["prompt"], "Shoreline");
+            tx.send(()).unwrap();
+            assert_eq!(
+                peer.read_frame_before::<Value>(until).unwrap()["op"],
+                "cancel-capability"
+            );
+        });
+        click(cx, "Generate");
+        rx.recv_timeout(WAIT).unwrap();
+        assert!(staged());
+        keys(cx, &keys_to_close);
+    });
     cx.condition(&studio, |s, _| s.generation.is_none()).await;
+    assert!(!staged());
     cx.run_until_parked();
     assert!(cx.read(|cx| cx.windows().is_empty()));
     session.unchanged();
@@ -362,7 +340,7 @@ fn ambiguous_off_and_missing_backends_offer_settings_and_the_local_generator(cx:
     .enumerate()
     {
         let session = Session::new();
-        let (studio, cx) = session.open(cx, index == 0);
+        let (studio, cx) = session.window(cx, index == 0);
         session.check(cx, &fixture::inactive(state), index != 1);
         let tree = assert_window_tree(cx);
         assert!(tree.controls.iter().any(|node| node.role == Role::Status
@@ -377,7 +355,7 @@ fn ambiguous_off_and_missing_backends_offer_settings_and_the_local_generator(cx:
             click(cx, "Generate");
         }
         cx.read(|cx| assert!(studio.read(cx).art.open()));
-        assert!(drafts::summaries(&session.paths).unwrap().is_empty());
+        assert_eq!(session.personal(), 0);
         session.unchanged();
     }
 }
@@ -387,12 +365,12 @@ async fn generation_failure_keeps_the_prompt_and_a_changed_destination_receives_
     cx.executor().allow_parking();
     cx.update(init);
     let session = Session::new();
-    let (studio, cx) = session.open(cx, true);
+    let (studio, cx) = session.window(cx, true);
     session.check(cx, &fixture::provider(), false);
     cx.simulate_input("Silver clouds");
     cx.run_until_parked();
     for (changed, message) in [
-        (false, "Image generation failed. No draft created."),
+        (false, "Image generation failed. Nothing was saved."),
         (
             true,
             "This artwork offer could not be confirmed. Check image generation again.",
@@ -432,7 +410,7 @@ async fn generation_failure_keeps_the_prompt_and_a_changed_destination_receives_
             tree.find(Role::TextInput, "Wallpaper prompt").unwrap().value.as_deref(),
             Some("Silver clouds")
         );
-        assert!(drafts::summaries(&session.paths).unwrap().is_empty());
+        assert_eq!(session.personal(), 0);
         session.unchanged();
     }
     assert!(assert_window_tree(cx).find(Role::Button, "Generate").is_none());
@@ -462,7 +440,7 @@ async fn generation_failure_keeps_the_prompt_and_a_changed_destination_receives_
         tree.find(Role::TextInput, "Wallpaper prompt").unwrap().value.as_deref(),
         Some("Silver clouds at dusk")
     );
-    assert!(drafts::summaries(&session.paths).unwrap().is_empty());
+    assert_eq!(session.personal(), 0);
     keys(cx, "escape");
     assert!(cx.read(|cx| studio.read(cx).generation.is_none()));
 }
@@ -472,7 +450,7 @@ async fn an_unavailable_recheck_can_open_local_patterns_without_sending_the_prom
     cx.executor().allow_parking();
     cx.update(init);
     let session = Session::new();
-    let (studio, cx) = session.open(cx, false);
+    let (studio, cx) = session.window(cx, false);
     session.check(cx, &fixture::provider(), true);
     cx.simulate_input("Winter fog");
     cx.run_until_parked();
@@ -504,45 +482,47 @@ async fn an_unavailable_recheck_can_open_local_patterns_without_sending_the_prom
         session.listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert!(drafts::summaries(&session.paths).unwrap().is_empty());
+    assert_eq!(session.personal(), 0);
     session.unchanged();
 }
 
 #[gpui::test]
-async fn a_new_review_waits_for_the_person_to_leave_their_unsaved_design(cx: &mut TestAppContext) {
+async fn a_generated_picture_joins_the_open_theme_and_keeps_its_unsaved_edits(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     cx.update(init);
     let session = Session::new();
-    let (studio, cx) = session.open(cx, false);
-    keys(cx, "ctrl-n c o v e");
-    assert!(cx.read(|cx| studio.read(cx).draft.is_dirty()));
+    let (studio, cx) = session.window(cx, false);
+    keys(cx, "ctrl-n c o v e ctrl-2");
+    let colors = cx.read(|cx| studio.read(cx).design.as_ref().unwrap().colors());
     let status = fixture::provider();
     session.check(cx, &status, false);
     cx.simulate_input("Sea foam");
     let peer = session.serve(&status);
     keys(cx, "tab tab enter");
     assert_eq!(peer.join().unwrap()["prompt"], "Sea foam");
-    cx.condition(&studio, |s, _| s.draft.confirming_close && !s.busy).await;
+    cx.condition(&studio, |s, _| s.generation.is_none() && !s.busy).await;
     cx.run_until_parked();
-    click(cx, "Keep editing");
     cx.read(|cx| {
         let s = studio.read(cx);
-        assert_eq!(s.design.as_ref().unwrap().name, "cove");
-        assert!(s.draft.is_dirty() && !s.reviewing_artwork());
-        assert_eq!(s.library.drafts.len(), 1);
-        assert!(s.library.drafts[0].info.artwork);
+        let theme = s.design.as_ref().unwrap();
+        assert_eq!((theme.name.as_str(), theme.pictures().len()), ("cove", 1));
+        assert_eq!(theme.colors(), colors);
+        assert_eq!(s.previews.len(), 1);
+        assert!(s.guard.is_dirty() && !s.guard.confirming_close);
     });
-    keys(cx, "ctrl-b home enter");
-    click(cx, "Discard & open");
-    cx.read(|cx| assert!(studio.read(cx).reviewing_artwork()));
     session.unchanged();
+    keys(cx, "ctrl-s");
+    assert_eq!(
+        session.paths.theme_store().get_theme("cove").unwrap().backgrounds.len(),
+        1
+    );
 }
 
 #[gpui::test]
 fn a_small_window_keeps_the_recipient_and_send_action_together(cx: &mut TestAppContext) {
     cx.update(init);
     let session = Session::new();
-    let (studio, cx) = session.open(cx, false);
+    let (studio, cx) = session.window(cx, false);
     cx.simulate_resize(size(px(320.), px(260.)));
     session.check(cx, &fixture::provider(), false);
     let tree = assert_window_tree(cx);
@@ -572,33 +552,55 @@ fn a_small_window_keeps_the_recipient_and_send_action_together(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_full_draft_can_request_separate_artwork_without_replacing_a_picture(cx: &mut TestAppContext) {
+fn a_full_theme_has_no_room_for_agent_artwork(cx: &mut TestAppContext) {
     cx.update(init);
     let session = Session::new();
-    let mut draft = drafts::Draft::blank();
-    draft.name = "Collection".into();
-    for index in 0..drafts::PICTURE_LIMIT {
+    let mut theme = library::WorkingTheme::blank();
+    theme.name = "Collection".into();
+    for index in 0..library::PICTURE_LIMIT {
         let picture = session.reference.with_file_name(format!("Picture-{index}.png"));
         image::RgbImage::from_pixel(16, 9, image::Rgb([index as u8, 146, 184]))
             .save(&picture)
             .unwrap();
-        draft.picture(&picture, drafts::PictureUse::Add).unwrap();
+        theme
+            .picture(&session.paths, &picture, library::PictureUse::Add)
+            .unwrap();
     }
-    let before = drafts::save_draft(&session.paths, &draft).unwrap();
-    let (studio, cx) = session.open(cx, true);
-    keys(cx, "ctrl-b home enter");
-    assert!(assert_window_tree(cx).find(Role::Button, "Agent artwork…").is_some());
-    session.check(cx, &fixture::provider(), false);
+    library::save_theme(&session.paths, &theme).unwrap();
+    let (studio, cx) = session.window(cx, true);
+    open(&studio, cx, "collection");
+    let tree = assert_window_tree(cx);
+    for name in ["Agent artwork…", "Add image…"] {
+        assert!(tree.find(Role::Button, name).unwrap().disabled, "{name}");
+    }
+    keys(cx, "ctrl-shift-i");
+    cx.read(|cx| {
+        let s = studio.read(cx);
+        assert!(s.generation.is_none() && s.decision.is_none() && !s.busy);
+    });
+}
+
+#[gpui::test]
+fn checking_agent_artwork_offers_local_generation_without_a_picture_or_a_model(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    click(cx, "Agent artwork…");
+    assert!(!cx.did_prompt_for_paths());
     assert!(
         assert_window_tree(cx)
-            .find(Role::TextInput, "Wallpaper prompt")
+            .find(
+                Role::Status,
+                "Image generation is unavailable. Check Lever Settings or use Generate for local wallpapers."
+            )
             .is_some()
     );
-    keys(cx, "escape");
-    session.check(cx, &fixture::inactive("off"), false);
+    keys(cx, "enter");
+    cx.read(|cx| assert!(studio.read(cx).design.is_none()));
+    keys(cx, "ctrl-shift-i");
     click(cx, "Generate");
-    assert!(cx.read(|cx| studio.read(cx).art.open()));
-    let after = drafts::open_draft(&session.paths, "collection").unwrap();
-    assert_eq!(after.saved(), before.saved());
-    session.unchanged();
+    assert!(assert_window_tree(cx).find(Role::Button, "Add wallpaper").is_some());
+    keys(cx, "escape");
+    assert!(store.saved_appearance().unwrap().is_none());
 }

@@ -508,16 +508,14 @@ pub(super) fn toggle(model: Entity<Model>, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{Action, shortcut};
-    use crate::theme::{Palette, Preferences, Theme};
+    use crate::theme::Palette;
+    use crowbar_theme::builtin::{nullkeel_dark, nullkeel_light};
     use gpui::{Styled, rgb};
 
     #[test]
     fn folded_shortcut_labels_use_the_desktop_text_color() {
-        for theme in [Theme::Dark, Theme::Light] {
-            let palette = Palette::for_preferences(&Preferences {
-                theme,
-                ..Default::default()
-            });
+        for theme in [nullkeel_dark(), nullkeel_light()] {
+            let palette = Palette::from_theme(&theme);
             for focused in [false, true] {
                 let mut button = shortcut(
                     Action::Lock.icon(palette).unwrap(),
