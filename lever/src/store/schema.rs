@@ -266,7 +266,7 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     tx.commit().map_err(failed)
 }
 
-const SCHEMA: &str = "
+pub(super) const SCHEMA: &str = "
 CREATE TABLE meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

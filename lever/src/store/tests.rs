@@ -2454,6 +2454,22 @@ fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact(
 }
 
 #[test]
+fn a_changed_schema_has_a_version_of_its_own() {
+    use sha2::{Digest, Sha256};
+    let words: Vec<_> = schema::SCHEMA.split_whitespace().collect();
+    let digest: String = Sha256::digest(words.join(" "))
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        (schema::SCHEMA_VERSION, digest.as_str()),
+        (67, "04eff78a921c1c93"),
+        "the schema changed: raise SCHEMA_VERSION and write the new pair here"
+    );
+}
+
+#[test]
 fn a_missing_or_empty_file_becomes_a_store_and_a_store_opens_with_its_schema_unaltered() {
     let schema = |store: &Store| -> Vec<(String, Option<String>)> {
         let mut all = store
