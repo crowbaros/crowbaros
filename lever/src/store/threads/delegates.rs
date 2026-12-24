@@ -278,9 +278,9 @@ impl Store {
         let all: Vec<_> = chosen.iter().map(|(_, target)| target.clone()).collect();
         for (_, target) in &mut chosen {
             for other in &all {
-                let lower = target.access.exceeds(other.access)
-                    || (target.access, other.access) == (DelegateAccess::ReadOnly, DelegateAccess::FilesOnly);
-                if lower && other.matches_assignment(&target.instance, &target.model, &target.effort) {
+                if target.access.exceeds(other.access)
+                    && other.matches_assignment(&target.instance, &target.model, &target.effort)
+                {
                     target.access = other.access;
                 }
             }
@@ -514,7 +514,7 @@ impl Store {
                 &format!(
                     "{DELEGATE_THREADS} SELECT instance,model,effort,cwd,access,limited_to,discussion_profile
                       FROM delegates WHERE child_thread=?1 AND limited_to<>'parent'
-                      UNION ALL SELECT instance,model,effort,cwd,access,'read-only',0 FROM thread_sides WHERE child=?1 AND read_only=1"
+                      UNION ALL SELECT instance,model,effort,cwd,access,NULL,0 FROM thread_sides WHERE child=?1 AND read_only=1"
                 ),
                 [thread],
                 |row| {
@@ -522,7 +522,7 @@ impl Store {
                         row.get::<_, String>(0)?,
                         LimitedSession {
                             collaborate: row.get(6)?,
-                            access: limited_to(row)?,
+                            access: row.get_ref("limited_to")?.as_str_or_null()?.map(|_| limited_to(row)).transpose()?,
                             model: row.get(1)?,
                             effort: row.get(2)?,
                             cwd: row.get(3)?,

@@ -229,14 +229,6 @@ pub(crate) fn ordinary_access(mode: &str) -> String {
     format!("{access} The harness can contact its provider.")
 }
 
-pub(crate) fn unnamed_tools(kind: HarnessKind) -> DelegateAccess {
-    if kind == HarnessKind::Codex {
-        DelegateAccess::Commands
-    } else {
-        DelegateAccess::FilesOnly
-    }
-}
-
 pub(crate) fn instances_share_modes(kind: HarnessKind) -> bool {
     kind != HarnessKind::Acp
 }
@@ -377,11 +369,11 @@ impl HarnessFactory for ProductionHarnessFactory {
         }
         if let Some(limited) = &options.limited {
             let fits = match limited.access {
-                DelegateAccess::ReadOnly => true,
-                DelegateAccess::Commands => config.kind == HarnessKind::Codex,
-                DelegateAccess::CommandsWithScratch => config.kind == HarnessKind::ClaudeCode,
-                DelegateAccess::FilesOnly => config.kind != HarnessKind::Codex,
-                DelegateAccess::Parent => false,
+                None => true,
+                Some(DelegateAccess::Commands) => config.kind == HarnessKind::Codex,
+                Some(DelegateAccess::CommandsWithScratch) => config.kind == HarnessKind::ClaudeCode,
+                Some(DelegateAccess::FilesOnly) => config.kind != HarnessKind::Codex,
+                Some(DelegateAccess::Parent) => false,
             };
             if !fits {
                 return Err(HarnessSpawnError::Harness(crate::harness::task_failure::CHANGED.into()));

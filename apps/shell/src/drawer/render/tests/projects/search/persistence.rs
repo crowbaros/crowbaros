@@ -1226,7 +1226,7 @@ fn focus_working_parent(view: &Entity<AgentSurface>, win: &mut VisualTestContext
 fn attach_child(view: &Entity<AgentSurface>, win: &mut VisualTestContext, mut rows: Value, id: &str, turn: u64) {
     rows["threads"].as_array_mut().unwrap().push(
         json!({"thread":id,"turns":turn,"title":"Check the tests","working":true,
-        "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}}),
+        "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}),
     );
     deliver(view, win, rows);
 }

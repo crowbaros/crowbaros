@@ -410,7 +410,7 @@ fn shares_left_out_and_messages_that_wait_are_told(cx: &mut TestAppContext) {
 fn a_result_that_waits_behind_the_turn_is_told_until_the_person_goes_on(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     let task = |state: &str| {
-        json!({"access":"read-only","mode":"read-only+never","id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
+        json!({"access":"files-only","mode":"read-only+never","id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
             "independent":true,"return_pending":true,"started":1})
     };
     let mut shown = |state: &str, cause: Value, more: bool| {

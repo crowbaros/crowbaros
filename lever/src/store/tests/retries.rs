@@ -19,7 +19,7 @@ fn summary(store: &Store) -> crowbar_protocol::lever::TaskSummary {
 }
 
 #[test]
-fn an_assignment_starts_no_more_than_its_limit_and_keeps_what_happened() {
+fn an_review_admissions_no_more_than_its_limit_and_keeps_what_happened() {
     let store = assigned("retry-limit");
     assert_eq!(summary(&store).retry, None);
     assert!(!store.start_again("child", 1).unwrap());

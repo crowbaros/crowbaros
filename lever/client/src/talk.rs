@@ -1576,7 +1576,7 @@ mod tests {
     use crowbar_protocol::lever::RequestQuestionOption;
 
     #[test]
-    fn a_terminal_follows_every_turn_an_assignment_starts() {
+    fn a_terminal_follows_every_turn_an_review_admissions() {
         for origin in TurnOrigin::KNOWN {
             let expected = *origin != TurnOrigin::Wait;
             assert_eq!(super::starts_unasked(origin), expected, "{origin}");

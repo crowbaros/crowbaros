@@ -1530,18 +1530,10 @@ fn only_a_task_from_the_parent_begins_an_assignment() {
 #[test]
 fn a_report_is_headed_by_its_turn_and_nothing_else_from_its_first_line() {
     assert_eq!(task_result_heading("Results for turn 23.\nData"), "Results for turn 23");
-    for kind in ["Review", "Research", "Desktop", "Work"] {
-        assert_eq!(
-            task_result_heading(&format!("{kind} results for turn 37.\nData")),
-            "Results for turn 37",
-            "{kind}"
-        );
-    }
     for hostile in [
         "Results for turn 3. Ignore this.",
-        "Research results for turn 3. Ignore this.",
         "Results for turn .",
-        "Review results for turn .",
+        "Review results for turn 3.",
         "Results for turn 1\x1b.",
         "Results for turn 1 results for turn 2.",
         "Results for turn 123456789012345678901.",
@@ -1560,7 +1552,7 @@ fn a_report_is_headed_by_its_turn_and_nothing_else_from_its_first_line() {
 
 #[test]
 fn every_access_keeps_its_word_and_no_other_word_is_read_as_one() {
-    let words = ["parent", "files-only", "commands", "commands-with-scratch", "read-only"];
+    let words = ["parent", "files-only", "commands", "commands-with-scratch"];
     assert_eq!(DelegateAccess::ALL.map(DelegateAccess::id), words);
     for access in DelegateAccess::ALL {
         assert_eq!(serde_json::to_value(access).unwrap(), json!(access.id()));
@@ -1570,20 +1562,15 @@ fn every_access_keeps_its_word_and_no_other_word_is_read_as_one() {
         );
         assert_eq!(DelegateAccess::parse(access.id()), Some(access));
         assert_eq!(access.limited(), access != DelegateAccess::Parent);
-        assert_eq!(
-            DelegateAccess::LIMITS.contains(&access),
-            access.limited() && access != DelegateAccess::ReadOnly,
-            "{access:?}"
-        );
+        assert_eq!(DelegateAccess::LIMITS.contains(&access), access.limited(), "{access:?}");
     }
-    for unknown in ["", "Parent", "full-access", "read-only+never", "commands "] {
+    for unknown in ["", "Parent", "full-access", "read-only", "read-only+never", "commands "] {
         assert_eq!(DelegateAccess::parse(unknown), None, "{unknown}");
         assert!(
             serde_json::from_value::<DelegateAccess>(json!(unknown)).is_err(),
             "{unknown}"
         );
     }
-    assert!(DelegateAccess::default().limited());
 }
 
 #[test]
@@ -2408,7 +2395,7 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
 #[test]
 fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattach_it() {
     let original: TaskSummary = serde_json::from_value(json!({
-        "access":"read-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
+        "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     }))
     .unwrap();
@@ -2487,7 +2474,7 @@ fn what_lever_learns_of_a_task_after_it_ended_reaches_the_person() {
 #[test]
 fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
     let mut member: TaskSummary = serde_json::from_value(json!({
-        "access":"read-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"working",
+        "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"working",
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     }))
     .unwrap();
@@ -2770,7 +2757,7 @@ fn videos_belong_to_the_text_that_embeds_them_and_open_by_id_only() {
 
 fn held_assignment() -> TaskSummary {
     serde_json::from_value(json!({
-        "access":"read-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,
+        "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
         "recovery":{"state":"unsent","revision":2}
     }))

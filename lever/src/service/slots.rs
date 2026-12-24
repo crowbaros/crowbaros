@@ -2526,7 +2526,7 @@ mod tests {
         ManagedHarness {
             limited: limited.then(|| LimitedSession {
                 collaborate: false,
-                access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+                access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
                 cwd: "/tmp".into(),
                 model: "m".into(),
                 effort: "high".into(),

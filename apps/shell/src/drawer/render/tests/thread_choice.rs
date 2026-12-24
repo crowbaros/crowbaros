@@ -19,7 +19,7 @@ fn rows() -> Value {
         {"thread":"side","title":"Side draft","updated":80,
          "side":{"thread":"parent","turn":1,"independent":false,"context":"native"}},
         {"thread":"task","title":"Task draft","updated":80,
-         "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}}
+         "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
     ]})
 }
 

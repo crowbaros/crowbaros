@@ -1009,7 +1009,7 @@ mod tests {
                 "acts": [{"act": "act-1", "kind": "command", "title": "ls", "state": "done", "at": 0, "order": 2}],
                 "thoughts": [{"thought": "th-1", "text": "Plan", "at": 0, "order": 3}],
                 "subagents": [{"subagent": "sub-1", "title": "Helper", "state": "done", "at": 0, "order": 4}],
-                "tasks": [{"access":"read-only","mode":"read-only+never","id": "task-1", "group": "g-1", "turn": 1, "position": 0, "state": "done", "instance": "codex", "model": "gpt", "started": 10, "ended": 12, "at": 5, "order": 5}],
+                "tasks": [{"access":"files-only","mode":"read-only+never","id": "task-1", "group": "g-1", "turn": 1, "position": 0, "state": "done", "instance": "codex", "model": "gpt", "started": 10, "ended": 12, "at": 5, "order": 5}],
                 "steered": [{"text": "Pivot", "at": 0, "order": 6}]
             }]
         }"#;

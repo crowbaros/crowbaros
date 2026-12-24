@@ -779,8 +779,8 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-           VALUES ('check','group',0,'opencode','example','/tmp','read-only','working',3,?1,1)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('check','group',0,'opencode','example','/tmp','read-only','commands','working',3,?1,1)",
         [&child],
     )
     .unwrap();
@@ -791,9 +791,9 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     .unwrap();
     if independent {
         tx.execute_batch(
-            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access)
+            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
              SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
-             FROM tasks t JOIN task_groups g ON g.id=t.group_id",
+            ,t.limited_to FROM tasks t JOIN task_groups g ON g.id=t.group_id",
         )
         .unwrap();
     }
@@ -1155,7 +1155,7 @@ fn a_result_that_waits_behind_an_unanswered_turn_is_told_once_it_is_there() {
         ("done", "model-unavailable", false),
     ] {
         let lab = Lab::empty();
-        let task = json!({"access":"read-only","mode":"read-only+never","id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
+        let task = json!({"access":"files-only","mode":"read-only+never","id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
             "independent":true,"return_pending":true,"started":1});
         let turns = json!([
             {"turn":1,"message":"Check the count","state":"done","answer":"Checking","tasks":[task]},
@@ -2198,15 +2198,15 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
         )
         .unwrap();
         tx.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,error,created_at,ended_at)
-             VALUES (?1,?2,1,'second','two','/tmp','read-only+never','refused','Unavailable',2,2)",
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,error,created_at,ended_at)
+             VALUES (?1,?2,1,'second','two','/tmp','read-only+never','commands','refused','Unavailable',2,2)",
             [format!("task-{i:02}"), format!("group-{i:02}")],
         )
         .unwrap();
     }
     tx.execute_batch(
-        "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-         VALUES ('first-task','group-03',0,'first','one','high','/tmp','read-only+never','done',2,3,'child',1);"
+        "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('first-task','group-03',0,'first','one','high','/tmp','read-only+never','commands','done',2,3,'child',1);"
     ).unwrap();
     tx.execute(
         "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
@@ -2234,15 +2234,15 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
     assert!(!history.err.contains("Private") && !history.out.contains("Private"));
     let child = lab.run(&["--resume", "child"], "");
     assert!(
-        child
-            .err
-            .contains(&format!("first-task from {parent} · turn 1 · group-03 · Read only")),
+        child.err.contains(&format!(
+            "first-task from {parent} · turn 1 · group-03 · Read-only commands"
+        )),
         "{child:?}"
     );
     let origin = tasks("child");
     assert_eq!(
         origin.out,
-        format!("first-task from {parent} · turn 1 · group-03 · Read only\n")
+        format!("first-task from {parent} · turn 1 · group-03 · Read-only commands\n")
     );
     db.execute_batch(
         "UPDATE tasks SET state='failed' WHERE id='first-task';

@@ -768,7 +768,7 @@ fn a_cli_that_stops_naming_callers_loses_only_what_the_main_agent_may_do() {
         }
         assert!(caller.offered().is_empty(), "{version}");
         let mention = json!({"op":"send","thread":caller.thread,"text":"Check this",
-            "delegate":{"kind":"exact","instance":"fixture","model":"fixture","effort":"high"}});
+            "delegate":{"kind":"exact","access":"parent","instance":"fixture","model":"fixture","effort":"high"}});
         let refused = call(&mut caller.peer, mention);
         assert!(
             refused.to_string().contains("does not say which agent"),
@@ -800,7 +800,7 @@ fn a_delegate_mention_is_refused_while_an_antigravity_too_old_for_it_still_start
     let sent = call(&mut peer, start);
     assert_eq!(sent["reply"], "sent", "{sent}");
     let mention = json!({"op":"send","thread":sent["thread"],"text":"Check this",
-        "delegate":{"kind":"exact","instance":"fixture","model":"fixture","effort":"high"}});
+        "delegate":{"kind":"exact","access":"parent","instance":"fixture","model":"fixture","effort":"high"}});
     let refused = call(&mut peer, mention);
     assert!(refused.to_string().contains("does not say which agent"), "{refused}");
     std::fs::write(dir.0.join("stub.log.go"), "").unwrap();

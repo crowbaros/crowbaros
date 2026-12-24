@@ -331,8 +331,8 @@ mod tests {
                 ('parent',1,'Parent message','done',{now}), ('child',1,'Message','working',{now});
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
                 VALUES ('group','parent',1,'caller','hash',{now});
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-                VALUES ('task','group',0,'instance','model','/','read-only','working',{now},NULL,'child',1);"
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+                VALUES ('task','group',0,'instance','model','/','read-only','commands','working',{now},NULL,'child',1);"
         ))
         .unwrap();
         drop(db);
@@ -466,8 +466,8 @@ mod tests {
                 VALUES ('sub','child',1,'session','Helper','working',{now},1);
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
                 VALUES ('group','parent',1,'caller','hash',{now});
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-                VALUES ('task','group',0,'instance','model','/','read-only','working',{now},NULL,'child',1);"
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+                VALUES ('task','group',0,'instance','model','/','read-only','commands','working',{now},NULL,'child',1);"
         ))
         .unwrap();
         drop(db);

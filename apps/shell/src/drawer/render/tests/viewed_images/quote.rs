@@ -431,7 +431,7 @@ fn a_child_in_front_of_its_parent_takes_no_pictures_and_says_so(cx: &mut TestApp
     let mut drawer = open(cx, 1024., &three());
     let mut turn = three();
     turn["acts"] = json!([look(1, "viewed-p", Some("parent.png"))]);
-    let link = json!({"access":"read-only","thread":"thread","turn":1,"group":"check","task":"test"});
+    let link = json!({"access":"files-only","thread":"thread","turn":1,"group":"check","task":"test"});
     for event in [
         json!({"event":"threads","threads":[{"thread":"thread","title":"Captures"},
             {"thread":"child","title":"Review","parent":link}]}),

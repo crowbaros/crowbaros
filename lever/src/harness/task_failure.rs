@@ -24,9 +24,6 @@ pub(crate) const RECORD: &str = "Antigravity’s own session record did not conf
 pub(crate) const CUSTOMIZED: &str = "Lever cannot confirm a read-only Antigravity session in this folder. It may have its own agent settings, such as an .agents folder, or be reached through a link.";
 pub(crate) const DISCUSSION: &str =
     "The harness could not verify the task message tools. Check the instance’s tool servers.";
-const WINDOWS: &str =
-    "The harness could not verify the tools this task needed for windows. Check the instance’s tool servers.";
-const WORKSPACE: &str = "The task lost its workspace or access. No message was sent.";
 pub(crate) const FOLDER_CHECK: &str =
     "Lever could not check the folder in time, so no message was sent. Try again shortly.";
 pub(crate) const UNCHECKED: &str = "Lever could not check this task before its brief was sent. Nothing was sent.";
@@ -76,10 +73,7 @@ pub(crate) fn explanation(
 
 fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
     Some(match error {
-        Some(
-            TOOLS
-            | "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.",
-        ) => TOOLS,
+        Some(TOOLS) => TOOLS,
         Some(ACCESS | "The live session does not match the requested read-only settings.") => ACCESS,
         Some(MODEL) => MODEL,
         Some(CHANGED) => CHANGED,
@@ -92,10 +86,7 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(MODE_CHANGED) => MODE_CHANGED,
         Some(SETTINGS) => SETTINGS,
         Some(SANDBOX) => SANDBOX,
-        Some(
-            START
-            | "Claude Code exited before the command review began. Check its sign-in and the sandbox tools before trying again.",
-        ) => START,
+        Some(START) => START,
         Some(HOOKS) => HOOKS,
         Some(SERVERS) => SERVERS,
         Some(reason) if reason.starts_with(FEATURES) => FEATURES,
@@ -105,10 +96,6 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(RECORD) => RECORD,
         Some(CUSTOMIZED) => CUSTOMIZED,
         Some(DISCUSSION) => DISCUSSION,
-        Some("The harness could not verify the desktop tools for this task. Check the instance’s tool servers.") => {
-            WINDOWS
-        }
-        Some("The desktop task lost its workspace or access. No message was sent.") => WORKSPACE,
         Some(FOLDER_CHECK) => FOLDER_CHECK,
         Some(UNCHECKED) => UNCHECKED,
         Some(UNAVAILABLE) => UNAVAILABLE,
@@ -243,22 +230,6 @@ mod tests {
         let named = format!("{FEATURES} Feature: private_name.");
         assert_eq!(explanation(Some(&named), true), FEATURES);
         for (reason, expected) in [
-            (
-                "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.",
-                "update to the harness",
-            ),
-            (
-                "Claude Code exited before the command review began. Check its sign-in and the sandbox tools before trying again.",
-                START,
-            ),
-            (
-                "The harness could not verify the desktop tools for this task. Check the instance’s tool servers.",
-                WINDOWS,
-            ),
-            (
-                "The desktop task lost its workspace or access. No message was sent.",
-                WORKSPACE,
-            ),
             (DelegateStatus::NotSignedIn.label(), "needs a sign-in"),
             (DelegateStatus::DelegationOff.label(), "Delegation is disabled"),
             (DelegateStatus::ProjectRestricted.label(), "Delegation is disabled"),

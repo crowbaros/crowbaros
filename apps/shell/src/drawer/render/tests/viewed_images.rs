@@ -566,7 +566,7 @@ fn a_parents_pictures_show_beside_its_child_and_are_read_from_the_parent(cx: &mu
     let mut drawer = open(cx, 1024., &three());
     let mut turn = three();
     turn["acts"] = json!([look(1, "viewed-p", Some("parent.png"))]);
-    let link = json!({"access":"read-only","thread":"thread","turn":1,"group":"check","task":"test"});
+    let link = json!({"access":"files-only","thread":"thread","turn":1,"group":"check","task":"test"});
     for event in [
         json!({"event":"threads","threads":[{"thread":"thread","title":"Captures"},
             {"thread":"child","title":"Review","parent":link}]}),

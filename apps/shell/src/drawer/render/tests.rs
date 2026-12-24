@@ -3629,7 +3629,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                 parse_agent_event(&json!({"event":"threads","threads":[
                     {"thread":"parent","title":"Review the work"},
                     {"thread":"child","title":"Check the tests","working":true,
-                     "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}}
+                     "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
                 ]}))
                 .unwrap(),
             );
@@ -4822,7 +4822,7 @@ fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
     use crowbar_protocol::lever::{TaskState, TaskSummary};
 
     let mut task: TaskSummary = serde_json::from_value(serde_json::json!({
-        "access":"read-only","mode":"read-only+never",
+        "access":"files-only","mode":"read-only+never",
         "id":"review","group":"checks","turn":7,"position":0,"state":"working",
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     }))
@@ -4849,7 +4849,7 @@ fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
     use crowbar_protocol::lever::{TaskState, TaskSummary, ThreadSummary};
     use serde_json::json;
     let mut task: TaskSummary = serde_json::from_value(json!({
-        "access":"read-only","mode":"read-only+never",
+        "access":"files-only","mode":"read-only+never",
         "id": "task-1", "group": "check", "purpose": "Council review",
         "turn": 1, "position": 0, "state": "working",
         "instance": "work", "model": "example", "started": 10,
@@ -4861,7 +4861,7 @@ fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
     task.activity = None;
     let child: ThreadSummary = serde_json::from_value(json!({
         "thread": "child-1", "turns": 1, "working": true,
-        "parent": { "access":"read-only","thread": "parent", "turn": 1, "group": "check", "task": "task-1", "activity": "waiting-for-results" }
+        "parent": { "access":"files-only","thread": "parent", "turn": 1, "group": "check", "task": "task-1", "activity": "waiting-for-results" }
     }))
     .unwrap();
     assert_eq!(
@@ -4928,14 +4928,14 @@ fn child_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Mod
             parse_agent_event(&json!({"event":"threads","threads":[
                 {"thread":"parent","title":"Review the work"},
                 {"thread":"child","title":"Check the tests",
-                 "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}}
+                 "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
             ]}))
             .unwrap(),
         );
         ctrl.handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":[
             {"turn":1,"message":"Review the work","state":"done","answer":"Done",
              "subagents":[{"subagent":"helper","title":"Compare","state":"done"}],
-             "tasks":[{"access":"read-only","mode":"read-only+never","id":"test","group":"check","group_purpose":"Reviewing the change","purpose":"Check the tests",
+             "tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check","group_purpose":"Reviewing the change","purpose":"Check the tests",
               "turn":1,"position":0,"state":"done","instance":"work","model":"example","started":1,"ended":5,
               "child":{"thread":"child","turn":1}}]}
         ]})).unwrap());
@@ -5320,7 +5320,7 @@ fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui
             parse_agent_event(&json!({"event":"threads","threads":[
                 {"thread":"parent","title":"Review the work"},
                 {"thread":"child","title":"Check the tests","working":true,
-                 "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}}
+                 "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
             ]}))
             .unwrap(),
         );
@@ -5529,11 +5529,11 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
             "Can read files and run commands offline. The project stays read-only.",
         ),
         (
-            "read-only",
+            "files-only",
             "read-only+never",
             PROMOTION_EXPLANATION,
-            "Read only",
-            "Can read files. The project stays read-only.",
+            "Files only",
+            "Can read files. Cannot run commands or edit the project.",
         ),
         (
             "parent",
@@ -5610,7 +5610,7 @@ fn independent_task_timers_keep_their_position_as_the_digits_change() {
     let (mut cx, model) = large_text_drawer(child_drawer);
     let now = crate::agent::unix_now();
     let task = |position: usize, hours: i64| {
-        json!({"access":"read-only","mode":"read-only+never","id":format!("review-{position}"),"group":"check","turn":1,"position":position,
+        json!({"access":"files-only","mode":"read-only+never","id":format!("review-{position}"),"group":"check","turn":1,"position":position,
                "state":"working","instance":"work","model":"example","started":now - hours * 3600,
                "independent":true,"group_stopped":true,"child":{"thread":format!("child-{position}"),"turn":1}})
     };
@@ -5646,14 +5646,14 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
     use serde_json::json;
     let (mut cx, model) = large_text_drawer(child_drawer);
     cx.update(crate::ui::bind_keys);
-    let mut done = json!({"access":"read-only","mode":"read-only+never","id":"test","group":"check","group_purpose":"Reviewing the change","turn":1,"position":0,
+    let mut done = json!({"access":"files-only","mode":"read-only+never","id":"test","group":"check","group_purpose":"Reviewing the change","turn":1,"position":0,
         "state":"done","instance":"work","model":"example","started":1,"ended":5,
         "child":{"thread":"child","turn":1},"excerpt":"Finding"});
     let started = crate::agent::unix_now() - 3_661;
-    let mut promoted = json!({"access":"read-only","mode":"read-only+never","id":"promoted","group":"check","group_purpose":"Reviewing the change","turn":1,"position":1,
+    let mut promoted = json!({"access":"files-only","mode":"read-only+never","id":"promoted","group":"check","group_purpose":"Reviewing the change","turn":1,"position":1,
         "state":"working","instance":"work","model":"example","started":started,"independent":true,"return_pending":true,
         "child":{"thread":"promoted","turn":1}});
-    let active = json!({"access":"read-only","mode":"read-only+never","id":"other","group":"second","group_purpose":"Reviewing the change","turn":1,"position":0,
+    let active = json!({"access":"files-only","mode":"read-only+never","id":"other","group":"second","group_purpose":"Reviewing the change","turn":1,"position":0,
         "state":"working","instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}});
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
@@ -5814,7 +5814,7 @@ fn inline_delegate_rows_open_the_selected_child_and_keep_focus(cx: &mut gpui::Te
         m.agent.handle_event(
             crate::agent::wire::parse_agent_event(&serde_json::json!({
                 "reply":"resumed","thread":"child","title":"Check the tests",
-                "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"},
+                "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
                 "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"Checked the tests."}]
             }))
             .unwrap(),
@@ -5910,7 +5910,7 @@ fn a_failed_delegate_leaves_room_for_the_reason_and_returns_to_the_row_by_keyboa
     let reason = "The harness exited unexpectedly. Check the child thread before trying again.";
     let parent = json!({
         "reply":"resumed","thread":"parent","turns":[{"turn":1,"message":"Review","state":"done",
-        "tasks":[{"access":"read-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,"state":"failed",
+        "tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,"state":"failed",
         "purpose":"Review the retry policy for interrupted network requests and timeouts",
         "instance":"work","model":"example","started":1,"ended":5,"error":reason,
         "child":{"thread":"child","turn":1}}]}]
@@ -5945,7 +5945,7 @@ fn a_failed_delegate_leaves_room_for_the_reason_and_returns_to_the_row_by_keyboa
         win,
         json!({
             "reply":"resumed","thread":"child","title":"Check the tests",
-            "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"message":"Review brief","state":"failed","answer":"Partial work","error":"The harness exited unexpectedly."}]
         }),
     );
@@ -5982,7 +5982,7 @@ fn recovery_controls_keep_an_uncertain_prompt_out_of_the_group_choice_and_requir
             .into_iter()
             .enumerate()
             .map(|(i, status)| {
-                json!({"access":"read-only","mode":"read-only+never","id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                json!({"access":"files-only","mode":"read-only+never","id":format!("test-{i}"),"group":"check","turn":1,"position":i,
                 "state":"interrupted","instance":"work","model":"example","purpose":format!("Check {i}"),
                 "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":if i==2 {3} else {1}},
                 "activity":(i==2).then_some("Running cargo test"),"progress_turn":(i==2).then_some(1),
@@ -6056,7 +6056,7 @@ fn a_failed_repeat_shows_prior_uncertainty_without_offering_another_prompt(cx: &
         let model = child_drawer(cx);
         let tasks = (0..3)
             .map(|i| {
-                json!({"access":"read-only","mode":"read-only+never","id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                json!({"access":"files-only","mode":"read-only+never","id":format!("test-{i}"),"group":"check","turn":1,"position":i,
                     "state":"failed","instance":"work","model":"example","purpose":format!("Check {i}"),
                     "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":3},
                     "activity":(i==0).then_some("Running cargo test"),"progress_turn":(i==0).then_some(1),
@@ -6121,7 +6121,7 @@ fn an_unfinished_task_shows_its_reason_beside_its_saved_progress(cx: &mut gpui::
     for width in [360., 900.] {
         for progress in &saved {
             let model = child_drawer(cx);
-            let mut task = json!({"access":"read-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,"instance":"work",
+            let mut task = json!({"access":"files-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,"instance":"work",
                 "model":"example","purpose":"Check the tests","started":1,"ended":5,"error":reason,
                 "child":{"thread":"child","turn":2}});
             task.as_object_mut()
@@ -6168,7 +6168,7 @@ fn a_watched_repeat_keeps_its_outcome_and_warning_when_the_child_is_deleted(cx: 
         let model = child_drawer(cx);
         let mut tasks = (0..3)
             .map(|i| {
-                json!({"access":"read-only","mode":"read-only+never","id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                json!({"access":"files-only","mode":"read-only+never","id":format!("test-{i}"),"group":"check","turn":1,"position":i,
                 "state":"working","instance":"work","model":"example","purpose":format!("Check {i}"),
                 "started":1,"child":{"thread":format!("child-{i}"),"turn":2},
                 "recovery":{"state":"resumed","revision":3}})
@@ -6247,7 +6247,7 @@ fn a_partial_task_opens_its_only_available_result(cx: &mut gpui::TestAppContext)
     for available in [2, 0, 1] {
         let tasks = (0..3)
             .map(|i| {
-                let mut task = json!({"access":"read-only","mode":"read-only+never","id":format!("test-{i}"), "group":"check","turn":1, "position":i,
+                let mut task = json!({"access":"files-only","mode":"read-only+never","id":format!("test-{i}"), "group":"check","turn":1, "position":i,
                 "state":if i == 2 {"failed"} else {"done"}, "instance":"work","model":"example",
                 "started":1,"ended":5});
                 if i < available || i == 2 {
@@ -6305,7 +6305,7 @@ fn a_side_or_assignment_with_a_missing_harness_offers_only_possible_recovery(cx:
                 child["side"] = json!({"thread":"parent","turn":1,"independent":false,"context":"handoff"});
             } else {
                 child["parent"] =
-                    json!({"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"});
+                    json!({"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"});
             }
             m.agent.handle_event(parse_agent_event(&child).unwrap());
             m.agent.handle_event(picker_instances(false));
@@ -6445,7 +6445,7 @@ fn the_narrow_delegate_composer_leaves_room_for_the_model_and_only_offers_possib
         model.update(win, |m, _| {
             let thread = if assigned { "child" } else { "parent" };
             let parent = assigned
-                .then(|| json!({"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}));
+                .then(|| json!({"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}));
             m.agent.handle_event(
                 parse_agent_event(&json!({"reply":"resumed","thread":thread,
                 "parent":parent,"instance":"work","model":"GPT 6.3 Astra","effort":"high",
@@ -6508,7 +6508,7 @@ fn earlier_child_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::mo
             parse_agent_event(&json!({"event":"threads","threads":[
                 {"thread":"parent","title":"Review the work"},
                 {"thread":"child","turns":2,"title":"Check the tests","working":true,"waiting":true,
-                 "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}}
+                 "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
             ]}))
             .unwrap(),
         );
@@ -6560,7 +6560,7 @@ fn delegate_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &m
     model.update(win, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"turns","thread":"parent","turns":[
-                {"turn":1,"message":"Review","tasks":[{"access":"read-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,
+                {"turn":1,"message":"Review","tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,
                 "state":"done","instance":"work","model":"example","started":1,"ended":5,
                 "child":{"thread":"child","turn":1}}]},
                 {"turn":2,"message":"Two"},{"turn":3,"message":"Three"},{"turn":4,"message":"Four"}
@@ -6593,17 +6593,17 @@ fn child_with_answer(cx: &mut gpui::TestAppContext, answer: &str) -> gpui::Entit
         ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         ctrl.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"child","title":"Check the tests",
-            "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"message":"Review brief","state":"done","answer":answer}]
         })).unwrap());
         ctrl.handle_event(parse_agent_event(&json!({
             "reply":"task-parent","thread":"child","parent":{"thread":"parent","title":"Review the work",
             "turns":[{"turn":1,"message":"Review the work","answer":"Looking at the change","state":"done",
-                "tasks":[{"access":"read-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,"state":"done","purpose":"Check the tests",
+                "tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,"state":"done","purpose":"Check the tests",
                     "instance":"work","model":"example","started":1,"ended":5,"child":{"thread":"child","turn":1}},
-                    {"access":"read-only","mode":"read-only+never","id":"other","group":"check","turn":1,"position":1,"state":"working","purpose":"Check access",
+                    {"access":"files-only","mode":"read-only+never","id":"other","group":"check","turn":1,"position":1,"state":"working","purpose":"Check access",
                     "instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}}]},
-                {"turn":2,"origin":"task-result","message":"Review results for turn 1.\nPrivate return data","state":"done","answer":"One finding"}]}
+                {"turn":2,"origin":"task-result","message":"Results for turn 1.\nPrivate return data","state":"done","answer":"One finding"}]}
         })).unwrap());
         ctrl.handle_intent(AgentIntent::DraftChanged("Note in this review".into()));
     });
@@ -6855,7 +6855,7 @@ fn cancelling_a_sidebar_deletion_restores_the_open_delegates_position_and_focus(
     let model = open_child(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&json!({
-            "reply":"resumed","thread":"child","parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"},
+            "reply":"resumed","thread":"child","parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"The answer wraps over many lines. ".repeat(300)}]
         })).unwrap());
     });
@@ -6910,7 +6910,7 @@ fn going_back_from_a_delegate_restores_the_parent_and_keeps_the_child_place_sepa
             .collect::<Vec<_>>();
         let mut record = json!({"reply":"resumed","thread":thread,"turns":turns});
         if thread == "child" {
-            record["parent"] = json!({"access":"read-only","thread":"parent","turn":2,"group":"check","task":"test"});
+            record["parent"] = json!({"access":"files-only","thread":"parent","turn":2,"group":"check","task":"test"});
         }
         model.update(win, |m, _| {
             m.agent.handle_event(parse_agent_event(&record).unwrap());
@@ -7034,7 +7034,7 @@ fn a_waiting_delegate_can_be_opened_above_the_conversation_without_scrolling_bac
                 parse_agent_event(&json!({"event":"threads","threads":[
                     {"thread":"parent","title":"Review the work"},
                     {"thread":"child","title":"Check the tests","working":true,"waiting":waiting,
-                     "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}}
+                     "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
                 ]}))
                 .unwrap(),
             );
@@ -7083,7 +7083,7 @@ fn waiting_child_window(
             .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"child","working":true,"instance":"work","model":"Sonnet 5.5","effort":"high","mode":"read-only",
-            "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"state":"working","message":"Inspect the tests","answer":"A check is missing.",
                 "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
                     "questions":[{"id":"which","prompt":"Which files?", "options":[{"id":"first","label":"Tests"}]}]}]}]
@@ -7244,10 +7244,10 @@ fn a_short_delegate_keeps_its_question_close_to_the_conversation(cx: &mut gpui::
             .iter()
             .find(|(_, node)| {
                 node.role() == gpui::Role::Label
-                    && node.description() == Some("Can read files. The project stays read-only.")
+                    && node.description() == Some("Can read files. Cannot run commands or edit the project.")
             })
             .expect("Folder access stays beside the Model at every width");
-        assert_eq!(access.1.label(), Some("Read only"));
+        assert_eq!(access.1.label(), Some("Files only"));
         let access = access.1.bounds().unwrap();
         let stop = at("Stop task");
         let detach = at("Detach from parent…");
@@ -7323,7 +7323,7 @@ fn a_long_delegate_question_keeps_the_answer_and_both_navigation_controls_visibl
         m.agent.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"child","working":true,
-            "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"state":"working","message":"Inspect the tests","answer":"A check is missing. ".repeat(200),
                 "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
                     "questions":[{"id":"when","prompt":"When?"},
@@ -7470,7 +7470,7 @@ fn a_delayed_choice_cannot_answer_another_delegate_with_the_same_question(cx: &m
             .handle_intent(AgentIntent::Action(ThreadAction::Open(thread.into())));
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":thread,"working":true,
-            "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":thread},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":thread},
             "turns":[{"turn":1,"state":"working","message":"Inspect",
                 "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
                     "questions":[{"id":"which","prompt":"Which files?", "options":[{"id":"first","label":"Tests"}]}]}]}]
@@ -7765,7 +7765,7 @@ fn a_recheck_explains_when_the_thread_is_busy_or_the_assignment_changed(cx: &mut
             m.agent.handle_event(
                 parse_agent_event(&json!({
                     "reply":"resumed","thread":"child","working":working,
-                    "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":task},
+                    "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":task},
                     "turns":[{"turn":1,"message":"Review brief","state":if working {"working"} else {"done"}}]
                 }))
                 .unwrap(),
@@ -8504,7 +8504,7 @@ fn beside_parent_renders_background_compaction_without_user_bubble(cx: &mut gpui
                 "thread": "child",
                 "title": "Child review",
                 "parent": {
-                    "access":"read-only",
+                    "access":"files-only",
                     "thread": "parent",
                     "turn": 1,
                     "group": "g-1",
@@ -8584,7 +8584,7 @@ fn native_subagent_inside_delegated_child_opens_right_pane_and_escape_returns_to
                 "thread": "child",
                 "title": "Child review",
                 "parent": {
-                    "access":"read-only",
+                    "access":"files-only",
                     "thread": "parent",
                     "turn": 1,
                     "group": "g-1",
@@ -8670,8 +8670,8 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                 "event": "threads",
                 "threads": [
                     {"thread": "parent", "title": "Narrow layout", "working": true},
-                    {"thread": "child-wait", "title": "Waiting review", "working": true, "waiting": true, "parent": {"access":"read-only","thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow-wait"}},
-                    {"thread": "child-done", "title": "Done review", "working": false, "waiting": false, "parent": {"access":"read-only","thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow"}}
+                    {"thread": "child-wait", "title": "Waiting review", "working": true, "waiting": true, "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow-wait"}},
+                    {"thread": "child-done", "title": "Done review", "working": false, "waiting": false, "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow"}}
                 ]
             }))
             .unwrap(),
@@ -8696,7 +8696,7 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                     }],
                     "tasks": [
                         {
-                            "access":"read-only","mode":"read-only+never",
+                            "access":"files-only","mode":"read-only+never",
                             "id": "task-narrow-wait",
                             "group": "g-narrow",
                             "turn": 1,
@@ -8710,7 +8710,7 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                             "child": {"thread": "child-wait", "turn": 1}
                         },
                         {
-                            "access":"read-only","mode":"read-only+never",
+                            "access":"files-only","mode":"read-only+never",
                             "id": "task-narrow",
                             "group": "g-narrow",
                             "turn": 1,
@@ -9355,7 +9355,7 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
         .unwrap()
         .as_secs();
     let mut active = json!({
-        "access":"read-only","mode":"read-only+never",
+        "access":"files-only","mode":"read-only+never",
         "id": "task-active",
         "group": "g-1",
         "turn": 1,
@@ -9376,8 +9376,8 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
                 "event": "threads",
                 "threads": [
                     {"thread": "parent", "title": "Parent", "working": false},
-                    {"thread": "child", "title": "Check the tests", "working": true, "waiting": true, "parent": {"access":"read-only","thread": "parent", "turn": 1, "group": "g-1", "task": "task-followup"}},
-                    {"thread": "other", "title": "Trace a restart", "working": true, "waiting": false, "parent": {"access":"read-only","thread": "parent", "turn": 1, "group": "g-1", "task": "task-active"}}
+                    {"thread": "child", "title": "Check the tests", "working": true, "waiting": true, "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "g-1", "task": "task-followup"}},
+                    {"thread": "other", "title": "Trace a restart", "working": true, "waiting": false, "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "g-1", "task": "task-active"}}
                 ]
             }))
             .unwrap(),
@@ -9394,7 +9394,7 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
                     "answer": "Done.",
                     "state": "done",
                     "tasks": [{
-                        "access":"read-only","mode":"read-only+never",
+                        "access":"files-only","mode":"read-only+never",
                         "id": "task-followup",
                         "group": "g-1",
                         "turn": 1,
@@ -9521,7 +9521,7 @@ fn wide_subagent_pane_scrolls_by_keyboard_and_escape_from_child_preserves_readin
         "reply": "resumed",
         "thread": "child",
         "title": "Check the tests",
-        "parent": {"access":"read-only","thread": "parent", "turn": 1, "group": "check", "task": "test"},
+        "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "check", "task": "test"},
         "turns": child_turns
     });
     let parent_resumed = json!({
@@ -9668,7 +9668,7 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
             "answers": [{"answer": "once", "name": "Allow once"}]
         }],
         "tasks": [{
-            "access":"read-only","mode":"read-only+never",
+            "access":"files-only","mode":"read-only+never",
             "id": "test",
             "group": "check",
             "purpose": "Check the tests",
@@ -9700,7 +9700,7 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
                 "reply": "resumed",
                 "thread": "child",
                 "title": "Check the tests",
-                "parent": {"access":"read-only","thread": "parent", "turn": 1, "group": "check", "task": "test"},
+                "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "check", "task": "test"},
                 "turns": [{"turn": 1, "message": "Check the tests", "answer": "All good.", "state": "done"}]
             }))
             .unwrap(),
@@ -11231,7 +11231,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                         "order": 1
                     }],
                     "tasks": [{
-                        "access":"read-only","mode":"read-only+never",
+                        "access":"files-only","mode":"read-only+never",
                         "id": "rev-1",
                         "group": "g-1",
                         "purpose": "Audit waiting bar",
@@ -11298,7 +11298,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                         "order": 1
                     }],
                     "tasks": [{
-                        "access":"read-only","mode":"read-only+never",
+                        "access":"files-only","mode":"read-only+never",
                         "id": "rev-1",
                         "group": "g-1",
                         "purpose": "Audit waiting bar",
@@ -11435,7 +11435,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                         "order": 1
                     }],
                     "tasks": [{
-                        "access":"read-only","mode":"read-only+never",
+                        "access":"files-only","mode":"read-only+never",
                         "id": "ä-1",
                         "group": "g-u",
                         "purpose": "Unicode review",

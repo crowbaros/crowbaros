@@ -9125,14 +9125,14 @@ fn stop_reaches_attached_work_without_making_an_idle_parent_busy() {
         .unwrap()
     };
     let earlier = json!([{
-        "access":"read-only","mode":"read-only+never",
+        "access":"files-only","mode":"read-only+never",
         "id":"review","group":"group","position":0,"turn":2,"instance":"work","model":"example",
         "state":"working","started":1,"child":{"thread":"child","turn":1}
     }]);
     let list = |owner: &str, working: bool, waiting: bool| {
         parse_agent_event(&json!({
             "event":"threads","threads":[{"thread":"child","working":working,"waiting":waiting,
-            "parent":{"access":"read-only","thread":owner,"turn":2,"task":"review","group":"group"}}]
+            "parent":{"access":"files-only","thread":owner,"turn":2,"task":"review","group":"group"}}]
         }))
         .unwrap()
     };
@@ -9199,7 +9199,7 @@ fn waiting_child(thread: &str) -> AgentEvent {
     use serde_json::json;
     super::wire::parse_agent_event(&json!({
         "reply":"resumed","thread":thread,"title":thread,"working":true,
-        "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":thread},
+        "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":thread},
         "turns":[{"turn":1,"state":"working","message":"Check the change",
             "requests":[{"request":"same","kind":"question","state":"waiting","title":"Question",
                 "questions":[{"id":"choice","prompt":"Which part?"}]}]}]
@@ -9359,7 +9359,7 @@ fn global_quote_keeps_an_image_out_of_an_assigned_delegate_and_allows_text() {
     ctrl.handle_intent(quote(false));
     assert_eq!(ctrl.staged_quotes_for_key("child"), 1);
     ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
-        "event":"threads","threads":[{"thread":"child","parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"child"}}]
+        "event":"threads","threads":[{"thread":"child","parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"child"}}]
     })).unwrap());
     act(&mut ctrl, ThreadAction::New);
     assert!(ctrl.state().thread().is_none());
@@ -9507,7 +9507,7 @@ fn task_parent_reply(child: &str, parent: &str) -> AgentEvent {
     super::wire::parse_agent_event(&serde_json::json!({
         "reply":"task-parent","thread":child,"parent":{"thread":parent,"working":true,"title":"Parent",
         "turns":[{"turn":1,"state":"working","message":"Parent question","answer":"Here",
-        "tasks":[{"access":"read-only","mode":"read-only+never","id":child,"group":"check","turn":1,"state":"working","instance":"work","model":"example",
+        "tasks":[{"access":"files-only","mode":"read-only+never","id":child,"group":"check","turn":1,"state":"working","instance":"work","model":"example",
         "position":0,"started":1,"child":{"thread":child,"turn":1}}]}]}
     }))
     .unwrap()
@@ -9557,7 +9557,7 @@ fn promotion_confirms_the_open_assignment_once_and_preserves_an_unfinished_answe
     assert!(act(&mut ctrl, confirm).is_empty());
     assert!(ctrl.state().attached_parent().is_some());
     ctrl.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
-        {"thread":"child","working":true,"waiting":true,"parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"child","independent":true}},
+        {"thread":"child","working":true,"waiting":true,"parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"child","independent":true}},
         {"thread":"parent","working":true}
     ]})).unwrap());
     assert!(ctrl.state().attached_parent().is_none());
@@ -9617,7 +9617,7 @@ fn promotion_expires_when_the_drawer_closes_the_connection_changes_or_the_assign
     assert!(ctrl.render_snapshot().confirm_promotion);
     ctrl.handle_event(
         parse_agent_event(&json!({"event":"threads","threads":[
-            {"thread":"child","working":true,"parent":{"access":"read-only","thread":"parent","turn":2,"group":"next","task":"another"}}
+            {"thread":"child","working":true,"parent":{"access":"files-only","thread":"parent","turn":2,"group":"next","task":"another"}}
         ]}))
         .unwrap(),
     );
@@ -9631,7 +9631,7 @@ fn promotion_leaves_the_activity_of_an_independent_thread_out_of_its_former_pare
     use serde_json::json;
     let mut ctrl = connected_controller();
     act(&mut ctrl, ThreadAction::Open("parent".into()));
-    let mut task = json!({"access":"read-only","mode":"read-only+never","id":"review","group":"group","position":0,"turn":1,"instance":"work","model":"example",
+    let mut task = json!({"access":"files-only","mode":"read-only+never","id":"review","group":"group","position":0,"turn":1,"instance":"work","model":"example",
         "state":"working","started":1,"child":{"thread":"child","turn":1}});
     ctrl.handle_event(
         parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":[
@@ -9643,7 +9643,7 @@ fn promotion_leaves_the_activity_of_an_independent_thread_out_of_its_former_pare
     task["independent"] = json!(true);
     ctrl.handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap());
     ctrl.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
-        {"thread":"child","working":true,"waiting":true,"parent":{"access":"read-only","thread":"parent","turn":1,"group":"group","task":"review","independent":true}},
+        {"thread":"child","working":true,"waiting":true,"parent":{"access":"files-only","thread":"parent","turn":1,"group":"group","task":"review","independent":true}},
         {"thread":"parent"}
     ]})).unwrap());
     assert!(!ctrl.state().can_stop());
@@ -9665,7 +9665,7 @@ fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("parent".into()));
-    let mut task = json!({"access":"read-only","mode":"read-only+never","id":"child","group":"check","position":0,"turn":1,"instance":"work","model":"example",
+    let mut task = json!({"access":"files-only","mode":"read-only+never","id":"child","group":"check","position":0,"turn":1,"instance":"work","model":"example",
         "state":"done","started":1,"ended":2,"child":{"thread":"child","turn":1},"excerpt":"Finding"});
     let mut sibling = task.clone();
     sibling["id"] = json!("other");
@@ -9933,7 +9933,7 @@ fn finding(thread: &str, task: &str) -> AgentEvent {
 
 fn completed_assignment(thread: &str) -> AgentEvent {
     super::wire::parse_agent_event(&serde_json::json!({
-        "reply":"resumed","thread":thread,"parent":{"access":"read-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+        "reply":"resumed","thread":thread,"parent":{"access":"files-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
         "mode":"read-only+never","turns":[{"turn":1,"message":"Check retry","state":"done","answer":"café",
         "cut":[{"text":"answer","bytes":8}]}]
     }))
@@ -10136,7 +10136,7 @@ fn task_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_upd
         act(&mut ctrl, ThreadAction::Open("child".into()));
         ctrl.handle_event(completed_assignment("child"));
         let task = |child: &str, state: &str| {
-            json!({"access":"read-only","mode":"read-only+never","id":"retry","group":"retry-group","turn":2,
+            json!({"access":"files-only","mode":"read-only+never","id":"retry","group":"retry-group","turn":2,
             "position":0,"instance":"cd","model":"example","started":1,"child":{"thread":child,"turn":1},"state":state})
         };
         ctrl.handle_event(parse_agent_event(&json!({"reply":"task-parent","thread":"child",
@@ -10194,7 +10194,7 @@ fn task_evidence_quotes_only_the_assigned_answer_in_an_editable_recheck() {
     let work = "Checking files.";
     let answer = "1. **The retry count resets.** Persist the count.";
     ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
-        "reply":"resumed","thread":"child","parent":{"access":"read-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+        "reply":"resumed","thread":"child","parent":{"access":"files-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
         "turns":[{"turn":1,"message":"Check retry","state":"done","answer":format!("{work}{answer}"),
           "acts":[{"act":"a","kind":"read","title":"sample.txt","detail":"file contents","state":"done","at":work.len()}]},
           {"turn":2,"message":"Other question","state":"done","answer":"Later answer."}]
@@ -10345,7 +10345,7 @@ fn task_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
         act(&mut ctrl, ThreadAction::Open("child".into()));
         let answer = if stopped { "" } else { "The count survives." };
         ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
-            "reply":"resumed","thread":"child","parent":{"access":"read-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+            "reply":"resumed","thread":"child","parent":{"access":"files-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
             "turns":[{"turn":1,"message":"Check retry","state":"done","answer":"The count resets."},
                      {"turn":2,"message":"Check again","state":if stopped {"stopped"} else {"done"},"answer":answer}]
         })).unwrap());
@@ -10404,7 +10404,7 @@ fn task_evidence_does_not_assume_a_stopped_turn_reached_a_finding() {
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         act(&mut ctrl, ThreadAction::Open("child".into()));
         ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
-            "reply":"resumed","thread":"child","parent":{"access":"read-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+            "reply":"resumed","thread":"child","parent":{"access":"files-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
             "turns":[{"turn":1,"message":"Check retry","state":"stopped","answer":answer}]
         })).unwrap());
         let mut event = finding("child", "retry");

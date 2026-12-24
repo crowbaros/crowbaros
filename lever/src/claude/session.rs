@@ -57,7 +57,7 @@ impl ClaudeHarness {
             unsaved || limited.is_some(),
         );
         let sandbox = limited
-            .filter(|session| session.access == crowbar_protocol::lever::DelegateAccess::CommandsWithScratch)
+            .filter(|session| session.access == Some(crowbar_protocol::lever::DelegateAccess::CommandsWithScratch))
             .map(|session| super::sandbox::Sandbox::prepare(session, &self.config, &self.home, env_set.clone()))
             .transpose()?;
         let settings = sandbox.as_ref().map_or_else(

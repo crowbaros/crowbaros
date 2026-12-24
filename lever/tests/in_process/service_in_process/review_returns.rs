@@ -359,9 +359,9 @@ fn only_the_person_can_answer_a_promoted_child_after_its_source_is_deleted() {
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
     db.execute_batch(
-        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access)
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
          SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
-         FROM tasks t JOIN task_groups g ON g.id=t.group_id;
+        ,t.limited_to FROM tasks t JOIN task_groups g ON g.id=t.group_id;
          DELETE FROM threads WHERE id='parent';"
     ).unwrap();
     let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});

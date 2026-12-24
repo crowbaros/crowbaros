@@ -137,8 +137,8 @@ fn one_changed_summary_skips_unrelated_threads_and_finished_tasks() {
          SELECT id,1,'Question','Answer','done',1,2 FROM threads;
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
          SELECT 'g-' || id,id,1,'caller','hash',1 FROM threads;
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
-         SELECT 't-' || id,'g-' || id,0,'one','model','/tmp','read-only','refused',1,2 FROM threads;
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+         SELECT 't-' || id,'g-' || id,0,'one','model','/tmp','read-only','commands','refused',1,2 FROM threads;
          UPDATE threads SET updated_at=5 WHERE id='book-27';
          UPDATE threads SET updated_at=6 WHERE id='book-27';",
         )

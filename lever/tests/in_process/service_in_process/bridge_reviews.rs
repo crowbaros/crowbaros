@@ -73,8 +73,8 @@ pub(super) fn saved_answer(dir: &TempDir, db: &rusqlite::Connection, parent: &st
     )
     .unwrap();
     db.execute_batch(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-           SELECT 'item','group',0,'fake','example',cwd,'read-only','done',1,2,'child',1 FROM threads WHERE id='child';
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+           SELECT 'item','group',0,'fake','example',cwd,'read-only','commands','done',1,2,'child',1 FROM threads WHERE id='child';
          INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
            VALUES ('tool','child',1,'call','command','Private command','done','Private log',1);
          INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
@@ -365,9 +365,9 @@ fn targets_count_each_child_with_follow_ups_once_when_the_folder_check_returns()
          INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
          VALUES ('one',1,'First','done',1,2), ('two',1,'Second','done',1,2),
                 ('one',2,'Follow up','working',3,NULL);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-         VALUES ('first','group',0,'fake','example','/tmp','read-only','done',1,2,'one',1),
-                ('second','group',1,'fake','example','/tmp','read-only','done',1,2,'two',1);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('first','group',0,'fake','example','/tmp','read-only','commands','done',1,2,'one',1),
+                ('second','group',1,'fake','example','/tmp','read-only','commands','done',1,2,'two',1);
          INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
          VALUES ('next','two',1,'Follow up','queued',3), ('later','two',1,'More','queued',4);"
     ).unwrap();
@@ -411,8 +411,8 @@ fn targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-             VALUES (?1,'other',?2,'fake','example','/tmp','read-only','working',2,?1,1)",
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             VALUES (?1,'other',?2,'fake','example','/tmp','read-only','commands','working',2,?1,1)",
             rusqlite::params![child, i],
         )
         .unwrap();
@@ -582,8 +582,8 @@ fn task_tools_require_a_verified_adapter_owner_and_live_main_turn() {
                 [&thread],
             )
             .unwrap();
-            db.execute("INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-                       VALUES('item','group',0,'fake','example','/tmp','read-only','working',2,?1,1)",[&thread]).unwrap();
+            db.execute("INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+                       VALUES('item','group',0,'fake','example','/tmp','read-only','commands','working',2,?1,1)",[&thread]).unwrap();
             let nested = ask(&mut svc, &mut log, &list);
             assert!(
                 !nested["tools"]
@@ -705,8 +705,8 @@ fn a_changed_session_keeps_the_catalog_update_but_never_gets_the_brief() {
           VALUES ('parent',1,'Question','done',1,2), ('child',1,'First','done',2,3);
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
           VALUES ('group','parent',1,'original','hash',2);
-         INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-          SELECT 'first','group',0,'fake',model,effort,cwd,mode,'done',2,3,id,1 FROM threads WHERE id='child';"
+         INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+          SELECT 'first','group',0,'fake',model,effort,cwd,mode,'commands','done',2,3,id,1 FROM threads WHERE id='child';"
     ).unwrap();
     svc.handle_request(1, true, false, &json!({"op":"models"}), &mut log);
     handle.push_events([
@@ -1015,9 +1015,10 @@ fn a_verified_parent_gets_only_the_assigned_answer_and_history_cannot_replay_tas
     .unwrap();
     db.execute(
         "INSERT INTO turns (thread_id,turn_number,message,answer,state,origin,created_at,ended_at)
-         VALUES (?1,2,'Review results for turn 1.' || char(10) || 'Private evidence','Summary','done','task-result',3,4)",
+         VALUES (?1,2,'Results for turn 1.' || char(10) || 'Private evidence','Summary','done','task-result',3,4)",
         [&parent],
-    ).unwrap();
+    )
+    .unwrap();
     db.execute(
         "INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
          VALUES ('result',?1,1,'result','other','mcp__crowbar__task_result','done','Assigned answer',2),
@@ -1051,7 +1052,7 @@ fn a_verified_parent_gets_only_the_assigned_answer_and_history_cannot_replay_tas
             assert_eq!(list["total"], 1);
         } else if args.get("thread_id").is_none() && args.get("turn").is_none() {
             let shown = reply.to_string();
-            assert!(shown.contains("Results for turn 1") && !shown.contains("Review results"));
+            assert!(shown.contains("Results for turn 1"));
             assert!(reply.to_string().contains("Summary"));
         }
         for hidden in ["Private", "Assigned answer", "Later answer", "child", "evidence"] {

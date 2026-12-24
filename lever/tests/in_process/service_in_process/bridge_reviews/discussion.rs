@@ -297,8 +297,8 @@ fn blind_delegates_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
         ("other", "second", 0),
     ] {
         db.execute(
-            "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-             SELECT id,?2,?3,'fake','example',cwd,'read-only+never','working',1,id,1 FROM threads WHERE id=?1",
+            "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             SELECT id,?2,?3,'fake','example',cwd,'read-only+never','commands','working',1,id,1 FROM threads WHERE id=?1",
             (id, group, position),
         )
         .unwrap();

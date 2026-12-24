@@ -840,7 +840,7 @@ fn a_long_delegate_and_its_parent_open_at_different_saved_turns(cx: &mut TestApp
         m.agent.handle_event(
             parse_agent_event(&json!({
                 "reply":"resumed","thread":"child","turns":rows,
-                "parent":{"access":"read-only","thread":"parent","turn":24,"group":"check","task":"test"}
+                "parent":{"access":"files-only","thread":"parent","turn":24,"group":"check","task":"test"}
             }))
             .unwrap(),
         );
@@ -891,7 +891,7 @@ fn an_assignment_link_reaches_a_turn_in_an_earlier_page(cx: &mut TestAppContext)
         m.agent.handle_event(
             parse_agent_event(&json!({
                 "reply":"resumed", "thread":"child", "more":true, "turns":turns(65..=128),
-                "parent":{"access":"read-only","thread":"parent","turn":3,"group":"check","task":"test"}
+                "parent":{"access":"files-only","thread":"parent","turn":3,"group":"check","task":"test"}
             }))
             .unwrap(),
         );

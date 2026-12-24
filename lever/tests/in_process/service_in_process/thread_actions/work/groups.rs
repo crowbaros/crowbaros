@@ -408,13 +408,11 @@ fn idle_reader() -> (Working, String) {
 }
 
 #[test]
-fn a_continued_child_is_judged_by_what_its_session_can_do_when_its_record_named_no_tools() {
+fn a_continued_child_is_judged_by_what_its_session_can_do() {
     let choice = json!({"instance":"codex","name":"Codex","model":MODEL,"effort":"high","access":"files-only"});
-    for (saved, parent_mode, chosen, says) in [
-        ("commands", "ask-first", None, "Access: Read-only commands"),
-        ("read-only", "ask-first", None, "Access: Read-only commands"),
+    for (parent_mode, chosen, says) in [
+        ("ask-first", None, "Access: Read-only commands"),
         (
-            "read-only",
             "full-access",
             Some(&choice),
             "This is more than you chose for it: Files only",
@@ -422,8 +420,6 @@ fn a_continued_child_is_judged_by_what_its_session_can_do_when_its_record_named_
     ] {
         let (mut working, child) = idle_reader();
         let parent = working.parent.clone();
-        let limit = "UPDATE tasks SET limited_to=?2 WHERE child_thread=?1";
-        working.pair.db.execute(limit, [child.as_str(), saved]).unwrap();
         if let Some(choice) = chosen {
             let choose = "UPDATE turns SET delegate=?2 WHERE thread_id=?1";
             let choice = choice.to_string();
@@ -436,11 +432,11 @@ fn a_continued_child_is_judged_by_what_its_session_can_do_when_its_record_named_
         let call = tool(&working.pair, "main", "delegate", arguments);
         let card = asked(&mut working.pair, &call);
         let detail = card["detail"].as_str().unwrap();
-        assert!(detail.contains(says), "{saved} {parent_mode}: {detail}");
+        assert!(detail.contains(says), "{parent_mode}: {detail}");
         assert_eq!(working.pair.answer(&card, "once")["reply"], "ok");
         assert_eq!(accepted(&working.pair.next()), child);
         let kept = "SELECT group_concat(DISTINCT limited_to) FROM tasks WHERE child_thread=?1";
-        assert_eq!(working.text(kept, &child), saved);
+        assert_eq!(working.text(kept, &child), "commands");
     }
 }
 

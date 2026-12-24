@@ -1,4 +1,3 @@
-use super::super::delegate_access::reopened;
 use super::super::thread_access::has_full_access;
 use super::Service;
 use crate::handoff::DelegateGuide;
@@ -20,7 +19,7 @@ fn limited_access(access: DelegateAccess) -> &'static str {
             "You can read files and run commands offline. The project is read-only. Write temporary files in $TMPDIR. \
              A failed connection or host lookup is this limit, not a fault."
         }
-        DelegateAccess::FilesOnly | DelegateAccess::ReadOnly | DelegateAccess::Parent => {
+        DelegateAccess::FilesOnly | DelegateAccess::Parent => {
             "You can read files. You can’t run commands or change anything."
         }
     }
@@ -57,14 +56,14 @@ impl Service {
         else {
             return Ok(None);
         };
-        let kind = self
-            .instance_config(&task.instance)
-            .ok_or("There is no such harness.")?
-            .kind;
         let limited = task.access.limited();
         let access = if limited {
-            limited_access(reopened(kind, task.access)).to_owned()
+            limited_access(task.access).to_owned()
         } else {
+            let kind = self
+                .instance_config(&task.instance)
+                .ok_or("There is no such harness.")?
+                .kind;
             let above = record.meta(&parent)?.map(|meta| self.access_now(&parent, &meta.mode));
             ordinary_access(kind, &task.mode, above.as_deref())
         };

@@ -622,7 +622,7 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
         let effects = ctrl.handle_event(AgentEvent::Task {
             thread: "t-parent".into(),
             task: serde_json::from_value(serde_json::json!({
-                "access":"read-only","mode":"read-only+never",
+                "access":"files-only","mode":"read-only+never",
                 "id":"task", "group":"group", "turn":1, "position":0,
                 "instance":"codex", "model":"gpt-5.4", "state":state, "started":1,
                 "child":{"thread":"child", "turn":1}

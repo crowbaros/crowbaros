@@ -297,7 +297,7 @@ fn one_rule_of_membership_holds_for_every_access_but_for_the_mode_of_an_ordinary
         "UPDATE task_groups SET stopped=1,delivery='suppressed'",
         "DELETE FROM task_discussions",
     ];
-    for limit in ["parent", "files-only", "commands", "commands-with-scratch", "read-only"] {
+    for limit in ["parent", "files-only", "commands", "commands-with-scratch"] {
         let store = group();
         store
             .conn

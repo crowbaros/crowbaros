@@ -3439,11 +3439,11 @@ fn seed_task_history(lever: &RunningLever) {
     tx.execute_batch(
         "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at) VALUES
            ('active','parent',1,'a','hash',1), ('past','parent',2,'b','hash',2), ('new','parent',22,'c','hash',22);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn) VALUES
-           ('live','active',0,'one','test','/tmp','read-only','working',3,NULL,'busy',1),
-           ('sibling','active',1,'two','test','/tmp','read-only','refused',4,4,NULL,NULL),
-           ('old','past',0,'one','test','/tmp','read-only','refused',4,4,NULL,NULL),
-           ('check','new',0,'one','test','/tmp','read-only','done',2,3,'child',1);",
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn) VALUES
+           ('live','active',0,'one','test','/tmp','read-only','commands','working',3,NULL,'busy',1),
+           ('sibling','active',1,'two','test','/tmp','read-only','commands','refused',4,4,NULL,NULL),
+           ('old','past',0,'one','test','/tmp','read-only','commands','refused',4,4,NULL,NULL),
+           ('check','new',0,'one','test','/tmp','read-only','commands','done',2,3,'child',1);",
     ).unwrap();
     tx.commit().unwrap();
 }
@@ -3476,7 +3476,7 @@ fn task_links_survive_paging_and_reconnect_with_bounded_excerpt_only() {
     assert_eq!(older["turns"][1]["tasks"][0]["id"], "old");
     assert!(!older.to_string().contains("Private"));
 
-    let origin = json!({"access":"read-only","thread":"parent","turn":22,"group":"new","task":"check"});
+    let origin = json!({"access":"commands","thread":"parent","turn":22,"group":"new","task":"check"});
     let mut child = handshake(&lever.person);
     assert_eq!(resume(&mut child, "child")["parent"], origin);
     let mut watcher = handshake(&lever.surface);

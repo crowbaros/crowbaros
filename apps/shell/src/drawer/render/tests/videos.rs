@@ -210,7 +210,7 @@ fn a_subagents_video_shows_in_its_pane_and_not_in_the_thread(cx: &mut TestAppCon
 #[gpui::test]
 fn a_parents_video_shows_beside_its_child_and_opens_from_the_parent(cx: &mut TestAppContext) {
     let mut drawer = open(cx, 1024., &turn(&[]));
-    let link = json!({"access":"read-only","thread":"thread","turn":1,"group":"check","task":"test"});
+    let link = json!({"access":"files-only","thread":"thread","turn":1,"group":"check","task":"test"});
     let threads = json!({"event":"threads","threads":[{"thread":"thread","title":"Demo"},
         {"thread":"child","title":"Review","parent":link}]});
     drawer.event(parse_agent_event(&threads).unwrap());

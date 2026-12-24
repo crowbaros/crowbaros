@@ -1,6 +1,6 @@
 use super::proposed::Given;
 use super::thread_access::{has_full_access, within};
-use crate::factory::{can_leave_out_commands, instances_share_modes, unnamed_tools};
+use crate::factory::{can_leave_out_commands, instances_share_modes};
 use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig, HarnessKind, is_known_mode};
 
 pub(super) const UNCONFIRMED: &str =
@@ -72,7 +72,6 @@ pub(super) fn opened(
     limit: DelegateAccess,
 ) -> Result<DelegateAccess, &'static str> {
     match limit {
-        DelegateAccess::ReadOnly => Ok(best),
         limit if limit == best => Ok(limit),
         DelegateAccess::FilesOnly if can_leave_out_commands(child) => Ok(limit),
         DelegateAccess::FilesOnly => {
@@ -91,13 +90,6 @@ pub(super) fn opened(
     }
 }
 
-pub(super) fn reopened(child: HarnessKind, saved: DelegateAccess) -> DelegateAccess {
-    match saved {
-        DelegateAccess::ReadOnly => unnamed_tools(child),
-        named => named,
-    }
-}
-
 pub(super) fn fits(parent: HarnessKind, ceiling: &str, same_harness: bool, access: DelegateAccess, mode: &str) -> bool {
     is_known_mode(ceiling)
         && (access.limited()
@@ -107,7 +99,6 @@ pub(super) fn fits(parent: HarnessKind, ceiling: &str, same_harness: bool, acces
 
 pub(super) fn continued(saved: DelegateAccess, asked: Option<DelegateAccess>) -> Result<DelegateAccess, &'static str> {
     match asked {
-        Some(DelegateAccess::ReadOnly) if saved.limited() => Ok(saved),
         Some(asked) if asked != saved => Err(if saved.limited() { ONLY_READS } else { HAS_PARENTS }),
         _ => Ok(saved),
     }
@@ -125,7 +116,7 @@ pub(super) fn continued_mode(own: &str, held: String, needed: Option<&str>) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{Giver, continued, continued_mode, fits, give, reopened, same_harness};
+    use super::{Giver, continued, continued_mode, fits, give, same_harness};
     use crate::service::proposed::Given;
     use crate::service::sides::limited;
     use crate::service::thread_access::{has_full_access, within};
@@ -241,21 +232,6 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_session_that_named_no_tools_counts_as_what_its_harness_opens_for_it() {
-        for kind in KINDS {
-            for saved in DelegateAccess::ALL {
-                let has = reopened(kind, saved);
-                if saved == DelegateAccess::ReadOnly {
-                    assert_eq!(has.runs_commands(), kind == HarnessKind::Codex, "{kind:?}");
-                    assert!(DelegateAccess::LIMITS.contains(&has), "{kind:?}");
-                } else {
-                    assert_eq!(has, saved, "{kind:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
     fn a_delegate_never_starts_with_access_it_could_not_keep() {
         every_case(|case| {
             let (access, mode) = match &case.given {
@@ -308,19 +284,14 @@ mod tests {
                 return;
             };
             let Ok(given) = &case.given else { return };
-            let expected = if limit == DelegateAccess::ReadOnly {
-                case.offer.unwrap()
-            } else {
-                limit
-            };
-            assert_eq!(*given, Given::Limited(expected, None), "{case}");
-            assert_eq!(continued(expected, Some(expected)), Ok(expected), "{case}");
+            assert_eq!(*given, Given::Limited(limit, None), "{case}");
+            assert_eq!(continued(limit, Some(limit)), Ok(limit), "{case}");
         });
     }
 
     #[test]
     fn a_limit_is_refused_only_where_the_harness_cannot_open_it() {
-        use DelegateAccess::{Commands, CommandsWithScratch, FilesOnly, ReadOnly};
+        use DelegateAccess::{Commands, CommandsWithScratch, FilesOnly};
         every_case(|case| {
             if !is_known_mode(&case.mode) {
                 return;
@@ -330,7 +301,6 @@ mod tests {
             };
             let opens = match (case.offer, limit) {
                 (Err(_) | Ok(DelegateAccess::Parent), _) => false,
-                (Ok(_), ReadOnly) => true,
                 (Ok(best), FilesOnly) => best == FilesOnly || case.child == HarnessKind::ClaudeCode,
                 (Ok(best), Commands | CommandsWithScratch | DelegateAccess::Parent) => best == limit,
             };
@@ -433,7 +403,7 @@ mod tests {
                         "{parent:?} {new} {old}"
                     );
                     for (same, access) in [true, false].into_iter().flat_map(|same| {
-                        [DelegateAccess::Parent, DelegateAccess::ReadOnly].map(|access| (same, access))
+                        [DelegateAccess::Parent, DelegateAccess::FilesOnly].map(|access| (same, access))
                     }) {
                         for mode in &modes {
                             assert!(
@@ -452,7 +422,7 @@ mod tests {
         for saved in DelegateAccess::ALL {
             assert_eq!(continued(saved, None), Ok(saved));
             for asked in DelegateAccess::ALL {
-                let kept = asked == saved || asked == DelegateAccess::ReadOnly && saved.limited();
+                let kept = asked == saved;
                 assert_eq!(
                     continued(saved, Some(asked)).ok(),
                     kept.then_some(saved),

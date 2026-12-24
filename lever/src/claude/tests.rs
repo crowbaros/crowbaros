@@ -1747,7 +1747,7 @@ fn claude_limited_delegate_refuses_extra_arguments_before_starting_the_cli() {
         thread_id: Some("review".into()),
         limited: Some(LimitedSession {
             collaborate: false,
-            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+            access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
             cwd: "/tmp".into(),
             model: "sonnet".into(),
             effort: "high".into(),
@@ -2078,7 +2078,7 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
                 sensitive_env: instance.sensitive_env.clone(),
                 limited: Some(crate::harness::LimitedSession {
                     collaborate: false,
-                    access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+                    access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
                     cwd: "/tmp".into(),
                     model: "sonnet".into(),
                     effort: "high".into(),

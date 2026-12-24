@@ -2134,10 +2134,8 @@ mod tests {
         let delegate = tools.iter().find(|tool| tool["name"] == TOOL_DELEGATE).unwrap();
         let assignment = &delegate["inputSchema"]["properties"]["assignments"]["items"];
         let offered = assignment["properties"]["access"]["enum"].as_array().unwrap();
-        let named = crowbar_protocol::lever::DelegateAccess::ALL
-            .into_iter()
-            .filter(|access| *access != crowbar_protocol::lever::DelegateAccess::ReadOnly);
-        assert_eq!(offered.len(), named.clone().count());
+        let named = crowbar_protocol::lever::DelegateAccess::ALL;
+        assert_eq!(offered.len(), named.len());
         assert!(named.into_iter().all(|access| offered.contains(&json!(access.id()))));
         for part in ["research", "work", "desktop"] {
             assert!(delegate["inputSchema"]["properties"].get(part).is_none(), "{part}");

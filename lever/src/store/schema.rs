@@ -633,8 +633,7 @@ CREATE TABLE tasks (
     effort TEXT,
     cwd TEXT NOT NULL,
     access TEXT NOT NULL,
-    limited_to TEXT NOT NULL DEFAULT 'read-only'
-        CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch','read-only')),
+    limited_to TEXT NOT NULL CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch')),
     state TEXT NOT NULL CHECK (state IN ('starting','working','done','failed','stopped','interrupted','refused')),
     created_at INTEGER NOT NULL,
     ended_at INTEGER,
@@ -680,8 +679,7 @@ CREATE TABLE promotions (
     effort TEXT NOT NULL,
     cwd TEXT NOT NULL,
     access TEXT NOT NULL,
-    limited_to TEXT NOT NULL DEFAULT 'read-only'
-        CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch','read-only')),
+    limited_to TEXT NOT NULL CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch')),
     child_turn INTEGER,
     folder_id TEXT,
     discussion_profile INTEGER NOT NULL DEFAULT 0

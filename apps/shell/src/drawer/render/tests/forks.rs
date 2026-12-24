@@ -1173,7 +1173,8 @@ fn a_dimmed_fork_says_what_to_do_first(cx: &mut TestAppContext) {
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     let mut task = rows(Some(2));
-    task["threads"][0]["parent"] = json!({"access":"read-only","thread":"boss","turn":1,"group":"check","task":"test"});
+    task["threads"][0]["parent"] =
+        json!({"access":"files-only","thread":"boss","turn":1,"group":"check","task":"test"});
     receive(&view, win, task);
     win.simulate_keystrokes("ctrl-k f o r k");
     win.run_until_parked();

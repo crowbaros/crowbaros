@@ -3110,10 +3110,9 @@ group, tasks appear in the order requested, starting at position zero. Each
 names the parent turn, requested harness instance, Model and optional effort.
 The task and its child’s `parent` link include the child's
 [`access`](#access-of-a-delegate): `parent` for the parent's access, or the
-read-only limit it was given. A task saved without its tools has `read-only`.
-This describes the assignment even if the harness fails its launch check. A
-task's `mode` is the child's mode now, or the one the task was given once the
-child is gone. The terminal shows the mode of a child with its parent's access
+read-only limit it was given. This describes the assignment even if the harness
+fails its launch check. A task's `mode` is the child's mode now, or the one the
+task was given once the child is gone. The terminal shows the mode of a child with its parent's access
 and the limit of any other. Files that changed while a child worked are in
 [`changes`](#files-that-changed) and those it may share with another thread in
 [`overlaps`](#overlapping-edits). A named task has a `purpose` and a named
@@ -3142,10 +3141,6 @@ Reading the child’s tasks gives the latest assignment’s link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
 threads have no `parent`. A [promoted child](#promote) keeps this link as
 its source. A thread [gives a task](#delegate) through the Agent or a terminal.
-
-Tasks saved before every delegate was given its work the same way still open,
-show their results and keep the access they had. One that was given its own
-windows for a turn keeps read-only commands and has no windows.
 
 While a group has unfinished tasks and still reports to the parent, the
 parent’s first `tasks` page carries `parent_activity`.
@@ -3205,7 +3200,7 @@ The preview leaves out the brief, raw failure and full transcript. Here the
 child has been deleted, so the link is absent.
 
 ```json
-{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","access":"read-only","mode":"read-only+never","started":1796450000,"ended":1796450010}}
+{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","access":"files-only","mode":"read-only+never","started":1796450000,"ended":1796450010}}
 ```
 
 ##### Starting an assignment again
@@ -3244,7 +3239,7 @@ goes away and Lever doesn't start it again by itself.
 From the first failed start on, the task carries `retry`:
 
 ```json
-{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","retry":{"attempt":2,"limit":3,"reason":"exited","state":"waiting"},"turn":1,"position":0,"state":"working","instance":"work","model":"work/one","effort":"high","access":"read-only","mode":"read-only+never","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000}}
+{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","retry":{"attempt":2,"limit":3,"reason":"exited","state":"waiting"},"turn":1,"position":0,"state":"working","instance":"work","model":"work/one","effort":"high","access":"files-only","mode":"read-only+never","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000}}
 ```
 
 `attempt` is the next start while `state` is `waiting`, and otherwise the last
@@ -3808,8 +3803,7 @@ of Lever's tools but [task messages](#task-messages) when its group exchanges
 them. A harness can still send the brief and what it reads to its Model
 provider. The read-only choice follows the child through follow-ups, restarts
 and [promotion](#promote). If the harness can no longer open it, the message
-stays unsent. A task, message or draft saved without its tools has
-`"access":"read-only"`. A new request can't ask for that word.
+stays unsent.
 
 What follows is about a delegate with its parent's access:
 
@@ -6648,8 +6642,8 @@ Request:
   persisted on the turn (and queued message) and shown identically on
   `message`, `queued` and `resume`. A selection keeps the `access` the person
   saw through the queue and the assignment. If the target can't give exactly
-  that any more, Lever refuses the message and asks the person to pick again. A
-  selection saved without an access can only read. If the parent later calls
+  that any more, Lever refuses the message and asks the person to pick again. An
+  exact target without `access` is refused. If the parent later calls
   `delegate` with another target, more access or more than one assignment on
   that turn, Lever asks the person to confirm first.
 

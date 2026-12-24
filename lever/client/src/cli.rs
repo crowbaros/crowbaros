@@ -615,7 +615,7 @@ fn parse_delegate(args: &[String]) -> Result<Command, String> {
             continue;
         }
         if name == "--access" && access.is_none() {
-            access = DelegateAccess::parse(value).filter(|access| *access != DelegateAccess::ReadOnly);
+            access = DelegateAccess::parse(value);
             if access.is_none() {
                 return Err("--access takes parent, files-only, commands or commands-with-scratch.".into());
             }
@@ -1659,13 +1659,11 @@ mod tests {
     fn a_task_can_ask_for_every_access_a_request_may_name() {
         for access in DelegateAccess::ALL {
             let asked = delegate(&["--access", access.id()]).map(|request| request.assignments[0].access);
-            if access == DelegateAccess::ReadOnly {
-                assert!(asked.unwrap_err().contains("files-only"));
-            } else {
-                assert_eq!(asked, Ok(Some(access)));
-            }
+            assert_eq!(asked, Ok(Some(access)));
         }
-        assert!(delegate(&["--access", "write"]).is_err());
+        for unknown in ["write", "read-only"] {
+            assert!(delegate(&["--access", unknown]).unwrap_err().contains("files-only"));
+        }
     }
 
     #[test]

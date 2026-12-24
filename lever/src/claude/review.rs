@@ -13,7 +13,7 @@ pub(crate) fn supports_limited(version: Option<&str>) -> bool {
 }
 
 fn allowed_tools(session: &LimitedSession) -> &'static [&'static str] {
-    if session.access == DelegateAccess::CommandsWithScratch {
+    if session.access == Some(DelegateAccess::CommandsWithScratch) {
         &["Read", "Glob", "Grep", "Bash"]
     } else {
         &["Read", "Glob", "Grep"]
@@ -162,7 +162,7 @@ impl Limited {
     }
 
     pub(super) fn commands(&self) -> bool {
-        self.session.access == DelegateAccess::CommandsWithScratch
+        self.session.access == Some(DelegateAccess::CommandsWithScratch)
     }
 
     fn rules(&self, state: &Value) -> bool {
@@ -439,7 +439,7 @@ mod tests {
 
     fn commands() -> Limited {
         let session = LimitedSession {
-            access: DelegateAccess::CommandsWithScratch,
+            access: Some(DelegateAccess::CommandsWithScratch),
             cwd: "/work".into(),
             model: "sonnet".into(),
             effort: "high".into(),
@@ -515,7 +515,7 @@ mod tests {
         };
         harness.transport = Some(ClaudeTransport::spawn("Claude", "/bin/cat", &[], env, None, None, None).unwrap());
         let mut limited = commands();
-        limited.session.access = access;
+        limited.session.access = Some(access);
         limited.step = Step::Ready;
         harness.limited = Some(limited);
         harness.thread_to_session.insert("child".into(), "session".into());

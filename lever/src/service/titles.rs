@@ -1218,7 +1218,7 @@ mod tests {
     fn a_task_return_contributes_its_heading_and_answer_to_the_title_and_copy() {
         let mut review = turn(
             2,
-            "Review results for turn 1.\nPrivate reviewer evidence",
+            "Results for turn 1.\nPrivate reviewer evidence",
             "The two reports agree.",
         );
         review.origin = Some(crowbar_protocol::lever::TurnOrigin::TaskResult);
@@ -1226,10 +1226,7 @@ mod tests {
         let rec = record("Check", vec![person, review]);
         for rendered in [thread_markdown(&rec), title_prompt(&rec, true)] {
             assert!(rendered.contains("Check the code."), "{rendered}");
-            assert!(
-                rendered.contains("Results for turn 1") && !rendered.contains("Review results"),
-                "{rendered}"
-            );
+            assert!(rendered.contains("Results for turn 1"), "{rendered}");
             assert!(rendered.contains("The two reports agree."), "{rendered}");
             assert!(!rendered.contains("Private reviewer evidence"), "{rendered}");
         }

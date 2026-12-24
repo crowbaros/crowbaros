@@ -490,10 +490,11 @@ fn target_status_refusal(name: &str, target: &DelegateTarget) -> (&'static str, 
     }
 }
 
-fn delegate_access(target: &DelegateTarget, state: &AgentState) -> (String, String) {
-    let access = match target.access {
-        Some(DelegateAccess::Parent) => full_mode_name(target.mode.as_deref().unwrap_or_default()),
-        limit => limit.unwrap_or_default().label().to_owned(),
+fn delegate_access(target: &DelegateTarget, access: DelegateAccess, state: &AgentState) -> (String, String) {
+    let access = if access.limited() {
+        access.label().to_owned()
+    } else {
+        full_mode_name(target.mode.as_deref().unwrap_or_default())
     };
     let allows = target.allows.clone().unwrap_or_default();
     let Some(why) = &target.why else {
@@ -569,12 +570,14 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
         } else {
             name.to_owned()
         };
-        if target.status == DelegateStatus::Available {
-            let (shown, explanation) = delegate_access(target, state);
+        if target.status == DelegateStatus::Available
+            && let Some(access) = target.access
+        {
+            let (shown, explanation) = delegate_access(target, access, state);
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
                     let delegate = TurnDelegate {
-                        access: target.access.unwrap_or_default(),
+                        access,
                         instance: target.instance.clone(),
                         name: display.clone(),
                         model: model.id.clone(),
@@ -1508,7 +1511,7 @@ mod tests {
         state.apply(
             crate::agent::wire::parse_agent_event(&serde_json::json!({
                 "reply":"resumed","thread":"child","turns":[{"turn":1,"message":"Check","state":"done"}],
-                "parent":{"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"}
+                "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}
             }))
             .unwrap(),
             true,

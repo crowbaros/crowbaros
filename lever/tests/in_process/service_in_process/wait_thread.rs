@@ -506,8 +506,8 @@ fn wait_thread_cannot_read_through_assignments_in_either_direction_even_after_pr
         )
         .unwrap();
         w.db.execute(
-            "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-             SELECT 'task','group',0,'fake','example',cwd,'read-only','working',1,id,1 FROM threads WHERE id=?1",
+            "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             SELECT 'task','group',0,'fake','example',cwd,'read-only','commands','working',1,id,1 FROM threads WHERE id=?1",
             [child],
         )
         .unwrap();
@@ -517,8 +517,8 @@ fn wait_thread_cannot_read_through_assignments_in_either_direction_even_after_pr
         w.db.execute_batch("UPDATE tasks SET state='done',ended_at=2").unwrap();
         assert_eq!(w.wait(2).unwrap(), missing);
         w.db.execute(
-            "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,child_turn)
-             VALUES (?1,'former-parent',1,'group','task','fake','example','high','/book','read-only',1)",[&child]).unwrap();
+            "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
+             VALUES (?1,'former-parent',1,'group','task','fake','example','high','/book','read-only','commands',1)",[&child]).unwrap();
         w.db.execute_batch("DELETE FROM tasks; DELETE FROM task_groups")
             .unwrap();
         assert_eq!(w.wait(2).unwrap(), missing);

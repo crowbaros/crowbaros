@@ -821,8 +821,8 @@ fn an_assignment_never_becomes_a_route_to_project_history_even_when_independent(
     )
     .unwrap();
     h.db.execute(
-        "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-         SELECT 'task','group',0,'fake','example',cwd,'read-only','working',1,id,1 FROM threads WHERE id=?1",
+        "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+         SELECT 'task','group',0,'fake','example',cwd,'read-only','commands','working',1,id,1 FROM threads WHERE id=?1",
         [&h.target],
     )
     .unwrap();
@@ -848,8 +848,8 @@ fn an_assignment_never_becomes_a_route_to_project_history_even_when_independent(
     h.db.execute_batch("UPDATE tasks SET state='done',ended_at=2").unwrap();
     check(&mut h);
     h.db.execute(
-        "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,child_turn)
-         SELECT id,?2,1,'group','task','fake','example','high',cwd,'read-only',1 FROM threads WHERE id=?1",
+        "INSERT INTO promotions(child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
+         SELECT id,?2,1,'group','task','fake','example','high',cwd,'read-only','commands',1 FROM threads WHERE id=?1",
         [&h.target, &h.caller],
     ).unwrap();
     h.db.execute_batch("DELETE FROM tasks; DELETE FROM task_groups")

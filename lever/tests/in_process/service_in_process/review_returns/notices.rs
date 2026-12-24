@@ -29,8 +29,8 @@ impl Scene {
                 .to_owned();
             drive_init_and_session(&mut svc, &handle, &mut log, &child, &format!("s-{id}"), "ask-first");
             db.execute(
-                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-                 VALUES (?1,'group',?2,'fake','example','/tmp','read-only','working',4,?3,1)",
+                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+                 VALUES (?1,'group',?2,'fake','example','/tmp','read-only','commands','working',4,?3,1)",
                 rusqlite::params![id, position as i64, child],
             )
             .unwrap();
@@ -676,8 +676,8 @@ fn an_old_result_this_folder_cannot_get_leaves_the_next_ones_to_be_told() {
         .execute_batch(
             "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,report)
              VALUES ('old','parent',1,'old','hash',1,'held','each');
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
-             VALUES ('old','old',0,'fake','example','/elsewhere','read-only','done',1,2);",
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+             VALUES ('old','old',0,'fake','example','/elsewhere','read-only','commands','done',1,2);",
         )
         .unwrap();
     scene.ask("My next question");
@@ -1140,9 +1140,9 @@ fn an_independent_child_still_brings_its_result_to_the_parent_once() {
     scene
         .db
         .execute_batch(
-            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access)
+            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
              SELECT t.child_thread,'parent',1,'group',t.id,t.instance,t.model,'high',t.cwd,t.access
-             FROM tasks t WHERE t.id='first'",
+            ,t.limited_to FROM tasks t WHERE t.id='first'",
         )
         .unwrap();
     let stop = json!({"op":"stop","thread":"parent"});

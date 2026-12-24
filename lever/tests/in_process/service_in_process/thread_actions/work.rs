@@ -734,7 +734,7 @@ fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() 
         .pair
         .db
         .execute(
-            "UPDATE tasks SET limited_to='read-only' WHERE child_thread=?1",
+            "UPDATE tasks SET limited_to='files-only' WHERE child_thread=?1",
             [&child],
         )
         .unwrap();
@@ -794,7 +794,7 @@ fn work_a_restart_interrupts_keeps_its_place_and_is_never_sent_again() {
 fn replacing_the_delegate_the_person_named_still_says_the_child_can_change_files() {
     for mode in ["ask-first", "full-access"] {
         let mut pair = parent(mode);
-        let named = json!({"instance":"fake","name":"Fake","model":MODEL,"effort":"low"});
+        let named = json!({"access":"files-only","instance":"fake","name":"Fake","model":MODEL,"effort":"low"});
         pair.db
             .execute(
                 "UPDATE turns SET delegate=?1 WHERE thread_id=?2",

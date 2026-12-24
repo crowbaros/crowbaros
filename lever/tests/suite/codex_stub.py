@@ -732,7 +732,7 @@ for line in sys.stdin:
             done(answer)
         elif text == "Run the council":
             done(run_council(bridge))
-        elif "results for turn " in text.split("\n")[0].lower() and (home / "council").exists():
+        elif text.startswith("Results for turn ") and (home / "council").exists():
             done(council_summary(text))
         elif forks and (home / "side-answer").exists():
             done((home / "side-answer").read_text())

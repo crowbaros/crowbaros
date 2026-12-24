@@ -7,27 +7,17 @@ pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
 
 /// What a delegate can do: everything its parent can, or only read, with the
 /// tools named here.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DelegateAccess {
     Parent,
     FilesOnly,
     Commands,
     CommandsWithScratch,
-    /// Read-only with whatever tools the harness has. An older task or message
-    /// that named no tools reads as this, and so does one that names none.
-    #[default]
-    ReadOnly,
 }
 
 impl DelegateAccess {
-    pub const ALL: [Self; 5] = [
-        Self::Parent,
-        Self::FilesOnly,
-        Self::Commands,
-        Self::CommandsWithScratch,
-        Self::ReadOnly,
-    ];
+    pub const ALL: [Self; 4] = [Self::Parent, Self::FilesOnly, Self::Commands, Self::CommandsWithScratch];
 
     /// Each access a request can name to give a delegate less than its parent
     /// has.
@@ -39,7 +29,6 @@ impl DelegateAccess {
             Self::FilesOnly => "files-only",
             Self::Commands => "commands",
             Self::CommandsWithScratch => "commands-with-scratch",
-            Self::ReadOnly => "read-only",
         }
     }
 
@@ -54,7 +43,7 @@ impl DelegateAccess {
 
     fn rank(self) -> u8 {
         match self {
-            Self::ReadOnly | Self::FilesOnly => 0,
+            Self::FilesOnly => 0,
             Self::Commands => 1,
             Self::CommandsWithScratch => 2,
             Self::Parent => 3,
@@ -77,7 +66,6 @@ impl DelegateAccess {
             Self::FilesOnly => "Files only",
             Self::Commands => "Read-only commands",
             Self::CommandsWithScratch => "Commands and scratch space",
-            Self::ReadOnly => "Read only",
         }
     }
 
@@ -89,7 +77,6 @@ impl DelegateAccess {
             Self::CommandsWithScratch => {
                 "Commands run offline with private temporary files. The project stays read-only."
             }
-            Self::ReadOnly => "Can read files. The project stays read-only.",
         }
     }
 }
@@ -158,7 +145,6 @@ impl ReadOnlyTarget {
 pub enum SendDelegate {
     /// Exact harness instance, Model and effort selected from the available targets.
     Exact {
-        #[serde(default, alias = "tools")]
         access: DelegateAccess,
         instance: String,
         model: String,
@@ -172,7 +158,6 @@ pub enum SendDelegate {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnDelegate {
-    #[serde(default, alias = "tools")]
     pub access: DelegateAccess,
     pub instance: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -258,15 +243,11 @@ fn offered_for(target: &DelegateTarget, picked: DelegateAccess) -> Result<(Deleg
     if limited.status != DelegateStatus::Available {
         return Err(cannot_take(target, limited.reason()));
     }
-    let access = if picked == DelegateAccess::ReadOnly {
-        limited.access.iter().copied().max_by_key(|access| access.rank())
+    if limited.access.contains(&picked) {
+        Ok((picked, &limited.models))
     } else {
-        limited.access.iter().copied().find(|access| *access == picked)
-    };
-    access
-        .filter(|access| access.limited())
-        .map(|access| (access, limited.models.as_slice()))
-        .ok_or_else(|| ACCESS_CHANGED.into())
+        Err(ACCESS_CHANGED.into())
+    }
 }
 
 fn eq_ci(a: &str, b: &str) -> bool {
@@ -437,22 +418,23 @@ fn resolve_named_target(targets: &[DelegateTarget], raw_name: &str) -> Result<Tu
         return Err(CHOOSE_TARGET.into());
     }
 
-    let available: Vec<(&DelegateTarget, &str, &str)> = targets
+    let available: Vec<(&DelegateTarget, DelegateAccess, &str, &str)> = targets
         .iter()
         .filter(|t| t.status == DelegateStatus::Available)
-        .flat_map(|t| {
+        .filter_map(|t| t.access.map(|access| (t, access)))
+        .flat_map(|(t, access)| {
             t.models.iter().flat_map(move |m| {
                 m.efforts
                     .as_deref()
                     .unwrap_or_default()
                     .iter()
-                    .map(move |e| (t, m.id.as_str(), e.as_str()))
+                    .map(move |e| (t, access, m.id.as_str(), e.as_str()))
             })
         })
         .collect();
 
     let mut matches = Vec::new();
-    for &(target, model, effort) in &available {
+    for &(target, access, model, effort) in &available {
         let prefixes = strip_inst_prefixes(query, target);
         let matched = prefixes.into_iter().flatten().any(|rest| {
             eq_ci(model, rest) || strip_prefix_ci(rest, model).is_some_and(|effort_part| eq_ci(effort_part, effort))
@@ -463,7 +445,7 @@ fn resolve_named_target(targets: &[DelegateTarget], raw_name: &str) -> Result<Tu
             push_unique(
                 &mut matches,
                 TurnDelegate {
-                    access: target.access.unwrap_or_default(),
+                    access,
                     instance: target.instance.clone(),
                     name: target_display(target).to_string(),
                     model: model.to_string(),
@@ -608,7 +590,7 @@ mod tests {
         let ok = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                access: DelegateAccess::ReadOnly,
+                access: DelegateAccess::FilesOnly,
                 instance: "claude-code".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "high".into(),
@@ -717,7 +699,7 @@ mod tests {
         let unknown_inst = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                access: DelegateAccess::ReadOnly,
+                access: DelegateAccess::FilesOnly,
                 instance: "ghost".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "high".into(),
@@ -729,7 +711,7 @@ mod tests {
         let disabled = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                access: DelegateAccess::ReadOnly,
+                access: DelegateAccess::FilesOnly,
                 instance: "codex".into(),
                 model: "gpt-5".into(),
                 effort: "high".into(),
@@ -741,7 +723,7 @@ mod tests {
         let stale_model = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                access: DelegateAccess::ReadOnly,
+                access: DelegateAccess::FilesOnly,
                 instance: "claude-code".into(),
                 model: "claude-sonnet-4".into(),
                 effort: "high".into(),
@@ -753,7 +735,7 @@ mod tests {
         let stale_effort = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
-                access: DelegateAccess::ReadOnly,
+                access: DelegateAccess::FilesOnly,
                 instance: "claude-code".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "max".into(),
@@ -797,7 +779,6 @@ mod tests {
             for picked in DelegateAccess::ALL {
                 let expected = match picked {
                     DelegateAccess::Parent => (top == picked).then_some(picked),
-                    DelegateAccess::ReadOnly => offered.last().copied(),
                     limit => offered.contains(&limit).then_some(limit),
                 };
                 let case = format!("{picked:?} {top:?} {offered:?}");
@@ -840,13 +821,11 @@ mod tests {
 
     #[test]
     fn one_access_exceeds_another_by_what_it_lets_a_delegate_do() {
-        use DelegateAccess::{Commands, CommandsWithScratch, FilesOnly, Parent, ReadOnly};
-        let order: [&[DelegateAccess]; 4] = [&[ReadOnly, FilesOnly], &[Commands], &[CommandsWithScratch], &[Parent]];
+        use DelegateAccess::{Commands, CommandsWithScratch, FilesOnly, Parent};
+        let order = [FilesOnly, Commands, CommandsWithScratch, Parent];
         for (one, high) in order.iter().enumerate() {
             for (other, low) in order.iter().enumerate() {
-                for (a, b) in high.iter().flat_map(|a| low.iter().map(move |b| (a, b))) {
-                    assert_eq!(a.exceeds(*b), one > other, "{a:?} {b:?}");
-                }
+                assert_eq!(high.exceeds(*low), one > other, "{high:?} {low:?}");
             }
         }
         for access in DelegateAccess::ALL {
@@ -859,34 +838,37 @@ mod tests {
     }
 
     #[test]
-    fn a_target_saved_with_tools_or_with_neither_word_stays_read_only() {
-        for (saved, access) in [
-            (json!({}), DelegateAccess::ReadOnly),
-            (json!({"tools":"files-only"}), DelegateAccess::FilesOnly),
-            (json!({"tools":"commands"}), DelegateAccess::Commands),
-            (
-                json!({"tools":"commands-with-scratch"}),
-                DelegateAccess::CommandsWithScratch,
-            ),
-            (json!({"access":"parent"}), DelegateAccess::Parent),
-        ] {
-            let mut turn = saved.clone();
-            for part in ["instance", "model", "effort"] {
-                turn[part] = json!("one");
-            }
-            let mut send = turn.clone();
-            send["kind"] = json!("exact");
-            let turn: TurnDelegate = serde_json::from_value(turn).unwrap();
-            assert_eq!(turn.access, access, "{saved}");
-            assert_eq!(serde_json::to_value(&turn).unwrap()["access"], json!(access.id()));
-            let send: SendDelegate = serde_json::from_value(send).unwrap();
-            assert!(
-                matches!(send, SendDelegate::Exact { access: read, .. } if read == access),
-                "{saved}"
-            );
+    fn a_target_names_its_access_and_none_is_read_into_one_that_does_not() {
+        let part = json!({"instance":"one","model":"one","effort":"one"});
+        let with = |field: &str, value: serde_json::Value| {
+            let mut target = part.clone();
+            target[field] = value;
+            target
+        };
+        let send = |target: &serde_json::Value| {
+            let mut target = target.clone();
+            target["kind"] = json!("exact");
+            serde_json::from_value::<SendDelegate>(target)
+        };
+        for access in DelegateAccess::ALL {
+            let target = with("access", json!(access.id()));
+            let turn: TurnDelegate = serde_json::from_value(target.clone()).unwrap();
+            assert_eq!(turn.access, access);
+            assert_eq!(serde_json::to_value(&turn).unwrap(), target);
+            assert!(matches!(send(&target), Ok(SendDelegate::Exact { access: read, .. }) if read == access));
         }
-        let unknown = json!({"tools":"everything","instance":"one","model":"one","effort":"one"});
-        assert!(serde_json::from_value::<TurnDelegate>(unknown).is_err());
+        for target in [
+            part.clone(),
+            with("tools", json!("commands")),
+            with("access", json!("read-only")),
+            with("access", json!(null)),
+        ] {
+            assert!(
+                serde_json::from_value::<TurnDelegate>(target.clone()).is_err(),
+                "{target}"
+            );
+            assert!(send(&target).is_err(), "{target}");
+        }
     }
 
     #[test]
@@ -912,7 +894,7 @@ mod tests {
             let targets = vec![target("rev", "Reviewer", status, &[("m", &["high"])])];
             for req in [
                 SendDelegate::Exact {
-                    access: DelegateAccess::ReadOnly,
+                    access: DelegateAccess::FilesOnly,
                     instance: "rev".into(),
                     model: "m".into(),
                     effort: "high".into(),
@@ -1021,7 +1003,7 @@ mod tests {
     #[test]
     fn wire_frames_roundtrip_delegate_and_stay_backwards_compatible() {
         let delegate = TurnDelegate {
-            access: DelegateAccess::ReadOnly,
+            access: DelegateAccess::FilesOnly,
             instance: "claude-code".into(),
             name: "Claude Code".into(),
             model: "claude-opus-4-6".into(),
@@ -1031,7 +1013,7 @@ mod tests {
             "op": "send",
             "thread": "t-1",
             "text": "Review @\"src/lib.rs\"",
-            "delegate": {"kind": "exact", "instance": "claude-code", "model": "claude-opus-4-6", "effort": "high"}
+            "delegate": {"kind": "exact", "access": "parent", "instance": "claude-code", "model": "claude-opus-4-6", "effort": "high"}
         }))
         .unwrap();
         let encoded = serde_json::to_value(&send).unwrap();

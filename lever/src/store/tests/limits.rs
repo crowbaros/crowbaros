@@ -47,7 +47,7 @@ fn check_session(store: &Store, child: &str, limited_to: DelegateAccess, collabo
     let session = store.limited_session(child, "work").unwrap();
     assert_eq!(
         session.map(|session| (session.access, session.collaborate)),
-        limited_to.limited().then_some((limited_to, collaborate)),
+        limited_to.limited().then_some((Some(limited_to), collaborate)),
         "{child}"
     );
     let held = store.delegate_link(child).unwrap().is_some();
@@ -160,7 +160,7 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
     for (one, two, lower) in [
         ("parent", "commands", DelegateAccess::Commands),
         ("files-only", "commands-with-scratch", DelegateAccess::FilesOnly),
-        ("read-only", "parent", DelegateAccess::ReadOnly),
+        ("files-only", "parent", DelegateAccess::FilesOnly),
     ] {
         let store = store_in_temp("limits-standing");
         begin_thread(&store, "parent", "Check");

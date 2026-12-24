@@ -470,7 +470,11 @@ impl AgentSurface {
                 line(access.clone(), p)
                     .id("task-access")
                     .role(Role::Label)
-                    .aria_label(access),
+                    .aria_label(access.clone())
+                    .when(short_window, |line| {
+                        line.text_ellipsis()
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(access.clone(), p)).into())
+                    }),
             )
             .children(self.task_observation(controller, record, p, cx));
         if let Some(follow) = &record.latest {

@@ -472,6 +472,7 @@ fn antigravity_shown_as_not_signed_in_still_takes_every_kind_of_work() {
     let target = json!({"instance": ID, "model": "gemini-4-neon", "effort": "high"});
     let mut exact = target.clone();
     exact["kind"] = "exact".into();
+    exact["access"] = "files-only".into();
     let queued = rig.ask(&json!({"op": "send", "thread": thread, "text": "Review this", "delegate": exact}));
     assert_eq!(queued["reply"], "queued", "{queued}");
 

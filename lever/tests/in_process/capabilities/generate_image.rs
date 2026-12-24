@@ -925,8 +925,8 @@ fn restricted_threads_refuse_before_validation_or_external_effects() {
                  INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('parent',1,'Check','working',1);
                  INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,created_at)
                  VALUES ('group','parent',1,'check','hash',1);").unwrap();
-            caller.db.execute("INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-                VALUES ('review','group',0,'fake','model','/tmp','read-only','working',1,?1,1)",[&caller.thread]).unwrap();
+            caller.db.execute("INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+                VALUES ('review','group',0,'fake','model','/tmp','read-only','commands','working',1,?1,1)",[&caller.thread]).unwrap();
         }
         assert_eq!(caller.keyring.read_count(), 0);
         for input in [

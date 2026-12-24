@@ -284,16 +284,16 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         ("ambiguous", json!({"kind":"named","name":"review-codex"})),
         ("ambiguous-model", json!({"kind":"named","name":"review-codex/gpt-5.4"})),
         (
-            "stale-tools",
-            json!({"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high","tools":"files-only"}),
+            "stale-access",
+            json!({"kind":"exact","access":"files-only","instance":"review-codex","model":"gpt-5.4","effort":"high"}),
         ),
         (
             "stale-model",
-            json!({"kind":"exact","instance":"review-codex","model":"removed-model","effort":"high"}),
+            json!({"kind":"exact","access":"commands","instance":"review-codex","model":"removed-model","effort":"high"}),
         ),
         (
             "stale-effort",
-            json!({"kind":"exact","instance":"review-codex","model":"gpt-5.4-mini","effort":"low"}),
+            json!({"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4-mini","effort":"low"}),
         ),
         ("file-ref", json!({"kind":"named","name":"\"/tmp/notes.md\""})),
     ] {
@@ -459,7 +459,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
                 "text": "Review the parser",
                 "delegate": {
                     "kind": "exact",
-                    "tools": "commands",
+                    "access": "commands",
                     "instance": "review-codex",
                     "model": "gpt-5.4",
                     "effort": "high"
@@ -675,7 +675,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Review under ask-before-delegating",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -740,7 +740,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": narrow_thread,
                 "text": "Review from narrow parent",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -760,7 +760,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": narrow_thread,
                 "text": "Review from narrow parent",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -778,7 +778,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Non-person reviewer attempt",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -813,7 +813,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Review blocked by folder limit",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -853,8 +853,8 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
         )
         .unwrap();
         db.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,child_thread,child_turn)
-             VALUES (?1,'cap-group',?2,'review-codex','gpt-5.4','high',?3,'read-only+never','working',10,?4,1)",
+            "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             VALUES (?1,'cap-group',?2,'review-codex','gpt-5.4','high',?3,'read-only+never','commands','working',10,?4,1)",
             rusqlite::params![format!("cap-task-{i}"), i, &cwd, &child_id],
         )
         .unwrap();
@@ -868,7 +868,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Review at capacity",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -911,7 +911,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
                 "cwd": cwd,
                 "mode": "full-access",
                 "text": "First message with draft key",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -930,7 +930,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
                 "cwd": cwd,
                 "mode": "full-access",
                 "text": "First message with draft key",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -950,7 +950,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
                 "op": "send",
                 "thread": thread,
                 "text": "Review persistence",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1125,7 +1125,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
                 "op": "send",
                 "thread": thread,
                 "text": "Queued review after busy turn",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1182,7 +1182,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
                 "op": "send",
                 "thread": thread,
                 "text": "Queued review that becomes disallowed",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1279,7 +1279,7 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
                 "op": "send",
                 "thread": thread,
                 "text": "Retryable queued review",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1338,7 +1338,8 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
 fn sending_a_message_again_asks_for_the_same_delegate_after_checking_it_afresh() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _, thread, _) = setup_delegate_environment(&dir);
-    let delegate = json!({"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"});
+    let delegate =
+        json!({"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"});
     let ask = |svc: &mut Service, log: &mut Log, request: &Value| {
         let outcome = svc.handle_request(1, true, false, request, log);
         outcome.reply.unwrap_or_else(|| project_reply(svc, log, 1))
@@ -1412,7 +1413,8 @@ impl Parent {
     fn begins(&mut self, turn: u64, delegate: Option<&str>) {
         let mut send = json!({"op":"send","thread":self.thread,"text":"Review the parser"});
         if let Some(model) = delegate {
-            send["delegate"] = json!({"kind":"exact","instance":"review-codex","model":model,"effort":"high"});
+            send["delegate"] =
+                json!({"kind":"exact","access":"commands","instance":"review-codex","model":model,"effort":"high"});
         }
         let sent = self.ask(&send);
         assert_eq!(sent["turn"], turn, "{sent}");
@@ -1706,20 +1708,11 @@ fn chosen_target(model: &str) -> Value {
 
 #[test]
 fn a_target_picked_as_read_only_stays_so_until_the_person_agrees_to_more() {
-    for (saved, queued) in [
-        (json!({}), false),
-        (json!({"tools":"commands"}), false),
-        (json!({"access":"commands"}), false),
-        (json!({}), true),
-        (json!({"tools":"commands"}), true),
-    ] {
+    for queued in [false, true] {
         let dir = TempDir::new();
         let mut parent = Parent::new(&dir);
-        let mut send = json!({"op":"send","thread":parent.thread,"text":"Review the parser","delegate":
-            {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}});
-        for (field, value) in saved.as_object().unwrap() {
-            send["delegate"][field] = value.clone();
-        }
+        let send = json!({"op":"send","thread":parent.thread,"text":"Review the parser","delegate":
+            {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}});
         let mut turn = 2;
         if queued {
             parent.begins(2, None);
@@ -1735,7 +1728,7 @@ fn a_target_picked_as_read_only_stays_so_until_the_person_agrees_to_more() {
         let (_, request) = parent.card("more", more.clone());
         assert_eq!(parent.answers(&request, "no")["ok"], false);
         let first = parent.gives("first", chosen_target("gpt-5.4"));
-        assert_eq!(first["tasks"][0]["access"], "commands", "{saved} {first}");
+        assert_eq!(first["tasks"][0]["access"], "commands", "{queued} {first}");
         parent.child_ends(&first, failed());
         parent.reported(turn);
         let call = delegate_call(&parent.auth, "again", more);
@@ -1756,7 +1749,7 @@ fn a_target_picked_as_read_only_stays_so_until_the_person_agrees_to_more() {
         let request = card.message["request"].clone();
         assert_eq!(parent.answers(&request, "no")["ok"], false);
         let again = parent.gives("retry", chosen_target("gpt-5.4"));
-        assert_eq!(again["tasks"][0]["access"], "commands", "{saved} {again}");
+        assert_eq!(again["tasks"][0]["access"], "commands", "{queued} {again}");
         parent.svc.shutdown(&mut parent.log).unwrap();
     }
 }

@@ -1286,7 +1286,7 @@ fn limited_harness() -> AcpHarness {
         "t".into(),
         crate::harness::LimitedSession {
             collaborate: false,
-            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+            access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
             cwd: "/tmp".into(),
             model: "example".into(),
             effort: "high".into(),

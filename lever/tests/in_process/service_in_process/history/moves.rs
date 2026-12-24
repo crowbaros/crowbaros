@@ -413,8 +413,8 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
     )
     .unwrap();
     h.db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-         VALUES ('assigned','given',0,'fake','m',?1,'read-only','done',10,11,?2,1)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('assigned','given',0,'fake','m',?1,'read-only','commands','done',10,11,?2,1)",
         [cwd, &h.target],
     )
     .unwrap();
@@ -426,8 +426,8 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
     );
     h.assert_at(&request["from"]);
     h.db.execute(
-        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,child_turn)
-         VALUES (?2,?3,1,'given','assigned','fake','m','high',?1,'read-only',1)",
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
+         VALUES (?2,?3,1,'given','assigned','fake','m','high',?1,'read-only','commands',1)",
         [cwd, &h.target, &h.caller],
     )
     .unwrap();

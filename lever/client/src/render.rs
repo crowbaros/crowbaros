@@ -1187,7 +1187,7 @@ mod tests {
     #[test]
     fn a_pending_start_stopped_before_launch_has_no_missing_child() {
         let mut task: super::TaskSummary = serde_json::from_value(serde_json::json!({
-            "access":"read-only","mode":"read-only+never",
+            "access":"files-only","mode":"read-only+never",
             "id":"check","group":"group","turn":1,"position":0,"state":"starting",
             "instance":"work","model":"example","started":1
         }))
@@ -1201,7 +1201,7 @@ mod tests {
     #[test]
     fn an_interrupted_assignment_can_have_a_saved_answer() {
         let task: super::TaskSummary = serde_json::from_value(serde_json::json!({
-            "access":"read-only","mode":"read-only+never",
+            "access":"files-only","mode":"read-only+never",
             "id":"check","group":"group","turn":1,"position":0,"state":"interrupted",
             "instance":"work","model":"example","started":1,"ended":5,
             "child":{"thread":"reviewer","turn":2},"excerpt":"The ending fits.",
@@ -1224,7 +1224,7 @@ mod tests {
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let mut task: TaskSummary = serde_json::from_value(serde_json::json!({
-            "access":"read-only","mode":"read-only+never",
+            "access":"files-only","mode":"read-only+never",
             "id":"check","group":"group","turn":1,"position":0,"state":"stopped",
             "instance":"work","model":"example","started":1,"ended":5,
             "child":{"thread":"reviewer","turn":2},"group_stopped":true,
@@ -1260,7 +1260,7 @@ mod tests {
         use super::{Answer, TaskDiscussion, TaskSummary, ThreadActivity, discussion_lines};
         use serde_json::json;
         let original: TaskSummary = serde_json::from_value(json!({
-            "access":"read-only","mode":"read-only+never",
+            "access":"files-only","mode":"read-only+never",
             "id":"draft","group":"work","turn":1,"position":0,"state":"done",
             "purpose":"Draft","instance":"work","model":"example","started":1,"ended":5,
             "child":{"thread":"child","turn":1},
@@ -1309,7 +1309,7 @@ mod tests {
         let task = |state: &str, attempt: u32, retry: &str| -> TaskSummary {
             let ended = state != "working";
             serde_json::from_value(json!({
-                "access":"read-only","mode":"read-only+never",
+                "access":"files-only","mode":"read-only+never",
                 "id":"check","group":"group","turn":1,"position":0,"state":state,
                 "instance":"work","model":"example","started":1,"ended":ended.then_some(5),
                 "child":{"thread":"reviewer","turn":1},

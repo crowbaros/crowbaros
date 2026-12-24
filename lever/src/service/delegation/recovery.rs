@@ -286,7 +286,7 @@ impl Service {
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;
             let choice = (saved.instance.as_str(), saved.model.as_str(), saved.effort.as_str());
-            names.push(self.limited_choice(choice, saved.access, directory, &limits)?);
+            names.push(self.limited_choice(choice, Some(saved.access), directory, &limits)?);
         }
         Ok(CheckedRecovery {
             plan,

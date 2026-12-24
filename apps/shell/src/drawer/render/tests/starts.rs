@@ -11,7 +11,7 @@ const REASON: &str = "The harness stopped before it was ready.";
 const WAITING: &str = "Trying again, attempt 2 of 3";
 
 fn task(state: &str, attempt: u32, retry: &str) -> Value {
-    json!({"access":"read-only","mode":"read-only+never","id":"test","group":"check","purpose":"Check the tests","turn":1,"position":0,"state":state,
+    json!({"access":"files-only","mode":"read-only+never","id":"test","group":"check","purpose":"Check the tests","turn":1,"position":0,"state":state,
         "instance":"work","model":"example","started":crate::agent::unix_now() - 15,
         "ended":(state != "working").then(crate::agent::unix_now),"child":{"thread":"child","turn":1},
         "retry":{"attempt":attempt,"limit":3,"reason":"exited","state":retry}})
@@ -117,7 +117,7 @@ fn a_row_and_its_child_follow_each_start_of_an_assignment(cx: &mut TestAppContex
         assert!(!labels.iter().any(|label| label == "Waiting for you"), "{labels:?}");
     }
 
-    let link = json!({"access":"read-only","thread":"parent","turn":1,"group":"check","task":"test"});
+    let link = json!({"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"});
     model.update(win, |m, _| {
         m.agent
             .handle_intent(crate::agent::AgentIntent::Action(crate::agent::ThreadAction::Open(

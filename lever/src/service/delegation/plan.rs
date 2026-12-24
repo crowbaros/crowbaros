@@ -1,4 +1,4 @@
-use super::super::delegate_access::{continued, continued_mode, give, opened, reopened, same_harness};
+use super::super::delegate_access::{continued, continued_mode, give, opened, same_harness};
 use super::super::instances::{AssignmentCheck, ProjectResult};
 use super::super::proposed::{Given, Proposed};
 use super::super::wire::{ReplyFrame, RequestOutcome};
@@ -236,16 +236,12 @@ impl Service {
                 if request.messages && !factory::can_collaborate(inst.kind) {
                     return Err(Refusal::Request(refused(CANNOT_EXCHANGE)));
                 }
-                let access = match earlier {
-                    Some((child, saved)) => {
-                        let session = self.recorded().limited_session(child, &inst.id);
-                        if session.is_ok_and(|session| session.is_some_and(|s| s.collaborate != request.messages)) {
-                            return Err(denied(KEEPS_ITS_MESSAGES));
-                        }
-                        reopened(inst.kind, saved)
+                if let Some((child, _)) = earlier {
+                    let session = self.recorded().limited_session(child, &inst.id);
+                    if session.is_ok_and(|session| session.is_some_and(|s| s.collaborate != request.messages)) {
+                        return Err(denied(KEEPS_ITS_MESSAGES));
                     }
-                    None => access,
-                };
+                }
                 Given::Limited(access, why)
             }
             Given::Parent(mode) => {
@@ -466,11 +462,10 @@ impl Service {
             .map_err(storage)?
             .filter(|session| self.session_free(&inst.id, child, session))
             .ok_or_else(unavailable)?;
-        let access = record
+        record
             .limited_session(child, &inst.id)
             .map_err(storage)?
-            .map(|session| session.access)
-            .filter(|saved| reopened(inst.kind, *saved) == access)
+            .filter(|session| session.access == Some(access))
             .ok_or_else(unavailable)?;
         Ok(DelegatePlan::Limited {
             child: child.into(),
@@ -507,7 +502,7 @@ impl Service {
     pub(super) fn limited_choice(
         &self,
         choice: (&str, &str, &str),
-        saved: DelegateAccess,
+        saved: Option<DelegateAccess>,
         directory: CatalogDirectory<'_>,
         limits: &[&ProjectDelegation],
     ) -> Result<String, RequestOutcome> {
@@ -527,7 +522,9 @@ impl Service {
         let offer = self
             .read_only_offer(inst, directory.cwd.unwrap_or_default())
             .map_err(refused)?;
-        opened(inst.kind, offer, saved).map_err(|_| refused(crate::harness::task_failure::CHANGED))?;
+        if saved.is_some_and(|saved| opened(inst.kind, offer, saved).is_err()) {
+            return Err(refused(crate::harness::task_failure::CHANGED));
+        }
         Ok(inst.name.clone())
     }
 }

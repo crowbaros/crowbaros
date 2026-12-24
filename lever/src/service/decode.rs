@@ -529,11 +529,7 @@ pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestO
         .flatten()
         .filter_map(|choice| choice.get("access"));
     for access in asked {
-        if !access
-            .as_str()
-            .and_then(DelegateAccess::parse)
-            .is_some_and(|access| access != DelegateAccess::ReadOnly)
-        {
+        if access.as_str().and_then(DelegateAccess::parse).is_none() {
             return Err(invalid(
                 "Give access as parent, files-only, commands or commands-with-scratch.",
             ));
@@ -2001,7 +1997,7 @@ mod tests {
                     name: some("notes.pdf"),
                 }],
                 delegate: Some(crowbar_protocol::lever::SendDelegate::Exact {
-                    access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+                    access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                     instance: "claude-code".into(),
                     model: "claude-opus-4-6".into(),
                     effort: "high".into(),

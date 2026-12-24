@@ -412,19 +412,13 @@ fn and_others(first: String, count: u32) -> String {
     }
 }
 
-/// The heading to show for a turn that brings results back to a parent. Reports
-/// saved by earlier versions put one word before "results".
+/// The heading to show for a turn that brings results back to a parent.
 pub fn task_result_heading(message: &str) -> String {
     message
         .lines()
         .next()
         .and_then(|line| line.strip_suffix('.'))
-        .and_then(|line| {
-            line.strip_prefix("Results for turn ").or_else(|| {
-                let (word, turn) = line.split_once(" results for turn ")?;
-                (!word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic())).then_some(turn)
-            })
-        })
+        .and_then(|line| line.strip_prefix("Results for turn "))
         .filter(|turn| !turn.is_empty() && turn.len() <= 20 && turn.bytes().all(|b| b.is_ascii_digit()))
         .map_or_else(|| "Results".into(), |turn| format!("Results for turn {turn}"))
 }
@@ -1896,7 +1890,7 @@ mod proofs {
             _ => TaskState::Other(String::new()),
         };
         TaskSummary {
-            access: DelegateAccess::ReadOnly,
+            access: DelegateAccess::Commands,
             mode: String::new(),
             changes: None,
             discussion: Some(Box::new(TaskDiscussion {
