@@ -3317,8 +3317,9 @@ promoted thread. The former parent can still read the assigned result.
 It cannot cancel the task. The child no longer counts toward the limit
 of three active children. A Stop already saved for the task still stands.
 
-Promotion starts no turn and grants no access. The child keeps its
-read-only session, folder, harness, Model and effort. Text follow-ups
+Promotion starts no turn and grants no access. The child keeps its folder,
+harness, Model and effort. A review or research child keeps its read-only
+session, and a [work](#work) child keeps the access it has. Text follow-ups
 still require the person and the same session and project checks.
 They stay in the independent thread.
 
@@ -3501,7 +3502,8 @@ one assignment. The folder needs no Git repository or registered project.
 - **Independence.** After [promotion](#promote) the thread keeps the access it
   has, and the parent's no longer limits it. If Lever couldn't compare the two
   harnesses any more, it asks first from then on. A thread that began as a child
-  still can't give work to other threads, message them or change its project.
+  still can't give work to other threads, message or stop them, change its
+  project or run the project's actions.
 
 The [work checks](tests/in_process/service_in_process/thread_actions/work.rs)
 use a harness in the test. Two more run the

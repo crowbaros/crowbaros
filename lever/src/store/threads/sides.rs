@@ -58,23 +58,23 @@ impl Store {
             .map(|mut links| links.pop())
     }
 
-    /// Children of the parents whose access, folder or harness changed since
-    /// this was last asked.
+    /// Children to check again since this was last asked: those that were
+    /// restored, and those whose parent's access, folder or harness changed.
     pub(crate) fn take_work_to_keep(&self) -> Result<Vec<SideLink>, String> {
         let failed = |e| format!("could not check the parents that changed: {e}");
         let changed = self
             .conn
-            .prepare_cached("SELECT 1 FROM changed_parents LIMIT 1")
+            .prepare_cached("SELECT 1 FROM work_to_check LIMIT 1")
             .and_then(|mut q| q.exists([]))
             .map_err(failed)?;
         if !changed {
             return Ok(Vec::new());
         }
         let links = self.work_links(
-            "NOT c.archived AND g.parent_thread IN (SELECT id FROM changed_parents)",
+            "NOT c.archived AND (g.parent_thread IN (SELECT id FROM work_to_check) OR c.id IN (SELECT id FROM work_to_check))",
             [],
         )?;
-        self.conn.execute("DELETE FROM changed_parents", []).map_err(failed)?;
+        self.conn.execute("DELETE FROM work_to_check", []).map_err(failed)?;
         Ok(links)
     }
 

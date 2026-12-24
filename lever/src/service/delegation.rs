@@ -313,7 +313,7 @@ impl Service {
         let promoted = match task {
             Some(expected) => self
                 .record()
-                .promote(child, expected, Some(&mode).filter(|_| mode != before)),
+                .promote(child, expected, (mode != before).then_some(&mode)),
             None => self.record().promote_side(child, &source, &mode).map(|changed| {
                 if changed {
                     vec![thread_updated(child, ThreadChange::default())]
