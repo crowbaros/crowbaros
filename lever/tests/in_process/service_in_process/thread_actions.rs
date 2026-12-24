@@ -1958,6 +1958,22 @@ fn an_approval_names_the_background_commands_it_ends_and_no_others() {
 }
 
 #[test]
+fn an_approved_message_goes_ahead_whatever_background_command_comes_or_goes() {
+    for (before, after) in [("background", "done"), ("working", "background")] {
+        let mut pair = Pair::new("ask-first");
+        let target = pair.target.clone();
+        pair.harness
+            .push_events(vec![moved_command(&target, "working"), moved_command(&target, before)]);
+        pair.service.on_harness_readable(&mut pair.log);
+        let approval = pair.request(&pair.send("queue"));
+        pair.harness.push_events(vec![moved_command(&target, after)]);
+        pair.service.on_harness_readable(&mut pair.log);
+        assert_eq!(pair.answer(&approval, "once")["reply"], "ok");
+        assert_eq!(result(&pair.next())["delivered"], "queued", "{before} to {after}");
+    }
+}
+
+#[test]
 fn stop_withdraws_the_actual_subagent_and_holds_the_wait_named_by_the_request() {
     let mut pair = Pair::new("ask-first");
     let stale = pair.request(&pair.stop());

@@ -50,6 +50,12 @@ enum Started {
 }
 
 #[derive(PartialEq, Eq)]
+enum Ends {
+    Nothing,
+    BackgroundCommands(Vec<String>),
+}
+
+#[derive(PartialEq, Eq)]
 struct Target {
     meta: ThreadMeta,
     launch_folder: Option<SavedFolder>,
@@ -59,7 +65,7 @@ struct Target {
     children: Vec<String>,
     waits: Vec<String>,
     subagents: Vec<String>,
-    moved_commands: Vec<String>,
+    ends: Ends,
     steers: Vec<u64>,
     live_model: Option<String>,
     live_effort: Option<String>,
@@ -127,7 +133,7 @@ impl Target {
             live_effort: live_effort.map(str::to_owned),
             access: record.access_config(id).ok()?,
             subagents,
-            moved_commands: service.turns.moved_command_calls(id),
+            ends: Ends::Nothing,
             steers,
             launch_folder,
             meta,
@@ -138,8 +144,25 @@ impl Target {
         })
     }
 
+    fn ending_commands(mut self, service: &Service, id: &str) -> Self {
+        self.ends = Ends::BackgroundCommands(service.turns.moved_command_calls(id));
+        self
+    }
+
     fn unchanged(&self, service: &Service, permit: &ThreadPermit) -> bool {
-        Self::read(service, &permit.target, permit.to_parent()).as_ref() == Some(self)
+        let id = &permit.target;
+        let now = Self::read(service, id, permit.to_parent()).map(|now| match self.ends {
+            Ends::Nothing => now,
+            Ends::BackgroundCommands(_) => now.ending_commands(service, id),
+        });
+        now.as_ref() == Some(self)
+    }
+
+    fn background_commands(&self) -> usize {
+        match &self.ends {
+            Ends::Nothing => 0,
+            Ends::BackgroundCommands(commands) => commands.len(),
+        }
     }
 }
 
@@ -236,6 +259,12 @@ impl Action {
         } else {
             unavailable
         })?;
+        let restarts = args.delivery == Delivery::Restart && target.meta.working_turn.is_some();
+        let target = if args.message.is_none() || restarts {
+            target.ending_commands(service, thread)
+        } else {
+            target
+        };
         let prior = &target.meta;
         let current = prior.harness_instance.as_deref().ok_or_else(unavailable)?;
         let id = args.instance.as_deref().unwrap_or(current);
@@ -484,7 +513,7 @@ impl Action {
                 detail,
                 "\n\nStop the turn, {}, {} and {}. Drop {} and hold {} until the person's next message.",
                 count(target.subagents.len(), "subagent"),
-                count(target.moved_commands.len(), "background command"),
+                count(target.background_commands(), "background command"),
                 count(target.children.len(), "attached task"),
                 count(target.queue.len() + target.steers.len(), "queued message"),
                 count(target.waits.len(), "wait")
@@ -650,7 +679,7 @@ impl Action {
             }
             self.target.meta.working_turn = None;
             self.target.subagents.clear();
-            self.target.moved_commands.clear();
+            self.target.ends = Ends::Nothing;
             self.stage = Stage::Checking(PermissionCheck::default());
         }
         if self.confirming() {
