@@ -594,7 +594,7 @@ impl ClaudeHarness {
             return;
         };
         if req["subtype"] == "hook_callback" && self.options.review.is_none() {
-            if self.stop_requested || !self.main_session_works() {
+            if self.stop_requested || (self.active_turn.is_none() && !self.main_session_works()) {
                 self.caller.end();
             } else if self.active_turn.is_none() {
                 self.caller.end_prompt();
@@ -643,6 +643,26 @@ impl ClaudeHarness {
     }
 
     fn handle_can_use_tool(&mut self, req: CanUseToolRequest, events: &mut Vec<HarnessEvent>) {
+        let harness_subagent_id = req
+            .tool_use_id
+            .as_deref()
+            .and_then(|id| self.tool_owner_subagent.get(id).cloned())
+            .or_else(|| {
+                req.agent_id
+                    .as_deref()
+                    .filter(|aid| self.task_to_thread.contains_key(*aid))
+                    .map(str::to_string)
+            });
+        if harness_subagent_id.is_none() && req.agent_id.is_none() && matches!(self.own_turn, OwnTurn::Abandoned(_)) {
+            self.send_json(&deny_control_response(
+                &req.request_id,
+                "The person stopped this work.",
+                true,
+                req.tool_use_id.as_deref(),
+            ));
+            return;
+        }
+
         // Auto-allow Fulcrum-guarded/root/read-only MCP tools so Claude never double-asks.
         if let Some(tool) = crowbar_mcp_tool_name(&req.tool_name)
             && crate::mcp::needs_no_second_ask(tool, &self.action_permissions)
@@ -666,16 +686,6 @@ impl ClaudeHarness {
             return;
         };
 
-        let harness_subagent_id = req
-            .tool_use_id
-            .as_deref()
-            .and_then(|id| self.tool_owner_subagent.get(id).cloned())
-            .or_else(|| {
-                req.agent_id
-                    .as_deref()
-                    .filter(|aid| self.task_to_thread.contains_key(*aid))
-                    .map(str::to_string)
-            });
         let subagent_title = harness_subagent_id
             .as_deref()
             .and_then(|sid| self.task_titles.get(sid).cloned());
@@ -1267,11 +1277,7 @@ impl ClaudeHarness {
             }
             "init" => {
                 let prompted = self.active_turn.is_some() && self.prompt_taken;
-                if !prompted
-                    && self.own_turn != OwnTurn::Working
-                    && self.options.review.is_none()
-                    && !self.is_probe_slot
-                {
+                if !prompted && self.own_turn == OwnTurn::None && self.options.review.is_none() && !self.is_probe_slot {
                     self.own_turn = OwnTurn::Starting;
                     self.begin_own_turn(events);
                 }
@@ -1686,7 +1692,11 @@ impl ClaudeHarness {
     }
 
     pub(super) fn main_session_works(&self) -> bool {
-        self.active_turn.is_some() || self.own_turn == OwnTurn::Working
+        match self.own_turn {
+            OwnTurn::Working => true,
+            OwnTurn::Abandoned(_) => false,
+            OwnTurn::None | OwnTurn::Starting => self.active_turn.is_some(),
+        }
     }
 
     fn main_session_heard(&self) -> bool {

@@ -2553,6 +2553,18 @@ fn a_stop_before_a_message_is_taken_drops_the_run_until_its_result() {
     assert!(harness.own_turn_abandoned().is_some());
     assert!(heard(&mut harness, spoken()).is_empty());
     let uuid = send(&mut harness, 3);
+    let request = |id: &str, agent: Option<&str>| {
+        json!({"type":"control_request","request_id":id,"request":{"subtype":"can_use_tool",
+            "tool_name":"Bash","input":{"command":"ls"},"tool_use_id":id,"agent_id":agent}})
+    };
+    for late in [spoken(), retry(5), init(), request("late", None)] {
+        assert!(heard(&mut harness, late.clone()).is_empty(), "{late}");
+    }
+    assert!(matches!(
+        heard(&mut harness, request("agent", Some("inside-a-workflow"))).as_slice(),
+        [HarnessEvent::PermissionRequested { .. }]
+    ));
+    assert!(harness.own_turn_abandoned().is_some());
     assert!(heard(&mut harness, reported("error_during_execution")).is_empty());
     assert!(harness.own_turn_abandoned().is_none() && !harness.has_background_work());
     heard(&mut harness, lifecycle(&uuid, "started"));
