@@ -381,7 +381,7 @@ the keyring's unlocks the desktop and leaves the keyring locked, that
 `passwd` gives the keyring the person's new password, that locking the
 desktop leaves the keyring unlocked, that Lever keeps a harness instance's
 sensitive environment variable in the keyring (never in `lever.json`,
-`lever.sqlite`, its log, or a reply), reports the instance `locked` and refuses
+any of Lever's databases, its log, or a reply), reports the instance `locked` and refuses
 `send` while the keyring is locked, recovers by itself when `crowbar-unlock`
 unlocks it, passes the value to a harness started after a Lever restart, and
 removes it from the keyring when the instance is removed

@@ -2205,8 +2205,8 @@ today from the deliveries that establish these guarantees.
 - **Project definitions belong to Lever.** The person's
   [project operations](../lever/README.md#list-projects-and-update-project)
   and the Agent's tools share the same project record and validation.
-  Schema 36 adds the pin, named actions and local setup grants to the
-  project. A revision covers the registered folders, preferences, actions
+  The record holds the pin, icon, named actions and local setup grants.
+  A revision covers the registered folders, preferences, actions
   and grants. Check the revision on replacement and compare the whole
   record in the write transaction. A folder check runs off the loop and
   covers the caller and each affected destination, including enclosing
@@ -2232,7 +2232,7 @@ today from the deliveries that establish these guarantees.
   on the complete launch request. Run the matching actions in order in
   the reserved thread's group. Recheck the caller, project, catalog,
   access, source, copy and branch before each step and before starting
-  the thread. Schema 36 records the review, attempted run and first use
+  the thread. Record the review, attempted run and first use
   on the copy. Reserve a supplied request ID and record each attempt
   before starting its worker. An attempt blocks direct starts in that
   copy even without a request ID. Mark the copy used in the same
@@ -2245,8 +2245,8 @@ today from the deliveries that establish these guarantees.
   [`update-project`](../lever/README.md#list-projects-and-update-project)
   operation. The person's label edits skip the folder check when sent
   without actions, setup trust or new starting choices, so a missing
-  folder never blocks them. Schema 39 adds the icon. Only the person
-  chooses it, and the revision leaves it out. A label change leaves
+  folder never blocks them. Only the person
+  chooses the icon, and the revision leaves it out. A label change leaves
   folder identity, membership and access intact. Refresh the label on
   an open draft without replacing its destination.
 - **The local record serves navigation.** The shell writes independent
@@ -3096,6 +3096,17 @@ record.
 - **Lever reaches the actions through the `crowbar` command.** It may not link `crowbar-actions`. The cost: a
   process for each call, and a catalog read at run time. What it buys: Lever
   writes no tool for an action by hand.
+- **Lever reads one version of its database.** [The file's
+  name](../lever/README.md#which-databases-lever-opens) holds
+  `SCHEMA_VERSION` and a fingerprint of the schema's text. With any change to
+  either, Lever starts an empty database and leaves the others alone. Raise
+  `SCHEMA_VERSION` when the format or meaning of a saved value changes while
+  the tables don't, as with the JSON in a column or an encoded folder identity.
+  Otherwise an old value reaches a reader that doesn't know it. The cost: the
+  person's threads and projects are not in the new one, though the old file and
+  every work folder stay. A session its harness still lists can come back as a
+  new thread, without its project or the access it had. What it buys: the schema
+  is one statement of what is there, and no reader has to know an earlier one.
 - **Some outside programs are driven by reading what they print.** XBPS's
   tools, `wpctl`, `pw-mon`, and `sv status` have no interface but their
   text, so one module reads each. `crowbar_actions::software` holds XBPS's

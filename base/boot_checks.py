@@ -405,7 +405,8 @@ def lever_runs_as_the_person(out):
         and bool(env.get("PATH")) and bool(env.get("LANG")) \
         and state[0] == ["700", str(image.PERSON_UID), f"{home}/{LEVER_STATE}"] \
         and all(entry[:2] == ["600", str(image.PERSON_UID)] for entry in state[1:]) \
-        and {"lever.log", "lever.sqlite"} <= {entry[2].rsplit("/", 1)[1] for entry in state[1:]}
+        and any(entry[2].endswith("/lever.log") for entry in state[1:]) \
+        and any(re.search(r"/lever-v\d+-[0-9a-f]{8}\.sqlite$", entry[2]) for entry in state[1:])
 
 
 def lever_restarted(out):
@@ -986,7 +987,7 @@ LEVER_SENSITIVE_ENV_CHECK = (
 
 def lever_sensitive_env_works_with_keyring(out):
     """Whether Lever keeps a sensitive env value in the keyring (never in
-    lever.json, lever.sqlite, its log, or a reply), reports locked when the
+    lever.json, any of Lever's databases, its log, or a reply), reports locked when the
     keyring locks, recovers by itself at unlock, passes the value to a harness
     started after a Lever restart, and removes it when the instance is removed."""
     lines = labelled(out)

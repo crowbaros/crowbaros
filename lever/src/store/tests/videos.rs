@@ -121,22 +121,6 @@ fn a_fork_has_the_words_and_none_of_the_videos_and_a_deleted_thread_leaves_no_ro
 }
 
 #[test]
-fn threads_from_before_embedded_videos_are_unchanged() {
-    let (store, turn) = answered("before-videos");
-    let path = store.path().to_path_buf();
-    let before = store.get_thread("thread").unwrap().unwrap();
-    store
-        .conn
-        .execute_batch("DROP TABLE videos; UPDATE meta SET value='54' WHERE key='schema_version';")
-        .unwrap();
-    store.close().unwrap();
-    let store = Store::open(&path, 14).unwrap();
-    let after = store.get_thread("thread").unwrap().unwrap();
-    assert_eq!(format!("{:?}", after.turns), format!("{:?}", before.turns));
-    assert!(embedded(&store, turn, 0).is_some());
-}
-
-#[test]
 fn an_answer_is_settled_up_to_the_last_thing_that_came_after_it() {
     let store = store_in_temp("video-settled");
     let turn = begin_thread(&store, "thread", "Record it");

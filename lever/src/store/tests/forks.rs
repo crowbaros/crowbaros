@@ -11,18 +11,6 @@ fn request(key: char) -> ForkThread {
     }
 }
 
-fn fork_columns(store: &Store) -> Vec<String> {
-    let mut statement = store
-        .conn
-        .prepare("SELECT name FROM pragma_table_info('thread_forks')")
-        .unwrap();
-    statement
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-}
-
 fn icons(store: &Store) -> Vec<(String, ProjectIcon, bool)> {
     let mut statement = store
         .conn
@@ -38,99 +26,8 @@ fn icons(store: &Store) -> Vec<(String, ProjectIcon, bool)> {
 }
 
 #[test]
-fn a_v39_store_with_an_earlier_fork_table_drops_its_forks_and_keeps_threads_copies_and_main_data() {
-    let store = store_in_temp("fork-migration-earlier");
-    project(&store);
-    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
-    store
-        .conn
-        .execute("UPDATE turns SET answer='Monday' WHERE thread_id='parent'", [])
-        .unwrap();
-    save_copy_and_actions(&store);
-    store
-        .conn
-        .execute(
-            "UPDATE threads SET moved_from_cwd='/work/Old',moved_from_folder=?1 WHERE id='parent'",
-            [MOVED_FROM],
-        )
-        .unwrap();
-    open_side(&store, 1);
-    let (earlier, _) = store.fork_thread(&request('a'), 13).unwrap();
-    store
-        .conn
-        .execute_batch(
-            "INSERT INTO project_copies(id,project,request_key,request,source_identity,branch,details)
-             VALUES ('copy-2','p-notes','second','{}','folder','draft',
-                 '{\"source\":{\"path\":\"/work/Notes\"},\"working\":{\"path\":\"/work/Notes-draft\",\"identity\":\"draft-folder\"}}');
-             ALTER TABLE thread_forks DROP COLUMN folder_identity;
-             ALTER TABLE thread_forks DROP COLUMN folder_fingerprint;
-             ALTER TABLE thread_forks ADD COLUMN copy_id TEXT;
-             UPDATE thread_forks SET copy_id='copy-2';
-             UPDATE threads SET project_id='p-notes',cwd='/work/Notes-draft'
-                 WHERE id IN (SELECT thread_id FROM thread_forks);
-             UPDATE projects SET icon='pencil',pinned=1 WHERE id='p-book';
-             UPDATE meta SET value='39' WHERE key='schema_version';",
-        )
-        .unwrap();
-    let path = store.path().to_owned();
-    store.close().unwrap();
-    for now in [14, 20] {
-        let store = Store::open(&path, now).unwrap();
-        let version: String = store
-            .conn
-            .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, schema::SCHEMA_VERSION.to_string());
-        let columns = fork_columns(&store);
-        assert!(!columns.iter().any(|c| c == "copy_id"), "{columns:?}");
-        assert!(columns.iter().any(|c| c == "folder_identity"), "{columns:?}");
-        assert!(columns.iter().any(|c| c == "folder_fingerprint"), "{columns:?}");
-        let forks: i64 = store
-            .conn
-            .query_row("SELECT count(*) FROM thread_forks", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(forks, 0);
-        check_copy_and_actions(&store);
-        check_moved_from(&store);
-        assert_eq!(
-            icons(&store),
-            [
-                ("p-book".to_owned(), ProjectIcon::Pencil, true),
-                ("p-notes".to_owned(), ProjectIcon::Folder, false)
-            ]
-        );
-        assert_eq!(store.attached_children("parent", None).unwrap(), ["aside"]);
-        let (setup, owners): (Option<String>, i64) = store
-            .conn
-            .query_row(
-                "SELECT setup,(SELECT count(*) FROM threads WHERE copy_id='copy-2') FROM project_copies WHERE id='copy-2'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!((setup, owners), (None, 0));
-        let saved = store.get_thread(&earlier).unwrap().unwrap();
-        assert!(saved.fork.is_none() && saved.copy.is_none());
-        assert_eq!(saved.cwd, "/work/Notes-draft");
-        assert_eq!(saved.turns.len(), 1);
-        assert_eq!(saved.turns[0].answer, "Monday");
-        store.close().unwrap();
-    }
-    let store = Store::open(&path, 30).unwrap();
-    let (later, origin) = store.fork_thread(&request('b'), 31).unwrap();
-    assert_ne!(later, earlier);
-    assert_eq!(origin.point.turn, 1);
-    store.close().unwrap();
-    let store = Store::open(&path, 40).unwrap();
-    let saved = store.get_thread(&later).unwrap().unwrap();
-    assert_eq!(saved.fork.unwrap().thread, "parent");
-    assert_eq!(saved.turns[0].answer, "Monday");
-    assert_eq!(store.fork_thread(&request('b'), 41).unwrap().0, later);
-}
-
-#[test]
-fn a_v39_store_with_a_project_icon_gains_forks_and_keeps_its_sides_moves_and_copies() {
-    let store = store_in_temp("fork-migration-from-39");
+fn a_restart_keeps_a_fork_and_the_sides_moves_copies_and_icons_around_it() {
+    let store = store_in_temp("fork-restart");
     project(&store);
     store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
     store
@@ -148,22 +45,11 @@ fn a_v39_store_with_a_project_icon_gains_forks_and_keeps_its_sides_moves_and_cop
     open_side(&store, 1);
     store
         .conn
-        .execute_batch(
-            "UPDATE projects SET icon='terminal',pinned=1 WHERE id='p-notes';
-             DROP INDEX completed_replies;
-             DROP TABLE thread_forks;
-             UPDATE meta SET value='39' WHERE key='schema_version';",
-        )
+        .execute_batch("UPDATE projects SET icon='terminal',pinned=1 WHERE id='p-notes';")
         .unwrap();
     let path = store.path().to_owned();
     store.close().unwrap();
     let store = Store::open(&path, 14).unwrap();
-    let version: String = store
-        .conn
-        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, schema::SCHEMA_VERSION.to_string());
-    assert!(fork_columns(&store).iter().any(|c| c == "folder_fingerprint"));
     assert_eq!(
         icons(&store),
         [
@@ -182,6 +68,7 @@ fn a_v39_store_with_a_project_icon_gains_forks_and_keeps_its_sides_moves_and_cop
     assert_eq!(saved.fork.unwrap().thread, "parent");
     assert_eq!(saved.turns[0].answer, "Monday");
     assert_eq!(icons(&store)[1].1, ProjectIcon::Terminal);
+    assert_eq!(store.fork_thread(&request('a'), 21).unwrap().0, fork);
 }
 
 #[test]

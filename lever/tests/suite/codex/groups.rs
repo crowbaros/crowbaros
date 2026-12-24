@@ -27,7 +27,7 @@ fn group(peer: &mut UnixStream, path: &Path, parent: &str, briefs: &[&str]) -> (
 }
 
 fn store(lever: &RunningLever) -> rusqlite::Connection {
-    rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap()
+    rusqlite::Connection::open(lever.database()).unwrap()
 }
 
 fn expect_delivery(db: &rusqlite::Connection, status: &str) {

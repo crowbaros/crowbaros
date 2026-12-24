@@ -707,7 +707,7 @@ fn a_retry_carries_nothing_but_the_thread_and_the_turn() {
 }
 
 #[test]
-fn a_turn_an_earlier_lever_saved_asks_before_it_repeats() {
+fn a_turn_whose_record_is_incomplete_asks_before_it_repeats() {
     for state in ["failed", "interrupted"] {
         let dir = TempDir::new();
         let mut rig = Rig::new(&dir);
@@ -715,11 +715,8 @@ fn a_turn_an_earlier_lever_saved_asks_before_it_repeats() {
         let thread = rig.thread.clone();
         drop(rig);
         let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
-        db.execute_batch(&format!(
-            "ALTER TABLE turns DROP COLUMN incomplete; ALTER TABLE turns DROP COLUMN failure;
-             UPDATE turns SET state='{state}'; UPDATE meta SET value='56' WHERE key='schema_version';"
-        ))
-        .unwrap();
+        db.execute_batch(&format!("UPDATE turns SET state='{state}',incomplete=1,failure=NULL;"))
+            .unwrap();
         drop(db);
         let mut rig = Rig::reopen(&dir, &thread);
         assert!(rig.turns()[0]["retry"]["ask"].is_string(), "{state}");
@@ -732,7 +729,7 @@ fn a_turn_an_earlier_lever_saved_asks_before_it_repeats() {
         assert_eq!(
             rig.turns()[1]["retry"],
             json!({}),
-            "a turn of this version is judged by its record"
+            "a turn with a whole record is judged by it"
         );
     }
 }

@@ -2484,12 +2484,12 @@ class LeverChecks(unittest.TestCase):
             'env LANG=C.UTF-8',
             f'state 700 {uid} {state}',
             f'state 600 {uid} {state}/lever.log',
-            f'state 600 {uid} {state}/lever.sqlite',
+            f'state 600 {uid} {state}/lever-v9-0a1b2c3d.sqlite',
             f'state 600 {uid} {state}/running',
         ]) + '\n'
         self.assertTrue(boot_checks.lever_runs_as_the_person(good))
         self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('state 600', 'state 644', 1)))
-        self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('lever.sqlite', 'other.db')))
+        self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('lever-v9-0a1b2c3d.sqlite', 'lever-v9-0a1b2c3d.sqlite-wal')))
         self.assertFalse(boot_checks.lever_runs_as_the_person(good.replace('env CROWBAR_SESSION=crowbaros\n', '')))
         self.assertFalse(boot_checks.lever_runs_as_the_person(
             good.replace(f'env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus\n', '')))
@@ -3783,6 +3783,39 @@ class LeverSensitiveEnvBootCheck(unittest.TestCase):
         ]:
             self.assertFalse(ok(good.replace(before, after)), before)
         self.assertFalse(ok(''))
+
+    def test_a_secret_in_any_store_or_its_log_is_a_leak_and_no_store_read_is_no_answer(self):
+        script = boot_checks.LEVER_SENSITIVE_ENV_CHECK_PATH.read_text()
+        [look] = [code for code in re.findall(r"python3 -c '\n(.*?)\n'", script, re.S) if 'leaked' in code]
+        stores = ['lever.sqlite', 'lever-v9-0a1b2c3d.sqlite', 'lever-v9-0a1b2c3d.sqlite-wal', 'lever-v10-0a1b2c3d.sqlite-wal']
+        database = 'lever-v9-0a1b2c3d.sqlite'
+
+        def folder(path):
+            path.mkdir()
+
+        def broken_link(path):
+            path.symlink_to('missing')
+
+        for present, holding, other, leaked in [
+                ([], [], None, 'unknown'), (stores, [], None, '0'), (stores, ['lever.log'], None, '1'),
+                *((stores, [name], None, '1') for name in stores),
+                *(([name], [], None, 'unknown') for name in stores if name != database),
+                *(([], [], make, 'unknown') for make in (folder, broken_link)),
+                ([database], [], None, '0')]:
+            with (self.subTest(present=present, holding=holding, other=other),
+                  tempfile.TemporaryDirectory() as home):
+                settings, state = Path(home, '.config/crowbaros/lever.json'), Path(home, boot_checks.LEVER_STATE)
+                settings.parent.mkdir(parents=True)
+                state.mkdir(parents=True)
+                settings.write_text('CROWBAR_BOOT_SECRET')
+                secret = Path(home, 'secret')
+                secret.write_text('a guarded word')
+                for name in ['lever.log', *present]:
+                    (state / name).write_text('a guarded word' if name in holding else 'nothing')
+                if other:
+                    other(state / database)
+                out = subprocess.check_output([sys.executable, '-c', look, str(secret), home], text=True)
+                self.assertEqual(out, f'file-has-name 1\nleaked {leaked}\n')
 
     def test_the_guest_script_never_passes_the_secret_in_command_arguments(self):
         script = boot_checks.LEVER_SENSITIVE_ENV_CHECK_PATH.read_text()

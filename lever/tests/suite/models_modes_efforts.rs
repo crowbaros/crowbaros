@@ -1405,7 +1405,7 @@ fn an_answer_the_database_does_not_take_is_kept_and_saved_when_it_does() {
     let (thread, _) = send(&mut peer, None, "please run it");
     let request = read_until(&mut peer, |f| f["event"] == "request");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE ON requests");
     assert_eq!(
         ask_lever(
@@ -1748,7 +1748,7 @@ fn how_a_request_ends_is_told_though_the_database_can_be_neither_read_nor_writte
     let (thread, _) = send(&mut peer, None, "please run it");
     let request = read_until(&mut peer, |f| f["event"] == "request");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch("ALTER TABLE requests RENAME TO requests_away")
         .unwrap();
@@ -1784,7 +1784,7 @@ fn a_request_lever_holds_is_answered_and_a_working_thread_stopped_though_its_rec
     let (thread, _) = send(&mut peer, None, "please run it");
     let request = read_until(&mut peer, |f| f["event"] == "request");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch("ALTER TABLE threads RENAME TO threads_away").unwrap();
     assert_eq!(
@@ -1894,7 +1894,7 @@ fn delete_removes_the_record_and_asks_the_harness_but_keeps_history_on_failure()
         let record = read_until(&mut peer, |v| v.get("reply").is_some());
         assert_eq!(record["reply"], if fails { "resumed" } else { "error" });
         assert!(std::fs::read_to_string(&rpc).unwrap().contains("session/delete"));
-        let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+        let db = rusqlite::Connection::open(lever.database()).unwrap();
         let turns: i64 = db.query_row("SELECT count(*) FROM turns", [], |r| r.get(0)).unwrap();
         assert_eq!(turns, if fails { 1 } else { 0 });
         lever.signal(libc::SIGTERM);

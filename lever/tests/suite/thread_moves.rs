@@ -2660,7 +2660,7 @@ fn refused_send_with_instance_leaves_sqlite_target_and_pending_move_untouched() 
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "A1");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let thread_row = |id: &str| -> (Option<String>, Option<String>, Option<String>) {
         db.query_row(
             "SELECT harness_instance, session_instance, pre_move_harness_name FROM threads WHERE id = ?1",
@@ -2889,7 +2889,7 @@ fn zero_turn_thread_cross_instance_set_model_skips_pending_move_and_handoff() {
         })
     });
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
         "INSERT INTO threads (id, title, cwd, harness_instance, session_instance, harness_name, model, mode, created_at, updated_at) \
          VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, 100, 100)",
@@ -3442,7 +3442,7 @@ fn stop_during_move_session_startup_preserves_old_session_id() {
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "A1");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let original_sid: String = db
         .query_row("SELECT harness_session_id FROM threads WHERE id = ?1", [&tid], |r| {
             r.get(0)
@@ -3709,7 +3709,7 @@ fn queued_rescue_rejects_once_use_share_atomically_and_cancel_honors_explicit_mo
     assert!(still_a.get("pending_move").is_none(), "{still_a}");
     assert_eq!(still_a["turns"].as_array().unwrap().len(), 1, "{still_a}");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute(
         "UPDATE threads SET harness_instance = 'acp-b', harness_name = 'ACP B', mode = 'ask-first', \
          pre_move_harness_name = 'OC A', pre_move_mode = 'full-access', pending_mode_tightened = 1 \

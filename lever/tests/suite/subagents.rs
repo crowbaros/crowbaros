@@ -1057,7 +1057,7 @@ fn a_subagent_that_starts_and_asks_while_its_thread_is_deleted_goes_nowhere() {
     });
     assert_eq!(reply["reply"], "deleted", "{reply}");
     assert!(told.is_empty(), "a thread being deleted told of its harness: {told:?}");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     let subagents: i64 = db
         .query_row("SELECT count(*) FROM subagents", [], |r| r.get(0))
         .unwrap();
@@ -1168,7 +1168,7 @@ fn a_subagent_whose_end_is_unsaved_stays_ended_though_it_says_more() {
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch(
         "CREATE TRIGGER refuse_subagent_end BEFORE UPDATE OF state ON subagents \
@@ -1490,7 +1490,7 @@ fn a_harness_turn_whose_end_or_answer_the_database_refuses_begins_no_turn_after_
     let (thread, turn) = send(&mut peer, None, "Look");
     read_until(&mut peer, |v| v["event"] == "text" && v["turn"] == turn + 1);
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch(
         "CREATE TRIGGER refuse_end BEFORE UPDATE OF state ON turns WHEN OLD.origin = 'harness' \
          BEGIN SELECT RAISE(ABORT, 'refused'); END",
@@ -1526,7 +1526,7 @@ fn a_harness_turn_whose_answer_the_database_refuses_ends_failed() {
     let script = wake_script(&dir.0, json!([{ "kind": "text", "text": "Reported." }]));
     let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "300"]);
     let mut lever = stub.start(&dir.0, uid);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute_batch(
         "CREATE TRIGGER refuse_answer BEFORE UPDATE OF answer ON turns WHEN OLD.origin = 'harness' \
          BEGIN SELECT RAISE(ABORT, 'refused'); END",
@@ -2496,7 +2496,7 @@ fn a_mode_the_record_does_not_take_is_taken_back_from_the_session() {
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
     let asked = read_until(&mut peer, |v| v["event"] == "request" && v["state"] == "waiting");
 
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch(
         "CREATE TRIGGER refuse_mode BEFORE UPDATE OF mode ON threads \
@@ -2591,7 +2591,7 @@ fn a_turn_the_record_cannot_take_under_a_held_stop_stops_the_harness() {
         ask_lever(&mut peer, json!({ "op": "stop", "thread": thread }))["reply"],
         "ok"
     );
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "INSERT ON turns");
 
     wait_until("the harness is stopped", || {
@@ -2636,7 +2636,7 @@ fn what_comes_in_one_read_after_the_harness_is_stopped_is_not_taken() {
         v["event"] == "done" && v["turn"] == turn
     });
     assert!(working, "the subagent was never told of");
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE OF mode ON threads");
     let set = ask_lever(
         &mut peer,
@@ -2673,7 +2673,7 @@ fn what_the_harness_says_of_a_mode_that_settles_is_not_told_until_it_has() {
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE OF mode ON threads");
     write_frame(
         &mut peer,
@@ -2727,7 +2727,7 @@ fn what_the_harness_begins_under_a_held_stop_while_the_last_end_is_unsaved_stops
     read_until(&mut peer, |v| {
         v["event"] == "message" && v["origin"] == "harness" && v["turn"] == turn + 1
     });
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE OF state ON turns");
     assert_eq!(
         ask_lever(&mut peer, json!({ "op": "stop", "thread": thread }))["reply"],
@@ -2777,7 +2777,7 @@ fn a_subagent_under_a_held_stop_that_the_record_cannot_take_stops_the_harness() 
         ask_lever(&mut peer, json!({ "op": "stop", "thread": thread }))["reply"],
         "ok"
     );
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "INSERT ON subagents");
     wait_until("the harness is stopped", || {
         ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == false
@@ -2820,7 +2820,7 @@ fn what_the_harness_begins_under_a_held_stop_when_its_thread_cannot_be_read_stop
         ask_lever(&mut peer, json!({ "op": "stop", "thread": thread }))["reply"],
         "ok"
     );
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch("ALTER TABLE threads RENAME TO threads_away").unwrap();
     wait_until("the harness is stopped", || {

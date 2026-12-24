@@ -41,8 +41,7 @@ pub(crate) fn save_earlier_identities(database: &Path, mounted: &Path, device: u
     }
     db.execute_batch(
         "UPDATE thread_launches SET folder_fingerprint=randomblob(32);
-         UPDATE thread_forks SET folder_fingerprint=randomblob(32) WHERE folder_fingerprint IS NOT NULL;
-         UPDATE meta SET value='55' WHERE key='schema_version';",
+         UPDATE thread_forks SET folder_fingerprint=randomblob(32) WHERE folder_fingerprint IS NOT NULL;",
     )
     .unwrap();
 }

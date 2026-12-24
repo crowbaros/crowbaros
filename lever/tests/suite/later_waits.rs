@@ -778,7 +778,7 @@ fn a_process_end_the_record_did_not_take_comes_once_it_does() {
     let proc_wait = tool_result(&turn_events(&mut peer, &tid, turn1), "PROC=");
     assert!(proc_wait["wait"].is_string(), "{proc_wait}");
 
-    let db = rusqlite::Connection::open(dir.0.join("state").join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     refuse_writes(&db, "UPDATE ON waits");
     let pid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
     unsafe { libc::kill(pid, libc::SIGTERM) };

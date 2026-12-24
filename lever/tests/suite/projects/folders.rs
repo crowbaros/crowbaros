@@ -931,7 +931,7 @@ fn missing_folders_leave_both_lists_until_they_return() {
 }
 
 fn save_identity(lever: &RunningLever, identity: &str, hidden: bool) {
-    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
     db.execute("UPDATE project_folders SET identity=?1, missing=?2", (identity, hidden))
         .unwrap();
     db.execute(
