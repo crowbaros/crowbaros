@@ -318,6 +318,16 @@ that a picture of it was seen, only once the scene that holds it was counted.
 `VisualTestContext::simulate_presentation` runs one turn of a test window's
 frame loop, which nothing else does in a test.
 
+### protocol-error: an app whose connection has ended exits
+
+A compositor ends the connection of a client that breaks a protocol's rules.
+`wayland-client` reports that to GPUI's event loop as no events, and the closed
+socket stays readable, so the loop turned without end: the program held a core,
+wrote the same error to its log each turn, and never exited. The desktop was
+left with no bar, dock or drawer, because runit restarts only a shell that
+exits. The event loop now ends with the error, so the program does too. `gpui_linux/src/linux/wayland/dispatch.rs` holds the
+check, which `libs/crowbar-ui/tests/gpui_copy/protocol_error.rs` compiles.
+
 ### named-inputs
 
 The input state in `gpui-base` publishes its disabled flag on the node

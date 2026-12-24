@@ -1,0 +1,42 @@
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -1248,9 +1248,9 @@
+             .log_err();
+ 
+         client.register_source(
+-            handle.insert_source(WaylandSource::new(conn, event_queue), {
++            handle.insert_source(WaylandSource::new(conn.clone(), event_queue), {
+                 let mut client = pointer;
+-                move |_, queue, _| queue.dispatch_pending(&mut client)
++                move |_, queue, _| super::dispatch::dispatch_pending(&conn, queue, &mut client)
+             }),
+             "failed to register Wayland connection source",
+         )?;
+--- /dev/null
++++ b/gpui_linux/src/linux/wayland/dispatch.rs
+@@ -0,0 +1,15 @@
++use wayland_client::{Connection, DispatchError, EventQueue, backend::WaylandError};
++
++/// Dispatches what `queue` holds, and fails once the compositor has ended the connection with a
++/// protocol error. `EventQueue::dispatch_pending` reports that error as no events.
++pub(super) fn dispatch_pending<S>(
++    connection: &Connection,
++    queue: &mut EventQueue<S>,
++    state: &mut S,
++) -> Result<usize, DispatchError> {
++    let dispatched = queue.dispatch_pending(state)?;
++    match connection.protocol_error() {
++        Some(error) => Err(DispatchError::Backend(WaylandError::Protocol(error))),
++        None => Ok(dispatched),
++    }
++}
+--- a/gpui_linux/src/linux/wayland.rs
++++ b/gpui_linux/src/linux/wayland.rs
+@@ -3,6 +3,7 @@
+ mod client;
+ mod clipboard;
+ mod cursor;
++mod dispatch;
+ mod display;
+ mod popup;
+ mod serial;
