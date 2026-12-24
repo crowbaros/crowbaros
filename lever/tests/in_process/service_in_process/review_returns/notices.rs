@@ -200,7 +200,17 @@ impl Scene {
         json!({"op":"mcp-call","auth":auth,"meta_session":"s-parent","tool":tool,"arguments":arguments})
     }
 
+    fn told_at_once(&mut self, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let call = self.call(tool, arguments);
+        let reply = self.svc.handle_request(2, false, true, &call, &mut self.log).reply;
+        reply.unwrap_or_else(|| project_reply(&mut self.svc, &mut self.log, 2))
+    }
+
     fn asks_to_replace(&mut self, key: &str) -> bool {
+        self.asks(key).iter().any(|title| title == "Replace requested delegate")
+    }
+
+    fn asks(&mut self, key: &str) -> Vec<String> {
         let another = json!([{"instance":"fake","model":"another","effort":"high","brief":"Check the ending"}]);
         let call = self.call("delegate", json!({"key":key,"assignments":another}));
         let outcome = self.svc.handle_request(3, false, true, &call, &mut self.log);
@@ -214,7 +224,10 @@ impl Scene {
             let answered = self.svc.handle_request(1, true, false, &answer, &mut self.log).reply;
             assert_eq!(answered.unwrap()["reply"], "ok");
         }
-        cards.iter().any(|card| card["title"] == "Replace requested delegate")
+        cards
+            .iter()
+            .map(|card| card["title"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     fn read(&mut self, task: usize) -> serde_json::Value {
@@ -525,13 +538,8 @@ fn the_persons_message_goes_before_a_notice_and_both_are_kept() {
     let child = scene.children[0].clone();
     finish_turn(&mut scene.svc, &scene.handle, &mut scene.log, &child, 1);
     let send = json!({"op":"send","thread":"parent","text":"Use the second draft"});
-    assert!(
-        scene
-            .svc
-            .handle_request(1, true, false, &send, &mut scene.log)
-            .reply
-            .is_none()
-    );
+    let sent = scene.svc.handle_request(1, true, false, &send, &mut scene.log).reply;
+    assert_eq!(sent.unwrap()["state"], "steering");
     scene.wake();
     let steers = scene.steers();
     assert_eq!(steers.len(), 1);
@@ -888,41 +896,104 @@ fn an_interrupted_report_turn_says_so_in_every_state_of_its_group() {
 }
 
 #[test]
-fn a_chosen_target_keeps_its_place_in_every_turn_that_hears_what_became_of_it() {
-    for way in ["nothing", "notice", "read", "stop"] {
+fn a_chosen_target_keeps_its_place_until_the_parent_read_what_became_of_it_and_the_person_wrote_since() {
+    for way in ["nothing", "notice", "message", "read", "stop"] {
         let dir = TempDir::new();
         let mut scene = Scene::idle(&dir, "group", 2, way == "notice");
+        if way == "message" {
+            let discusses = "INSERT INTO task_discussions (group_id) VALUES ('group')";
+            scene.db.execute(discusses, []).unwrap();
+            scene.db.execute("UPDATE task_groups SET kind='research'", []).unwrap();
+        }
         scene.handle.mark_exited(&scene.children[0]);
         scene.svc.on_harness_readable(&mut scene.log);
         scene.wake();
         assert_eq!(scene.delivery(), "held");
-        for turn in 2..4 {
+        for turn in 2..5 {
             scene.ask("Something else");
-            if way == "notice" {
-                assert_eq!(scene.notices().len(), 1);
-                assert_eq!(scene.asks_to_replace("sent"), turn == 2, "{turn}");
-                scene.answer(Answer::Taken);
-            } else {
-                assert!(!scene.asks_to_replace("before"), "{way} {turn}");
-            }
+            let settled = turn > 2 && ["read", "stop"].contains(&way);
+            assert_eq!(scene.asks_to_replace("before"), !settled, "{way} {turn}");
             match way {
-                "read" => {
+                "notice" => {
+                    assert_eq!(scene.notices().len(), 1);
+                    scene.answer(Answer::Taken);
+                }
+                "message" => {
+                    let to = scene.children[0].clone();
+                    let post = json!({"group":"group","key":"hello","to":to,"text":"Any news?"});
+                    let reply = scene.told_at_once("task_message", post);
+                    assert_eq!(reply["ok"], false, "{reply}");
+                }
+                "read" if turn == 2 => {
                     assert_eq!(scene.read(0)["state"], "interrupted");
                 }
                 "stop" if turn == 2 => {
-                    let stop = scene.call("cancel_task", json!({"group":"group"}));
-                    let reply = scene.svc.handle_request(2, false, true, &stop, &mut scene.log).reply;
-                    assert_eq!(reply.unwrap()["ok"], true);
+                    let reply = scene.told_at_once("cancel_task", json!({"group":"group"}));
+                    assert_eq!(reply["ok"], true, "{reply}");
                 }
                 _ => {}
             }
-            let heard = way == "read" || way != "nothing" && turn == 2;
-            assert_eq!(scene.asks_to_replace("after"), heard, "{way} {turn}");
+            assert_eq!(scene.asks_to_replace("after"), !settled, "{way} {turn}");
             scene.end_turn();
         }
         assert!(scene.reports().is_empty());
         scene.close();
     }
+}
+
+#[test]
+fn a_chosen_target_the_parent_just_stopped_is_not_replaced_without_the_person() {
+    for what in [json!({"task":"first"}), json!({"group":"group"})] {
+        for saved in [true, false] {
+            let dir = TempDir::new();
+            let mut scene = Scene::working(&dir, "each", 2);
+            assert!(!scene.asks_to_replace("before"));
+            if !saved {
+                let refuse = "CREATE TRIGGER no_stop BEFORE UPDATE OF stop_scope ON tasks
+                    BEGIN SELECT RAISE(ABORT,'full'); END";
+                scene.db.execute_batch(refuse).unwrap();
+            }
+            let reply = scene.told_at_once("cancel_task", what.clone());
+            assert_eq!(reply["ok"], saved, "{what} {reply}");
+            let running = "SELECT count(*) FROM tasks WHERE id='first' AND ended_at IS NULL";
+            let running: i64 = scene.db.query_row(running, [], |row| row.get(0)).unwrap();
+            assert_eq!(running, 1);
+            let asked = scene.asks("another");
+            let title = if saved {
+                "Replace requested delegate"
+            } else {
+                "delegate"
+            };
+            assert_eq!(asked, [title], "{what}");
+            if !saved {
+                scene.db.execute_batch("DROP TRIGGER no_stop").unwrap();
+            }
+            scene.close();
+        }
+    }
+}
+
+#[test]
+fn reading_interrupted_work_the_person_released_says_that_its_report_still_comes() {
+    let dir = TempDir::new();
+    let mut scene = Scene::working(&dir, "each", 1);
+    scene.handle.mark_exited(&scene.children[0]);
+    scene.svc.on_harness_readable(&mut scene.log);
+    scene.wake();
+    assert_eq!(scene.read(0).get("return_pending"), None);
+    let shown = scene.shown();
+    let release = RecoveryAction::ReturnResults {}.request("parent", &shown).unwrap();
+    let mut release = serde_json::to_value(release).unwrap();
+    release["op"] = json!("recover-tasks");
+    let reply = scene.svc.handle_request(1, true, false, &release, &mut scene.log).reply;
+    let reply = reply.unwrap_or_else(|| project_reply(&mut scene.svc, &mut scene.log, 1));
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert_eq!(scene.delivery(), "ready");
+    assert_eq!(scene.read(0)["return_pending"], true);
+    scene.end_turn();
+    assert!(scene.begin_report());
+    assert_eq!(scene.reports(), [(3, vec!["first".to_owned()])]);
+    scene.close();
 }
 
 #[test]

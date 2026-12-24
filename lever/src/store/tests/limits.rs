@@ -346,7 +346,7 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
                 .unwrap();
         }
         let chosen = store.standing_choices("parent", 1).unwrap();
-        let found: Vec<_> = chosen.iter().map(|target| target.access).collect();
-        assert_eq!(found, [lower], "{one} {two}");
+        let found: Vec<_> = chosen.iter().map(|(_, target)| target.access).collect();
+        assert_eq!(found, [lower; 2], "{one} {two}");
     }
 }

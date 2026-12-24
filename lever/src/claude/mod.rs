@@ -1,6 +1,7 @@
 //! Direct adapter driving Claude Code over its bidirectional `stream-json`
 //! NDJSON stdio protocol behind Lever's [`Harness`] port.
 
+mod background;
 mod caller;
 mod discovery;
 mod events;
@@ -40,10 +41,10 @@ use format::{
     to_claude_mode, tool_result_images,
 };
 use protocol::{
-    CanUseToolRequest, allow_control_response, cancel_async_message_request, deny_control_response,
-    error_control_response, flag_settings_request, initialize_request, interrupt_request, is_valid_uuid, new_uuid_v4,
-    parse_can_use_tool, question_updated_input, session_permission_updates, set_model_request,
-    set_permission_mode_request, stop_task_request, user_message_line,
+    CanUseToolRequest, allow_control_response, background_task_request, cancel_async_message_request,
+    deny_control_response, error_control_response, flag_settings_request, initialize_request, interrupt_request,
+    is_valid_uuid, new_uuid_v4, parse_can_use_tool, question_updated_input, session_permission_updates,
+    set_model_request, set_permission_mode_request, stop_task_request, user_message_line,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -278,6 +279,10 @@ enum PendingControl {
         uuid: String,
     },
     StopTask,
+    MoveToBackground {
+        call_id: String,
+        task_id: String,
+    },
 }
 
 struct PendingSessionStart {
@@ -334,6 +339,7 @@ struct PendingSteer {
     steer_id: u64,
     uuid: String,
     cancel_sent: bool,
+    hurried: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -388,6 +394,7 @@ pub(crate) struct ClaudeHarness {
     active_turn: Option<(u64, String)>,
     prompt_uuid: Option<String>,
     prompt_taken: bool,
+    prompt_hurried: bool,
     own_turn: OwnTurn,
     background_work: bool,
     suggestion_source: Option<(u64, String)>,
@@ -399,6 +406,7 @@ pub(crate) struct ClaudeHarness {
     main_thought_seq: u64,
     main_active_thought_id: Option<String>,
     pending_steers: Vec<PendingSteer>,
+    step_work: background::StepWork,
 
     permissions: HashMap<u64, PendingPermission>,
     next_permission: u64,
@@ -491,6 +499,7 @@ impl ClaudeHarness {
             active_turn: None,
             prompt_uuid: None,
             prompt_taken: false,
+            prompt_hurried: false,
             own_turn: OwnTurn::None,
             background_work: false,
             suggestion_source: None,
@@ -502,6 +511,7 @@ impl ClaudeHarness {
             main_thought_seq: 0,
             main_active_thought_id: None,
             pending_steers: Vec::new(),
+            step_work: background::StepWork::default(),
             permissions: HashMap::new(),
             next_permission: 1,
             emitted_tool_ids: HashSet::new(),
@@ -987,6 +997,7 @@ impl Harness for ClaudeHarness {
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));
         self.prompt_taken = false;
+        self.prompt_hurried = false;
         let switched = self.typed_switch(thread_id, session_id, text);
         let text = switched.unwrap_or(text);
         let msg_uuid = new_uuid_v4();
@@ -1001,6 +1012,23 @@ impl Harness for ClaudeHarness {
             text,
         );
         self.send_json(&line);
+    }
+
+    fn requires_steer_confirmation(&self) -> bool {
+        true
+    }
+
+    fn hurry_message(&mut self) {
+        if let Some(steer) = self.pending_steers.last_mut() {
+            steer.hurried = true;
+        } else {
+            self.prompt_hurried = true;
+        }
+        self.free_step();
+    }
+
+    fn stop_moved_command(&mut self, harness_call_id: &str) {
+        self.stop_moved_tasks(Some(harness_call_id));
     }
 
     fn can_steer(&self, session_id: &str) -> bool {
@@ -1033,6 +1061,7 @@ impl Harness for ClaudeHarness {
             steer_id: steer,
             uuid: steer_uuid.clone(),
             cancel_sent: false,
+            hurried: false,
         });
         let line = user_message_line(
             session_id,
@@ -1049,14 +1078,13 @@ impl Harness for ClaudeHarness {
         if !self.task_to_thread.contains_key(session_id) {
             self.stop_requested = true;
             self.interrupt();
+            self.stop_moved_tasks(None);
             return;
         }
-        if let Some(transport) = self.transport.as_mut() {
+        if self.transport.is_some() {
             self.stopped_subagent_tasks.insert(session_id.to_string());
             self.caller.retire_subagent(session_id);
-            let req_id = transport.next_request_id();
-            transport.send_json(&stop_task_request(&req_id, session_id));
-            self.pending_controls.insert(req_id, PendingControl::StopTask);
+            self.stop_task(session_id);
         }
     }
 

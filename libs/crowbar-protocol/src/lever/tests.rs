@@ -133,6 +133,7 @@ fn status_reply_accepts_object_partial_object_and_string_harnesses() {
 #[test]
 fn client_request_and_reply_roundtrip() {
     let req = ClientRequest::Send {
+        request: None,
         draft_key: None,
         expected_start: None,
         project: None,
@@ -158,6 +159,7 @@ fn client_request_and_reply_roundtrip() {
     assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), req);
 
     let img_req = ClientRequest::Send {
+        request: None,
         draft_key: None,
         expected_start: None,
         project: None,
@@ -1805,7 +1807,7 @@ fn every_subagent_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
 
 #[test]
 fn every_act_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
-    let words = ["pending", "working", "done", "failed"];
+    let words = ["pending", "working", "background", "done", "failed"];
     words_keep_their_wire_form(ActState::KNOWN, &words);
     for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
         frame_is_written_as_it_was_read::<ActWire>(&format!(
@@ -2853,6 +2855,12 @@ fn a_group_says_one_thing_about_its_reports_only_when_its_tasks_agree() {
         let tasks = group(states);
         assert_eq!(TaskSummary::group_recovery(&tasks), whole, "{states:?}");
         assert_eq!(tasks.each_ref().map(|task| task.own_recovery(whole)), own, "{states:?}");
+        let working = tasks.map(|task| TaskSummary {
+            state: TaskState::Working,
+            ..task
+        });
+        let own = own.map(|state| state.filter(|state| ![Held, Returning].contains(state)));
+        assert_eq!(working.map(|task| task.own_recovery(whole)), own, "{states:?}");
     }
 }
 
@@ -2902,15 +2910,23 @@ fn a_result_only_moves_on_to_the_turn_that_got_it_while_the_group_stays_as_it_wa
             recovery: recovery.map(|state| TaskRecovery { revision: 0, state }),
             ..held_assignment()
         };
+        let pending = |recovery| TaskSummary {
+            return_pending: true,
+            ..task(recovery)
+        };
         for (i, earlier) in steps.iter().enumerate() {
             for (j, later) in steps.iter().enumerate().skip(1) {
                 for (old, new) in earlier.iter().flat_map(|old| later.iter().map(move |new| (*old, *new))) {
                     assert_eq!(task(new).supersedes(&task(old)), j > i, "{new:?} over {old:?}");
+                    if i == 0 {
+                        assert!(task(new).supersedes(&pending(old)), "{new:?} over {old:?}");
+                    }
                 }
             }
             for old in earlier.iter().filter(|_| i > 0) {
                 for new in waiting {
                     assert!(!task(new).supersedes(&task(*old)), "{new:?} over {old:?}");
+                    assert!(!pending(new).supersedes(&task(*old)), "{new:?} over {old:?}");
                 }
             }
         }

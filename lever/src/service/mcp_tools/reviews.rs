@@ -2,7 +2,7 @@ use super::super::decode::MainCaller;
 use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewRequester, ReviewTargetsQuery};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
-use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
+use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
 use crowbar_protocol::lever::{
@@ -54,15 +54,22 @@ pub(super) enum ReviewTool {
     Targets { instance: Option<String>, work: bool },
     Give(ReviewGroup),
     Result { page: TaskResultPage, cwd: String },
-    Stop { task: String, child: TaskChild },
+    Stop(TaskChild),
     StopGroup(GroupStop),
 }
 
 pub(super) enum ReviewAsk {
     No,
     DelegationPolicy,
-    Work(String),
-    Substitution { requested: String, proposed: String },
+    Work {
+        detail: String,
+        replaces: Vec<String>,
+    },
+    Substitution {
+        requested: String,
+        proposed: String,
+        replaces: Vec<String>,
+    },
 }
 
 fn proposed_targets(assignments: &[ReviewAssignment]) -> String {
@@ -157,8 +164,9 @@ impl Service {
         &mut self,
         thread: &str,
         call: &McpCall<'_>,
-        confirmed: Option<u64>,
+        approval: Option<Approval>,
     ) -> Result<(Box<MainCaller>, ReviewTool), RequestOutcome> {
+        let confirmed = approval.as_ref().map(|approval| approval.turn);
         let Some(caller) = self.claim_main_call(thread, call, confirmed) else {
             return Err(self.not_main(thread, STALE_REVIEW));
         };
@@ -228,6 +236,7 @@ impl Service {
                     key,
                     purpose,
                     assignments,
+                    replaces: approval.map_or_default(|approval| approval.replaces),
                     assignment: match (research, work) {
                         (Some(options), None) => AssignmentKind::Research(options),
                         (None, Some(options)) => AssignmentKind::Work(options),
@@ -271,13 +280,7 @@ impl Service {
                     ReviewTool::StopGroup(self.plan_group_stop(thread, &group, ReviewRequester::Agent)?)
                 }
                 Cancel::Task(task) => {
-                    let result = self.lookup_task_result(
-                        thread,
-                        &TaskResultPage {
-                            task: task.clone(),
-                            offset: 0,
-                        },
-                    )?;
+                    let result = self.lookup_task_result(thread, &TaskResultPage { task, offset: 0 })?;
                     if result.task.independent {
                         return Err(bad_request("This thread is independent. Only the person can stop it."));
                     }
@@ -286,7 +289,7 @@ impl Service {
                         .child
                         .filter(|_| result.task.ended.is_none())
                         .ok_or_else(|| bad_request("This task has already ended."))?;
-                    ReviewTool::Stop { task, child }
+                    ReviewTool::Stop(child)
                 }
             },
         };
@@ -358,7 +361,10 @@ impl Service {
             crate::service::wire::store_failed(log, &err);
             return review_reply(error_outcome(ErrorCode::StorageError, "Could not look up this task."));
         }
-        result.task.return_pending &= !arrives;
+        match self.lookup_task_result(thread, page) {
+            Ok(now) => result.task.return_pending = now.task.return_pending,
+            Err(outcome) => return review_reply(outcome),
+        }
         RequestOutcome {
             reply: Some(tool_json(&result)),
             subscribe: None,
@@ -376,11 +382,19 @@ impl Service {
         }
         let (mode, detail) = self.work_detail(thread, request);
         match ask {
-            ReviewAsk::Substitution { requested, proposed } => {
-                ReviewAsk::Work(format!("Requested: {requested}\nProposed: {proposed}\n\n{detail}"))
-            }
+            ReviewAsk::Substitution {
+                requested,
+                proposed,
+                replaces,
+            } => ReviewAsk::Work {
+                detail: format!("Requested: {requested}\nProposed: {proposed}\n\n{detail}"),
+                replaces,
+            },
             ReviewAsk::No if super::caller::acts_freely(&mode) => ReviewAsk::No,
-            _ => ReviewAsk::Work(detail),
+            _ => ReviewAsk::Work {
+                detail,
+                replaces: Vec::new(),
+            },
         }
     }
 
@@ -405,6 +419,7 @@ impl Service {
                     return ReviewAsk::Substitution {
                         requested: requested.label(),
                         proposed,
+                        replaces: Vec::new(),
                     };
                 }
             }
@@ -413,20 +428,24 @@ impl Service {
                     let kept = request.assignments.iter().all(|a| {
                         chosen
                             .iter()
-                            .any(|target| target.matches_assignment(&a.instance, &a.model, &a.effort))
+                            .any(|(_, target)| target.matches_assignment(&a.instance, &a.model, &a.effort))
                     });
                     if !chosen.is_empty() && !kept {
+                        let mut requested = Vec::new();
+                        let mut replaces = Vec::new();
+                        for (task, mut target) in chosen {
+                            if let Some(instance) = self.instance_config(&target.instance) {
+                                target.name.clone_from(&instance.name);
+                            }
+                            let label = target.label();
+                            if !requested.contains(&label) {
+                                requested.push(label);
+                            }
+                            replaces.push(task);
+                        }
                         return ReviewAsk::Substitution {
-                            requested: chosen
-                                .into_iter()
-                                .map(|mut target| {
-                                    if let Some(instance) = self.instance_config(&target.instance) {
-                                        target.name.clone_from(&instance.name);
-                                    }
-                                    target.label()
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", "),
+                            requested: requested.join(", "),
+                            replaces,
                             proposed: proposed_targets(&request.assignments),
                         };
                     }
@@ -486,12 +505,6 @@ impl Service {
         (mode.to_owned(), detail)
     }
 
-    fn note_heard(&mut self, thread: &str, turn: u64, work: &str, log: &mut Log) {
-        if let Err(err) = self.record().heard_of(thread, turn, &[work]) {
-            crate::service::wire::store_failed(log, &err);
-        }
-    }
-
     pub(super) fn run_review_tool(
         &mut self,
         peer: u64,
@@ -517,14 +530,8 @@ impl Service {
                 return self.review_targets_reply(outcome);
             }
             ReviewTool::Give(request) => self.handle_review(peer, request, Some(caller)),
-            ReviewTool::Stop { task, child } => {
-                self.note_heard(thread, caller.turn, &task, log);
-                self.cancel_review(child, log)
-            }
-            ReviewTool::StopGroup(stop) => {
-                self.note_heard(thread, caller.turn, &stop.group, log);
-                self.stop_group(stop, log)
-            }
+            ReviewTool::Stop(child) => self.cancel_review(child, log),
+            ReviewTool::StopGroup(stop) => self.stop_group(stop, log),
             ReviewTool::Result { page, cwd } => self.check_project_folders(
                 peer,
                 ProjectCheck::Result {

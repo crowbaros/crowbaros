@@ -535,8 +535,8 @@ Lever starts a dedicated harness process for each active thread when that
 thread needs it (and a short-lived harness process per instance for `models`,
 `efforts`, `commands`, or deleting an idle thread's session), stopping each
 thread's harness after `--idle-timeout-ms` (default `120000`, 2 minutes) with
-no working turn, working subagent, waiting request, or pending Model/mode
-change on that thread, and stopping a short-lived query harness after at most
+no working turn, working subagent, command in the background, waiting request,
+or pending Model/mode change on that thread, and stopping a short-lived query harness after at most
 `min(--idle-timeout-ms, 30000)` idle. When the next message arrives for a
 thread whose harness stopped, Lever starts a fresh harness for that thread and
 picks the session up again via `session/load`.
@@ -1092,6 +1092,47 @@ ACP today:
   not ended within `--stop-timeout-ms`. A request from an agent Lever does not
   know opens no turn. Tools kept for the main session on the person's turn,
   such as `delegate`, are refused in a turn Claude Code begins.
+
+  When the person sends a message while a step waits on a command or a
+  subagent, Lever sends `background_tasks` with that call's ID, as Ctrl+B does
+  in the terminal. Claude Code moves it to the background, takes the message
+  in the same turn, and reports the result in a later turn of its own. The
+  command's action is `background` until the command ends, and then shows the
+  end of its output. The thread works for that long, whether or not a turn
+  does. Claude Code can move a command from about three seconds in. Lever
+  asks for one that has only begun as soon as it can be moved, once for each
+  command, and never for one a subagent runs. What it can't move, such as a
+  tool of Lever's, holds the message until the step ends.
+
+  Lever does not use `interrupt` with `send_now`. In
+  [the check](../docs/development/lever-claude-follow-ups-2026-12-24.md) it
+  ended the command and the turn. A Stop of the thread, of its current turn or
+  of every thread ends all the commands that Lever moved, also once their turn
+  has ended or while the next one is being set up. A Stop of an earlier turn
+  ends that turn's. If one has not ended after `--stop-timeout-ms`, Lever stops
+  the harness. When the harness or Lever ends first, the action is `failed` and
+  says so.
+- **What waits for a thread's work.** A thread's turn, its subagents and the
+  commands that Lever moved are its work. Beside a subagent or a moved command,
+  the person's next message goes ahead, since reading it is why the command
+  moved. So does a message that an Agent sends with
+  [`send_thread`](#sending-and-stopping-another-thread), whether it comes when
+  no turn works or was queued before, and a change of Model, mode, effort or
+  switch on the same harness. While a subagent asks the person something, a
+  queued message waits, and `send_thread` is refused and says why.
+
+  Everything else waits or is refused as `working`: a changed harness setting,
+  another harness, [Retry](#sending-a-message-again), delete, a move to another
+  project, idle compaction, and each turn that Lever begins itself. Those are
+  the turns for a wait that came, a recheck or a report that returns. Such a
+  turn can be about what the command is still doing, and nobody watches for it
+  as the sender of a message watches for an answer. Claude Code says that it
+  ends a moved command after 30 minutes, so the turn doesn't wait for good.
+
+  Work that Claude Code left in the background itself, such as a development
+  server, can run for good, and Lever has no Stop for it. It only keeps the
+  harness from idling, and from restarting for a changed setting until the
+  person's next message.
 - **Stop and OpenCode's background work.** OpenCode's `session/cancel` stops
   only a prompt in flight. A subagent that outlives its turn, and a turn the
   harness began, go on when told to stop, so Lever stops the harness after
@@ -1164,11 +1205,18 @@ ACP today:
   person sends one as a message that begins with `/` and its name. Lever does
   nothing with such a message but send it: the harness takes it for a slash
   command or for words.
-- **Steering.** A person can send another message while a turn works.
-  When the harness takes it into the turn, Lever records the message at
-  the place the answer had reached. Otherwise the message waits behind
-  the turn, or stays visible with delivery uncertain (see `send`).
-  ACP's first version leaves steering to the harness.
+- **Steering.** A person can send another message while a turn works. It shows
+  in the thread as soon as Lever has saved it. When the harness takes it into
+  the turn, Lever records the message at the place the answer had reached.
+  Otherwise the message waits behind the turn, or stays visible with delivery
+  uncertain (see `send`). An Agent reads a message between two steps, so a
+  command it waits on holds the message back. For a message from the person,
+  Lever asks Claude Code to free the step, as its background work says above.
+  Codex and OpenCode take the message at once and have the Agent read it when
+  the step ends. For Codex that is at most as long as the command may hold a
+  step, ten seconds unless the Agent chose otherwise. A message from another
+  thread or from Lever itself always waits for the step. ACP's first version
+  leaves steering to the harness.
   - OpenCode advertises `_meta.steering.supported` at `initialize`. It
     replies to `_session/steering` with `injected` when it takes the message
     at the next step, or `promptRequired` when no prompt runs.
@@ -3575,8 +3623,8 @@ read or whether the conclusion still holds.
 
 The surface socket accepts `{"op":"recheck","thread":"t-abcdef012345","task":"task-id","text":"Does the retry limit survive a restart?"}`.
 Lever verifies the child, task and parent before it accepts the message.
-The request takes text only. If the reviewer is busy, Lever refuses it so
-the person can retry. An accepted recheck starts its own turn with a new
+The request takes text only, and a `request` ID as [`send`](#send) does. If
+the reviewer is busy, Lever refuses it so the person can retry. An accepted recheck starts its own turn with a new
 observation. The assigned answer and the group’s return stay intact.
 
 #### `research`
@@ -3876,13 +3924,34 @@ gets these fields, in reports, handoffs and `task_result`:
   there is no reply. It is the child's own text and untrusted.
 
 When a task ends without being done and the person chose its target, giving
-work to another instance, Model or effort needs their approval. This holds in
-the turn that gave the task, while the group still has something to report,
-and in every later turn that hears of the group. A turn hears of it through a
-report, a notice, `task_result`, `task_messages` or a handoff, or when the
-parent stops the work itself. It holds too if Lever has no record of who
-chose. The parent can replace a target it chose itself without that approval,
-within the same access, privacy and cost limits.
+work to another instance, Model or effort needs their approval. Work the
+parent asked to stop counts as not done, also before it has stopped. The choice stands until both have
+happened:
+
+1. A report brought the outcome, the parent read it with `task_result`, or
+   the parent stopped the group.
+2. The person began a later turn with a message of their own.
+
+If the person stops the group, the choice needs no later turn. It ends once
+they have written since the work was given, or since Lever last told the parent
+about the group. That can be in the turn already running.
+
+A notice, a task message or a handoff alone doesn't end it, because the parent
+can learn that work ended in more ways than Lever could list. The choice also
+stands while its group has something to report, and in any later turn in
+which Lever tells the parent about the group again. All of this holds too if
+Lever has no record of who chose. If Lever can't check, it asks.
+
+The person can approve another target on a card that names the one they chose.
+Once Lever has recorded the approved work, the choice no longer stands in the
+turns after that, unless its group still has something to report. If that work
+is refused or can't be saved, the choice stands as before. Approving any other
+card doesn't end it.
+
+A message that names its own [delegation target](#send) decides for its turn,
+and an approval in that turn settles no earlier choice.
+The parent can replace a target it chose itself without approval, within the
+same access, privacy and cost limits.
 
 The copied transcript, title prompt and handoff include the review
 heading and the parent's answer. They omit the return prompt.
@@ -4477,12 +4546,17 @@ Use `send_thread` with a thread ID and a plain message. Omit `delivery` for
 {"thread_id":"t-01a2b3c4d5e6","message":"Check the dates in chapter two.","delivery":"queue"}
 ```
 
-| Delivery | Idle | Working |
+| Delivery | No turn works | A turn works |
 | --- | --- | --- |
 | `auto` | Start a turn | Steer if the harness accepts it, otherwise queue |
 | `queue` | Start a turn | Wait behind the current turn |
 | `steer` | Refuse | Send into the current turn only if the harness accepts it |
-| `restart` | Start a turn | Stop the turn and its subagents, then start another |
+| `restart` | Start a turn | Stop the turn, its subagents and its moved commands, then start another |
+
+A thread's subagent or [moved command](#the-harness) can outlast its turn. A
+message then starts a turn beside it, and `restart` stops nothing. A message
+that changes `instance` is refused until that work ends, and so is any message
+while a subagent waits for the person's answer. Both refusals say so.
 
 A restart waits for cancellation. Finish active assignments and pending
 steers and clear the queue before restarting. If delivery is uncertain,
@@ -4490,9 +4564,9 @@ Lever will not send the message again. Check the thread before retrying.
 A send to an idle thread is refused while its queued messages
 [wait for the person](#sending-a-message-again). The refusal says so.
 
-Pass `instance`, `model`, `effort` or `mode` only when idle or restarting.
-Use IDs from [`list_harnesses`](#list_harnesses). Lever checks the choices
-in the destination folder before it interrupts work. Switching instances
+Pass `instance`, `model`, `effort` or `mode` only when no turn works or when
+restarting. Use IDs from [`list_harnesses`](#list_harnesses). Lever checks the
+choices in the destination folder before it interrupts work. Switching instances
 uses the same history handoff and move record as a send from the drawer.
 It leaves the person's last pick alone. The destination can keep its
 access or tighten it. Auto and Accept edits are incomparable. Choose
@@ -4511,7 +4585,8 @@ Use the returned link verbatim in a reply.
 ```
 
 `stop_thread` takes only `thread_id`. It uses the thread's Stop, including
-attached work and subagents, drops queued messages and holds waits.
+attached work, subagents and background commands, drops queued messages and holds
+waits.
 The result includes `thread_id`, `link`, `state` and `stopped`. A true
 `stopped` means there was work to stop. The state can still be `stopping`
 while a harness cancels. A thread's Stop stands until the person sends
@@ -4927,8 +5002,9 @@ Reply:
 
 - `state`: the newest turn's state (`"working"`, `"done"`, `"stopped"`,
   `"failed"`, `"interrupted"`, or `"idle"`), or `"working"` while any subagent
-  of this thread is still working.
-- `working`: `true` while a turn or subagent on this thread is running.
+  of this thread is still working or a command of it runs in the background.
+- `working`: `true` while a turn, a subagent or a command that Lever moved to
+  the background is running on this thread.
 - `waiting`: `true` while a request of this thread (or one of its subagents)
   waits for the person.
 - `pending` on the surface socket lists the requests waiting for a person,
@@ -6346,6 +6422,10 @@ Request:
   names the key in `request` so an unrelated error cannot interrupt
   the send. After a refusal or a lost reply, the drawer uses
   [`resolve-draft`](#resolve-draft).
+- `request` is the client's own ID for the message, up to 128 bytes. A
+  refusal carries it back, so a client can tell which message was refused
+  while it asks for other things. A `draft_key` takes its place on a first
+  message that has one.
 - `project` is an optional saved project ID for a new thread only.
   Include its absolute primary path in `cwd`. Lever checks the folder's
   identity and saves the project, working directory and first turn
@@ -6438,35 +6518,54 @@ attempt. If the harness fails to start, the same turn ends as `failed`.
 
 A message sent while a turn of the person's works is taken into that turn
 where the harness can steer one, as [the harness](#the-harness) says. The
-reply waits on the harness's answer. When it took the message, the reply is
-`steered`, with the turn it went into, and a `steered` event follows:
+reply comes once Lever has saved the message, whatever the harness does
+next. It has Lever's ID for the message, the turn, and a `state`:
 
 ```json
-{"reply":"steered","thread":"t-01a2b3c4d5e6","turn":1}
+{"reply":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6","state":"steering"}
 ```
 
+`steering` and `confirming` both mean that Lever has asked the harness to
+take the message into the turn. The thread shows it, and `resume` has it
+under the turn's `queued`. What became of it arrives as one event with the
+same `queued` ID:
+
+| Event | Meaning |
+| --- | --- |
+| `steered` | The harness took it into the turn |
+| `queued`, `"state":"queued"` | The harness did not take it. It waits for a turn of its own |
+| `queued`, `"state":"dropped"` | The person stopped the turn first |
+| `queued`, `"state":"uncertain"` | The harness may have it. Lever won't send it again |
+
+That event comes when the turn ends at the latest, so a client that waits
+for it waits no longer than the turn. If Lever can't save what became of the
+message, the event and `resume` say `uncertain`. `send_thread` is the exception. Its
+one reply waits for the harness and names what happened, within the 180
+seconds [it has](#sending-and-stopping-another-thread).
+
 Codex confirms a steer by returning the ID of the turn Lever named.
-Antigravity's CLI gives no separate receipt. Lever treats the earlier
-prompt's `end_turn` after the new prompt has been written as a handoff.
-The same reply can also mean the earlier prompt finished on its own.
-If either harness disconnects before confirmation or leaves delivery in
-doubt, Lever replies with `harness-error` and records the message as
-`uncertain`. It stays visible in the thread. Lever never resends it, even
-after a restart. Check the thread before sending it again.
+Antigravity's CLI gives no separate receipt. Lever treats the earlier prompt's
+`end_turn` after the new prompt has been written as a handoff. The same reply
+can also mean the earlier prompt finished on its own. Claude Code says that it
+`started` the message, when the step it works on has ended. If one of these
+disconnects before confirmation or leaves delivery in doubt, or Lever restarts
+before any harness has answered, the message is `uncertain`. It stays visible in
+the thread. Lever never resends it. Check the thread before sending it again. A
+Claude Code that exits without a word of the message never read it, so it waits
+for a later turn.
 
 A message waits behind the turn when the harness cannot steer or refuses
 the message, a subagent is asking a question, or the harness has yet to
 receive the turn's prompt. For Antigravity it also waits while a question,
 permission request, worker lookup, write to the CLI or prompt handoff
 is outstanding.
-An unanswered steer to a harness other than Codex or Antigravity waits
-when the harness exits. A message for a thread with messages waiting
-waits behind them, whether or not a turn works. The reply is `queued`,
-with Lever's ID for the message and the turn it waits behind, and a
-`queued` event follows:
+An unanswered steer to OpenCode waits when the harness exits. A message for a
+thread with messages waiting waits behind them, whether or not a turn works. The
+reply is `queued`, with Lever's ID for the message and the
+turn it waits behind, and a `queued` event follows:
 
 ```json
-{"reply":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6"}
+{"reply":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6","state":"queued"}
 ```
 
 Messages that wait go one at a time, in the order sent, each as its own
@@ -6475,7 +6574,7 @@ turn, in the thread's mode, Model, and effort as they are when it goes. One goes
 harness to say whether it took a message: one it had yet to answer keeps its
 place ahead of those sent after it. Stop drops the messages waiting
 on the thread and keeps them in the record as `dropped`. A message
-already on its way to Codex or Antigravity can still be `uncertain`
+already on its way to Codex, Antigravity or Claude Code can still be `uncertain`
 if Stop interrupts its confirmation. Lever never retries it. A message the
 person sends lifts the hold a Stop put on the thread's waits, as
 [the harness](#the-harness) says. What waits behind a turn that was interrupted, or stopped without
@@ -6525,8 +6624,8 @@ still compares the files of the turn.
 the person must share again.
 
 Lever checks the turn again as it begins the new one, so a second request, from
-the same surface or another, is `refused`. It gets `working` while a turn or a
-subagent of the thread works. Also refused are a turn the person stopped, an
+the same surface or another, is `refused`. It gets `working` while a turn, a
+subagent or a moved command of the thread works. Also refused are a turn the person stopped, an
 assignment's own turn, a turn a wait or the harness began, and one a fork
 copied. [Recovery](#recover-tasks) is for assignments.
 
@@ -6727,14 +6826,15 @@ saved record with `"needs_history":true` so the person can try again.
 The reply holds the thread and the newest part of its record, the
 newest 64 turns or as many as fit in 1 MiB, and at least one. It reaches back to
 the oldest turn that can still change (one that works, has a subagent that
-works, or holds a request, a Share card, or a message that waits, or the
-newest turn while an act of it is still open), however long that makes it.
+works, has a command in the background, or holds a request, a Share card, or a
+message that waits, or the newest turn while an act of it is still open), however long that makes it.
 Every turn older than the reply holds has ended. A harness can still finish
 an act it left open in an older turn, and an `act` event then says so. A turn
 goes whole into a part, so a part can be longer than 1 MiB, and one that can
 still change is never cut.
 When older turns are left, the reply carries `"more":true`, and
-[`read-turns`](#read-turns) reads them.
+[`read-turns`](#read-turns) reads them. A refusal carries the thread's ID in
+`"request"`.
 
 In a turn that cannot change, each text longer than 64 KiB is cut to its first
 64 KiB, on a character's boundary: the person's message, the answer, an act's
@@ -6784,14 +6884,14 @@ it carried when it had one, `at` for how many bytes of the turn's `answer` had
 come when the harness took it, optional `created_at` in Unix seconds, and optional `order` sharing the thread-wide
 chronological sequence with `acts`, `thoughts`, `compactions`, `subagents`, and
 `tasks`; an act of the turn carries the same `at` and `order` for where it
-began),
-and the messages that wait behind it, that a Stop dropped, or whose delivery
-is uncertain (`"queued":[...]`, each with Lever's `queued` ID, its `text`, the
-`context` it carried when it had one, and a `state` of `queued`, `dropped`,
-or `uncertain`). A turn the harness began itself carries
+began), and the messages that wait behind it or for its harness, that a Stop
+dropped, or whose delivery is uncertain (`"queued":[...]`, each with Lever's
+`queued` ID, its `text`, the `context` it carried when it had one, and a `state`
+of `queued`, `steering`, `confirming`, `dropped`, or `uncertain`). A turn the harness began itself carries
 `"origin":"harness"` and an empty `"message"`. An idle compaction has the
 same origin with `"message":"/compact"`. A thread's `"working"` is `true`
-while any of its turns or subagents still works.
+while any of its turns or subagents still works, or a command that Lever moved
+to the background still runs.
 
 Errors: `no-thread`, `invalid-request`.
 
@@ -7209,7 +7309,9 @@ A request Lever cannot answer gets one of three outcomes:
   Errors returned for an `answer-share` request also carry an optional
   `"request"` string field echoing the share request ID (for example
   `"sh-01a2b3c4d5e6"`) so the Agent's surface can correlate the failure to that
-  exact Share card regardless of dispatch order.
+  exact Share card regardless of dispatch order. A refused [`send`](#send),
+  [`recheck`](#recheck) or [`resume`](#resume) says in the same field what it
+  refuses, also when the refusal comes later.
 
 - A frame that is not JSON gets no reply, and Lever closes the connection. The
   peer connects again and states its version to go on.
@@ -7248,16 +7350,18 @@ which the examples below leave out:
   ```
 
 - **`steered`** — the harness took a message of the person's into the turn
-  under way. It shows after what of the answer has come, with optional
+  under way. It shows after what of the answer has come, in place of the
+  message that waited under the same `queued` ID, with optional
   `created_at` in Unix seconds and optional `order` sharing the thread-wide
   timeline sequence:
 
   ```json
-  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"text":"Also check the docs","created_at":1797634680,"order":2}
+  {"event":"steered","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6","text":"Also check the docs","created_at":1797634680,"order":2}
   ```
 
-- **`queued`** — a message that waits behind the turn, and each change to it.
-  `state` is `queued`, `sent` (it went as its own turn, whose `message` event
+- **`queued`** — a message that waits behind the turn or for its harness, and
+  each change to it. `state` is `steering` or `confirming` (Lever has asked the
+  harness to take it into the turn), `queued`, `sent` (it went as its own turn, whose `message` event
   follows), `dropped` (a Stop dropped it), `uncertain` (the harness may have
   taken it and Lever will never resend it), or `removed` (the person took it
   back). Queued messages carry no ambient desktop context:
@@ -7277,7 +7381,7 @@ which the examples below leave out:
 
 - **`act`** — an act started, progressed, or finished (with Lever's own `act`
   ID, `kind` in `read`, `edit`, `delete`, `move`, `search`, `command`, `think`,
-  `fetch`, `mode`, `generate_image`, `other`, `state` in `pending`, `working`, `done`, `failed`,
+  `fetch`, `mode`, `generate_image`, `other`, `state` in `pending`, `working`, `background`, `done`, `failed`,
   optional `detail`, `at`: how many bytes of the turn's `answer` had come
   when the act began, so the words before it and after it can show apart, and
   optional `order`: the thread-wide chronological sequence shared across

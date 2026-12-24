@@ -1347,7 +1347,7 @@ impl Store {
     /// Keeps a message that waits behind turn `turn_number` of a thread, and
     /// gives it Lever's ID. One in `state` `steering` is a message steered
     /// into the turn whose place in the queue is kept until the harness says
-    /// whether it took it: it is not shown, and does not go.
+    /// whether it took it: the thread shows it, and it does not go.
     pub(crate) fn insert_queued(&self, queued: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
         let NewQueuedTurn {
             thread_id,
@@ -1439,8 +1439,8 @@ impl Store {
             .map_err(failed)
     }
 
-    /// Waiting messages in send order. The thread record also includes dropped
-    /// messages and those with uncertain delivery.
+    /// Waiting messages in send order. The thread record also includes those the
+    /// harness has yet to answer, dropped ones and those with uncertain delivery.
     pub fn queued_of(&self, thread_id: &str, include_history: bool) -> Result<Vec<(u64, QueuedRecord)>, String> {
         self.queued_in(thread_id, include_history, 0, i64::MAX)
     }
@@ -1456,7 +1456,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate FROM queued \
-                 WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('dropped','uncertain'))) ORDER BY seq ASC",
+                 WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
         let rows = stmt

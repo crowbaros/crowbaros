@@ -1,0 +1,527 @@
+use super::*;
+use crowbar_lever::harness::ContextUsage;
+use serde_json::Value;
+
+const PERSON: u64 = 1;
+
+struct Rig {
+    svc: Service,
+    harness: FakeHarnessHandle,
+    log: Log,
+    db: PathBuf,
+    thread: String,
+    dir: TempDir,
+}
+
+fn service(
+    dir: &TempDir,
+    harness: &FakeHarnessHandle,
+    config: HarnessConfig,
+    idle_timeout: Duration,
+    stop_timeout: Duration,
+) -> Service {
+    Service::new(
+        Store::open(&dir.0.join("lever.db"), unix_now()).unwrap(),
+        Some(config),
+        Box::new(harness.factory()),
+        None,
+        None,
+        dir.0.join("tool.sock"),
+        idle_timeout,
+        stop_timeout,
+        DEFAULT_WAKE_QUIET,
+        DEFAULT_DISCOVERY_DEBOUNCE,
+    )
+}
+
+impl Rig {
+    fn new(stop_timeout: Duration) -> Self {
+        let mut rig = Self::open(HarnessKind::Acp, DEFAULT_IDLE_TIMEOUT, stop_timeout);
+        rig.send();
+        rig.start();
+        rig
+    }
+
+    fn open(kind: HarnessKind, idle_timeout: Duration, stop_timeout: Duration) -> Self {
+        let dir = TempDir::new();
+        let db = dir.0.join("lever.db");
+        let harness = FakeHarnessHandle::new(full_capabilities());
+        let log = Log::open(dir.0.join("lever.log")).unwrap();
+        let config = HarnessConfig { kind, ..fake_config() };
+        Self {
+            svc: service(&dir, &harness, config, idle_timeout, stop_timeout),
+            harness,
+            log,
+            db,
+            thread: String::new(),
+            dir,
+        }
+    }
+
+    fn send(&mut self) {
+        let sent = self.ask(&json!({"op":"send","text":"run the tests"}));
+        sent["thread"].as_str().unwrap().clone_into(&mut self.thread);
+    }
+
+    fn start(&mut self) {
+        drive_init_and_session(
+            &mut self.svc,
+            &self.harness,
+            &mut self.log,
+            &self.thread,
+            "s-1",
+            "ask-first",
+        );
+    }
+
+    fn ask(&mut self, request: &Value) -> Value {
+        self.svc
+            .handle_request(PERSON, true, false, request, &mut self.log)
+            .reply
+            .unwrap()
+    }
+
+    fn act(&mut self, state: &str) -> Vec<Value> {
+        self.harness.push_event(HarnessEvent::Act {
+            thread_id: self.thread.clone(),
+            harness_call_id: "check".into(),
+            is_new: state == "working",
+            kind: Some("command".into()),
+            title: Some("cargo test".into()),
+            state: Some(state.into()),
+            detail: None,
+        });
+        self.heard()
+    }
+
+    fn heard(&mut self) -> Vec<Value> {
+        let effects = self.svc.on_harness_readable(&mut self.log);
+        effects.broadcasts.into_iter().map(|b| b.message).collect()
+    }
+
+    fn moved_after_its_turn(stop_timeout: Duration) -> Self {
+        let mut rig = Self::new(stop_timeout);
+        rig.act("working");
+        rig.act("background");
+        finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &rig.thread, 1);
+        rig
+    }
+
+    fn record(&mut self) -> Value {
+        let thread = self.thread.clone();
+        self.ask(&json!({"op":"resume","thread":thread}))
+    }
+
+    fn works(&mut self) -> bool {
+        let list = self.ask(&json!({"op":"list"}));
+        let row = &list["threads"][0];
+        assert_eq!(row["state"] == "working", row["working"] == true, "{row}");
+        let record = self.record();
+        assert_eq!(record["working"], row["working"], "{record}");
+        let active = self.ask(&json!({"op":"watch"}));
+        assert_eq!(active["working"] == json!([self.thread]), row["working"] == true);
+        row["working"] == true
+    }
+}
+
+#[test]
+fn a_moved_command_keeps_its_thread_working_until_it_ends() {
+    let mut rig = Rig::moved_after_its_turn(DEFAULT_STOP_TIMEOUT);
+    assert!(rig.works());
+    let record = rig.record();
+    assert_eq!(record["turns"][0]["state"], "done", "{record}");
+    assert_eq!(record["turns"][0]["acts"][0]["state"], "background", "{record}");
+    let told = rig.act("done");
+    assert!(
+        told.iter()
+            .any(|message| message["event"] == "activity" && message["working"] == json!([])),
+        "{told:?}"
+    );
+    assert!(!rig.works());
+}
+
+#[test]
+fn stop_and_stop_all_end_a_moved_command_once_its_turn_has_ended() {
+    for all in [false, true] {
+        let mut rig = Rig::moved_after_its_turn(DEFAULT_STOP_TIMEOUT);
+        assert!(rig.harness.take_stopped_commands().is_empty());
+        let thread = rig.thread.clone();
+        let stopped = if all {
+            rig.ask(&json!({"op":"stop-all"}))
+        } else {
+            rig.ask(&json!({"op":"stop","thread":thread}))
+        };
+        if all {
+            assert_eq!(stopped["stopped"], json!([thread]), "{stopped}");
+        } else {
+            assert_eq!(stopped["reply"], "ok", "{stopped}");
+        }
+        assert_eq!(rig.harness.take_stopped_commands(), ["check"], "all: {all}");
+        assert!(rig.works(), "it works until the harness says that it ended");
+        rig.act("failed");
+        assert!(!rig.works());
+        let _ = if all {
+            rig.ask(&json!({"op":"stop-all"}))
+        } else {
+            rig.ask(&json!({"op":"stop","thread":thread}))
+        };
+        assert!(
+            rig.harness.take_stopped_commands().is_empty(),
+            "nothing is left to stop"
+        );
+    }
+}
+
+#[test]
+fn a_harness_that_ends_or_will_not_stop_a_moved_command_leaves_nothing_running() {
+    for asked in [false, true] {
+        let mut rig = Rig::moved_after_its_turn(Duration::ZERO);
+        let thread = rig.thread.clone();
+        if asked {
+            rig.ask(&json!({"op":"stop","thread":thread}));
+            rig.svc.on_wake(&mut rig.log);
+        } else {
+            rig.harness.push_event(HarnessEvent::Exited);
+            rig.heard();
+        }
+        assert!(!rig.works());
+        let act = &rig.record()["turns"][0]["acts"][0];
+        let why = if asked {
+            "Stopped."
+        } else {
+            "The harness ended before the command did."
+        };
+        assert_eq!((&act["state"], &act["detail"]), (&json!("failed"), &json!(why)));
+    }
+}
+
+#[test]
+fn a_command_that_moves_after_a_stop_was_stopped() {
+    let mut rig = Rig::new(DEFAULT_STOP_TIMEOUT);
+    let thread = rig.thread.clone();
+    rig.act("working");
+    rig.ask(&json!({"op":"stop","thread":thread}));
+    rig.act("background");
+    rig.harness.push_events([
+        HarnessEvent::PromptFinished {
+            thread_id: thread,
+            turn: 1,
+            outcome: TurnOutcome::Stopped,
+        },
+        HarnessEvent::Exited,
+    ]);
+    rig.heard();
+    assert_eq!(rig.record()["turns"][0]["acts"][0]["detail"], "Stopped.");
+}
+
+#[test]
+fn a_stop_of_one_turn_leaves_a_command_of_another_running() {
+    let mut rig = Rig::new(DEFAULT_STOP_TIMEOUT);
+    let thread = rig.thread.clone();
+    rig.harness.push_event(HarnessEvent::SubagentUpdated {
+        thread_id: thread.clone(),
+        harness_subagent_id: "helper".into(),
+        title: Some("Helper".into()),
+        state: Some("working".into()),
+        error: None,
+        from_launcher: false,
+    });
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 1);
+    rig.ask(&json!({"op":"send","thread":thread,"text":"go on"}));
+    rig.act("working");
+    rig.act("background");
+    finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &thread, 2);
+    rig.harness.take_calls();
+
+    rig.ask(&json!({"op":"stop","thread":thread,"turn":1}));
+    let stopped = rig.harness.take_calls();
+    let ended = |session: &str| {
+        let session_id = session.to_owned();
+        stopped.contains(&RecordedCall::CancelSession { session_id })
+    };
+    assert!(ended("helper") && !ended("s-1"), "{stopped:?}");
+    assert!(rig.harness.take_stopped_commands().is_empty());
+    assert_eq!(rig.record()["turns"][1]["acts"][0]["state"], "background");
+
+    rig.ask(&json!({"op":"stop","thread":thread}));
+    assert_eq!(rig.harness.take_stopped_commands(), ["check"]);
+}
+
+#[test]
+fn a_restart_settles_a_command_that_was_running_in_the_background() {
+    let rig = Rig::moved_after_its_turn(DEFAULT_STOP_TIMEOUT);
+    let store = Store::open(&rig.db, unix_now()).unwrap();
+    let record = store.get_thread(&rig.thread).unwrap().unwrap();
+    let act = &record.turns[0].acts[0];
+    assert_eq!(act.state.as_str(), "failed");
+    assert_eq!(act.detail.as_deref(), Some("Lever stopped before the command ended."));
+}
+
+#[test]
+fn a_message_whose_fate_cannot_be_saved_is_told_as_uncertain_and_stays_so() {
+    let mut rig = Rig::new(DEFAULT_STOP_TIMEOUT);
+    let thread = rig.thread.clone();
+    let saved = rig.ask(&json!({"op":"send","thread":thread,"text":"How is it going?"}));
+    assert_eq!(saved["state"], "steering", "{saved}");
+    let steer = rig
+        .harness
+        .take_calls()
+        .into_iter()
+        .find_map(|call| match call {
+            RecordedCall::Steer { steer, .. } => Some(steer),
+            _ => None,
+        })
+        .unwrap();
+    rusqlite::Connection::open(&rig.db)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER full BEFORE UPDATE ON queued BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+        .unwrap();
+    rig.harness.push_event(HarnessEvent::SteerAnswered {
+        steer,
+        taken: Err("The turn ended.".into()),
+    });
+    let told = rig.heard();
+    let told = told
+        .iter()
+        .find(|message| message["event"] == "queued")
+        .expect("its sender hears of it");
+    assert_eq!(
+        (&told["queued"], &told["state"]),
+        (&saved["queued"], &json!("uncertain"))
+    );
+    let shown = &rig.record()["turns"][0]["queued"][0];
+    assert_eq!(shown["state"], "uncertain", "{shown}");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Work {
+    Nothing,
+    Turn,
+    Subagent,
+    MovedCommand,
+    OwnBackground,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Operation {
+    NextMessage,
+    MessageToAnotherHarness,
+    ModelOfAnotherHarness,
+    SettingsWithTheNextMessage,
+    SettingsNow,
+    IdleStop,
+    IdleCompaction,
+    AutomaticTurn,
+    Retry,
+    Finish,
+    Delete,
+}
+
+impl Rig {
+    fn beside(work: Work, operation: Operation) -> Self {
+        let idle_timeout = match operation {
+            Operation::IdleStop => Duration::ZERO,
+            _ => DEFAULT_IDLE_TIMEOUT,
+        };
+        let mut rig = Self::open(HarnessKind::ClaudeCode, idle_timeout, DEFAULT_STOP_TIMEOUT);
+        let mut instance = rig.ask(&json!({"op":"instances"}))["instances"][0].clone();
+        instance["background_compaction"] = json!(true);
+        let other = json!({"id":"other","name":"Other","kind":"acp","program":"example"});
+        for change in [
+            json!({"op":"update-instance","instance":instance}),
+            json!({"op":"add-instance","instance":other}),
+        ] {
+            assert_eq!(rig.ask(&change)["reply"], "instance");
+        }
+        catalog::settle_instances(&mut rig.svc, &mut rig.log);
+        rig.send();
+        rig.start();
+        let mut turn = 1;
+        if operation == Operation::AutomaticTurn {
+            finish_turn(&mut rig.svc, &rig.harness, &mut rig.log, &rig.thread, turn);
+            rig.start_lever_again_with_a_timer_that_is_due();
+            turn += 1;
+        }
+        rig.harness.take_calls();
+        let thread = rig.thread.clone();
+        rig.harness.push_events([
+            HarnessEvent::Commands {
+                thread_id: Some(thread.clone()),
+                commands: vec![HarnessCommand {
+                    name: "compact".into(),
+                    ..Default::default()
+                }],
+            },
+            HarnessEvent::ContextUsage {
+                session_id: "s-1".into(),
+                usage: Some(ContextUsage {
+                    used: 800,
+                    window: 1000,
+                    compact_at: Some(1000),
+                }),
+            },
+        ]);
+        match work {
+            Work::Nothing | Work::Turn => {}
+            Work::Subagent => rig.harness.push_event(HarnessEvent::SubagentUpdated {
+                thread_id: thread.clone(),
+                harness_subagent_id: "helper".into(),
+                title: Some("Helper".into()),
+                state: Some("working".into()),
+                error: None,
+                from_launcher: false,
+            }),
+            Work::MovedCommand => {
+                rig.act("working");
+                rig.act("background");
+            }
+            Work::OwnBackground => rig.harness.set_background_work(true),
+        }
+        if work != Work::Turn {
+            rig.harness.push_event(HarnessEvent::PromptFinished {
+                thread_id: thread,
+                turn,
+                outcome: match operation {
+                    Operation::Retry => TurnOutcome::Failed("Connection reset".into()),
+                    _ => TurnOutcome::Done,
+                },
+            });
+        }
+        rig.heard();
+        rig
+    }
+
+    fn start_lever_again_with_a_timer_that_is_due(&mut self) {
+        rusqlite::Connection::open(&self.db)
+            .unwrap()
+            .execute(
+                "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
+                 VALUES ('w-clock',?1,'time','{\"at\":1}','Look again',0,1,1)",
+                [&self.thread],
+            )
+            .unwrap();
+        let config = HarnessConfig {
+            kind: HarnessKind::ClaudeCode,
+            ..fake_config()
+        };
+        self.svc = service(
+            &self.dir,
+            &self.harness,
+            config,
+            DEFAULT_IDLE_TIMEOUT,
+            DEFAULT_STOP_TIMEOUT,
+        );
+        let sent = json!({"op":"send","thread":self.thread,"text":"go on"});
+        assert_eq!(self.ask(&sent)["reply"], "sent");
+        self.start();
+    }
+
+    fn change_settings(&mut self) {
+        let mut instance = self.ask(&json!({"op":"instances"}))["instances"][0].clone();
+        instance["env"] = json!({"DEMO_CHANGE":"1"});
+        let saved = self.ask(&json!({"op":"update-instance","instance":instance}));
+        assert_eq!(saved["reply"], "instance", "{saved}");
+    }
+
+    fn harness_ended(&mut self) -> bool {
+        self.harness
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::Stopped | RecordedCall::KilledTree))
+    }
+
+    fn accepts(&mut self, request: &Value) -> bool {
+        let reply = self
+            .svc
+            .handle_request(PERSON, true, false, request, &mut self.log)
+            .reply;
+        let Some(reply) = reply.filter(|reply| !reply["code"].is_null()) else {
+            return true;
+        };
+        assert_eq!(reply["code"], "working", "{reply}");
+        false
+    }
+
+    fn goes_ahead(&mut self, operation: Operation) -> bool {
+        let thread = self.thread.clone();
+        let next = json!({"op":"send","thread":thread,"text":"And now?"});
+        match operation {
+            Operation::NextMessage => self.accepts(&next) && !self.harness_ended(),
+            Operation::MessageToAnotherHarness => {
+                self.accepts(&json!({"op":"send","thread":thread,"text":"And now?","instance":"other"}))
+            }
+            Operation::ModelOfAnotherHarness => {
+                self.accepts(&json!({"op":"set-model","thread":thread,"instance":"other","model":"alpha"}))
+            }
+            Operation::SettingsWithTheNextMessage => {
+                self.change_settings();
+                assert!(self.accepts(&next));
+                self.harness_ended()
+            }
+            Operation::SettingsNow => {
+                self.change_settings();
+                self.svc.on_wake(&mut self.log);
+                self.harness_ended()
+            }
+            Operation::IdleStop => {
+                self.svc.on_wake(&mut self.log);
+                self.svc.on_wake(&mut self.log);
+                self.harness_ended()
+            }
+            Operation::IdleCompaction => {
+                self.svc.on_wake(&mut self.log);
+                let after = Duration::from_secs(31);
+                !self.svc.compact_after_idle(after, &mut self.log).is_empty()
+            }
+            Operation::AutomaticTurn => {
+                self.svc.on_wake(&mut self.log);
+                self.harness
+                    .take_calls()
+                    .iter()
+                    .any(|call| matches!(call, RecordedCall::SendPrompt { text, .. } if text.contains("Look again")))
+            }
+            Operation::Retry => {
+                self.accepts(&json!({"op":"send","thread":thread,"text":"","retry":{"turn":1,"repeat":true}}))
+            }
+            Operation::Finish => self.accepts(&json!({"op":"finish-thread","thread":thread,"turns":1,"finished":true})),
+            Operation::Delete => self.accepts(&json!({"op":"delete","thread":thread})),
+        }
+    }
+}
+
+#[test]
+fn each_operation_waits_for_what_the_thread_still_works_on() {
+    use Operation::*;
+    use Work::*;
+    let shown = [Turn, Subagent, MovedCommand];
+    let anything = [Turn, Subagent, MovedCommand, OwnBackground];
+    let table: [(Operation, &[Work]); 11] = [
+        (NextMessage, &[]),
+        (MessageToAnotherHarness, &shown),
+        (ModelOfAnotherHarness, &shown),
+        (SettingsWithTheNextMessage, &shown),
+        (SettingsNow, &anything),
+        (IdleStop, &anything),
+        (IdleCompaction, &anything),
+        (AutomaticTurn, &shown),
+        (Retry, &shown),
+        (Finish, &shown),
+        (Delete, &shown),
+    ];
+    let checks = table.map(|(operation, waits_for)| {
+        let waits_for = waits_for.to_vec();
+        let check = move || {
+            for work in [Nothing, Turn, Subagent, MovedCommand, OwnBackground] {
+                if operation == Retry && work == Turn {
+                    continue;
+                }
+                let goes_ahead = Rig::beside(work, operation).goes_ahead(operation);
+                assert_eq!(goes_ahead, !waits_for.contains(&work), "{operation:?} beside {work:?}");
+            }
+        };
+        (operation, std::thread::spawn(check))
+    });
+    for (operation, check) in checks {
+        check.join().unwrap_or_else(|_| panic!("{operation:?}"));
+    }
+}

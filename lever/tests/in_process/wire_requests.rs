@@ -239,6 +239,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             task: "assigned".into(),
             text: "Check again".into(),
+            request: None,
         },
         ClientRequest::Tasks {
             thread: thread(),
@@ -280,6 +281,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         }),
         ClientRequest::ResolveDraft { key: "a".repeat(32) },
         ClientRequest::Send {
+            request: None,
             draft_key: None,
             expected_start: None,
             project: None,

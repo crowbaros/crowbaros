@@ -73,6 +73,28 @@ fn an_interrupted_task_says_that_the_other_results_still_return(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_task_that_still_works_beside_an_interrupted_one_says_nothing_about_its_report(cx: &mut TestAppContext) {
+    const WAITS: &str = "Waiting to report to the parent";
+    let mut drawer = Drawer::open(cx, 360.);
+    for (state, says) in [("working", false), ("done", true)] {
+        let mut tasks = [
+            task("ending", 0, state, "each"),
+            task("names", 1, "interrupted", "each"),
+        ];
+        tasks[0]["return_pending"] = json!(state == "done");
+        tasks[0]["recovery"] = json!({"state":"returning","revision":2});
+        tasks[1]["ended"] = json!(2);
+        tasks[1]["child"] = json!({"thread":"child","turn":1});
+        tasks[1]["recovery"] = json!({"state":"unsent","revision":2});
+        drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[{
+            "turn":1,"message":"Run the council","state":"done","answer":"I gave it to two reviewers.","tasks":tasks}]}));
+        assert_eq!(drawer.shows(WAITS), says, "{state}: {:?}", drawer.labels());
+        assert!(drawer.shows("The other results still return to the parent."));
+        assert!(drawer.shows("Resume · Check the names"));
+    }
+}
+
+#[gpui::test]
 fn a_group_that_waits_for_all_of_its_work_says_so(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     drawer.hear(&working("group"));

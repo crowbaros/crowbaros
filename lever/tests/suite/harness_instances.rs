@@ -2161,11 +2161,14 @@ fn antigravity_steers_two_messages_into_one_turn_and_ends_only_on_the_last_promp
     let (mut lever, mut peer, thread) = start_prompt_steering(&dir, &prompt_steering_script());
     let mut sender = handshake(&lever.person);
     for text in ["second task", "third task"] {
-        let reply = ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":text}));
-        assert_eq!(reply, json!({"reply":"steered","thread":thread,"turn":1}));
+        assert_eq!(steer(&mut sender, &thread, text)["turn"], 1);
     }
     let events = turn_events(&mut peer, &thread, 1);
-    let pieces: Vec<_> = events.iter().filter_map(|e| e["text"].as_str()).collect();
+    let pieces: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] != "queued")
+        .filter_map(|e| e["text"].as_str())
+        .collect();
     assert_eq!(pieces, ["second task", "Two. ", "third task", "Three."]);
     assert_eq!(events.last().unwrap()["event"], "done");
     let record = resume(&mut peer, &thread);
@@ -2215,8 +2218,7 @@ fn antigravity_can_finish_asking_a_question_across_a_prompt_handoff() {
     script["turns"][1] = json!({"match":"second task","steps":[question_form()]});
     let (mut lever, mut peer, thread) = start_prompt_steering(&dir, &script);
     let mut sender = handshake(&lever.person);
-    let reply = ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":"second task"}));
-    assert_eq!(reply["reply"], "steered", "{reply}");
+    steer(&mut sender, &thread, "second task");
     let request = wait_for_request(&mut peer, &thread);
     let answer = json!({"op":"answer","thread":thread,"request":request,"answer":"reply",
         "responses":{"q1":"Pear","q2":"Green"}});
@@ -2236,8 +2238,7 @@ fn antigravity_stop_reaches_the_prompt_that_took_over_a_turn_and_the_thread_can_
     let dir = TempDir::new();
     let (mut lever, mut peer, thread) = start_prompt_steering(&dir, &prompt_steering_script());
     let mut sender = handshake(&lever.person);
-    let reply = ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":"keep working"}));
-    assert_eq!(reply["reply"], "steered", "{reply}");
+    steer(&mut sender, &thread, "keep working");
     read_until(&mut peer, |f| f["text"] == "Working");
     assert_eq!(
         ask_lever(&mut sender, json!({"op":"stop","thread":thread}))["reply"],
@@ -2259,8 +2260,7 @@ fn antigravity_keeps_an_unconfirmed_message_without_sending_it_again_after_resta
     let mut script = prompt_steering_script();
     script["steer_exits"] = json!(true);
     let (mut lever, mut peer, thread) = start_prompt_steering(&dir, &script);
-    let reply = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"second task"}));
-    assert_eq!(reply["code"], "harness-error", "{reply}");
+    steer_ends(&mut peer, &thread, "second task", "uncertain");
     assert_eq!(
         resume(&mut peer, &thread)["turns"][0]["queued"][0]["state"],
         "uncertain"

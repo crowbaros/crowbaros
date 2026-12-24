@@ -48,7 +48,8 @@ fn a_store_from_before_notices_keeps_its_groups_together_and_announces_none_of_t
         .execute_batch(
             "ALTER TABLE tasks DROP COLUMN return_turn; ALTER TABLE tasks DROP COLUMN read_turn;
              ALTER TABLE tasks DROP COLUMN notice_turn; ALTER TABLE task_groups DROP COLUMN report;
-             ALTER TABLE task_groups DROP COLUMN on_hold;
+             ALTER TABLE task_groups DROP COLUMN on_hold; ALTER TABLE task_groups DROP COLUMN heard_turn;
+             ALTER TABLE tasks DROP COLUMN replaced_turn;
              ALTER TABLE notes DROP COLUMN at; ALTER TABLE notes DROP COLUMN activity_seq;
              UPDATE meta SET value='66' WHERE key='schema_version';",
         )
@@ -69,9 +70,10 @@ fn a_store_from_before_notices_keeps_its_groups_together_and_announces_none_of_t
         store.close().unwrap();
     }
     let store = Store::open(&path, 22).unwrap();
-    give(&store, "later");
+    let later = give(&store, "later");
     finish(&store, "later");
     assert_eq!(store.untold_tasks("parent").unwrap().len(), 1);
+    store.heard_of("parent", 2, &[&later]).unwrap();
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
@@ -109,6 +111,12 @@ fn report(store: &Store, ready: &ReviewReturn) -> u64 {
     turn
 }
 
+fn begins(store: &Store, origin: Option<TurnOrigin>) -> u64 {
+    let turn = store.create_turn("parent", "Go on", None, origin, 16).unwrap();
+    store.finish_turn("parent", turn, &TurnState::Done, None, 17).unwrap();
+    turn
+}
+
 fn stands(store: &Store, turn: u64) -> bool {
     !store.standing_choices("parent", turn).unwrap().is_empty()
 }
@@ -124,35 +132,180 @@ fn in_parent(name: &str, check: impl FnOnce(&Store)) {
 }
 
 #[test]
-fn a_target_the_person_chose_stands_until_the_last_turn_that_hears_from_its_group() {
+fn a_target_the_person_chose_stands_while_its_group_still_reports() {
     for choice in [TaskReport::Each, TaskReport::Group] {
         in_parent("choice-read", |store| {
             let [chosen, _] = give_both(store, &choice);
             end(store, "chosen", &TurnState::Failed);
             store.result_read("parent", &chosen, 1, true).unwrap();
-            assert!(stands(store, 1) && stands(store, 2));
+            let next = begins(store, None);
+            assert!(stands(store, 1) && stands(store, next));
             let turn = report(store, &end(store, "other", &TurnState::Done).unwrap());
             assert!(stands(store, turn), "{choice:?}");
-            assert!(!stands(store, turn + 1), "{choice:?}");
+            assert!(!stands(store, begins(store, None)), "{choice:?}");
         });
         in_parent("choice-read-all", |store| {
             let both = give_both(store, &choice);
             end(store, "chosen", &TurnState::Failed);
             end(store, "other", &TurnState::Done);
+            let turn = begins(store, None);
             for task in &both {
-                store.result_read("parent", task, 2, true).unwrap();
+                store.result_read("parent", task, turn, true).unwrap();
             }
-            assert!(stands(store, 2) && !stands(store, 3), "{choice:?}");
+            assert!(stands(store, turn) && !stands(store, begins(store, None)), "{choice:?}");
         });
     }
     in_parent("choice-reported", |store| {
         give_both(store, &TaskReport::Each);
         let first = report(store, &end(store, "chosen", &TurnState::Failed).unwrap());
-        assert!(stands(store, first) && stands(store, first + 1));
+        assert!(stands(store, first));
         let last = report(store, &end(store, "other", &TurnState::Done).unwrap());
         assert_eq!(last, first + 1);
-        assert!(stands(store, last) && !stands(store, last + 1));
+        assert!(stands(store, last) && !stands(store, begins(store, None)));
     });
+}
+
+#[test]
+fn a_target_the_person_chose_stands_until_the_parent_was_told_and_the_person_wrote_since() {
+    use TurnState::{Failed, Interrupted};
+    let told = [true, true, false];
+    let never = [true; 3];
+    let closed = [false; 3];
+    for (way, alone, beside) in [
+        ("nothing", never, never),
+        ("notice", never, never),
+        ("message", never, never),
+        ("handoff", never, never),
+        ("read", told, never),
+        ("report", told, never),
+        ("own task stop under way", never, never),
+        ("own task stop done", never, never),
+        ("own group stop under way", told, told),
+        ("own group stop done", told, told),
+        ("the person's group stop", closed, closed),
+        ("the person's thread stop", closed, closed),
+        ("approved", [true, false, false], never),
+        ("approved without naming it", never, never),
+    ] {
+        for (others, expected) in [(false, alone), (true, beside)] {
+            for choice in [TaskReport::Each, TaskReport::Group] {
+                for (later, expected) in ["same turn", "a turn Lever began", "the person's turn"]
+                    .into_iter()
+                    .zip(expected)
+                {
+                    if way == "report" && others && choice == TaskReport::Group {
+                        continue;
+                    }
+                    in_parent("choice-table", |store| {
+                        let [chosen, other] = give_both(store, &choice);
+                        if !others {
+                            store.conn.execute("DELETE FROM tasks WHERE id=?1", [&other]).unwrap();
+                        }
+                        let turn = hears(store, way, &chosen, if others { Failed } else { Interrupted });
+                        let at = match later {
+                            "same turn" => turn,
+                            "a turn Lever began" => begins(store, Some(TurnOrigin::TaskResult)),
+                            _ => begins(store, None),
+                        };
+                        let said = format!("{way}, others {others}, {choice:?}, {later}");
+                        assert_eq!(stands(store, at), expected, "{said}");
+                        if !expected {
+                            for origin in [Some(TurnOrigin::Harness), None] {
+                                assert!(!stands(store, begins(store, origin)), "{said}");
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn hears(store: &Store, way: &str, chosen: &str, ending: TurnState) -> u64 {
+    use crate::store::GroupStop;
+    use crowbar_protocol::lever::TaskChild;
+    let child = TaskChild {
+        thread: "chosen".into(),
+        turn: 1,
+    };
+    let group: String = store
+        .conn
+        .query_row("SELECT group_id FROM tasks WHERE id=?1", [chosen], |row| row.get(0))
+        .unwrap();
+    let stop = |by_person| GroupStop {
+        parent: "parent".into(),
+        group: group.clone(),
+        children: vec![child.clone()],
+        by_person,
+    };
+    let stopped = |done: bool| {
+        if done {
+            end(store, "chosen", &TurnState::Stopped);
+        }
+    };
+    if !way.contains("stop") {
+        let ready = end(store, "chosen", &ending);
+        if way == "report" {
+            store
+                .conn
+                .execute("UPDATE task_groups SET delivery='ready' WHERE delivery='held'", [])
+                .unwrap();
+            let ready = ready.unwrap_or_else(|| ReviewReturn {
+                tasks: vec![chosen.into()],
+                recovered: true,
+                parent: "parent".into(),
+                turn: 1,
+                group: group.clone(),
+                instance: Some("claude-code".into()),
+                cwd: "/tmp".into(),
+            });
+            return report(store, &ready);
+        }
+    }
+    let turn = begins(store, None);
+    match way {
+        "notice" | "handoff" => store.heard_of("parent", turn, &[chosen]).unwrap(),
+        "read" => {
+            store.result_read("parent", chosen, turn, true).unwrap();
+        }
+        "approved" | "approved without naming it" => {
+            let mut request: ReviewGroup = task().into();
+            request.turn = turn;
+            request.key = "approved".into();
+            request.replaces = (way == "approved").then(|| chosen.into()).into_iter().collect();
+            let plan = |child: &str| ReviewPlan::Launch {
+                tools: ReviewTools::FilesOnly,
+                child: child.into(),
+                name: "Example".into(),
+                continuation_key: None,
+            };
+            let folder = ReviewFolder {
+                cwd: "/tmp".into(),
+                identity: "folder".into(),
+            };
+            let give = |child: &str| store.begin_review(&request, &folder, &[plan(child)], false, 18);
+            assert!(give("parent").is_err());
+            let settled = "SELECT count(*) FROM tasks WHERE replaced_turn IS NOT NULL";
+            let settled = || store.conn.query_row(settled, [], |row| row.get::<_, i64>(0)).unwrap();
+            assert_eq!(settled(), 0);
+            give("replacement").unwrap();
+            assert_eq!(settled(), i64::from(way == "approved"));
+        }
+        "own task stop under way" | "own task stop done" => {
+            store.cancel_task(&child).unwrap();
+            stopped(way.ends_with("done"));
+        }
+        "own group stop under way" | "own group stop done" | "the person's group stop" => {
+            store.stop_group(&stop(way.starts_with("the person")), 13).unwrap();
+            stopped(!way.ends_with("way"));
+        }
+        "the person's thread stop" => {
+            store.stop_tasks(Some("parent"), None, None).unwrap();
+            stopped(true);
+        }
+        _ => {}
+    }
+    turn
 }
 
 #[test]
@@ -165,13 +318,12 @@ fn an_interrupted_task_keeps_its_choice_and_only_its_own_report_waits_for_the_pe
             let progress = store.task_progress("parent", "/tmp").unwrap();
             let suppressed: Vec<_> = progress.iter().map(|task| task.report_suppressed).collect();
             assert_eq!(suppressed, [true, !each]);
-            assert_eq!(stands(store, 2), each);
+            assert!(stands(store, begins(store, None)));
             let ready = end(store, "other", &TurnState::Done);
             assert_eq!(ready.is_some(), each);
             if let Some(ready) = ready {
-                assert!(stands(store, 2));
                 let turn = report(store, &ready);
-                assert!(stands(store, turn) && !stands(store, turn + 1));
+                assert!(stands(store, turn) && stands(store, begins(store, None)));
             }
         });
     }

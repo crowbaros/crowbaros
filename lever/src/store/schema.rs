@@ -658,6 +658,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "task_groups", "report", "TEXT NOT NULL DEFAULT 'group'")?;
     ensure_column(&migration, "task_groups", "on_hold", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&migration, "task_groups", "heard_turn", "INTEGER")?;
+    ensure_column(&migration, "tasks", "replaced_turn", "INTEGER")?;
     if !table_has_column(&migration, "tasks", "return_turn")? {
         for column in ["return_turn", "read_turn", "notice_turn"] {
             ensure_column(&migration, "tasks", column, "INTEGER")?;
@@ -1077,21 +1078,27 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )
     .map_err(|e| format!("could not mark interrupted subagents: {e}"))?;
     conn.execute(
+        "UPDATE acts SET state = 'failed', detail = 'Lever stopped before the command ended.' WHERE state = 'background'",
+        [],
+    )
+    .map_err(|e| format!("could not end background commands: {e}"))?;
+    conn.execute(
         "UPDATE compactions SET state = 'cancelled', ended_at = COALESCE(ended_at, ?1) WHERE state = 'in-progress'",
         params![now],
     )
     .map_err(|e| format!("could not recover in-progress compactions: {e}"))?;
     conn.execute("UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'", [])
         .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
-    conn.execute("UPDATE queued SET state = 'uncertain' WHERE state = 'confirming'", [])
-        .map_err(|e| format!("could not mark messages with uncertain delivery: {e}"))?;
     conn.execute(
-        "UPDATE queued SET state = 'dropped' WHERE requires_caller=1 AND state IN ('queued','steering')",
+        "UPDATE queued SET state = 'uncertain' WHERE state IN ('steering','confirming')",
+        [],
+    )
+    .map_err(|e| format!("could not mark messages with uncertain delivery: {e}"))?;
+    conn.execute(
+        "UPDATE queued SET state = 'dropped' WHERE requires_caller=1 AND state = 'queued'",
         [],
     )
     .map_err(|e| format!("could not withdraw messages without a live caller: {e}"))?;
-    conn.execute("UPDATE queued SET state = 'queued' WHERE state = 'steering'", [])
-        .map_err(|e| format!("could not keep steered messages: {e}"))?;
 
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;

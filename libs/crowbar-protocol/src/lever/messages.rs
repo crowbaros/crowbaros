@@ -27,7 +27,7 @@ use super::thread::{
     SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText,
     TurnsWire, WaitWire, WorkingFolderIdentity,
 };
-use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
+use super::words::{ClosedWhy, ErrorCode, QueuedState, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -350,6 +350,9 @@ pub enum ClientRequest {
         thread: String,
         task: String,
         text: String,
+        /// The client's own ID for this message. A refusal carries it back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     Tasks {
         thread: String,
@@ -389,6 +392,9 @@ pub enum ClientRequest {
     Send {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         draft_key: Option<String>,
+        /// The client's own ID for this message. A refusal carries it back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_start: Option<Box<ProjectStart>>,
         thread: Option<String>,
@@ -810,8 +816,9 @@ pub enum Reply {
         code: ErrorCode,
         #[serde(default = "default_error_message")]
         message: String,
-        /// Optional request ID when the error replies to a specific Share card
-        /// answer (`answer-share`).
+        /// What was refused, so that a client with several requests on their
+        /// way can tell which: the `request` or `draft_key` of a message, the
+        /// thread of a `resume`, or the request ID of an answer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
         /// The thread an `archive` or `delete` that was refused asked
@@ -885,15 +892,19 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Switches::is_empty")]
         switches: Switches,
     },
-    Steered {
-        thread: String,
-        turn: u64,
-    },
+    /// Lever has saved a message sent while a turn worked. A `queued` event
+    /// follows each change to it, and a `steered` event names it once the
+    /// harness has taken it.
     Queued {
         thread: String,
         turn: u64,
         #[serde(default)]
         queued: String,
+        /// `queued` when it waits for a turn of its own, or `steering` or
+        /// `confirming` when Lever has asked the harness to take it into the
+        /// turn.
+        #[serde(default)]
+        state: QueuedState,
     },
     Archived {
         thread: String,
@@ -1346,6 +1357,9 @@ pub enum Event {
     Steered {
         thread: String,
         turn: u64,
+        /// The ID the message had while it waited for the harness to take it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued: Option<String>,
         #[serde(flatten)]
         steer: SteerWire,
     },

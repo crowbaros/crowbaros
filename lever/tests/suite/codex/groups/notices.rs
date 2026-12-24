@@ -44,8 +44,7 @@ fn each_of_three_results_reaches_the_working_parent_in_its_turn_before_one_repor
         std::fs::read_to_string(dir.0.join("notices")).unwrap().lines().count(),
         3
     );
-    let ended = call(&mut peer, json!({"op":"send","thread":parent,"text":"finish"}));
-    assert_eq!(ended["reply"], "steered", "{ended}");
+    crate::common::steer(&mut peer, &parent, "finish");
     let results = report(&mut watcher, &parent, turn);
     assert_eq!(results.len(), 3, "{results:?}");
     expect_delivery(&store(&lever), "delivered");
@@ -75,8 +74,7 @@ fn a_task_the_person_resumes_is_announced_and_reported_again_when_it_ends() {
     std::fs::write(dir.0.join("release-2"), "").unwrap();
     let told = note(&mut watcher);
     assert!(told["text"].as_str().unwrap().contains("finished."), "{told}");
-    let ended = call(&mut peer, json!({"op":"send","thread":parent,"text":"finish"}));
-    assert_eq!(ended["reply"], "steered", "{ended}");
+    crate::common::steer(&mut peer, &parent, "finish");
     let results = report(&mut watcher, &parent, turn);
     assert_eq!(results.len(), 1, "{results:?}");
     assert_eq!(results[0]["id"], held[1]["id"]);

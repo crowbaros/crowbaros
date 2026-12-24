@@ -1349,6 +1349,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
             steer_id: 7,
             uuid: "u-7".into(),
             cancel_sent: true,
+            hurried: false,
         });
         h.pending_controls.insert(
             "req_c".into(),
@@ -2641,6 +2642,7 @@ fn a_run_begins_its_own_turn_only_after_the_turn_of_a_message_let_go_has_ended()
         steer_id: 9,
         uuid: "steer".into(),
         cancel_sent: false,
+        hurried: false,
     });
     assert!(heard(&mut harness, lifecycle(&uuid, "refused")).is_empty());
     let events = heard(&mut harness, spoken());
@@ -2702,6 +2704,42 @@ fn background_work_holds_the_harness_until_the_last_of_it_ends() {
             &mut Vec::new(),
         );
         assert_eq!(harness.has_background_work(), holds, "{tasks}");
+    }
+}
+
+#[test]
+fn a_command_whose_turn_ended_without_its_result_is_not_waited_on() {
+    use crate::harness::Harness;
+    for own in [false, true] {
+        let mut harness = idle_claude();
+        let env = super::transport::SpawnEnv {
+            clear: false,
+            set: &[],
+            remove: &[],
+        };
+        harness.transport =
+            Some(super::ClaudeTransport::spawn("Claude", "/bin/cat", &[], env, None, None, None).unwrap());
+        if own {
+            heard(&mut harness, init());
+        } else {
+            let uuid = send(&mut harness, 1);
+            heard(&mut harness, lifecycle(&uuid, "started"));
+        }
+        heard(
+            &mut harness,
+            json!({"type":"system","subtype":"task_started","task_id":"task","tool_use_id":"call",
+                "task_type":"local_bash","is_backgrounded":false}),
+        );
+        heard(&mut harness, reported("success"));
+        send(&mut harness, 2);
+        harness.hurry_message();
+        assert!(
+            !harness
+                .pending_controls
+                .values()
+                .any(|control| matches!(control, super::PendingControl::MoveToBackground { .. })),
+            "own turn: {own}"
+        );
     }
 }
 

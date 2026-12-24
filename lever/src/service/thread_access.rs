@@ -1,7 +1,7 @@
 use super::Service;
 use super::decode::MainCaller;
 use super::instances::{ProjectScope, ScopeCheck, ScopeStart, VerifiedScope};
-use super::wire::{ReplyFrame, RequestOutcome, error_outcome, thread_receipt};
+use super::wire::{ReplyFrame, RequestOutcome, error_outcome, mcp_result, thread_receipt};
 use crate::harness::Harness;
 use crate::project::FolderFingerprint;
 use crate::store::{QueuedFolder, ThreadMeta};
@@ -268,6 +268,13 @@ impl ThreadPermit {
             "Lever drops this message if the calling turn ends before delivery."
         };
         thread_receipt(reply, &self.link, queued)
+    }
+
+    pub(super) fn steered(&self, turn: u64) -> ReplyFrame {
+        let value = serde_json::json!({
+            "thread_id": self.target, "link": self.link, "delivered": "steered", "turn": turn, "state": "working"
+        });
+        mcp_result(true, value.to_string(), None)
     }
 
     pub(super) fn can_report(&self, service: &Service) -> bool {

@@ -508,11 +508,11 @@ fn retargeting_keeps_the_composer_and_rejects_old_choices_and_delayed_replies() 
         |c| matches!(c,AgentCommand::Send{thread:None,project:Some(p),text,model:Some(model),effort:Some(effort),mode:Some(mode),..}
         if p.id=="two" && p.primary=="/other/Books" && text.contains("Read this") && text.contains("excerpt") && model=="acme/large" && effort=="low" && mode=="full-access")
     ));
-    ctrl.handle_event(AgentEvent::Error {
-        code: "project-error".into(),
-        message: "This project folder is missing or moved. Check its location.".into(),
-        request: None,
-    });
+    ctrl.handle_event(refusal(
+        &sent,
+        "project-error",
+        "This project folder is missing or moved. Check its location.",
+    ));
     assert!(!ctrl.state().sending());
     assert_eq!(ctrl.current_draft(), "Read this");
     assert_eq!(ctrl.render_snapshot().staged_quotes, before.staged_quotes);
@@ -828,11 +828,12 @@ fn a_closed_folder_picker_cannot_consume_the_first_send_refusal() {
         no_start(&ctrl.handle_event(if failed { error() } else { listing("/work", None) }));
         assert!(!ctrl.project().browse_loading);
         assert_eq!(ctrl.current_draft(), "Review this");
+        let sent = ctrl.handle_intent(AgentIntent::Enter);
         assert!(has_command(
-            &ctrl.handle_intent(AgentIntent::Enter),
+            &sent,
             |cmd| matches!(cmd, AgentCommand::Send { project: Some(p), .. } if p.id == "one")
         ));
-        ctrl.handle_event(error());
+        ctrl.handle_event(refusal(&sent, "project-error", "The folder is missing."));
         assert!(!ctrl.state().sending());
         assert_eq!(ctrl.state().error(), Some("The folder is missing."));
         assert_eq!(ctrl.current_draft(), "Review this");
@@ -1750,17 +1751,10 @@ fn a_late_refusal_after_the_start_changed_keeps_the_message_and_shows_the_new_ch
     let scope = ctrl.state().catalog_scope();
     ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer())));
     ctrl.handle_event(catalog(scope, effort("high")));
-    assert!(has_command(&ctrl.handle_intent(AgentIntent::Enter), |c| matches!(
-        c,
-        AgentCommand::Send { .. }
-    )));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
     ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/work/Books")], None));
     assert_eq!(ctrl.state().active_instance(), Some("opencode"));
-    ctrl.handle_event(AgentEvent::Error {
-        code: "project-error".into(),
-        message: "Check the new choices and try again.".into(),
-        request: None,
-    });
+    ctrl.handle_event(refusal(&sent, "project-error", "Check the new choices and try again."));
     assert_eq!(ctrl.state().active_instance(), Some("other"));
     assert_eq!(ctrl.current_draft(), "Read this");
     assert_eq!(ctrl.state().error(), Some("Check the new choices and try again."));

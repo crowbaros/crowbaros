@@ -16,9 +16,9 @@ mod snapshot_tests;
 mod test_support;
 
 use super::types::{
-    CatalogScope, CommandInfo, EffortInfo, LastPick, LeverReviewTarget, Mark, ModeInfo, ModelInfo, NewThreadStart,
-    Offer, PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire, ThreadSummary, Turn,
-    TurnState, WaitWire, request_view, share_request_view,
+    ActState, CatalogScope, CommandInfo, EffortInfo, LastPick, LeverReviewTarget, Mark, ModeInfo, ModelInfo,
+    NewThreadStart, Offer, PendingMoveWire, RequestView, ResumedThread, StatusInfo, Subagent, ThreadMoveWire,
+    ThreadSummary, Turn, TurnState, WaitWire, request_view, share_request_view,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 
@@ -138,13 +138,28 @@ fn serialize_efforts<S: serde::Serializer>(
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Outgoing {
-    message: Option<std::sync::Arc<str>>,
+    unanswered: Vec<UnansweredSend>,
+    sent: u64,
+    opening: Vec<String>,
     answered: Option<String>,
+}
+
+impl Outgoing {
+    fn waits_from(&self, thread: Option<&str>) -> bool {
+        self.unanswered.iter().any(|sent| sent.thread.as_deref() == thread)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnansweredSend {
+    key: String,
+    pub(crate) thread: Option<String>,
+    message: std::sync::Arc<str>,
 }
 
 impl Serialize for Outgoing {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bool(self.message.is_some())
+        serializer.serialize_bool(!self.unanswered.is_empty())
     }
 }
 
@@ -570,8 +585,14 @@ impl AgentState {
             .find(|s| s.id == subagent)
     }
 
+    fn command_runs_on(&self) -> bool {
+        self.turns
+            .iter()
+            .any(|t| t.acts.iter().any(|act| act.state == ActState::Background))
+    }
+
     fn mark_after_turn_ends(&self, drawer_up: bool, finished_done: bool) -> Mark {
-        if self.subagent_working() {
+        if self.subagent_working() || self.command_runs_on() {
             Mark::Working
         } else if finished_done || !drawer_up {
             Mark::Done
@@ -616,6 +637,7 @@ impl AgentState {
         self.thread_mark == Mark::Working
             || self.turns.last().is_some_and(|t| matches!(t.state, TurnState::Working))
             || self.subagent_working()
+            || self.command_runs_on()
     }
 
     fn tasks(&self) -> impl Iterator<Item = &TaskSummary> {
@@ -1135,14 +1157,9 @@ impl AgentState {
 
     pub(crate) fn has_pending_follow_up(&self) -> bool {
         use super::types::QueuedState;
-        self.turns.iter().any(|t| {
-            t.queued.iter().any(|q| {
-                matches!(
-                    q.state,
-                    QueuedState::Queued | QueuedState::Steering | QueuedState::Confirming
-                )
-            })
-        })
+        self.turns
+            .iter()
+            .any(|t| t.queued.iter().any(|q| q.state == QueuedState::Queued))
     }
 
     pub(crate) fn queues_follow_up(&self) -> bool {
@@ -1329,7 +1346,6 @@ impl AgentState {
     }
 
     fn apply_resumed(&mut self, resumed: ResumedThread, drawer_up: bool) {
-        self.sending.message = None;
         self.loading = false;
         self.title = if resumed.title.is_empty() {
             None
@@ -1411,10 +1427,7 @@ impl AgentState {
         self.thread_mark = Mark::Idle;
     }
 
-    pub(crate) fn select_thread(&mut self, thread: Option<String>) -> bool {
-        if self.is_busy() {
-            return false;
-        }
+    pub(crate) fn select_thread(&mut self, thread: Option<String>) {
         let prev_active = self.active_instance().map(str::to_string);
         self.clear_thread();
         self.thread = thread;
@@ -1433,7 +1446,6 @@ impl AgentState {
         self.loading = self.thread.is_some();
         self.thread_instance.awaiting_history = self.loading;
         self.list_view = false;
-        true
     }
 
     pub(crate) fn listed(&self, searching: bool) -> impl Iterator<Item = &ThreadSummary> {
@@ -1495,11 +1507,19 @@ impl AgentState {
     }
 
     pub(crate) fn sending(&self) -> bool {
-        self.sending.message.is_some()
+        self.sends_from(self.thread())
+    }
+
+    pub(crate) fn sends_from(&self, thread: Option<&str>) -> bool {
+        self.sending.waits_from(thread)
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.sending() || self.loading
+        self.loading
+    }
+
+    pub(crate) fn may_leave(&self) -> bool {
+        !self.loading || self.thread_instance.awaiting_history || self.sends_unanswered()
     }
 
     pub(crate) fn request_waits(&self, link: &crowbar_protocol::lever::RequestLink) -> bool {
@@ -2000,9 +2020,54 @@ impl AgentState {
         self.sending.answered.clone_from(&self.thread);
     }
 
-    pub(crate) fn begin_sending(&mut self, message: &str) {
-        self.sending.message = Some(message.into());
+    pub(crate) fn begin_sending(&mut self, message: &str, draft_key: Option<String>) -> String {
+        self.sending.sent += 1;
+        let key = draft_key.unwrap_or_else(|| format!("send-{}", self.sending.sent));
+        self.sending.unanswered.push(UnansweredSend {
+            key: key.clone(),
+            thread: self.thread.clone(),
+            message: message.into(),
+        });
         self.error = None;
+        key
+    }
+
+    pub(super) fn sends_unanswered(&self) -> bool {
+        !self.sending.unanswered.is_empty()
+    }
+
+    pub(super) fn send_that_became(&self, thread: &str) -> Option<&UnansweredSend> {
+        let sent = &self.sending.unanswered;
+        sent.iter()
+            .find(|sent| sent.thread.as_deref() == Some(thread))
+            .or_else(|| sent.iter().find(|sent| sent.thread.is_none()))
+    }
+
+    pub(super) fn unanswered_send(&self, key: &str) -> Option<&UnansweredSend> {
+        self.sending.unanswered.iter().find(|sent| sent.key == key)
+    }
+
+    pub(super) fn end_sending(&mut self, thread: Option<&str>) -> Option<UnansweredSend> {
+        let sent = &mut self.sending.unanswered;
+        let at = sent.iter().position(|sent| sent.thread.as_deref() == thread)?;
+        Some(sent.remove(at))
+    }
+
+    pub(super) fn asked_to_open(&mut self, thread: &str) {
+        self.sending.opening.push(thread.to_owned());
+    }
+
+    fn is_opening(&self) -> bool {
+        self.sending
+            .opening
+            .iter()
+            .any(|asked| Some(asked.as_str()) == self.thread())
+    }
+
+    pub(super) fn answered_opening(&mut self, thread: &str) -> bool {
+        let opening = &mut self.sending.opening;
+        let at = opening.iter().position(|asked| asked == thread);
+        at.map(|at| opening.remove(at)).is_some()
     }
 
     pub(crate) fn report_no_models_available(&mut self) {

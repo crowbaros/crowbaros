@@ -137,6 +137,17 @@ impl Store {
             .map_err(|e| format!("could not record what the parent heard of: {e}"))
     }
 
+    pub(super) fn stopped_by_parent(&self, group: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE task_groups SET heard_turn=(SELECT max(turn_number) FROM turns WHERE thread_id=parent_thread)
+                 WHERE id=?1",
+                [group],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not record that the parent stopped its work: {e}"))
+    }
+
     pub(crate) fn result_read(
         &self,
         parent: &str,

@@ -163,6 +163,7 @@ pub(crate) struct ReviewGroup {
     pub key: String,
     pub purpose: Option<String>,
     pub assignments: Vec<ReviewAssignment>,
+    pub replaces: Vec<String>,
 }
 
 impl From<ResearchRequest> for ReviewGroup {
@@ -321,6 +322,7 @@ impl From<ReviewRequest> for ReviewGroup {
                 done_when: request.done_when,
                 stop_when: request.stop_when,
             }],
+            replaces: Vec::new(),
         }
     }
 }

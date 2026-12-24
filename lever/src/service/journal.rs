@@ -345,7 +345,7 @@ impl WriteBehindJournal {
         &self,
         thread: &mut ThreadSummary,
         has_working_turn: bool,
-        has_working_subagent: bool,
+        works_beside_a_turn: bool,
         has_waiting_request: bool,
     ) {
         // Turns are 1-based, so `thread.turns` is the newest turn; overlay its unsaved ending.
@@ -353,7 +353,7 @@ impl WriteBehindJournal {
             thread.state = ThreadState::from(state);
             thread.working = false;
         }
-        if has_working_subagent {
+        if works_beside_a_turn {
             thread.working = true;
             thread.state = ThreadState::Working;
         } else if thread.working && !has_working_turn {
