@@ -18,6 +18,7 @@ mod excerpts;
 pub(crate) mod factory;
 pub(crate) mod format;
 pub mod fulcrum;
+pub(crate) mod guidance;
 pub mod handoff;
 pub mod harness;
 pub(crate) mod harness_process;

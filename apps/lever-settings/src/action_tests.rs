@@ -270,7 +270,7 @@ fn unsaved_text_survives_escape_another_page_and_a_close_request(cx: &mut TestAp
     page.settle();
     let closes = page.view.update(page.window, |view, cx| {
         cx.notify();
-        view.request_close()
+        view.request_close(cx)
     });
     assert!(!closes);
     page.settle();
@@ -284,7 +284,7 @@ fn unsaved_text_survives_escape_another_page_and_a_close_request(cx: &mut TestAp
     });
     page.click("Cancel");
     assert_eq!(page.names(), ["Build PDF", "Run tests"]);
-    assert!(page.view.update(page.window, |view, _| view.request_close()));
+    assert!(page.view.update(page.window, |view, cx| view.request_close(cx)));
 }
 
 #[gpui::test]
@@ -294,7 +294,7 @@ fn closing_and_leaving_wait_for_an_action_that_is_still_saving(cx: &mut TestAppC
     let mut saving = |on: bool| {
         page.view.update_in(page.window, |view, window, cx| {
             view.projects.actions.saving = on;
-            let closes = view.request_close();
+            let closes = view.request_close(cx);
             let request = ControlRequest::Navigate {
                 target: Some("general".into()),
                 trial_invitation: None,
@@ -419,7 +419,7 @@ fn text_for_an_action_whose_project_is_gone_stays_readable_and_can_be_left(cx: &
                 assert_eq!(view.projects.selected.as_deref(), Some("another"));
             });
         }
-        assert!(page.view.update(page.window, |view, _| view.request_close()));
+        assert!(page.view.update(page.window, |view, cx| view.request_close(cx)));
         page.window.update(|w, _| w.remove_window());
     }
 }

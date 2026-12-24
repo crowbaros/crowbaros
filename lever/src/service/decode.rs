@@ -325,6 +325,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
         | ClientRequest::AgentHome(_)
+        | ClientRequest::Guidance(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -602,6 +603,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
             Ok(request @ ClientRequest::AgentHome(_)) => request,
             _ => return refused("Check the definition path, scope and action."),
+        },
+        "guidance" => match serde_json::from_value::<ClientRequest>(value.clone()) {
+            Ok(request @ ClientRequest::Guidance(_)) => request,
+            _ => return refused("Choose one thread or project to inspect."),
         },
         "capability-status" => ClientRequest::CapabilityStatus,
         "thread-image-status" => ClientRequest::ThreadImageStatus { thread: thread(value)? },
@@ -2380,6 +2385,7 @@ mod tests {
                 titles: TitleModel::default(),
             },
             ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
+            ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread("t1".into())),
             ClientRequest::CapabilityStatus,
             ClientRequest::ThreadImageStatus { thread: "t1".into() },
             ClientRequest::ProjectCapabilityStatus(ProjectCapabilityQuery::folder("/work".into())),

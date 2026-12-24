@@ -865,6 +865,33 @@ pub(super) fn scene(name: &str) -> Scene {
                 action(ThreadAction::AskDeleteThread("t-long".into())),
             ],
         },
+        "list-guidance" | "list-guidance-all" | "list-guidance-off" => {
+            let off = name == "list-guidance-off";
+            let (thread, instance, harness) = if off {
+                ("t-long", "claude-work", "Claude Work")
+            } else {
+                ("t-image", "claude-code", "Claude Code")
+            };
+            let show = |show| {
+                action(ThreadAction::Guidance {
+                    thread: thread.into(),
+                    show,
+                })
+            };
+            let mut then = vec![
+                action(ThreadAction::List),
+                Then::Details(thread),
+                show(crate::agent::ShowGuidance::Summary),
+                Then::Event(Box::new(guidance(thread, instance, harness, off))),
+            ];
+            if name == "list-guidance-all" {
+                then.push(show(crate::agent::ShowGuidance::Everything));
+            }
+            Scene {
+                events: with(chrome_thread()),
+                then,
+            }
+        }
         "empty" => Scene {
             events: vec![connected(None), home(), threads("working"), offer()],
             then: vec![action(ThreadAction::New)],

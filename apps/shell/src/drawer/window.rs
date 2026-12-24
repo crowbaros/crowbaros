@@ -171,6 +171,7 @@ fn open_drawer(
             cx.observe_window_bounds(window, super::AgentSurface::refit_drawer),
         ];
         cx.on_release(move |_, _| drop(observers)).detach();
+        super::AgentSurface::follow_activation(window, cx);
         super::AgentSurface::new(model.clone(), summon.output.clone(), left, summon.width, false, cx)
     };
     if mapped
@@ -258,7 +259,10 @@ pub(super) fn show_agent_surface(
     let result = if place.popped {
         log::info!("SHELL agent-surface up=true window=true");
         cx.open_window(agent_window_options(), move |window, cx| {
-            let entity = cx.new(|cx| super::AgentSurface::new(surface, output, 0., display_width, true, cx));
+            let entity = cx.new(|cx| {
+                super::AgentSurface::follow_activation(window, cx);
+                super::AgentSurface::new(surface, output, 0., display_width, true, cx)
+            });
             let weak = entity.downgrade();
             let closed = std::cell::Cell::new(false);
             window.on_window_should_close(cx, move |window, cx| {

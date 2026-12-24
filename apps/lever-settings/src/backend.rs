@@ -10,10 +10,11 @@ use crowbar_ipc::frames::{FrameError, FramedStream, LARGE_MAX_FRAME, VERSION_1};
 use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
 use crowbar_protocol::lever::{
-    CapabilitySettings, CapabilityStatus, ClientRequest, DelegationSettings, EffortInfo, Event, HarnessInstanceConfig,
-    HarnessInstanceStatus, InstancesSnapshot, ListProjects, NewThreadStart, Offer, ProjectCapabilityPolicy,
-    ProjectCapabilityQuery, ProjectCapabilityStatus, ProjectDelegation, ProjectInfo, ProjectSummary, ProviderConfig,
-    Reply, SecretValue, ServerMessage, SetProjectStart, StatusInfo, TitleModel, UpdateProject, read_reply,
+    AgentHomeReply, AgentHomeRequest, CapabilitySettings, CapabilityStatus, ClientRequest, DelegationSettings,
+    EffortInfo, Event, Guidance, GuidanceTarget, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot,
+    ListProjects, NewThreadStart, Offer, ProjectCapabilityPolicy, ProjectCapabilityQuery, ProjectCapabilityStatus,
+    ProjectDelegation, ProjectInfo, ProjectSummary, ProviderConfig, Reply, SecretValue, ServerMessage, SetProjectStart,
+    StatusInfo, TitleModel, UpdateProject, read_reply,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -22,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+const EDITOR: &str = "com.crowbaros.Editor.desktop";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const WATCH_POLL_TIMEOUT: Duration = Duration::from_millis(400);
 pub(crate) const RECONNECT_HINT: &str =
@@ -139,6 +141,9 @@ pub(crate) trait LeverBackend: Send + Sync {
     ) -> Result<(), BackendError>;
     fn read_drawer_place(&self) -> DrawerPlace;
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
+    fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError>;
+    fn project_guidance(&self, project: &str) -> Result<Guidance, BackendError>;
+    fn open_file(&self, path: &str) -> Result<(), BackendError>;
     fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError>;
     fn project_capability_status(&self, folder: &str) -> Result<ProjectCapabilityStatus, BackendError>;
     fn set_project_capabilities(
@@ -741,6 +746,37 @@ impl LeverBackend for LiveLeverBackend {
                 "Lever did not confirm the folder’s image generation limits.".into(),
             )),
         }
+    }
+
+    fn agent_home(&self, request: AgentHomeRequest) -> Result<AgentHomeReply, BackendError> {
+        match self.request(&ClientRequest::AgentHome(request))? {
+            Reply::AgentHome(reply) => Ok(reply),
+            _ => Err(BackendError::Transport(
+                "Lever did not confirm the instructions.".into(),
+            )),
+        }
+    }
+
+    fn project_guidance(&self, project: &str) -> Result<Guidance, BackendError> {
+        let target = GuidanceTarget::Project(project.into());
+        match self.request(&ClientRequest::Guidance(target.clone()))? {
+            Reply::Guidance(guidance) if guidance.target == target => Ok(guidance),
+            Reply::GuidanceRefused { message, .. } => Err(BackendError::Transport(message)),
+            _ => Err(BackendError::Transport(
+                "Lever did not say what applies to this project.".into(),
+            )),
+        }
+    }
+
+    fn open_file(&self, path: &str) -> Result<(), BackendError> {
+        crowbar_actions::apps::start(&crowbar_actions::apps::AppsStartArgs {
+            id: EDITOR.into(),
+            files: vec![path.into()],
+            link: None,
+            start_for: None,
+        })
+        .map(|_| ())
+        .map_err(action_refusal)
     }
 
     fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError> {

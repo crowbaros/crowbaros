@@ -3,6 +3,7 @@
 //! its own steering, child-session, and retry extensions.
 
 use super::environment::configured_var;
+use super::instructions::InstructionFile;
 use super::permissions::OPENCODE_MCP_META_SESSION_KEY;
 use super::{ASK_FIRST_AGENT, build_discovery_env, build_harness_env_with_mcp, person_settings, provider_name};
 use crate::acp::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect};
@@ -50,6 +51,7 @@ pub(crate) struct OpenCodeAcpDialect {
     /// True when `prepare_spawn_env` injected Lever's `crowbar` MCP server
     /// into `OPENCODE_CONFIG_CONTENT` with `codemode: false`.
     has_config_mcp: std::sync::atomic::AtomicBool,
+    instructions: std::sync::OnceLock<InstructionFile>,
 }
 
 impl OpenCodeAcpDialect {
@@ -106,6 +108,11 @@ impl AcpDialect for OpenCodeAcpDialect {
         );
         let existing_config = configured_var(&config.env, "OPENCODE_CONFIG_CONTENT");
         let person = person_settings(&config.env);
+        let instructions = options.thread_id.as_deref().filter(|_| !options.unsaved);
+        let instructions = instructions.and_then(InstructionFile::path_for);
+        if let Some(path) = &instructions {
+            let _ = self.instructions.set(InstructionFile::at(path.clone()));
+        }
         build_harness_env_with_mcp(
             &config.env,
             existing_config.as_deref(),
@@ -113,7 +120,26 @@ impl AcpDialect for OpenCodeAcpDialect {
             options.free_hosted_models,
             options.background_compaction,
             options.mcp_server.as_ref(),
+            instructions.as_deref(),
         )
+    }
+
+    fn prepare_instructions(&mut self, text: Option<String>) -> Result<(), String> {
+        match self.instructions.get_mut() {
+            Some(file) => file.hold(text.as_deref()),
+            None if text.is_none() => Ok(()),
+            None => Err("Lever could not prepare a private file for OpenCode to read them from.".into()),
+        }
+    }
+
+    fn folder_opened(&mut self, cwd: &str) {
+        if let Some(file) = self.instructions.get_mut() {
+            file.folder_opened(cwd);
+        }
+    }
+
+    fn keeps_other_instructions(&self, cwd: &str, text: Option<&str>) -> bool {
+        self.instructions.get().is_some_and(|file| file.differs_in(cwd, text))
     }
 
     fn prepare_discovery_env(&self, config: &HarnessConfig) -> crate::acp::SpawnEnvResult {

@@ -41,7 +41,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
+Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
@@ -1615,6 +1615,8 @@ exercise the choices and verify which prompts reach the harness.
   known project and `choose-project` for an uncertain thread. A project
   heading has `project-heading:<id>`, `new-thread-in:<id>` and
   `project-options:<id>`, with `project-details:<id>` when expanded.
+  Open thread details add `thread-guidance:<id>`, then
+  `thread-guidance-all:<id>` and `thread-guidance-edit:<id>`.
   The project menu has `thread-menu:project-actions`,
   `thread-menu:project-settings` and `thread-menu:archive-project`. An
   action has `project-action:<project>:<action>:<copy>`, with the last part
@@ -1791,7 +1793,15 @@ exercise the choices and verify which prompts reach the harness.
   while a thread is working or waiting for you, the row keeps its live
   state and shows **Queued** in the details. Press the chevron or use
   Right on a row for the full title, harness, Model, effort, folder,
-  waits and attached work. Left closes the details. Press the square
+  waits and attached work. Left closes the details. In them,
+  **Instructions, skills and tools** shows what the thread's session was
+  [given when it started](../../lever/README.md#what-a-session-is-given),
+  the saved revision and whether it has changed since. It also names the
+  guidance files in the folder and the skills and tools Lever offers this
+  thread, with the unavailable ones marked. One section is open at a time.
+  It follows its thread and is checked again when you come back to the
+  drawer. It does not say what a Model used. In a project, **Edit this project’s instructions** opens them in
+  Lever Settings. Press the square
   beside an active row to stop that work without opening it. Up and
   Down reach both controls. Enter activates them.
 - The list counts waiting requests and threads that are working, queued

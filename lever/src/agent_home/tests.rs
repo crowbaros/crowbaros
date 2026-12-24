@@ -1,6 +1,10 @@
+use super::instructions::compose;
 use super::*;
-use crowbar_protocol::lever::{DefinitionChange, DefinitionContext};
+use crowbar_protocol::lever::{
+    DefinitionChange, DefinitionContext, InstructionState, MAX_SESSION_INSTRUCTION_BYTES, SessionInstructions,
+};
 use git2::{Index, StatusOptions};
+use proptest::prelude::*;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::PathBuf;
@@ -569,4 +573,116 @@ fn history_can_continue_across_a_page_of_unrelated_commits() {
             .is_err()
     );
     assert_eq!(home.read(STYLE, None), "Original.");
+}
+
+fn everywhere() -> DefinitionContext {
+    DefinitionContext {
+        machine: Some("desk".into()),
+        harness: Some("one".into()),
+        project: Some("p-a".into()),
+    }
+}
+
+#[test]
+fn a_session_reads_only_the_saved_instructions_of_its_own_scopes() {
+    let home = Home::new();
+    let read = || instructions(&home.0, &everywhere());
+    assert!(is_empty(&home.0));
+    assert_eq!(read().unwrap(), Instructions::default());
+    assert!(is_empty(&home.0));
+    home.save(SKILL, None, CHECK);
+    let skills_only = read().unwrap();
+    assert!(!is_empty(&home.0));
+    assert!(skills_only.text.is_none() && skills_only.summary.sources.is_empty());
+    let revision = home.save("project/p-b/instructions/style.md", None, "Another project.");
+    assert_eq!(
+        read().unwrap().summary,
+        SessionInstructions {
+            revision: Some(revision),
+            ..Default::default()
+        }
+    );
+    let first = home.save("harness/one/instructions/style.md", None, "Saved.");
+    fs::write(home.root().join("harness/one/instructions/style.md"), "Unsaved.").unwrap();
+    let given = read().unwrap();
+    assert!(
+        given
+            .text
+            .unwrap()
+            .ends_with("\n\n## harness/one/instructions/style.md\n\nSaved.")
+    );
+    assert_eq!(given.summary.revision, Some(first));
+}
+
+#[test]
+fn a_file_that_is_not_a_valid_definition_is_named_and_an_invalid_skill_holds_nothing_back() {
+    let home = Home::new();
+    home.save(STYLE, None, "Saved.");
+    let commit = |path: &str, bytes: &[u8]| {
+        let repo = home.repo();
+        let file = home.root().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new(path)).unwrap();
+        index.write().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let author = parent.author();
+        repo.commit(Some("HEAD"), &author, &author, "Manual edit", &tree, &[&parent])
+            .unwrap();
+    };
+    commit("global/skills/broken/SKILL.md", b"No header.");
+    assert!(instructions(&home.0, &everywhere()).unwrap().text.is_some());
+    commit("project/p-a/instructions/book.md", &[0xff]);
+    let error = instructions(&home.0, &everywhere()).unwrap_err();
+    assert!(
+        error.message.starts_with("Check project/p-a/instructions/book.md."),
+        "{}",
+        error.message
+    );
+}
+
+proptest! {
+    #[test]
+    fn every_instruction_is_given_whole_from_general_to_specific_or_named_as_left_out(
+        files in prop::collection::btree_map(
+            (prop::sample::select(vec!["global", "machine/desk", "harness/one", "project/p-a"]), "[a-z]{1,3}|[a-z]{64}"),
+            (prop::sample::select(vec![0_usize, 1, 20_000, 60_000, MAX_DEFINITION_BYTES - 40]), "[ -~]{1,40}"),
+            0..30,
+        ),
+    ) {
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|((scope, name), (padding, words))| {
+                (key(&format!("{scope}/instructions/{name}.md")), words + &"x".repeat(padding))
+            })
+            .collect();
+        let given = compose(files.clone());
+        let Some(text) = given.text else {
+            prop_assert!(files.is_empty());
+            return Ok(());
+        };
+        let mut ordered = files.clone();
+        ordered.sort_by(|(a, _), (b, _)| (a.scope(), a.name()).cmp(&(b.scope(), b.name())));
+        let paths: Vec<_> = ordered.iter().map(|(path, _)| path).collect();
+        prop_assert_eq!(given.summary.sources.iter().map(|source| &source.path).collect::<Vec<_>>(), paths);
+        prop_assert!(text.len() <= MAX_SESSION_INSTRUCTION_BYTES, "{}", text.len());
+        let (mut position, mut unnamed) = (0, 0);
+        for ((path, words), source) in ordered.iter().zip(&given.summary.sources) {
+            let section = format!("\n\n## {path}\n\n{words}");
+            if source.state == InstructionState::Applies {
+                let found = text[position..].find(&section);
+                prop_assert!(found.is_some(), "{} is missing or out of order", path);
+                position += found.unwrap() + section.len();
+            } else {
+                prop_assert_eq!(source.state, InstructionState::TooLong);
+                prop_assert!(!text.contains(&section));
+                unnamed += usize::from(!text.lines().nth(2).unwrap().contains(&path.to_string()));
+                prop_assert!(text.len() + section.len() > MAX_SESSION_INSTRUCTION_BYTES - 1024);
+            }
+        }
+        prop_assert_eq!(unnamed > 0, text.lines().nth(2).unwrap().ends_with(&format!(" and {unnamed} more")));
+        prop_assert_eq!(given.summary.sources.last().unwrap().state, InstructionState::Applies);
+    }
 }

@@ -206,6 +206,41 @@ pub struct NativeImageGeneratorSpec {
     pub build_prompt: fn(&EphemeralImagePrompt<'_>) -> String,
 }
 
+/// Where a harness kind takes added instructions, and what a resumed session
+/// still has of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstructionChannel {
+    /// It has no place for them.
+    Missing,
+    /// Each start of a session has only what it was given then.
+    EachStart,
+    /// The session's history keeps what it was given before.
+    History,
+}
+
+/// The guidance files a harness kind is known to read by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuidanceFiles {
+    /// It reads the first file of each group that a folder has.
+    pub names: &'static [&'static [&'static str]],
+    /// It looks no higher than the Git repository around the working folder,
+    /// and only in the working folder when there is none.
+    pub within_repository: bool,
+}
+
+impl GuidanceFiles {
+    pub const NONE: Self = Self {
+        names: &[],
+        within_repository: false,
+    };
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GivenInstructions {
+    pub text: Option<String>,
+    pub changed: bool,
+}
+
 /// Per-launch options passed when spawning a harness instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
@@ -1155,6 +1190,16 @@ pub trait Harness {
 
     fn prepare_fork(&mut self, _history: Option<NativeFork>) {}
 
+    fn prepare_instructions(&mut self, _given: GivenInstructions) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Whether the running process would give a session it opens in `cwd`
+    /// other instructions than `text`, whatever it is prepared with now.
+    fn keeps_other_instructions(&self, _cwd: &str, _text: Option<&str>) -> bool {
+        false
+    }
+
     fn forked_session(&self, _session: &str) -> bool {
         false
     }
@@ -1524,6 +1569,10 @@ pub struct HarnessKindSpec {
     pub sweep_at_start: Option<fn()>,
     /// Resolves the skills directory for a configured instance of this kind.
     pub skills_dir: SkillsDirResolver,
+    /// Other folders in its home where this kind was seen to read skills.
+    pub also_reads_skills: &'static [&'static str],
+    pub instructions: InstructionChannel,
+    pub guidance_files: GuidanceFiles,
     /// Resolves the continuation key identifying this instance's backing session store.
     pub continuation_key: ContinuationKeyResolver,
     /// Canonical Lever modes this harness kind is known to offer before live probing.

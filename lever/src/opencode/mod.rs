@@ -4,6 +4,7 @@
 mod dialect;
 mod discoverer;
 mod environment;
+mod instructions;
 mod jsonc;
 mod permissions;
 mod probe;
@@ -14,7 +15,8 @@ mod tests;
 use crate::acp::{self, AcpHarness};
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    FirstTitleTiming, Harness, HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    FirstTitleTiming, GuidanceFiles, Harness, HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    InstructionChannel,
 };
 use crate::keyring::Keyring;
 use crowbar_protocol::lever::{
@@ -183,8 +185,14 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     small_title_model: None,
     first_title_timing: FirstTitleTiming::HarnessOwned,
     spawn: spawn_opencode,
-    sweep_at_start: None,
+    sweep_at_start: Some(instructions::sweep),
     skills_dir: opencode_skills_dir,
+    also_reads_skills: &[".agents/skills", ".claude/skills"],
+    instructions: InstructionChannel::EachStart,
+    guidance_files: GuidanceFiles {
+        names: &[&["AGENTS.md", "CLAUDE.md"]],
+        within_repository: true,
+    },
     continuation_key: opencode_continuation_key,
     known_modes: OPENCODE_KNOWN_MODES,
     models_follow_cwd: true,

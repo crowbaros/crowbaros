@@ -3678,6 +3678,16 @@ impl AgentSurface {
         })
     }
 
+    pub(super) fn follow_activation(window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                let effects = this.model.update(cx, |m, _| m.agent.refresh_guidance());
+                this.apply_effects(effects, Some(window), cx);
+            }
+        })
+        .detach();
+    }
+
     fn refit_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let display = self.current_display(window, cx);
         if px(self.display_width) == display.width && window.viewport_size().height == display.height {

@@ -1338,6 +1338,7 @@ impl Service {
         } else {
             self.note_session_efforts(thread_id, log);
         }
+        self.release_uninstructed_session(thread_id);
 
         let resumed_outcome = self.resume_from_store(thread_id);
         let resumed_reply = resumed_outcome
@@ -4448,6 +4449,7 @@ impl Service {
                 handoff_pending,
                 move_commit: target.move_commit,
                 task_context,
+                instructions: Default::default(),
                 share_prompt: attached.prompt,
                 share_images: attached.images,
                 share_audits: attached.audits,

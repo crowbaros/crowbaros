@@ -2088,6 +2088,14 @@ fn claude_side_works_in_its_parents_mode_without_a_restricted_session() {
                 .into_iter()
                 .any(|e| e["event"] == "spawn" && e["argv"].as_array().unwrap().contains(&json!("--restricted")))
         );
+        let told = live_log_entries(&dir.0.join("account/instructions.jsonl"));
+        assert_eq!(told.len(), 2);
+        for entry in told {
+            assert!(
+                entry["text"].as_str().unwrap().ends_with(common::SIDE_INSTRUCTIONS),
+                "{entry}"
+            );
+        }
     }
 }
 

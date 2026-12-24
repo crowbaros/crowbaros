@@ -657,7 +657,16 @@ pub(crate) fn resume(peer: &mut UnixStream, thread: &str) -> Value {
     read_until(peer, |frame| frame.get("reply").is_some())
 }
 
+pub(crate) const SIDE_INSTRUCTIONS: &str = "Name the day first.";
+
 pub(crate) fn check_side_access(lever: &RunningLever, peer: &mut UnixStream, instance: &str, model: &str, mode: &str) {
+    std::fs::create_dir_all(lever.state.with_file_name("lever-home")).unwrap();
+    let path = "global/instructions/side.md";
+    let saved = ask_lever(
+        peer,
+        json!({"op":"agent-home","action":"edit","path":path,"text":SIDE_INSTRUCTIONS}),
+    );
+    assert_eq!(saved["result"], "saved", "{saved}");
     let sent = ask_lever(
         peer,
         json!({"op":"send","instance":instance,"mode":mode,"cwd":"/tmp","model":model,"effort":"high","text":"Check dates"}),
@@ -682,6 +691,10 @@ pub(crate) fn check_side_access(lever: &RunningLever, peer: &mut UnixStream, ins
     let saved = resume(&mut drawer, child);
     assert_eq!(saved["side"]["thread"], parent);
     assert!(saved["side"].get("read_only").is_none());
+    let seen = ask_lever(peer, json!({"op":"guidance","thread":child}));
+    let source = json!([{"path":path,"state":"applies"}]);
+    assert_eq!(seen["started"]["sources"], source, "{seen}");
+    assert!(seen["started"].get("withheld").is_none(), "{seen}");
     for field in ["mode", "instance", "cwd", "model", "effort"] {
         assert_eq!(saved[field], before[field]);
     }

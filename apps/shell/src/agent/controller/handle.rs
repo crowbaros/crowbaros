@@ -107,10 +107,46 @@ impl AgentController {
         self.refuse(recovery.reason, effects);
     }
 
+    pub(crate) fn guidance(&self, thread: &str) -> Option<&super::GuidanceRead> {
+        self.fetches.guidance(thread)
+    }
+
+    pub(crate) fn hide_guidance(&mut self, thread: &str) {
+        self.fetches.hide_guidance(thread);
+    }
+
+    pub(crate) fn refresh_guidance(&mut self) -> Vec<AgentEffect> {
+        let mut effects = Vec::new();
+        if self.state.connected() {
+            self.fetches.refresh_guidance(&mut effects);
+        }
+        effects
+    }
+
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
         if let AgentEvent::History(delivery) = event {
             return vec![AgentEffect::History(delivery)];
+        }
+        let event = match event {
+            AgentEvent::Guidance(guidance) => {
+                return self.fetches.guidance_arrived(*guidance);
+            }
+            AgentEvent::GuidanceRefused(target) => return self.fetches.guidance_refused(&target),
+            AgentEvent::Disconnected => {
+                self.fetches.guidance_lost();
+                event
+            }
+            _ => event,
+        };
+        let mut guidance = Vec::new();
+        match &event {
+            AgentEvent::Connected { .. } => self.fetches.refresh_guidance(&mut guidance),
+            AgentEvent::Threads { threads, .. } => self.fetches.threads_changed(threads, None, &mut guidance),
+            AgentEvent::ThreadChanges { threads, removed, .. } => {
+                self.fetches.threads_changed(threads, Some(removed), &mut guidance);
+            }
+            _ => {}
         }
         let selection_changed = matches!(
             event,
@@ -320,6 +356,7 @@ impl AgentController {
         }
         self.mark_visible_thread_seen(&mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
+        effects.append(&mut guidance);
         effects
     }
 

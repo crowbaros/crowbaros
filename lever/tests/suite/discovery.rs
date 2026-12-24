@@ -2199,3 +2199,59 @@ fn a_thread_becomes_a_project_by_control_and_continues_in_the_new_folder_with_hi
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn a_session_taken_over_from_a_terminal_starts_again_only_to_get_the_persons_instructions() {
+    let applies = "global/instructions/style.md";
+    let elsewhere = "harness/another/instructions/style.md";
+    for (saved, opened_first) in [
+        (Some(applies), true),
+        (Some(applies), false),
+        (Some(elsewhere), true),
+        (Some(elsewhere), false),
+        (None, true),
+    ] {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.0.join("lever-home")).unwrap();
+        let (lever, tid, rpc_log) = one_discovered_thread(
+            &dir.0,
+            json!({"load_session":true,"turns":[{"steps":[{"kind":"text","text":"ok"}]}]}),
+            json!([{"kind":"user_text","text":"First in terminal"},{"kind":"text","text":"First answer."}]),
+        );
+        let mut peer = handshake(&lever.person);
+        peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut ask = |request: Value| {
+            write_frame(&mut peer, &request).unwrap();
+            read_until(&mut peer, |f| f.get("reply").is_some())
+        };
+        if let Some(path) = saved {
+            let saved = ask(json!({"op":"agent-home","action":"edit","path":path,"text":"Short sentences."}));
+            assert_eq!(saved["result"], "saved", "{saved}");
+        }
+        if opened_first {
+            let opened = ask(json!({"op":"resume","thread":tid}));
+            assert_eq!(opened["turns"][0]["message"], "First in terminal", "{opened}");
+        }
+        let sent = ask(json!({"op":"send","thread":tid,"text":"go on"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let events = turn_events(&mut peer, &tid, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        let log = live_log_entries(&rpc_log);
+        let told: Vec<_> = log.iter().filter_map(|entry| entry["instructions"].as_str()).collect();
+        let is = |entry: &&Value, method: &str| entry["method"] == method;
+        let loads = log.iter().filter(|entry| is(entry, "session/load")).count();
+        let taken = log.iter().skip_while(|entry| !is(entry, "session/load"));
+        let starts_after = taken.filter(|entry| is(entry, "initialize")).count();
+        write_frame(&mut peer, &json!({"op":"guidance","thread":tid})).unwrap();
+        let seen = read_until(&mut peer, |f| f.get("reply").is_some());
+        if saved == Some(applies) {
+            assert_eq!((told.len(), loads, starts_after), (1, 2, 1), "{log:?}");
+            assert!(told[0].ends_with("Short sentences."), "{told:?}");
+            assert_eq!(seen["started"]["sources"].as_array().unwrap().len(), 1, "{seen}");
+            assert_eq!(seen["started"]["changed"], false, "{seen}");
+        } else {
+            let loads_again = usize::from(saved.is_some());
+            assert_eq!((told.len(), loads, starts_after), (0, 1 + loads_again, 0), "{log:?}");
+        }
+    }
+}

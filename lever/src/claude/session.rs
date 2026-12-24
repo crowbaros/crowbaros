@@ -132,6 +132,10 @@ impl ClaudeHarness {
         }
         let mut request = initialize_request(&req_id);
         request["request"]["promptSuggestions"] = serde_json::Value::Bool(self.options.prompt_suggestions && !unsaved);
+        if let Some(text) = &self.instructions {
+            request["request"]["appendSystemPrompt"] = text.as_str().into();
+            request["request"]["systemPromptSnapshot"] = false.into();
+        }
         let requested_hooks = !unsaved && spawn.mcp_servers.iter().any(|s| s.name == mcp::MCP_SERVER_NAME);
         if requested_hooks {
             request["request"]["hooks"] = super::caller::hooks();

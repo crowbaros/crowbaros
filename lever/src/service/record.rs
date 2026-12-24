@@ -380,6 +380,37 @@ impl<'a> Recorded<'a> {
         self.store.launch_project(project, path)
     }
 
+    pub(super) fn follows_brief(&self, thread: &str) -> bool {
+        !matches!(self.read_only_thread(thread), Ok(None))
+    }
+
+    pub(super) fn guided_project(&self, thread: &str, cwd: &str) -> Option<String> {
+        self.store.guided_project(thread, cwd).ok().flatten()
+    }
+
+    pub(super) fn project_folder_over(&self, project: &str, cwd: &std::path::Path) -> Option<std::path::PathBuf> {
+        let project = self
+            .store
+            .projects()
+            .ok()?
+            .into_iter()
+            .chain(self.store.hidden_projects().ok()?)
+            .find(|known| known.id == project)?;
+        std::iter::once(project.primary)
+            .chain(project.folders)
+            .map(std::path::PathBuf::from)
+            .filter(|folder| cwd.starts_with(folder))
+            .max_by_key(|folder| folder.components().count())
+    }
+
+    pub(super) fn session_instructions(&self, session: &str, through: Option<u64>) -> Option<crate::guidance::Held> {
+        self.store.session_instructions(session, through).ok().flatten()
+    }
+
+    pub(super) fn started_instructions(&self, thread: &str) -> Option<crate::guidance::Held> {
+        self.store.started_instructions(thread).ok().flatten()
+    }
+
     pub(super) fn stored_project(&self, thread: &str, cwd: &str) -> Result<Option<String>, ProjectError> {
         self.store
             .stored_project(thread, cwd)
@@ -1448,6 +1479,16 @@ impl<'a> Recorded<'a> {
 }
 
 impl<'a> Recorder<'a> {
+    pub(super) fn save_session_instructions(
+        &self,
+        thread: &str,
+        turn: u64,
+        session: &str,
+        held: &crate::guidance::Held,
+    ) -> Result<(), String> {
+        self.store.save_session_instructions(thread, turn, session, held)
+    }
+
     pub(super) fn take_recorded_recoveries(&mut self) -> BTreeSet<String> {
         self.journal.take_recorded_recoveries()
     }

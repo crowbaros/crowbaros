@@ -432,6 +432,9 @@ fn run(options: Options) -> Result<(), String> {
     let mut workers = Vec::new();
     let mut awaiting_prompt = HashMap::<String, RequestId>::new();
     let mut delete_failed_once: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let instruction_files = configured_instruction_files();
+    let mut known_folders: HashMap<std::path::PathBuf, Option<String>> = HashMap::new();
+    let mut closed_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for line in reader.lines() {
         let Ok(line) = line else {
@@ -482,6 +485,22 @@ fn run(options: Options) -> Result<(), String> {
         let id = req.id;
         let params = req.params.unwrap_or(Value::Null);
 
+        if [AGENT_METHOD_NAMES.session_new, AGENT_METHOD_NAMES.session_load].contains(&req.method.as_ref())
+            && let Some(paths) = &instruction_files
+            && let Some(file) = log_file.as_mut()
+        {
+            let mut folder = std::path::PathBuf::new();
+            for part in std::path::Path::new(params["cwd"].as_str().unwrap_or_default()).components() {
+                match part {
+                    std::path::Component::ParentDir => drop(folder.pop()),
+                    part => folder.push(part),
+                }
+            }
+            let known = known_folders.entry(folder).or_insert_with(|| read_instructions(paths));
+            writeln!(file, "{}", json!({ "instructions": known }))
+                .map_err(|e| format!("could not append instructions to the stub log: {e}"))?;
+        }
+
         if req.method.as_ref() == AGENT_METHOD_NAMES.initialize {
             if let Some(err) = &script.initialize_error {
                 writer.send_error(id, AcpError::new(err.code, err.message.clone()));
@@ -519,6 +538,13 @@ fn run(options: Options) -> Result<(), String> {
             }
         } else if req.method.as_ref() == AGENT_METHOD_NAMES.session_new {
             thread::sleep(Duration::from_millis(script.new_session_delay_ms));
+            while script
+                .new_session_waits_for
+                .as_deref()
+                .is_some_and(|path| !path.exists())
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
             let elsewhere = script
                 .models_only_in
                 .as_deref()
@@ -545,6 +571,7 @@ fn run(options: Options) -> Result<(), String> {
                         .clone()
                         .unwrap_or_else(|| format!("{}{n}", script.session_prefix));
                     let cwd_str = new_req.cwd.to_string_lossy().into_owned();
+                    closed_sessions.remove(&sid);
                     session_cwds.lock().unwrap().insert(sid.clone(), cwd_str.clone());
                     if !new_req.mcp_servers.is_empty() {
                         session_mcps
@@ -650,6 +677,7 @@ fn run(options: Options) -> Result<(), String> {
                 Ok(close_req) => {
                     session_models.lock().unwrap().remove(close_req.session_id.0.as_ref());
                     session_efforts.lock().unwrap().remove(close_req.session_id.0.as_ref());
+                    closed_sessions.insert(close_req.session_id.0.as_ref().to_string());
                     writer.send_result(id, CloseSessionResponse::new());
                 }
                 Err(e) => writer.send_error(id, AcpError::invalid_params().data(json!(e.to_string()))),
@@ -1077,6 +1105,10 @@ fn run(options: Options) -> Result<(), String> {
                     continue;
                 }
             };
+            if closed_sessions.contains(prompt_req.session_id.0.as_ref()) {
+                writer.send_error(id, AcpError::invalid_params().data(json!("session not found")));
+                continue;
+            }
             let text = prompt_text(&prompt_req);
             let turn_script = picker.lock().unwrap().pick(&text);
             let cancel = Arc::new(CancelFlag::new());
@@ -1430,6 +1462,19 @@ fn run(options: Options) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn configured_instruction_files() -> Option<Vec<String>> {
+    let config: Value = serde_json::from_str(&std::env::var("OPENCODE_CONFIG_CONTENT").ok()?).ok()?;
+    serde_json::from_value(config["instructions"].clone()).ok()
+}
+
+fn read_instructions(paths: &[String]) -> Option<String> {
+    let read: Vec<_> = paths
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect();
+    (!read.is_empty()).then(|| read.join("\n"))
 }
 
 /// Answers `session export --standalone <id>` as OpenCode does, from

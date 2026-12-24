@@ -417,6 +417,25 @@ pub(super) fn error_outcome(code: ErrorCode, message: &str) -> RequestOutcome {
     }
 }
 
+pub(super) fn guidance_refused(
+    target: crowbar_protocol::lever::GuidanceTarget,
+    code: ErrorCode,
+    message: &str,
+) -> RequestOutcome {
+    RequestOutcome {
+        reply: Some(
+            wire::Reply::GuidanceRefused {
+                target,
+                code,
+                message: message.into(),
+            }
+            .into(),
+        ),
+        subscribe: None,
+        broadcasts: Vec::new(),
+    }
+}
+
 pub(super) fn error_reply_for_request(code: ErrorCode, message: &str, request: &str) -> ReplyFrame {
     wire::Reply::Error {
         code,

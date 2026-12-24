@@ -104,6 +104,18 @@ preferences, then Lever Settings. Changing folders checks the choices
 again and keeps the draft if one is unavailable. Existing threads keep
 their choices.
 
+A project works without instructions. To add some, choose **Project
+settings** in its menu and write them under
+[**Instructions**](../../apps/lever-settings/README.md#pages-and-live-sync).
+The page keeps their history and lists what else applies with its source,
+including guidance files in the folder. Each
+[harness gets them](../../lever/README.md#what-a-session-is-given) when a
+session starts. Another project's threads never do. A thread's details in the
+drawer show what its session was given, the revision, whether that has
+changed and which skills and tools Lever offers it. The
+[instruction checks](lever-project-instructions-2026-12-23.md) cover the
+real Codex, Claude Code and OpenCode CLIs.
+
 Name a project's actions in Lever Settings or ask the Agent to prepare
 them. The [project menu](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
 reviews the command and folder, runs it and follows its output. A run the

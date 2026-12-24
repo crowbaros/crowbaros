@@ -508,6 +508,9 @@ Harness instances are never passed on Lever's command line.
   check takes more than five seconds or the limits differ when it finishes,
   Lever offers no Models. These limits do not isolate files from other
   programs running as the person.
+- **This machine.** `machine` is the label its definitions have in the
+  [Agent's home](#personal-instructions-and-skills), such as `"desk"`. It
+  has the same form as an instance ID. Leave it out to use none.
 - **Titles.** `titles` names the harness instance and Model that write a
   thread's title, as `{instance, model}`. It is left out of the file while
   nothing is set, and is cleared when its instance is removed. See
@@ -771,6 +774,9 @@ repository on the first save. Each tracked file holds one definition.
 A path starts with `global`, `machine/ID`, `harness/ID` or `project/ID`.
 The rest is `instructions/NAME.md` or `skills/NAME/SKILL.md`. Use a label
 of your choice for a machine, the harness instance ID and the project ID.
+Set this machine's label as `machine` in
+[`lever.json`](#harness-instances-and-settings-file). Until then no
+`machine/ID` definition applies to its sessions.
 IDs start with a letter or digit and can contain hyphens and underscores.
 Names use lowercase letters and digits with single hyphens between words.
 Both are ASCII, up to 64 characters.
@@ -840,7 +846,107 @@ Lever never imports a project's guidance or the harness's files here.
 It keeps credentials, local folder associations, permissions, command
 trust and thread records separate. Keep secrets out of names and text.
 Removing a definition leaves its history readable. Inspecting definitions
-runs no commands, grants no access and sends no instructions to a harness.
+runs no commands and grants no access.
+
+#### What a session is given
+
+Lever gives the person's instructions to each session it opens for an
+ordinary thread. It reads them at one saved revision, off the event loop,
+when a session is new, when its harness starts again and after a move.
+A thread with none gets no added text. Skills in the Agent's home stay
+there for now.
+
+- **Which files.** The [resolved](#personal-instructions-and-skills) file
+  for each name, from the general scopes to the specific ones. Different
+  names add up. Each file follows a heading with its path, in the person's
+  own words. One session takes up to 128 KiB, headings included. The more
+  specific files come first when that is not enough. A file that does not
+  fit is left out whole. The text names as many of those as 1 KiB holds and
+  counts the rest.
+- **Codex** gets them as developer instructions, after any the person set
+  in Codex's own configuration. A resumed or forked Codex thread keeps
+  what its history says, so Lever adds a developer message when the text
+  has changed or no longer applies. A fork from an earlier reply is compared
+  with what the thread had been told by then. The session opens only once
+  Codex has taken the message.
+- **Claude Code** gets them as `appendSystemPrompt` at initialization.
+  Claude Code records a session's system prompt and sends the recorded one
+  on resume. Lever turns that off for a session with instructions, so a
+  change reaches it.
+- **OpenCode** reads them from a private file in Lever's runtime folder
+  that its `instructions` setting names. Lever writes the file just before
+  the session opens and removes it with the harness. OpenCode keeps
+  what it finds there for each folder it opens. Lever therefore starts
+  OpenCode again before it opens another session in the same folder with
+  different instructions. This happens when you make a thread's folder its
+  own project, or send the first message to a session from a terminal whose
+  history Lever has read.
+- **Antigravity and other ACP commands** have no channel for them. Lever
+  leaves the person's message as it is and says so in the thread's details.
+
+A running session keeps what it started with. [Side](#ask-side) follows the
+person's instructions as any thread does. A Side that is still read-only
+gets them once the person chooses a mode for it.
+Reviews, research and desktop tasks follow their brief. Titles and image
+runs get none. If the Agent's home cannot be read, the session starts
+without them and a note in the thread gives the reason. A Codex session
+that continues still has what its history says, and the thread's details go
+on naming it. What Lever records for a start is what that session holds, so
+the next start adds text only when it differs.
+
+The text grants nothing. Permissions, folder limits, delegation and asks
+stay with Lever, the harness and the OS whatever the instructions say.
+
+Lever uses what is committed on `main` in the Agent's home, whoever
+committed it. Its socket refuses an Agent, but the folder is as open as the
+rest of your home folder. A session that can write there could change your
+instructions, along with your shell's startup files and other harnesses'
+guidance. A thread limited to its project's folder cannot. Lever does not
+mark a commit made outside it. The file's history lists the commit.
+
+#### `guidance`
+
+The person or the drawer can ask what applies to a `thread`, or to a
+`project` on each enabled harness. The drawer can ask only about a thread.
+An Agent cannot ask.
+
+```json
+{"op":"guidance","thread":"t-book"}
+```
+
+```json
+{"reply":"guidance","thread":"t-book","harnesses":[{"instance":"opencode","name":"OpenCode","instructions":{"revision":null,"sources":[]},"repository":[]}],"started":{"revision":null,"sources":[],"changed":false},"capabilities":{"skills":[],"tools":["capture_window"]}}
+```
+
+- `harnesses` says what the next session gets. In `instructions`, each
+  source has a `path` and a `state` of `applies`, `replaced` or `too-long`.
+  `withheld` gives the reason a harness gets none of them.
+- `repository` lists `AGENTS.md`, `CLAUDE.md` and similar files in the
+  working folder and the folders above it, up to the project's. Above that,
+  it lists only the files that harness reads itself. Lever never
+  reads, copies or changes them. `read_by_harness` is true where that
+  harness is known to read that file in that folder. Claude Code reads its
+  files in every folder above. Codex and OpenCode look no higher than the
+  Git repository around the working folder, and only in the working folder
+  when there is none.
+- `started` is what the thread's latest session holds. With `withheld`, its
+  `sources` name what the session's history still has. `changed` says
+  that the next one would get something else. It is absent for a thread
+  with no recorded start. A `thread-updated` event follows a start that was
+  given something else than the last, so a client that shows this can ask
+  again.
+- `capabilities` names the shipped skills with a `state` of `available`,
+  `personal` or `missing`, and the tools Lever's bridge offers the thread. A
+  skill counts only in a folder that kind of harness was seen to read: its
+  own skills folder, `~/.agents/skills` for Codex and OpenCode, and
+  `~/.claude/skills` for OpenCode. `unavailable` says what the thread cannot
+  have now and why. A harness that is off or removed offers nothing.
+
+When Lever cannot answer, the reply is `guidance-refused` with the same
+`thread` or `project`, a `code` and a `message`. Lever runs four checks at a
+time and refuses more with `working`.
+
+None of this says that a Model used anything.
 
 ## The harness
 

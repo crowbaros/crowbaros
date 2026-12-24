@@ -297,7 +297,7 @@ fn a_task_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
 #[test]
 fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_person() {
     let dir = TempDir::new();
-    let (fulcrum, lever, mut peer, parent) = start_desktop(
+    let (fulcrum, mut lever, mut peer, parent) = start_desktop(
         &dir.0,
         json!([
             {"name":"apps_start","arguments":{"id":"sample.desktop"}},
@@ -315,6 +315,8 @@ fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_
     assert_eq!(receipt["reply"], "desktop-accepted", "{receipt}");
     let child = receipt["child"].as_str().unwrap();
     let answer = ask_to_start(&mut peer, child);
+    let inspect = json!({"op":"guidance","thread":child});
+    let working = call(&mut peer, inspect.clone())["capabilities"].clone();
     let procs = dir.0.join("groups/threads").join(child).join("cgroup.procs");
     assert_eq!(fs::read_to_string(&procs).unwrap().trim(), "0");
     fs::write(&procs, "").unwrap();
@@ -338,6 +340,21 @@ fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_
     let record = resume(&mut peer, child);
     assert_eq!(task["state"], "done", "{task} {record}");
     let result: Value = serde_json::from_str(record["turns"][0]["answer"].as_str().unwrap()).unwrap();
+    let names = |tools: &Value| {
+        let mut names: Vec<_> = tools.as_array().unwrap().iter().map(Value::to_string).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&working["tools"]), names(&result["tools"]), "{working}");
+    let ended = call(&mut peer, inspect)["capabilities"].clone();
+    assert_eq!(ended["tools"], json!([]), "{ended}");
+    assert_eq!(ended["skills"], json!([]), "{ended}");
+    assert_eq!(
+        working["unavailable"],
+        json!(["A desktop task gets no skills and only the tools for its own windows."])
+    );
+    assert_eq!(ended["unavailable"], working["unavailable"]);
+    assert_eq!(working["skills"], json!([]));
     let replies = &result["replies"];
     assert_eq!(replies[0]["started"], true, "{replies}");
     assert_eq!(replies[1]["window"]["id"], "0x3", "{replies}");
@@ -357,6 +374,11 @@ fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_
         fulcrum.state.lock().unwrap().input,
         vec![(child.into(), "0x3".into()); 3]
     );
+    lever.kill_and_wait();
+    let settings = dir.0.join("settings.json").display().to_string();
+    let lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &["--settings".into(), settings], &[]);
+    let later = call(&mut handshake(&lever.person), json!({"op":"guidance","thread":child}));
+    assert_eq!(later["capabilities"], ended);
 }
 
 #[test]

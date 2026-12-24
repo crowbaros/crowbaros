@@ -918,6 +918,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "choose-fork-copy",
                 "create-project-copy",
                 "fork-thread",
+                "guidance",
                 "delete",
                 "desktop",
                 "commands",
@@ -987,6 +988,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "free-models",
                 "forked",
                 "fork-folder",
+                "guidance",
                 "history-results",
                 "history-source",
                 "list",
@@ -1619,6 +1621,11 @@ fn lever_speaks_every_message_documented_in_readme() {
         blocks.iter().find(|block| block["reply"] == "agent-home").unwrap()
     );
     record(resolved, &mut seen_replies, &mut seen_events);
+    let mut inspect = example("guidance");
+    inspect["thread"] = sent["thread"].clone();
+    let guidance = ask_lever(&mut person, inspect);
+    assert_eq!(guidance["reply"], "guidance", "{guidance}");
+    record(guidance, &mut seen_replies, &mut seen_events);
     {
         let fixture = TempDir::new();
         let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);

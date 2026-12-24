@@ -2,6 +2,7 @@
 
 mod discussion;
 mod forks;
+mod instructions;
 mod launches;
 mod projects;
 mod recovery;

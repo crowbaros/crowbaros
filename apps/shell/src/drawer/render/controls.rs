@@ -289,6 +289,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::LoadHistory(_) => "load-history".into(),
         ThreadAction::EarlierTurns => "earlier-turns".into(),
         ThreadAction::ReviewDetails(_) => "review-evidence".into(),
+        ThreadAction::Guidance { thread, .. } => format!("thread-guidance:{thread}"),
         ThreadAction::AskRepeat(request) => format!("ask-repeat:{}", request.action.task().unwrap_or_default()),
         ThreadAction::CancelRepeat => "cancel-repeat".into(),
         ThreadAction::RecoverTasks(request) => {

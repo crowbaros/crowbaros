@@ -140,6 +140,15 @@ def task_call(name, **arguments):
     return reply
 
 
+def told(session):
+    return home / f"told-{session}.json"
+
+
+def instruct(session, items):
+    if (home / "record-instructions").exists():
+        told(session).write_text(json.dumps(items))
+
+
 def discuss_draft():
     receipt = task_call("delegate", **json.loads((home / "discussion").read_text()))
     group = receipt["group"]
@@ -352,6 +361,8 @@ for line in sys.stdin:
                     time.sleep(.01)
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
                              "approval_policy": "never" if full else "on-request"}}
+        if (home / "own-instructions").exists():
+            result["config"]["developer_instructions"] = (home / "own-instructions").read_text()
         if (home / "never-asks").exists():
             result["config"].update({"sandbox_mode": "workspace-write", "approval_policy": "never"})
         if (home / "configured-tier").exists():
@@ -536,6 +547,11 @@ for line in sys.stdin:
             turns = []
             turn = 0
         cwd = params["cwd"]
+        if method == "thread/start":
+            instruct(sid, [[0, text] for text in [params.get("developerInstructions")] if text])
+        elif method == "thread/fork" and told(params["threadId"]).exists():
+            items = json.loads(told(params["threadId"]).read_text())
+            instruct(sid, [item for item in items if item[0] < int(params["lastTurnId"])])
         configured = params.get("config") or {}
         assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
@@ -652,6 +668,14 @@ for line in sys.stdin:
             result["thread"]["cwd"] = "/elsewhere"
         if (home / "other-reviewer").exists():
             result["approvalsReviewer"] = "auto_review"
+    elif method == "thread/inject_items":
+        assert params["threadId"] == sid
+        if (home / "refuse-instructions").exists():
+            send(id=i, error={"code": -32603, "message": "not saved"})
+            continue
+        [item] = params["items"]
+        assert item["type"] == "message" and item["role"] == "developer"
+        instruct(sid, [*json.loads(told(sid).read_text()), [turn, item["content"][0]["text"]]])
     elif method == "turn/start":
         assert params["cwd"] == cwd and params["runtimeWorkspaceRoots"] == [cwd]
         policy = params["sandboxPolicy"]["type"]
