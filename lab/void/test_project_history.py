@@ -54,7 +54,12 @@ class ProjectHistory(unittest.TestCase):
             stub.session.python.side_effect = lambda code, person: exec(code, {})
             folder = Path(tmp) / '.local/state/crowbaros/lever'
             folder.mkdir(parents=True)
-            stub.lever_store.return_value = str(folder / 'store.sqlite')
+
+            def lever_store():
+                stub.lever_surface.assert_any_call({'op': 'status'})
+                return str(folder / 'store.sqlite')
+
+            stub.lever_store.side_effect = lever_store
             with closing(sqlite3.connect(folder / 'store.sqlite')) as db:
                 db.executescript('''
                     CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,title_by,harness_instance,model);
