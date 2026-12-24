@@ -359,3 +359,50 @@ fn lever_answers_and_cancels_while_a_large_copy_is_prepared() {
     let listed = desk.call(&json!({"op":"project-copies","project":project}));
     assert_eq!(listed["copies"], json!([]));
 }
+
+#[test]
+fn a_shared_window_goes_with_a_first_message_in_a_copy_and_the_copy_is_checked_again_after_the_capture() {
+    for replaced in [false, true] {
+        let mut desk = Desk::new();
+        let fulcrum = FakeShareFulcrum::start(&desk.state.0);
+        fulcrum.set_window_capture(
+            "0x1",
+            json!({"reply":"capture","kind":"window","id":"0x1","app_id":"com.crowbaros.Editor","title":"notes.md",
+                "width":640,"height":480,"scale":120,"mime":"image/png","bytes":68,
+                "data_base64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}),
+        );
+        let state = TempDir::new();
+        let (svc, harness, log, _) = build_service_with_fulcrum(&state, full_capabilities(), fulcrum.sock.clone());
+        (desk.svc, desk.harness, desk.log) = (svc, harness, log);
+        let folder = desk.folder("Book");
+        let project = desk.open(&folder);
+        let copy = desk.copy(json!({"project":project,"key":"draft"}));
+        let working = PathBuf::from(copy["working"]["path"].as_str().unwrap());
+        fulcrum.grant_visual("pending:first", "window", "0x1", "once");
+        let mut request = first(&project, &folder, json!({"type":"existing_copy","id":copy["id"]}));
+        request["shares"] = json!([{"kind":"window","scope":"once","target":"0x1","share_thread":"pending:first"}]);
+        assert!(desk.ask(1, &request).is_none());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while desk.svc.capture_worker_fd().is_none() || !capture_ready(&desk.svc, 10) {
+            assert!(desk.svc.on_wake(&mut desk.log).replies.is_empty());
+            assert!(Instant::now() < deadline);
+        }
+        if replaced {
+            fs::rename(&working, working.with_extension("away")).unwrap();
+            fs::create_dir(&working).unwrap();
+        }
+        assert!(desk.svc.on_capture_ready(&mut desk.log).replies.is_empty());
+        let reply = project_reply(&mut desk.svc, &mut desk.log, 1);
+        if replaced {
+            assert_eq!(
+                (&reply["reply"], &reply["request"]),
+                (&json!("error"), &json!(KEY)),
+                "{reply}"
+            );
+            assert!(desk.threads().is_empty());
+        } else {
+            assert_eq!(reply["reply"], "sent", "{reply}");
+            assert_eq!(desk.threads()[0]["copy_id"], copy["id"]);
+        }
+    }
+}

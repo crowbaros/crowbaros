@@ -36,6 +36,7 @@ fn a_copy_needs_an_identified_person_even_on_an_authorized_socket() {
     for op in [
         json!({"op":"create-project-copy","project":project,"key":"new"}),
         json!({"op":"project-copies","project":project}),
+        json!({"op":"check-work-folder","project":project}),
         json!({"op":"cancel-project-copy","project":project,"key":"new"}),
     ] {
         for is_person in [true, false] {

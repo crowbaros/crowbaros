@@ -2386,10 +2386,10 @@ not established yet.
 
 In a project's draft, the line above the message box names the folder the
 new thread will work in. That is the project's primary folder until you
-choose another place. If other threads work there, a second line names the
-newest one started and the files it is known to have changed. Lever can't
-tell what else it will change, and says so. **Use a separate copy** makes one
-from the current files. Nothing keeps you from sending without it.
+choose another place. If other threads work there, a second line names one of
+them and the files it is known to have changed, and counts the rest. Lever
+can't tell what else they will change, and says so. **Use a separate copy**
+makes one from the current files. Nothing keeps you from sending without it.
 
 **Change** opens **Where to work**. Choose with Tab and Enter, and leave
 with Escape.

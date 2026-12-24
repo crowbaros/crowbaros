@@ -151,6 +151,18 @@ fn a_draft_waits_for_its_copy_shows_what_it_leaves_out_and_sends_only_there() {
     );
     assert_eq!(ctrl.current_draft(), "Check the ending again");
     assert_eq!(sent(&mut ctrl), ("/work/Books".into(), in_copy()));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-copy".into(),
+        turn: 1,
+    });
+    let rows = json!([{"thread":"t-copy","title":"Check the ending","turns":1,"working":true,"project":"one",
+        "cwd":"/state/copies/c-one","copy_id":"c-one","copy_path":"/state/copies/c-one","copy_source":"/work/Books"}]);
+    ctrl.handle_event(AgentEvent::Threads {
+        threads: serde_json::from_value(rows).unwrap(),
+        finished: false,
+    });
+    assert_eq!(ctrl.state().cwd(), Some("/state/copies/c-one"));
+    assert!(ctrl.render_snapshot().work_place.is_none());
 }
 
 #[test]

@@ -338,3 +338,78 @@ impl From<&ProjectCopy> for ThreadCopy {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn writer(title: &str, files: &[&str], count: u32) -> FolderWriter {
+        FolderWriter {
+            thread: "t-one".into(),
+            title: title.into(),
+            files: files.iter().map(|file| (*file).to_owned()).collect(),
+            count,
+        }
+    }
+
+    #[test]
+    fn a_folder_says_who_works_there_on_one_line_and_that_more_may_change() {
+        let mut folder = WorkFolder {
+            project: "p-book".into(),
+            folder: "/work/book".into(),
+            copy_by_default: false,
+            git: None,
+            setup: Vec::new(),
+            writers: Vec::new(),
+        };
+        assert_eq!((folder.others(), folder.others_counted()), (None, None));
+        for (files, count, says) in [
+            (
+                &[][..],
+                0,
+                "“Fix it” is working here. Lever can’t tell which files it will change.",
+            ),
+            (
+                &["one.md"],
+                1,
+                "“Fix it” is working here on one.md. Lever can’t tell what else it will change.",
+            ),
+            (
+                &["one.md", "two.md"],
+                9,
+                "“Fix it” is working here on one.md and 8 other files. Lever can’t tell what else it will change.",
+            ),
+        ] {
+            folder.writers = vec![writer("Fix it", files, count)];
+            assert_eq!(folder.others().as_deref(), Some(says));
+        }
+        for others in 1..4 {
+            folder.writers.push(writer("a\nb\u{1b}", &["c\td"], 1));
+            let says = folder.others().unwrap();
+            assert!(says.contains(&format!("{others} other thread")), "{says}");
+            assert!(!says.contains(char::is_control), "{says:?}");
+            assert!(folder.others_counted().unwrap().starts_with(&(others + 1).to_string()));
+        }
+    }
+
+    #[test]
+    fn a_line_counts_what_a_copy_leaves_out_and_says_when_it_names_only_some() {
+        let left = |reason, count, examples: &[&str]| {
+            CopyExclusions {
+                reason,
+                count,
+                examples: examples.iter().map(|name| (*name).to_owned()).collect(),
+            }
+            .line()
+        };
+        assert_eq!(
+            left(CopyExclusion::Sensitive, 1, &[".env"]),
+            "1 item with a sensitive name (.env)"
+        );
+        assert_eq!(
+            left(CopyExclusion::Generated, 5, &["a", "b"]),
+            "5 generated items (a, b, …)"
+        );
+        assert_eq!(left(CopyExclusion::Link, 2, &[]), "2 links");
+    }
+}
