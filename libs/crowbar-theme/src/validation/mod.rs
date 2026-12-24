@@ -270,8 +270,9 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>, budget: &mut Budget) -> R
 
 fn appearance(field: &Field<'_>) -> Result<Appearance> {
     let name = field.text()?;
-    Appearance::ALL
-        .into_iter()
-        .find(|a| a.as_str() == name)
-        .ok_or_else(|| field.invalid("expected dark, light or warm-paper"))
+    match name {
+        "dark" => Ok(Appearance::Dark),
+        "light" | "warm-paper" => Ok(Appearance::Light),
+        _ => Err(field.invalid("expected dark or light")),
+    }
 }

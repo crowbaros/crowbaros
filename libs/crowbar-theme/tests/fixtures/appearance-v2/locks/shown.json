@@ -1,0 +1,150 @@
+{
+  "active": {
+    "appearance": "dark",
+    "background": "signal-feather.png",
+    "background_path": null,
+    "colors": {
+      "accent": "#ff8c42",
+      "ansi": [
+        "#9699a8",
+        "#f7768e",
+        "#73daca",
+        "#e0af68",
+        "#7aa2f7",
+        "#bb9af7",
+        "#7dcfff",
+        "#a9b1d6",
+        "#9699a8",
+        "#f7768e",
+        "#73daca",
+        "#e0af68",
+        "#7aa2f7",
+        "#bb9af7",
+        "#7dcfff",
+        "#acb0d0"
+      ],
+      "canvas": "#1a1b26",
+      "danger": "#f88b9f",
+      "focus": "#b4f9f8",
+      "line": "#646e9c",
+      "muted": "#a9b1d6",
+      "on_accent": "#16161e",
+      "success": "#9ece6a",
+      "surface": "#1e202e",
+      "surface_elevated": "#202330",
+      "text": "#c0caf5",
+      "warning": "#ff9e64"
+    },
+    "contrast": "standard",
+    "cursor": {
+      "adjustment": {
+        "family": null,
+        "size": 48
+      },
+      "locked": {
+        "family": "duotone",
+        "size": 32
+      }
+    },
+    "generation": 4,
+    "icons": {
+      "adjustment": {
+        "folder": null,
+        "treatment": "duotone"
+      },
+      "locked": {
+        "folder": "rose",
+        "treatment": "solid"
+      }
+    },
+    "schema_version": 1,
+    "studio": false,
+    "theme_id": "tokyo-night",
+    "theme_name": "Tokyo Night",
+    "typography": {
+      "adjustment": {
+        "interface": {
+          "family": "source-sans-3",
+          "weight": "regular"
+        },
+        "monospace": {
+          "family": "source-code-pro",
+          "weight": "regular"
+        }
+      },
+      "locked": {
+        "interface": {
+          "family": "inter",
+          "weight": "semibold"
+        },
+        "monospace": {
+          "family": "jetbrains-mono",
+          "weight": "regular"
+        }
+      }
+    }
+  },
+  "background": "signal-feather.png",
+  "cursor": {
+    "family": "duotone",
+    "size": 32
+  },
+  "folder": "rose",
+  "interface": [
+    "Inter",
+    "semibold"
+  ],
+  "last_reset": 0,
+  "monospace": [
+    "JetBrains Mono",
+    "regular"
+  ],
+  "preferences": {
+    "high_contrast": false,
+    "reduced_motion": true,
+    "schema_version": 1,
+    "studio": false,
+    "theme": "dark",
+    "wallpaper": "signal-feather"
+  },
+  "revision": 4,
+  "surface": {
+    "border": 1,
+    "corners": 8,
+    "shadow": 0
+  },
+  "treatment": "solid",
+  "underlying": {
+    "accent": "#ff8c42",
+    "ansi": [
+      "#9699a8",
+      "#f7768e",
+      "#73daca",
+      "#e0af68",
+      "#7aa2f7",
+      "#bb9af7",
+      "#7dcfff",
+      "#a9b1d6",
+      "#9699a8",
+      "#f7768e",
+      "#73daca",
+      "#e0af68",
+      "#7aa2f7",
+      "#bb9af7",
+      "#7dcfff",
+      "#acb0d0"
+    ],
+    "canvas": "#1a1b26",
+    "danger": "#f88b9f",
+    "focus": "#b4f9f8",
+    "line": "#646e9c",
+    "muted": "#a9b1d6",
+    "on_accent": "#16161e",
+    "success": "#9ece6a",
+    "surface": "#1e202e",
+    "surface_elevated": "#202330",
+    "text": "#c0caf5",
+    "warning": "#ff9e64"
+  },
+  "wallpaper": null
+}

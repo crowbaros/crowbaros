@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 pub use crate::icons::Treatment as Family;
-use crate::personalization::{Field, Resolved, present};
+use crate::preferences::present;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -47,28 +47,8 @@ impl fmt::Display for Size {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Choices {
-    pub family: Option<Family>,
-    pub size: Option<Size>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default)]
 pub struct Cursor {
-    pub adjustment: Choices,
-    pub locked: Choices,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResolvedCursor {
-    pub family: Resolved<Family>,
-    pub size: Resolved<Size>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Selection {
     pub family: Family,
     pub size: Size,
 }
@@ -77,39 +57,6 @@ impl Cursor {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
-
-    pub fn resolve(self) -> ResolvedCursor {
-        ResolvedCursor {
-            family: Field {
-                locked: self.locked.family,
-                adjustment: self.adjustment.family,
-                ..Default::default()
-            }
-            .resolve(Family::default()),
-            size: Field {
-                locked: self.locked.size,
-                adjustment: self.adjustment.size,
-                ..Default::default()
-            }
-            .resolve(Size::default()),
-        }
-    }
-
-    pub fn selection(self) -> Selection {
-        let resolved = self.resolve();
-        Selection {
-            family: resolved.family.value,
-            size: resolved.size.value,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Reset {
-    Family,
-    Size,
-    Both,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,12 +66,6 @@ pub struct CursorEdits {
     pub family: Option<Family>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub size: Option<Size>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub reset: Option<Reset>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub lock_family: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub lock_size: Option<bool>,
 }
 
 impl CursorEdits {
@@ -132,31 +73,12 @@ impl CursorEdits {
         *self == Self::default()
     }
 
-    pub(crate) fn edits_family(self) -> bool {
-        self.family.is_some() || matches!(self.reset, Some(Reset::Family | Reset::Both))
-    }
-
-    pub(crate) fn edits_size(self) -> bool {
-        self.size.is_some() || matches!(self.reset, Some(Reset::Size | Reset::Both))
-    }
-
     pub fn apply(self, cursor: &mut Cursor) {
-        let local = &mut cursor.adjustment;
-        if self.edits_family() {
-            local.family = self.family;
+        if let Some(family) = self.family {
+            cursor.family = family;
         }
-        if self.edits_size() {
-            local.size = self.size;
-        }
-        if let Some(lock) = self.lock_family
-            && (!lock || self.edits_family() || cursor.locked.family.is_none())
-        {
-            cursor.locked.family = lock.then(|| local.family.unwrap_or_default());
-        }
-        if let Some(lock) = self.lock_size
-            && (!lock || self.edits_size() || cursor.locked.size.is_none())
-        {
-            cursor.locked.size = lock.then(|| local.size.unwrap_or_default());
+        if let Some(size) = self.size {
+            cursor.size = size;
         }
     }
 }

@@ -57,7 +57,7 @@ fn a_file_and_its_sibling_overlay_family_defaults_on_one_pinned_ancestor() {
     assert_eq!(night.colors.ansi, [0x445566; 16]);
     assert_eq!(paper.colors.accent, 0xabcdef);
     assert_eq!(paper.colors.ansi[0], 0x101820);
-    assert_eq!(paper.appearance, Appearance::WarmPaper);
+    assert_eq!(paper.appearance, Appearance::Light);
     assert_eq!(fs::read_to_string(file).unwrap(), patch.to_string());
     for original in [base, middle, child] {
         let key = (
@@ -171,6 +171,7 @@ fn shipped_v1_and_legacy_custom_themes_keep_their_identity_tone_colors_and_order
     let mut theme = serde_json::to_value(builtin::warm_paper()).unwrap();
     theme.as_object_mut().unwrap().remove("schema_version");
     theme["id"] = json!("private-paper");
+    theme["appearance"] = json!("warm-paper");
     theme["name"] = json!("A paper study");
     theme["colors"]["accent"] = json!("ABCDE0");
     theme["backgrounds"] = json!(["z.png", "a.png"]);
@@ -182,8 +183,8 @@ fn shipped_v1_and_legacy_custom_themes_keep_their_identity_tone_colors_and_order
     let custom = resolve_bundle(temp.path(), &LocalCatalog::new()).unwrap();
     assert_eq!(custom.report.id, "private-paper");
     assert_eq!(custom.name, "A paper study");
-    assert_eq!(custom.variants["warm-paper"].colors.accent, 0xabcde0);
-    assert_eq!(custom.variants["warm-paper"].wallpapers, ["z.png", "a.png"]);
+    assert_eq!(custom.variants["light"].colors.accent, 0xabcde0);
+    assert_eq!(custom.variants["light"].wallpapers, ["z.png", "a.png"]);
     assert_eq!(custom.flatten(&[]).err().unwrap().path(), "version");
 }
 

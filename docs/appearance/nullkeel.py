@@ -63,10 +63,20 @@ def study(variant, filename, ground, ink, accent, tilt):
     surface.write_to_png(str(folder / filename))
 
 
+def plain(theme, filename, ground):
+    surface = cairo.ImageSurface(cairo.FORMAT_RGB24, 1, 1)
+    ctx = cairo.Context(surface)
+    ctx.set_source_rgb(*rgb(ground))
+    ctx.paint()
+    folder = THEMES / theme / "backgrounds"
+    folder.mkdir(exist_ok=True)
+    surface.write_to_png(str(folder / filename))
+
+
 if __name__ == "__main__":
-    black = THEMES / "nullkeel-black/backgrounds"
-    black.mkdir(exist_ok=True)
-    cairo.ImageSurface(cairo.FORMAT_RGB24, 1, 1).write_to_png(str(black / "black.png"))
+    plain("nullkeel-black", "black.png", "000000")
+    plain("high-contrast-dark", "black.png", "000000")
+    plain("high-contrast-light", "white.png", "ffffff")
     study("light", "hoarfrost.png", "eaf2f6", "87aebf", "086a78", -1.17)
     study("paper", "rag-paper.png", "f6f3eb", "b7a88c", "14645f", -1.24)
     study("mono", "silverpoint.png", "090909", "484848", "c0c0c0", -1.29)

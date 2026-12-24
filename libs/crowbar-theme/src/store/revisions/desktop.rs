@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+
+use super::{backdrop::SavedWallpaper, invalid};
+use crate::{
+    ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors, accessibility, builtin,
+    preferences::AppearancePreferences, validate_slug,
+};
+use serde::{Deserialize, Serialize};
+use std::io;
+
+/// A copy of the theme as it was applied, which later edits to its folder leave alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ThemeSnapshot {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) appearance: Appearance,
+    pub(super) colors: ThemeColors,
+}
+
+impl From<&Theme> for ThemeSnapshot {
+    fn from(theme: &Theme) -> Self {
+        Self {
+            id: theme.id.clone(),
+            name: theme.name.clone(),
+            appearance: theme.appearance,
+            colors: theme.colors.clone(),
+        }
+    }
+}
+
+/// Everything that one Undo takes back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Desktop {
+    pub(super) theme: ThemeSnapshot,
+    pub(super) wallpaper: SavedWallpaper,
+    #[serde(default)]
+    pub(super) preferences: AppearancePreferences,
+}
+
+impl Default for Desktop {
+    fn default() -> Self {
+        let theme = builtin::nullkeel_dark();
+        Self {
+            wallpaper: SavedWallpaper::builtin(&theme),
+            theme: (&theme).into(),
+            preferences: AppearancePreferences::default(),
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn validate(&self) -> io::Result<()> {
+        if validate_slug(&self.theme.id).is_err() || self.theme.name.trim().is_empty() || self.theme.name.len() > 128 {
+            return Err(invalid("The saved theme has an invalid ID or name."));
+        }
+        self.wallpaper.validate()
+    }
+
+    pub(super) fn active(&self, revision: u64) -> ActiveTheme {
+        let Self {
+            theme,
+            wallpaper,
+            preferences,
+        } = self;
+        let display = accessibility::display_colors(theme.appearance, &theme.colors);
+        ActiveTheme {
+            schema_version: SCHEMA_VERSION,
+            theme_id: theme.id.clone(),
+            theme_name: theme.name.clone(),
+            appearance: theme.appearance,
+            background: wallpaper.background.as_ref().map(|chosen| chosen.filename.clone()),
+            background_path: None,
+            background_revision: wallpaper.background.as_ref().and_then(|chosen| chosen.revision.clone()),
+            builtin_wallpaper: wallpaper.builtin,
+            colors: display.colors,
+            contrast: display.contrast,
+            visuals: preferences.visuals,
+            typography: preferences.typography,
+            text_size: preferences.text_size,
+            icons: preferences.icons,
+            cursor: preferences.cursor,
+            generation: revision,
+        }
+    }
+}

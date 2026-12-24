@@ -3,35 +3,34 @@
 
 mod applications;
 mod backgrounds;
+mod bundles;
 mod collection;
-mod crud;
+mod library;
 pub mod releases;
 mod revisions;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 mod watch;
 
 pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 
-pub use applications::{AppFiles, AppSupport, FileStatus};
+pub use applications::{AppFiles, AppSupport, Application, FileStatus};
+pub use backgrounds::{
+    SHELL_ASSETS_DIR, ShellAssetName, background_name, builtin_background_path, read_recipe, shell_asset_path,
+};
+pub use bundles::{DeletedTheme, StagedTheme};
+pub use library::{LIBRARY_FILE_NAME, LibraryTheme, ThemeOrigin};
+pub(crate) use revisions::files::digest;
 pub use revisions::{
-    ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AccentChange, AppearanceField, AppearanceLock,
-    AppearanceProfile, ChangeSource, CursorChange, DesignKey, FontChange, HistoryEntry, HistoryMatches, HistoryPlan,
-    HistoryValues, IconChange, Personalization, PersonalizationDraft, ProfilePlan, SavedAppearance, ThemeFavorite,
-    WallpaperEdit,
+    ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceLock, DesktopChange, EARLIER_DIRECTORY,
+    SavedAppearance, WallpaperEdit,
 };
 
-pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path, read_recipe, shell_asset_path};
-
-use crate::{
-    ActiveTheme, SCHEMA_VERSION, Theme,
-    builtin::{builtin_order, builtin_themes},
-    preferences::AppearanceIdentity,
-    validate_filename, validate_slug, wallpaper,
-};
+use crate::{ActiveTheme, Theme, preferences::AppearanceIdentity, validate_slug, wallpaper};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    fs, io,
-    io::Read,
+    io::{self, Read},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
@@ -119,7 +118,7 @@ impl ThemeStore {
         &self.xdg_config_dir
     }
 
-    /// The single published reference to the active revision.
+    /// The one file that holds the saved desktop.
     pub fn active_path(&self) -> PathBuf {
         self.appearance_directory().join(ACTIVE_FILE_NAME)
     }
@@ -128,7 +127,7 @@ impl ThemeStore {
         self.config_dir.join(APPEARANCE_DIRECTORY)
     }
 
-    /// Read one committed revision without modifying the person's files.
+    /// Read the saved desktop without modifying the person's files.
     pub fn saved_appearance(&self) -> io::Result<Option<SavedAppearance>> {
         revisions::read(&self.appearance_directory())
     }
@@ -154,12 +153,9 @@ impl ThemeStore {
         self.config_dir.join(releases::DIRECTORY)
     }
 
-    /// The installed family ID for a visible variant, including aliases.
+    /// The installed family ID for a visible variant, including aliases and edited variants.
     pub fn release_id<'a>(&self, theme: &'a crate::Theme) -> Option<&'a str> {
-        if !theme.builtin {
-            return None;
-        }
-        let root = theme.root_dir.as_ref()?.strip_prefix(self.releases_dir()).ok()?;
+        let root = installed_root(theme)?.strip_prefix(self.releases_dir()).ok()?;
         let id = root.iter().next()?.to_str()?;
         validate_slug(id).ok()?;
         Some(id)
@@ -188,119 +184,20 @@ impl ThemeStore {
             .collect()
     }
 
-    fn installed(&self) -> BTreeMap<String, Theme> {
-        let mut by_id: BTreeMap<String, Theme> = BTreeMap::new();
-
-        for theme in builtin_themes()
-            .into_iter()
-            .chain(collection::installed(&self.system_dir))
-        {
-            by_id.insert(theme.id.clone(), theme);
-        }
-
-        for mut theme in scan_theme_dir(&self.system_dir) {
-            theme.builtin = true;
-            by_id.insert(theme.id.clone(), theme);
-        }
-        for item in releases::Installation::all(self) {
-            if item
-                .release
-                .variants
-                .values()
-                .all(|entry| !by_id.contains_key(&entry.id))
-            {
-                for mut theme in item.release.variants.into_values() {
-                    if let Some(name) = item.selection.backgrounds.get(&theme.id)
-                        && let Some(index) = theme.backgrounds.iter().position(|file| file == name)
-                    {
-                        theme.backgrounds.rotate_left(index);
-                    }
-                    theme.root_dir = Some(item.root.clone());
-                    theme.builtin = true;
-                    by_id.insert(theme.id.clone(), theme);
-                }
-            }
-        }
-        by_id
-    }
-
-    /// Look up the system or embedded design revealed by removing a personal override.
-    pub fn installed_theme(&self, id: &str) -> Option<Theme> {
-        self.installed().remove(id)
-    }
-
-    /// Resolve only the requested personal or installed edition of a catalog ID.
-    pub fn theme_at_origin(&self, id: &str, personal: bool) -> Option<Theme> {
-        if personal {
-            self.get_theme(id).filter(|theme| !theme.builtin)
-        } else {
-            self.installed_theme(id)
-        }
-    }
-
-    /// List all available themes: embedded built-ins merged with `system_dir` and user
-    /// overrides/custom themes in `<config_dir>/themes/<slug>/theme.json`.
-    ///
-    /// Built-in themes appear first in canonical order, followed by extra system themes
-    /// and custom themes sorted alphabetically by name.
-    pub fn list_themes(&self) -> Vec<Theme> {
-        self.themes_with_overrides().0
-    }
-
-    /// Return the ordinary catalog and the installed designs hidden by personal entries.
-    pub fn themes_with_overrides(&self) -> (Vec<Theme>, Vec<Theme>) {
-        let mut by_id = self.installed();
-        let mut shadowed = Vec::new();
-        for theme in scan_theme_dir(&self.user_themes_dir()) {
-            if let Some(installed) = by_id.insert(theme.id.clone(), theme) {
-                shadowed.push(installed);
-            }
-        }
-
-        let mut themes: Vec<Theme> = by_id.into_values().collect();
-        themes.sort_by(|a, b| {
-            let ao = builtin_order(&a.id);
-            let bo = builtin_order(&b.id);
-            match (ao, bo) {
-                (Some(ai), Some(bi)) => ai.cmp(&bi),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => b
-                    .builtin
-                    .cmp(&a.builtin)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                    .then_with(|| a.id.cmp(&b.id)),
-            }
-        });
-        (themes, shadowed)
-    }
-
-    /// App preferences name the origin as well as the ID, so both editions are selectable.
-    pub fn app_themes(&self) -> Vec<Theme> {
-        let (mut themes, shadowed) = self.themes_with_overrides();
-        themes.extend(shadowed);
-        themes
-    }
-
-    /// Look up a theme by validated slug ID.
-    pub fn get_theme(&self, theme_id: &str) -> Option<Theme> {
-        validate_slug(theme_id).ok()?;
-        self.list_themes().into_iter().find(|t| t.id == theme_id)
-    }
-
     /// The original family eligible for native rendering of this installed artwork.
     pub fn collection_family<'a>(&self, theme: &'a Theme, file: &str) -> Option<&'a str> {
-        let root = theme.root_dir.as_ref()?;
-        if !theme.builtin
-            || root.parent()? != self.system_dir.join(collection::DIRECTORY)
+        let root = installed_root(theme)?;
+        let own = |folder: &PathBuf| folder.join("backgrounds").join(file).exists();
+        if root.parent()? != self.system_dir.join(collection::DIRECTORY)
             || !theme.backgrounds.iter().any(|entry| entry == file)
+            || (!theme.builtin && theme.root_dir.as_ref().is_some_and(own))
         {
             return None;
         }
         root.file_name()?.to_str().filter(|id| collection::is_original(id))
     }
 
-    /// Match a bundled wallpaper to its installed original, including the published pixel revision.
+    /// Match a bundled wallpaper to its installed original, including the published pixels.
     #[cfg(feature = "images")]
     pub fn original_family(&self, active: &ActiveTheme, info: &wallpaper::Info, rgba: &[u8]) -> Option<String> {
         if info.origin != wallpaper::Origin::Bundled || active.background_revision.as_ref() != Some(&info.revision) {
@@ -332,22 +229,31 @@ impl ThemeStore {
             .and_then(|saved| saved.wallpaper_info().cloned()))
     }
 
-    /// Read one committed choice or the embedded defaults for an empty account.
+    /// Read the saved desktop, or the embedded defaults for an empty account.
     pub fn display_appearance(&self) -> io::Result<SavedAppearance> {
         Ok(self.saved_appearance()?.unwrap_or_default())
     }
 
-    /// Read the committed appearance, using the embedded fallback if it is damaged.
+    /// Read the saved desktop, using the embedded fallback if it is damaged.
     pub fn load_active(&self) -> ActiveTheme {
         self.display_appearance()
             .map_or_else(|_| ActiveTheme::fallback(), |saved| saved.active(self))
     }
 
-    /// Identify replacements of the active reference without loading the record or pixels.
+    /// Identify replacements of the saved desktop without loading it.
     pub fn active_fingerprint(&self) -> Option<(u64, u64)> {
         let head = self.active_path().symlink_metadata().ok()?;
         let changed = head.ctime().wrapping_mul(1_000_000_000).wrapping_add(head.ctime_nsec());
         Some((head.ino(), changed as u64))
+    }
+}
+
+/// The shipped or installed folder that holds a theme's pictures, even once the person edited it.
+fn installed_root(theme: &Theme) -> Option<&PathBuf> {
+    if theme.builtin {
+        theme.root_dir.as_ref()
+    } else {
+        theme.original.as_ref()
     }
 }
 
@@ -356,53 +262,6 @@ pub(super) fn contained(path: &Path, root: &Path) -> bool {
         (Ok(path), Ok(root)) => path.starts_with(root),
         _ => false,
     }
-}
-
-pub(super) fn refuse_symlink_ancestors(path: &Path) -> Result<(), String> {
-    crowbar_fs::refuse_symlink_ancestors(path).map_err(|_| "Theme folders must not be symbolic links.".into())
-}
-
-fn scan_theme_dir(dir: &Path) -> Vec<Theme> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() || !contained(&path, dir) {
-            continue;
-        }
-        let Some(folder_name) = entry.file_name().into_string().ok() else {
-            continue;
-        };
-        if validate_slug(&folder_name).is_err() {
-            continue;
-        }
-        let manifest = path.join("theme.json");
-        let Ok(bytes) = read_bounded(&manifest, MAX_JSON_BYTES) else {
-            continue;
-        };
-        let Ok(mut theme) = serde_json::from_slice::<Theme>(&bytes) else {
-            continue;
-        };
-        if theme.schema_version != SCHEMA_VERSION || validate_slug(&theme.id).is_err() || theme.id != folder_name {
-            continue;
-        }
-        theme.backgrounds.retain(|bg| validate_filename(bg).is_ok());
-        theme.backgrounds.truncate(16);
-        if theme.name.len() > 128
-            || theme.author.len() > 128
-            || theme
-                .credits
-                .as_deref()
-                .is_some_and(|c| crate::validate_label(c).is_err())
-        {
-            continue;
-        }
-        theme.root_dir = Some(path);
-        out.push(theme);
-    }
-    out
 }
 
 pub(crate) fn read_bundle_file(root: &Path, name: &Path, limit: u64) -> Result<Vec<u8>, crowbar_fs::ReadError> {
@@ -426,13 +285,4 @@ pub(super) fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Strin
         }
         other => format!("Failed to read '{}': {other}", path.display()),
     })
-}
-
-pub(super) fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
-    crowbar_fs::write_atomic(
-        path,
-        data,
-        crowbar_fs::WriteOptions::private().with_refuse_symlink_ancestors(true),
-    )
-    .map_err(|e| format!("Failed to write '{}': {e}", path.display()))
 }

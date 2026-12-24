@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use super::{SYSTEM_THEMES_DIR, ThemeStore, atomic_write, collection, contained, read_bounded};
+use super::{SYSTEM_THEMES_DIR, ThemeStore, collection, contained};
 use crate::{Theme, artwork, is_builtin_id, preferences::Wallpaper, slugify, validate_filename, validate_slug};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 const SUPPORTED_IMAGE_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
 
@@ -56,7 +53,8 @@ impl ThemeStore {
     /// Resolve a background filename for `theme` to an existing file on disk, if available.
     ///
     /// Search order:
-    /// 1. `theme.root_dir/backgrounds/<bg>` or the installed family's shared `wallpapers/<bg>`
+    /// 1. `theme.root_dir/backgrounds/<bg>` or the installed family's shared `wallpapers/<bg>`,
+    ///    and for an edited theme the same places of its original
     /// 2. `<system_dir>/<theme.id>/backgrounds/<bg>`
     /// 3. `/usr/share/crowbaros/themes/<theme.id>/backgrounds/<bg>`
     /// 4. In a checkout, the embedded theme’s bundle under Base
@@ -74,19 +72,28 @@ impl ThemeStore {
             return None;
         }
 
-        if let Some(root) = &theme.root_dir {
-            let releases = self.config_dir.join(super::releases::DIRECTORY);
-            if theme.builtin && root.starts_with(&releases) {
-                let file = theme.backgrounds.iter().find(|name| *name == filename)?;
-                return super::releases::picture(&releases, root, file);
-            }
-            if theme.builtin && root.parent() == Some(&self.system_dir.join(collection::DIRECTORY)) {
-                let file = theme.backgrounds.iter().find(|name| *name == filename)?;
-                return collection::picture(root, file);
-            }
+        let inside = |root: &Path| {
             let candidate = root.join("backgrounds").join(filename);
-            if candidate.is_file() && contained(&candidate, root) {
-                return Some(candidate);
+            (candidate.is_file() && contained(&candidate, root)).then_some(candidate)
+        };
+        let mut installed = theme.root_dir.as_ref();
+        if !theme.builtin {
+            if let Some(own) = installed.and_then(|root| inside(root)) {
+                return Some(own);
+            }
+            installed = theme.original.as_ref();
+        }
+        if let Some(root) = installed {
+            let releases = self.releases_dir();
+            let listed = || theme.backgrounds.iter().any(|name| name == filename);
+            if root.starts_with(&releases) {
+                return listed().then(|| super::releases::picture(&releases, root, filename))?;
+            }
+            if root.parent() == Some(&self.system_dir.join(collection::DIRECTORY)) {
+                return listed().then(|| collection::picture(root, filename))?;
+            }
+            if let Some(found) = inside(root) {
+                return Some(found);
             }
         }
 
@@ -108,7 +115,7 @@ impl ThemeStore {
             return Some(installed_theme_bg);
         }
 
-        if theme.root_dir.is_none() && is_builtin_id(&theme.id) {
+        if is_builtin_id(&theme.id) {
             let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../base/desktop/themes")
                 .join(&theme.id);
@@ -209,58 +216,35 @@ pub fn read_recipe(path: &Path) -> Result<Vec<u8>, String> {
     super::read_bundle_file(root, Path::new(name), artwork::MAX_RECIPE_BYTES).map_err(|_| invalid())
 }
 
-pub(super) fn copy_background_image(src: &Path, dest_dir: &Path, existing: &[String]) -> Result<String, String> {
-    if !src.is_file() {
-        return Err(format!(
-            "Background image '{}' does not exist or is not a file.",
-            src.display()
-        ));
-    }
-    let ext = src
+/// Whether a file of this name can be one of a theme's backgrounds.
+pub(super) fn is_background_name(name: &str) -> bool {
+    let extension = Path::new(name).extension().and_then(|ext| ext.to_str());
+    validate_filename(name).is_ok()
+        && extension.is_some_and(|ext| SUPPORTED_IMAGE_EXTS.contains(&ext) || ext == artwork::EXTENSION)
+}
+
+/// Name a picture for a theme that already has `taken` ones, after the file it came from.
+pub fn background_name(source: &Path, taken: &[String]) -> Result<String, String> {
+    let extension = source
         .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .filter(|e| SUPPORTED_IMAGE_EXTS.contains(&e.as_str()) || e == artwork::EXTENSION)
-        .ok_or_else(|| {
-            format!(
-                "Unsupported background image format '{}': expected png, jpg, jpeg, webp, bmp, gif, tif, or tiff.",
-                src.display()
-            )
-        })?;
-
-    let meta = fs::metadata(src).map_err(|e| format!("Cannot inspect background image '{}': {e}", src.display()))?;
-    if meta.len() == 0 {
-        return Err(format!("Background image '{}' is empty.", src.display()));
-    }
-
-    let raw_stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("background");
-    let clean_stem = {
-        let s = slugify(raw_stem);
-        if s.is_empty() { "background".to_string() } else { s }
-    };
-
-    let mut candidate = format!("{clean_stem}.{ext}");
-    let mut suffix = 2u32;
-    while existing.iter().any(|n| n == &candidate) || dest_dir.join(&candidate).exists() {
-        candidate = format!("{clean_stem}-{suffix}.{ext}");
-        suffix += 1;
-    }
-    validate_filename(&candidate)?;
-
-    let bytes = if ext == artwork::EXTENSION {
-        let bytes = read_recipe(src)?;
-        artwork::Recipe::decode(&bytes)?;
-        bytes
-    } else {
-        read_bounded(src, 64 * 1024 * 1024)?
-    };
-    atomic_write(&dest_dir.join(&candidate), &bytes)?;
-    Ok(candidate)
+        .and_then(|ext| ext.to_str())
+        .map_or_default(str::to_ascii_lowercase);
+    let stem = slugify(source.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default());
+    let stem = if stem.is_empty() { "background" } else { &stem };
+    let name = (1..)
+        .map(|count| match count {
+            1 => format!("{stem}.{extension}"),
+            _ => format!("{stem}-{count}.{extension}"),
+        })
+        .find(|name| !taken.contains(name))
+        .filter(|name| is_background_name(name));
+    name.ok_or_else(|| "Choose a png, jpg, jpeg, webp, bmp, gif, tif, or tiff picture.".to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     struct Layout {

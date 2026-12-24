@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "nord",
+  "name": "Nord",
+  "author": "Sven Greb",
+  "appearance": "dark",
+  "colors": {
+    "canvas": "#2e3440",
+    "surface": "#353b49",
+    "surface_elevated": "#3b4252",
+    "text": "#eceff4",
+    "muted": "#d8dee9",
+    "line": "#878f9f",
+    "accent": "#c2dfe7",
+    "on_accent": "#2e3440",
+    "focus": "#f9fafc",
+    "danger": "#eed6d8",
+    "warning": "#f0d9a9",
+    "success": "#ceddc2",
+    "ansi": [
+      "#99a0ad",
+      "#c9919a",
+      "#a3be8c",
+      "#ebcb8b",
+      "#81a1c1",
+      "#b794b2",
+      "#88c0d0",
+      "#e5e9f0",
+      "#aab1bf",
+      "#c9919a",
+      "#a3be8c",
+      "#ebcb8b",
+      "#81a1c1",
+      "#b794b2",
+      "#8fbcbb",
+      "#eceff4"
+    ]
+  },
+  "backgrounds": [
+    "signal-feather.png",
+    "quiet-signal.png"
+  ]
+}

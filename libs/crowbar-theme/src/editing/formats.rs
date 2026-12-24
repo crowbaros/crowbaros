@@ -321,7 +321,8 @@ pub fn ramp(rgb: u32) -> [u32; 9] {
     std::array::from_fn(|i| from_oklch((i + 1) as f64 / 10., chroma, hue).rgb)
 }
 
-pub(super) fn retone(rgb: u32, target: u32) -> Rgb {
+/// The hue and chroma of one color at the lightness of another.
+pub fn retone(rgb: u32, target: u32) -> Rgb {
     let [_, chroma, hue] = oklch(rgb);
     Rgb::from_color(from_oklch(oklch(target)[0], chroma, hue).rgb)
 }

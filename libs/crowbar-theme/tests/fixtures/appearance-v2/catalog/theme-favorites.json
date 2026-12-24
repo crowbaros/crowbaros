@@ -1,0 +1,14 @@
+[
+  {
+    "id": "nord",
+    "personal_theme": true
+  },
+  {
+    "id": "nord",
+    "personal_theme": false
+  },
+  {
+    "id": "old-paper",
+    "personal_theme": true
+  }
+]

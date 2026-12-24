@@ -1,0 +1,119 @@
+{
+  "active": {
+    "appearance": "dark",
+    "background": "signal-feather.png",
+    "background_path": null,
+    "colors": {
+      "accent": "#c2dfe7",
+      "ansi": [
+        "#99a0ad",
+        "#c9919a",
+        "#a3be8c",
+        "#ebcb8b",
+        "#81a1c1",
+        "#b794b2",
+        "#88c0d0",
+        "#e5e9f0",
+        "#aab1bf",
+        "#c9919a",
+        "#a3be8c",
+        "#ebcb8b",
+        "#81a1c1",
+        "#b794b2",
+        "#8fbcbb",
+        "#eceff4"
+      ],
+      "canvas": "#2e3440",
+      "danger": "#eed6d8",
+      "focus": "#f9fafc",
+      "line": "#878f9f",
+      "muted": "#d8dee9",
+      "on_accent": "#2e3440",
+      "success": "#ceddc2",
+      "surface": "#353b49",
+      "surface_elevated": "#3b4252",
+      "text": "#eceff4",
+      "warning": "#f0d9a9"
+    },
+    "contrast": "standard",
+    "generation": 2,
+    "schema_version": 1,
+    "studio": false,
+    "theme_id": "nord",
+    "theme_name": "Nord",
+    "visuals": {
+      "bar_height": "inherit",
+      "corners": "inherit",
+      "density": "compact",
+      "dock_icons": "inherit",
+      "effects": "minimal",
+      "frame_border": "inherit",
+      "opacity": "inherit",
+      "shadow": "inherit",
+      "style": "classic"
+    }
+  },
+  "background": "signal-feather.png",
+  "cursor": {
+    "family": "outline",
+    "size": 24
+  },
+  "folder": "accent",
+  "interface": [
+    "Manrope",
+    "regular"
+  ],
+  "last_reset": 0,
+  "monospace": [
+    "IBM Plex Mono",
+    "regular"
+  ],
+  "preferences": {
+    "high_contrast": false,
+    "reduced_motion": true,
+    "schema_version": 1,
+    "studio": false,
+    "theme": "dark",
+    "wallpaper": "signal-feather"
+  },
+  "revision": 2,
+  "surface": {
+    "border": 2,
+    "corners": 2,
+    "shadow": 0
+  },
+  "treatment": "outline",
+  "underlying": {
+    "accent": "#c2dfe7",
+    "ansi": [
+      "#99a0ad",
+      "#c9919a",
+      "#a3be8c",
+      "#ebcb8b",
+      "#81a1c1",
+      "#b794b2",
+      "#88c0d0",
+      "#e5e9f0",
+      "#aab1bf",
+      "#c9919a",
+      "#a3be8c",
+      "#ebcb8b",
+      "#81a1c1",
+      "#b794b2",
+      "#8fbcbb",
+      "#eceff4"
+    ],
+    "canvas": "#2e3440",
+    "danger": "#eed6d8",
+    "focus": "#f9fafc",
+    "line": "#878f9f",
+    "muted": "#d8dee9",
+    "on_accent": "#2e3440",
+    "success": "#ceddc2",
+    "surface": "#353b49",
+    "surface_elevated": "#3b4252",
+    "text": "#eceff4",
+    "warning": "#f0d9a9"
+  },
+  "wallpaper": null
+}

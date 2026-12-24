@@ -1,0 +1,116 @@
+{
+  "active": {
+    "appearance": "dark",
+    "background": "quiet-signal.png",
+    "background_path": null,
+    "background_revision": "11111111111111111111111111111111",
+    "colors": {
+      "accent": "#c2dfe7",
+      "ansi": [
+        "#99a0ad",
+        "#c9919a",
+        "#a3be8c",
+        "#ebcb8b",
+        "#81a1c1",
+        "#b794b2",
+        "#88c0d0",
+        "#e5e9f0",
+        "#aab1bf",
+        "#c9919a",
+        "#a3be8c",
+        "#ebcb8b",
+        "#81a1c1",
+        "#b794b2",
+        "#8fbcbb",
+        "#eceff4"
+      ],
+      "canvas": "#2e3440",
+      "danger": "#eed6d8",
+      "focus": "#f9fafc",
+      "line": "#878f9f",
+      "muted": "#d8dee9",
+      "on_accent": "#2e3440",
+      "success": "#ceddc2",
+      "surface": "#353b49",
+      "surface_elevated": "#3b4252",
+      "text": "#eceff4",
+      "warning": "#f0d9a9"
+    },
+    "contrast": "standard",
+    "generation": 2,
+    "schema_version": 1,
+    "studio": false,
+    "text_size": 16,
+    "theme_id": "nord",
+    "theme_name": "Nord"
+  },
+  "background": "quiet-signal.png",
+  "cursor": {
+    "family": "outline",
+    "size": 24
+  },
+  "folder": "accent",
+  "interface": [
+    "Manrope",
+    "regular"
+  ],
+  "last_reset": 0,
+  "monospace": [
+    "IBM Plex Mono",
+    "regular"
+  ],
+  "preferences": {
+    "high_contrast": false,
+    "reduced_motion": false,
+    "schema_version": 1,
+    "studio": false,
+    "text_size": 16,
+    "theme": "dark",
+    "wallpaper": "quiet-signal"
+  },
+  "revision": 2,
+  "surface": {
+    "border": 1,
+    "corners": 8,
+    "shadow": 0
+  },
+  "treatment": "outline",
+  "underlying": {
+    "accent": "#c2dfe7",
+    "ansi": [
+      "#99a0ad",
+      "#c9919a",
+      "#a3be8c",
+      "#ebcb8b",
+      "#81a1c1",
+      "#b794b2",
+      "#88c0d0",
+      "#e5e9f0",
+      "#aab1bf",
+      "#c9919a",
+      "#a3be8c",
+      "#ebcb8b",
+      "#81a1c1",
+      "#b794b2",
+      "#8fbcbb",
+      "#eceff4"
+    ],
+    "canvas": "#2e3440",
+    "danger": "#eed6d8",
+    "focus": "#f9fafc",
+    "line": "#878f9f",
+    "muted": "#d8dee9",
+    "on_accent": "#2e3440",
+    "success": "#ceddc2",
+    "surface": "#353b49",
+    "surface_elevated": "#3b4252",
+    "text": "#eceff4",
+    "warning": "#f0d9a9"
+  },
+  "wallpaper": {
+    "height": 1,
+    "origin": "bundled",
+    "revision": "11111111111111111111111111111111",
+    "width": 2
+  }
+}

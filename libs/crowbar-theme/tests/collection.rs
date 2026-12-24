@@ -1,67 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 use crowbar_theme::{
-    ThemeColors, builtin_theme, contrast_ratio,
-    editing::{Warmth, measurements},
-    mix,
+    ThemeColors, builtin_theme, contrast_ratio, mix,
     review::{self, Status, Syntax},
 };
-
-fn check_warmth(tone: crowbar_theme::Appearance, palette: &ThemeColors) {
-    for locked in [true, false] {
-        let choices = Warmth::ALL.map(|warmth| warmth.colors(tone, palette, locked));
-        for (i, colors) in choices.iter().enumerate() {
-            for pair in measurements(colors) {
-                assert!(pair.contrast.passes(), "{:?} {}", Warmth::ALL[i], pair.contrast);
-            }
-            for other in &choices[..i] {
-                assert_ne!(colors.canvas, other.canvas);
-                assert_ne!(colors.surface, other.surface);
-            }
-        }
-    }
-}
-
-#[test]
-fn warmer_choices_work_without_an_installed_collection() {
-    for theme in crowbar_theme::builtin::builtin_themes() {
-        check_warmth(theme.appearance, &theme.colors);
-    }
-}
-
-#[test]
-fn warmer_choices_stay_distinct_when_contrast_requires_new_surfaces() {
-    for tone in crowbar_theme::Appearance::ALL {
-        let base = if tone.is_dark() {
-            crowbar_theme::builtin::nord()
-        } else {
-            crowbar_theme::builtin::nullkeel_light()
-        };
-        for flat in [0, 0x777777, 0xffffff] {
-            let palette = ThemeColors {
-                canvas: flat,
-                surface: flat,
-                surface_elevated: flat,
-                text: flat,
-                muted: flat,
-                line: flat,
-                accent: flat,
-                focus: flat,
-                ..base.colors.clone()
-            };
-            check_warmth(tone, &palette);
-        }
-        for [canvas, surface, surface_elevated] in [[0xffffff, 0x909090, 0xffffff], [0, 0xffffff, 0x808080]] {
-            let palette = ThemeColors {
-                canvas,
-                surface,
-                surface_elevated,
-                ..base.colors.clone()
-            };
-            check_warmth(tone, &palette);
-        }
-    }
-}
 
 fn check_ink(name: &str, c: &ThemeColors, gaps: &mut Vec<String>) {
     let mut check = |(role, foreground), ground, background| {
@@ -111,7 +53,7 @@ fn check_ink(name: &str, c: &ThemeColors, gaps: &mut Vec<String>) {
 }
 
 #[test]
-fn nullkeel_and_studio_keep_selection_and_destructive_actions_readable() {
+fn crowbaros_themes_keep_selection_and_destructive_actions_readable() {
     let mut gaps = Vec::new();
     for id in [
         "nullkeel-dark",
@@ -120,11 +62,12 @@ fn nullkeel_and_studio_keep_selection_and_destructive_actions_readable() {
         "nullkeel-paper",
         "nullkeel-mono",
         "warm-paper",
+        "high-contrast-dark",
+        "high-contrast-light",
     ] {
         let theme = builtin_theme(id).unwrap();
         check_ink(id, &theme.colors, &mut gaps);
     }
-    check_ink("Studio Mode", &ThemeColors::studio_neutral(), &mut gaps);
     assert!(gaps.is_empty(), "{}", gaps.join("\n"));
 }
 
@@ -208,18 +151,11 @@ mod families {
                 let name = format!("{} {key}", family.name);
                 let c = &variant.colors;
                 let pairs = review::checks(c);
-                assert_eq!(pairs.len(), 76);
+                assert_eq!(pairs.len(), 70);
                 for pair in pairs {
                     assert!(pair.passes(), "{name} {pair}");
                 }
-                let [_, motion, effects, blur, contrast] = review::overlays(c);
-                assert!(motion.instant && effects.instant && contrast.instant);
-                for fallback in [effects, blur, contrast] {
-                    assert!(fallback.opaque);
-                    assert_eq!(fallback.on_light.background, fallback.on_dark.background);
-                }
                 check_ink(&name, c, &mut gaps);
-                super::check_warmth(variant.appearance, c);
             }
         })
         .unwrap();

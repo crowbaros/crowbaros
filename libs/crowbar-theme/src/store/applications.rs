@@ -3,7 +3,6 @@
 mod terminal;
 
 use super::{AppearanceLock, MAX_JSON_BYTES, SavedAppearance, ThemeStore};
-use crate::applications::Application;
 use crate::generators::{render_gtk_css, render_gtk_settings};
 use crowbar_fs::{ReadError, WriteOptions};
 use serde::{Deserialize, Serialize};
@@ -14,6 +13,25 @@ use std::{
 };
 use terminal::Terminal;
 
+/// The terminals whose palettes follow the desktop through a file CrowbarOS writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Application {
+    Foot,
+    Ghostty,
+}
+
+impl Application {
+    pub const ALL: [Self; 2] = [Self::Foot, Self::Ghostty];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Foot => "Foot",
+            Self::Ghostty => "Ghostty",
+        }
+    }
+}
+
 const OPTIONS: WriteOptions = WriteOptions::private().with_refuse_symlink_ancestors(true);
 
 /// Whether one application received its part of a committed revision.
@@ -22,7 +40,6 @@ pub enum FileStatus {
     Unchanged,
     Written,
     NotConfigured,
-    OptedOut,
     Personal,
     Failed,
 }
@@ -31,7 +48,6 @@ pub enum FileStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AppSupport {
-    Live,
     NewWindow,
     Reload,
     NotConfigured,
@@ -42,27 +58,22 @@ pub enum AppSupport {
 impl AppSupport {
     pub fn description(self) -> &'static str {
         match self {
-            Self::Live => {
-                "Editor updates live. Leave unchanged is unavailable because Editor has no separate color settings."
-            }
             Self::NewWindow => "Open a new Foot window to see the colors.",
             Self::Reload => "Ghostty can reload its palette. Restart it if the reload fails.",
             Self::NotConfigured => {
                 "Ghostty isn’t configured. Include the CrowbarOS palette in Ghostty to use these colors."
             }
-            Self::PersonalConfig => {
-                "Personal configuration detected. CrowbarOS will keep this choice but leave the files untouched."
-            }
+            Self::PersonalConfig => "Personal configuration detected. CrowbarOS leaves the files untouched.",
             Self::Unavailable => "The app’s configuration is unavailable. Check its files and try again.",
         }
     }
 
     pub fn inspect(store: &ThemeStore, saved: &SavedAppearance, app: Application) -> Self {
         match app {
-            Application::Editor => AppSupport::Live,
-            Application::Foot => Terminal::foot(store).support(saved),
-            Application::Ghostty => Terminal::ghostty(store).support(saved),
+            Application::Foot => Terminal::foot(store),
+            Application::Ghostty => Terminal::ghostty(store),
         }
+        .support(saved)
     }
 }
 
@@ -98,63 +109,43 @@ impl AppFiles {
     }
 }
 
+/// Remember that the person asked for these files to stay as they are.
+pub(super) fn leave_alone(store: &ThemeStore, apps: &[Application]) -> io::Result<()> {
+    apps.iter().try_for_each(|app| match app {
+        Application::Foot => Terminal::foot(store).leave_alone(),
+        Application::Ghostty => Terminal::ghostty(store).leave_alone(),
+    })
+}
+
 impl AppearanceLock {
     /// Project only the current committed choice. A retry never publishes a revision.
     pub fn project_app_files(&self) -> AppFiles {
-        self.project(None)
-    }
-
-    /// Limit an app-only save to the programs the person edited.
-    pub fn project_app_changes(&self) -> AppFiles {
-        self.project(self.current().changed_apps_only().as_deref())
-    }
-
-    fn project(&self, apps: Option<&[Application]>) -> AppFiles {
         let revision = self.current().revision();
+        let every = |status| AppFiles {
+            revision,
+            foot: status,
+            ghostty: status,
+            gtk3: status,
+            gtk4: status,
+        };
+        if revision == 0 {
+            return every(FileStatus::Unchanged);
+        }
         if !self.is_committed() {
-            let status = if revision == 0 {
-                FileStatus::Unchanged
-            } else {
-                FileStatus::Failed
-            };
-            return AppFiles {
-                revision,
-                foot: status,
-                ghostty: status,
-                gtk3: status,
-                gtk4: status,
-            };
+            return every(FileStatus::Failed);
         }
         let saved = self.current();
-        let terminal = |app, target: Terminal<'_>| {
-            if apps.is_some_and(|edits| !edits.contains(&app)) {
-                return FileStatus::Unchanged;
-            }
-            let Some(active) = saved.app_theme(app) else {
-                return FileStatus::OptedOut;
-            };
-            target.project(saved, &active).unwrap_or(FileStatus::Failed)
-        };
-        let mut files = AppFiles {
+        let active = saved.active_without_path();
+        let terminal = |target: Terminal<'_>| target.project(saved, &active).unwrap_or(FileStatus::Failed);
+        let css = render_gtk_css(&active);
+        let gtk = |version, dark| gtk(self.store.xdg_config_dir(), version, &css, dark).unwrap_or(FileStatus::Failed);
+        AppFiles {
             revision,
-            foot: terminal(Application::Foot, Terminal::foot(&self.store)),
-            ghostty: terminal(Application::Ghostty, Terminal::ghostty(&self.store)),
-            gtk3: FileStatus::Unchanged,
-            gtk4: FileStatus::Unchanged,
-        };
-        if apps.is_none() {
-            let active = saved.active_without_path();
-            let css = render_gtk_css(&active);
-            files.gtk3 = gtk(
-                self.store.xdg_config_dir(),
-                "gtk-3.0",
-                &css,
-                Some(active.studio || active.appearance.is_dark()),
-            )
-            .unwrap_or(FileStatus::Failed);
-            files.gtk4 = gtk(self.store.xdg_config_dir(), "gtk-4.0", &css, None).unwrap_or(FileStatus::Failed);
+            foot: terminal(Terminal::foot(&self.store)),
+            ghostty: terminal(Terminal::ghostty(&self.store)),
+            gtk3: gtk("gtk-3.0", Some(active.appearance.is_dark())),
+            gtk4: gtk("gtk-4.0", None),
         }
-        files
     }
 }
 

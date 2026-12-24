@@ -25,7 +25,7 @@ fn installed_families_match_the_resolver_including_the_start_of_each_cycle() {
         "solarized",
         "tokyo-night",
     ];
-    assert_eq!(themes.len(), 44);
+    assert_eq!(themes.len(), 46);
     let mut ids = std::collections::BTreeSet::new();
     let mut names = std::collections::BTreeSet::new();
     for theme in &themes {
@@ -91,7 +91,7 @@ fn the_community_catalog_has_one_choice_per_variant_and_uses_the_authored_names(
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().to_owned(), env!("CARGO_MANIFEST_DIR").into());
     let all = store.list_themes();
-    assert_eq!(all.len(), 44);
+    assert_eq!(all.len(), 46);
     for (id, name) in [
         ("catppuccin-latte", "Catppuccin Latte"),
         ("catppuccin-frappe", "Catppuccin Frappé"),
@@ -127,7 +127,7 @@ fn the_community_catalog_has_one_choice_per_variant_and_uses_the_authored_names(
 }
 
 #[test]
-fn variant_names_survive_missing_families_without_labeling_a_personal_override_as_the_original() {
+fn variant_names_survive_missing_families_and_an_edited_variant_keeps_its_own() {
     let tmp = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(tmp.path().join("config/crowbaros"), tmp.path().join("themes"));
     for (id, variant) in [
@@ -147,7 +147,7 @@ fn variant_names_survive_missing_families_without_labeling_a_personal_override_a
     .unwrap();
     let moon = store.get_theme("rose-pine-moon").unwrap();
     assert_eq!(moon.variant_label(), "Moon");
-    store.apply_theme(&moon.id, None, Some(true)).unwrap();
+    store.apply_theme(&moon.id, None).unwrap();
     fs::remove_file(root.join("theme.json")).unwrap();
     assert!(store.get_theme(&moon.id).is_none());
     let saved = store.display_appearance().unwrap();
@@ -155,17 +155,18 @@ fn variant_names_survive_missing_families_without_labeling_a_personal_override_a
     let personal = store.user_themes_dir().join(&moon.id);
     fs::create_dir_all(&personal).unwrap();
     fs::write(personal.join("theme.json"), serde_json::to_vec(&moon).unwrap()).unwrap();
-    assert_eq!(store.get_theme(&moon.id).unwrap().variant_label(), "Dark");
-    assert_eq!(saved.variant_label(), "Moon");
-    store.apply_theme(&moon.id, None, None).unwrap();
-    assert_eq!(store.display_appearance().unwrap().variant_label(), "Dark");
+    assert_eq!(store.get_theme(&moon.id).unwrap().variant_label(), "Moon");
+    let own = store
+        .save_custom_theme("Moonlight", moon.colors, moon.appearance, &[])
+        .unwrap();
+    assert_eq!(own.variant_label(), "Dark");
 }
 
 #[test]
 fn the_reviewed_palette_survives_unavailable_community_art_and_an_absent_catalog() {
     let tmp = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(tmp.path().join("config"), tmp.path().join("themes"));
-    assert_eq!(store.list_themes().len(), 10);
+    assert_eq!(store.list_themes().len(), 12);
     let embedded = store.get_theme("nord").unwrap();
     assert!(embedded.root_dir.is_none());
     assert_eq!(embedded.backgrounds, ["signal-feather.png", "quiet-signal.png"]);
@@ -208,7 +209,7 @@ fn an_unusable_family_cannot_replace_embedded_choices_or_add_unlisted_variants()
     let source = include_str!("../../collection/nord/theme.json");
     fs::create_dir_all(&root).unwrap();
     let check = || {
-        assert_eq!(store.list_themes().len(), 10);
+        assert_eq!(store.list_themes().len(), 12);
         assert_eq!(store.get_theme("nord"), Some(builtin::nord()));
         assert!(store.get_theme("nord-light").is_none());
     };

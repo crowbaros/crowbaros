@@ -1,24 +1,14 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Font, Interface, Monospace, Pairing, Typography, Weight};
-use crate::personalization::present;
+use super::{Interface, Monospace, Pairing, Typography, Weight};
+use crate::preferences::present;
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Reset {
-    Interface,
-    Monospace,
-    Both,
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FontEdits {
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub pairing: Option<Pairing>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub reset: Option<Reset>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub interface_family: Option<Interface>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
@@ -27,10 +17,6 @@ pub struct FontEdits {
     pub monospace_family: Option<Monospace>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub monospace_weight: Option<Weight>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub lock_interface: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
-    pub lock_monospace: Option<bool>,
 }
 
 impl FontEdits {
@@ -38,51 +24,22 @@ impl FontEdits {
         *self == Self::default()
     }
 
-    pub(crate) fn edits_interface(self) -> bool {
-        self.pairing.is_some()
-            || matches!(self.reset, Some(Reset::Interface | Reset::Both))
-            || self.interface_family.is_some()
-            || self.interface_weight.is_some()
-    }
-
-    pub(crate) fn edits_monospace(self) -> bool {
-        self.pairing.is_some()
-            || matches!(self.reset, Some(Reset::Monospace | Reset::Both))
-            || self.monospace_family.is_some()
-            || self.monospace_weight.is_some()
-    }
-
+    /// A family named beside a pairing wins over the pairing's own.
     pub fn apply(self, fonts: &mut Typography) {
-        let local = &mut fonts.adjustment;
-        if matches!(self.reset, Some(Reset::Interface | Reset::Both)) {
-            local.interface = None;
+        if let Some(pairing) = self.pairing {
+            (fonts.interface.family, fonts.monospace.family) = pairing.families();
         }
-        if matches!(self.reset, Some(Reset::Monospace | Reset::Both)) {
-            local.monospace = None;
+        if let Some(family) = self.interface_family {
+            fonts.interface.family = family;
         }
-        if let Some(pair) = self.pairing {
-            local.pair(pair);
+        if let Some(weight) = self.interface_weight {
+            fonts.interface.weight = weight;
         }
-        adjust(&mut local.interface, self.interface_family, self.interface_weight);
-        adjust(&mut local.monospace, self.monospace_family, self.monospace_weight);
-        if let Some(lock) = self.lock_interface
-            && (!lock || self.edits_interface() || fonts.locked.interface.is_none())
-        {
-            fonts.locked.interface = lock.then(|| local.interface.unwrap_or_default());
+        if let Some(family) = self.monospace_family {
+            fonts.monospace.family = family;
         }
-        if let Some(lock) = self.lock_monospace
-            && (!lock || self.edits_monospace() || fonts.locked.monospace.is_none())
-        {
-            fonts.locked.monospace = lock.then(|| local.monospace.unwrap_or_default());
+        if let Some(weight) = self.monospace_weight {
+            fonts.monospace.weight = weight;
         }
-    }
-}
-
-fn adjust<F: Default>(local: &mut Option<Font<F>>, family: Option<F>, weight: Option<Weight>) {
-    if let Some(family) = family {
-        local.get_or_insert_default().family = family;
-    }
-    if let Some(weight) = weight {
-        local.get_or_insert_default().weight = weight;
     }
 }

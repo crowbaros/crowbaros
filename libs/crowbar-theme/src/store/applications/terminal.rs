@@ -24,6 +24,9 @@ fn ghostty_points(config: &str) -> Option<f32> {
         .rfind(|points| points.is_finite() && (1. ..=255.).contains(points))
 }
 
+/// A receipt of the person's wish instead of a digest. Deleting it lets the palette follow again.
+const LEFT_ALONE: &[u8] = b"left alone";
+
 pub(super) struct Terminal<'a> {
     store: &'a ThemeStore,
     palette: PathBuf,
@@ -119,6 +122,13 @@ impl<'a> Terminal<'a> {
         status
     }
 
+    pub(super) fn leave_alone(&self) -> io::Result<()> {
+        if files::read(&self.receipt, 129)?.as_deref() == Some(LEFT_ALONE) {
+            return Ok(());
+        }
+        files::replace(&self.receipt, LEFT_ALONE)
+    }
+
     fn managed(&self, saved: &SavedAppearance, bytes: &[u8]) -> io::Result<bool> {
         if let Some(record) = files::read(&self.receipt, 129)? {
             let digest = files::digest(bytes);
@@ -130,14 +140,16 @@ impl<'a> Terminal<'a> {
             (self.entry.is_none() && bytes == render_ghostty(&ActiveTheme::fallback()).as_bytes())
                 || (saved.revision() != 0
                     && (bytes == self.text(&saved.active_without_path()).as_bytes()
-                        || (saved.revision() > 1 && bytes == self.text(&saved.previous_desktop()).as_bytes()))),
+                        || saved
+                            .previous_active()
+                            .is_some_and(|previous| bytes == self.text(&previous).as_bytes()))),
         )
     }
 
     fn inspect(&self, saved: &SavedAppearance) -> io::Result<(AppSupport, Option<Vec<u8>>)> {
         let support = self.integration();
-        if support == AppSupport::PersonalConfig {
-            return Ok((support, None));
+        if support == AppSupport::PersonalConfig || files::read(&self.receipt, 129)?.as_deref() == Some(LEFT_ALONE) {
+            return Ok((AppSupport::PersonalConfig, None));
         }
         let previous = files::read(&self.palette, MAX_JSON_BYTES)?;
         if let Some(bytes) = &previous

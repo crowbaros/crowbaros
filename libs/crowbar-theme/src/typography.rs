@@ -2,9 +2,8 @@
 
 mod edits;
 
-use crate::personalization::{Field, Resolved};
-pub use edits::{FontEdits, Reset};
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+pub use edits::FontEdits;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +49,40 @@ impl Monospace {
             Self::SpaceMono => "Space Mono",
             Self::SourceCodePro => "Source Code Pro",
         }
+    }
+}
+
+/// A set of typefaces, each known by the name its font files carry.
+pub trait Family: Copy + Default + Eq + 'static {
+    const ALL: &'static [Self];
+
+    fn name(self) -> &'static str;
+}
+
+impl Family for Interface {
+    const ALL: &'static [Self] = &[
+        Self::Manrope,
+        Self::Inter,
+        Self::IbmPlexSans,
+        Self::SpaceGrotesk,
+        Self::SourceSans3,
+    ];
+
+    fn name(self) -> &'static str {
+        self.name()
+    }
+}
+
+impl Family for Monospace {
+    const ALL: &'static [Self] = &[
+        Self::IbmPlexMono,
+        Self::JetBrainsMono,
+        Self::SpaceMono,
+        Self::SourceCodePro,
+    ];
+
+    fn name(self) -> &'static str {
+        self.name()
     }
 }
 
@@ -201,29 +234,29 @@ impl Pairing {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "SavedFont<F>")]
+#[serde(default, bound = "F: Family")]
 pub struct Font<F> {
+    #[serde(with = "by_name")]
     pub family: F,
     pub weight: Weight,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavedFont<F> {
-    family: F,
-    #[serde(default)]
-    size: IgnoredAny,
-    weight: Weight,
-}
+/// Families are saved by name. An unfamiliar name reads as the bundled family,
+/// so a font can never cost the person the rest of their desktop.
+mod by_name {
+    use super::{Deserialize, Deserializer, Family, Serializer};
 
-impl<F> From<SavedFont<F>> for Font<F> {
-    fn from(saved: SavedFont<F>) -> Self {
-        let SavedFont {
-            family,
-            size: IgnoredAny,
-            weight,
-        } = saved;
-        Self { family, weight }
+    pub(super) fn serialize<F: Family, S: Serializer>(family: &F, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(family.name())
+    }
+
+    pub(super) fn deserialize<'de, F: Family, D: Deserializer<'de>>(deserializer: D) -> Result<F, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Ok(F::ALL
+            .iter()
+            .copied()
+            .find(|family| family.name() == name)
+            .unwrap_or_default())
     }
 }
 
@@ -246,84 +279,42 @@ impl<F: fmt::Display> fmt::Display for Font<F> {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FontPair {
-    pub interface: Option<Font<Interface>>,
-    pub monospace: Option<Font<Monospace>>,
-}
-
-impl FontPair {
-    pub fn pair(&mut self, pairing: Pairing) {
-        let (interface, monospace) = pairing.families();
-        self.interface.get_or_insert_default().family = interface;
-        self.monospace.get_or_insert_default().family = monospace;
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default)]
 pub struct Typography {
-    pub adjustment: FontPair,
-    pub locked: FontPair,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ResolvedFonts {
-    pub interface: Resolved<Font<Interface>>,
-    pub monospace: Resolved<Font<Monospace>>,
-}
-
-impl ResolvedFonts {
-    pub fn pairing(self) -> Option<Pairing> {
-        let families = (self.interface.choice.family, self.monospace.choice.family);
-        Pairing::ALL.into_iter().find(|pair| pair.families() == families)
-    }
+    pub interface: Font<Interface>,
+    pub monospace: Font<Monospace>,
 }
 
 impl Typography {
-    pub fn requested(self) -> ResolvedFonts {
-        self.resolve(|_| true)
-    }
-
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
-    pub fn resolve(self, available: impl Fn(&str) -> bool) -> ResolvedFonts {
-        ResolvedFonts {
-            interface: resolve(
-                self.locked.interface,
-                self.adjustment.interface,
-                Interface::name,
-                &available,
-            ),
-            monospace: resolve(
-                self.locked.monospace,
-                self.adjustment.monospace,
-                Monospace::name,
-                &available,
-            ),
+    /// The shipped pairing whose two families these are.
+    pub fn pairing(self) -> Option<Pairing> {
+        let families = (self.interface.family, self.monospace.family);
+        Pairing::ALL.into_iter().find(|pair| pair.families() == families)
+    }
+
+    /// The fonts to draw, with the bundled family wherever `available` misses the chosen one.
+    pub fn shown(self, available: impl Fn(&str) -> bool) -> Self {
+        Self {
+            interface: self.interface.shown(&available),
+            monospace: self.monospace.shown(&available),
         }
     }
 }
 
-fn resolve<F: Copy + Default + Eq>(
-    locked: Option<Font<F>>,
-    adjustment: Option<Font<F>>,
-    name: fn(F) -> &'static str,
-    available: &impl Fn(&str) -> bool,
-) -> Resolved<Font<F>> {
-    let choice = locked.or(adjustment).unwrap_or_default();
-    let bundled = F::default();
-    let missing = choice.family != bundled && !available(name(choice.family));
-    Field {
-        locked,
-        adjustment,
-        fallback: missing.then_some(Font {
-            family: bundled,
-            ..choice
-        }),
-        ..Field::default()
+impl<F: Family> Font<F> {
+    fn shown(self, available: impl Fn(&str) -> bool) -> Self {
+        let bundled = F::default();
+        if self.family == bundled || available(self.family.name()) {
+            self
+        } else {
+            Self {
+                family: bundled,
+                ..self
+            }
+        }
     }
-    .resolve(Font::default())
 }

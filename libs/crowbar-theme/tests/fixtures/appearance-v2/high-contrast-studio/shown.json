@@ -1,0 +1,108 @@
+{
+  "active": {
+    "appearance": "warm-paper",
+    "background": "signal-feather.png",
+    "background_path": null,
+    "colors": {
+      "accent": "#ffffff",
+      "ansi": [
+        "#999999",
+        "#ff9696",
+        "#78e998",
+        "#f9d475",
+        "#85baff",
+        "#e5adff",
+        "#6ddce6",
+        "#e0e0e0",
+        "#b0b0b0",
+        "#ffbbbb",
+        "#a8ffc1",
+        "#ffee9b",
+        "#b9dbff",
+        "#f3ceff",
+        "#a5faff",
+        "#ffffff"
+      ],
+      "canvas": "#000000",
+      "danger": "#ffa7a7",
+      "focus": "#ffffff",
+      "line": "#858585",
+      "muted": "#e1e1e1",
+      "on_accent": "#000000",
+      "success": "#87f8a8",
+      "surface": "#0e0e0e",
+      "surface_elevated": "#191919",
+      "text": "#ffffff",
+      "warning": "#ffda79"
+    },
+    "contrast": "high",
+    "generation": 2,
+    "schema_version": 1,
+    "studio": true,
+    "theme_id": "warm-paper",
+    "theme_name": "Warm Paper"
+  },
+  "background": "signal-feather.png",
+  "cursor": {
+    "family": "outline",
+    "size": 24
+  },
+  "folder": "accent",
+  "interface": [
+    "Manrope",
+    "regular"
+  ],
+  "last_reset": 0,
+  "monospace": [
+    "IBM Plex Mono",
+    "regular"
+  ],
+  "preferences": {
+    "high_contrast": true,
+    "reduced_motion": true,
+    "schema_version": 1,
+    "studio": true,
+    "theme": "warm-paper",
+    "wallpaper": "signal-feather"
+  },
+  "revision": 2,
+  "surface": {
+    "border": 1,
+    "corners": 8,
+    "shadow": 0
+  },
+  "treatment": "outline",
+  "underlying": {
+    "accent": "#476765",
+    "ansi": [
+      "#211f1c",
+      "#9b2d29",
+      "#2f7048",
+      "#724204",
+      "#2d5b85",
+      "#7c4678",
+      "#2b6e75",
+      "#6b6458",
+      "#585246",
+      "#b53932",
+      "#31784d",
+      "#905a11",
+      "#3d72a3",
+      "#965891",
+      "#31777d",
+      "#312d27"
+    ],
+    "canvas": "#f7f2e8",
+    "danger": "#9b2d29",
+    "focus": "#243934",
+    "line": "#8c8071",
+    "muted": "#585246",
+    "on_accent": "#fcf9f2",
+    "success": "#285f3d",
+    "surface": "#eae3d7",
+    "surface_elevated": "#fcf9f2",
+    "text": "#211f1c",
+    "warning": "#724204"
+  },
+  "wallpaper": null
+}

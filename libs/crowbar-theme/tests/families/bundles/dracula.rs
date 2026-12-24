@@ -39,7 +39,7 @@ fn both_dracula_variants_pass_desktop_review_offline() {
         check_mapping(&source[key], tone, colors).unwrap();
         assert_ne!(colors.accent, colors.focus);
         let checks = review::checks(colors);
-        assert_eq!(checks.len(), 76);
+        assert_eq!(checks.len(), 70);
         for pair in checks {
             assert!(pair.passes(), "{key} · {pair}");
         }

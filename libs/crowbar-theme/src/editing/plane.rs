@@ -7,12 +7,9 @@ use super::{
     plan::LinkedFocus,
 };
 use crate::{
-    Appearance, ThemeColors,
+    ThemeColors,
     color::{Rgb, luminance_ratio, selection_background},
-    ensure_contrast,
-    extract::Study,
-    personalization::{ACCENT_MINIMUM, accent_surfaces},
-    relative_luminance, rgb_components,
+    ensure_contrast, relative_luminance, rgb_components,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -139,9 +136,10 @@ pub struct ContrastTargets {
 }
 
 impl ContrastTargets {
-    /// Compare a starting or personal accent with the same surfaces as the display resolver.
+    /// Compare a starting accent with the same surfaces as the display repair.
     pub fn accent(colors: &ThemeColors) -> Self {
-        Self::against(accent_surfaces(colors).map(|bg| (bg, ACCENT_MINIMUM)), Vision::Standard)
+        let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
+        Self::against(surfaces.map(|ground| (ground, 4.5)), Vision::Standard)
     }
 
     /// Compare a candidate with each sRGB background and its minimum ratio.
@@ -229,39 +227,17 @@ impl ContrastTargets {
 }
 
 impl ColorPlan {
-    /// Measure an edit in the same study and companion palette used to resolve the draft.
-    pub fn contrast_targets(
-        &self,
-        tone: Appearance,
-        role: Role,
-        vision: Vision,
-        study: Study,
-        sample: Rgb,
-        original: Option<(Appearance, &ThemeColors)>,
-    ) -> ContrastTargets {
-        self.with_base(tone, study, sample, original, |plan, base| {
-            plan.role_targets(tone, role, vision, base)
-        })
-    }
-
-    pub(super) fn role_targets(
-        &self,
-        tone: Appearance,
-        role: Role,
-        vision: Vision,
-        base: ThemeColors,
-    ) -> ContrastTargets {
+    /// Measure an edit of one role together with every color that follows it.
+    pub fn contrast_targets(&self, base: &ThemeColors, role: Role, vision: Vision) -> ContrastTargets {
         let mut source = self.clone();
-        if source.set(tone, role, Rgb::from_color(0)).is_err() {
-            return ContrastTargets::role(&self.resolve(tone, base), role, vision);
-        }
-        let colors = source.resolve(tone, base.clone());
+        source.set(role, Rgb::from_color(0));
+        let colors = source.resolve(base);
         let mut links = Links::default();
-        if role == Role::Accent && self.link(tone, Role::OnAccent) == Link::Linked {
+        if role == Role::Accent && self.link(Role::OnAccent) == Link::Linked {
             links.button_text = Some((base.accent, base.on_accent));
         }
         if colors.accent != base.accent
-            && self.link(tone, Role::Focus) == Link::Linked
+            && self.link(Role::Focus) == Link::Linked
             && (role.group() == Group::Surfaces
                 || role == Role::Selection
                 || (role == Role::Text && colors.details.selection.is_none()))
@@ -275,7 +251,7 @@ impl ColorPlan {
         if role == Role::Canvas {
             for slot in Group::Terminal.roles() {
                 if let Some(index) = slot.ansi_index() {
-                    links.terminal[index] = self.terminal_ink(tone, &colors, &base, slot);
+                    links.terminal[index] = self.terminal_ink(&colors, base, slot);
                 }
             }
         }

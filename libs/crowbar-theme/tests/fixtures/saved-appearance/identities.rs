@@ -3,7 +3,7 @@
 use crate::{
     ActiveTheme, Theme, ThemeStore, builtin,
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper, WallpaperSource},
-    store::WallpaperEdit,
+    store::{DesktopChange, WallpaperEdit},
     wallpaper::{self, Info, Origin},
 };
 use std::{fs, io, path::Path};
@@ -16,6 +16,20 @@ pub struct Case {
     pub expected: AppearanceIdentity,
     pub selected: Option<&'static str>,
     pub shipped_backgrounds: Vec<String>,
+    theme: Theme,
+    background: &'static str,
+    from: Option<Theme>,
+}
+
+fn pixels(magic: &[u8; 8]) -> Vec<u8> {
+    [
+        magic.as_slice(),
+        &1_u32.to_le_bytes(),
+        &1_u32.to_le_bytes(),
+        &[0xab; 16],
+        &[10, 100, 200, 255],
+    ]
+    .concat()
 }
 
 impl Case {
@@ -26,17 +40,8 @@ impl Case {
         header: Option<(&[u8; 8], Origin)>,
         selected: Option<&'static str>,
     ) -> Self {
-        let preferences = AppearancePreferences::default();
-        let pixels = header.map(|(magic, _)| {
-            [
-                magic.as_slice(),
-                &1_u32.to_le_bytes(),
-                &1_u32.to_le_bytes(),
-                &[0xab; 16],
-                &[10, 100, 200, 255],
-            ]
-            .concat()
-        });
+        let mut active = ActiveTheme::from_theme(&theme, Some(background));
+        active.background_revision = header.is_some().then(|| "ab".repeat(16));
         let wallpaper = match header {
             Some((_, origin)) => WallpaperSource::Pixels(Info {
                 revision: "ab".repeat(16),
@@ -45,53 +50,72 @@ impl Case {
                 origin,
             }),
             None => WallpaperSource::BuiltIn {
-                choice: Wallpaper::SignalFeather,
+                choice: active.builtin_wallpaper,
                 in_theme: selected.is_some(),
             },
         };
-        let background_revision = matches!(header, Some((_, Origin::Bundled))).then(|| "ab".repeat(16));
-        let expected = AppearanceIdentity {
-            theme_id: theme.id.clone(),
-            background: Some(background.into()),
-            background_revision: background_revision.clone(),
-            wallpaper,
-        };
-        let shipped_backgrounds = if theme.id == "harbor" {
-            Vec::new()
-        } else {
-            theme.backgrounds.clone()
-        };
-        let mut active = ActiveTheme::from_theme(theme, false, Some(background.into()));
-        active.background_revision = background_revision;
         Self {
             name,
-            active,
-            preferences,
-            pixels,
-            expected,
+            preferences: AppearancePreferences::default(),
+            pixels: header.map(|(magic, _)| pixels(magic)),
+            expected: AppearanceIdentity {
+                theme_id: theme.id.clone(),
+                background: Some(background.into()),
+                background_revision: active.background_revision.clone(),
+                wallpaper,
+            },
             selected,
-            shipped_backgrounds,
+            shipped_backgrounds: if theme.id == "harbor" {
+                Vec::new()
+            } else {
+                theme.backgrounds.clone()
+            },
+            active,
+            theme,
+            background,
+            from: None,
         }
+    }
+
+    /// The picture on screen belongs to another theme, which this one replaced.
+    fn after(mut self, from: Theme) -> Self {
+        self.active.background_revision = None;
+        self.expected.background_revision = None;
+        self.from = Some(from);
+        self
     }
 
     pub fn install(&self, store: &ThemeStore) -> io::Result<()> {
         fs::create_dir_all(store.config_dir())?;
-        if self.active.theme_id == "harbor" {
-            let theme = harbor();
-            let folder = store.user_themes_dir().join(&theme.id);
+        if self.theme.id == "harbor" {
+            let folder = store.user_themes_dir().join(&self.theme.id);
             fs::create_dir_all(folder.join("backgrounds"))?;
-            fs::write(folder.join("theme.json"), serde_json::to_vec(&theme)?)?;
+            fs::write(folder.join("theme.json"), serde_json::to_vec(&self.theme)?)?;
             fs::write(folder.join("backgrounds/signal-feather.png"), b"other artwork")?;
         }
-        let mut current = self.active.clone();
-        current.background_path = Some(store.config_dir().join("private.png"));
-        let picture = self
-            .pixels
-            .as_deref()
-            .map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
-        store
-            .lock_appearance()?
-            .commit(&self.preferences, Some(current), picture)
+        let mut lock = store.lock_appearance()?;
+        let mut publish = |theme, wallpaper| {
+            lock.publish(DesktopChange {
+                theme: Some(theme),
+                wallpaper,
+                preferences: Some(self.preferences),
+            })
+        };
+        let bundled = pixels(b"CBWPBG02");
+        publish(
+            self.from.as_ref().unwrap_or(&self.theme),
+            WallpaperEdit::Background {
+                name: self.background,
+                pixels: &bundled,
+            },
+        )?;
+        let then = match &self.pixels {
+            None => WallpaperEdit::Builtin,
+            Some(own) if *own != bundled => WallpaperEdit::Personal(own),
+            Some(_) => WallpaperEdit::Keep,
+        };
+        publish(&self.theme, then)?;
+        Ok(())
     }
 }
 
@@ -106,18 +130,14 @@ fn harbor() -> Theme {
 
 pub fn cases() -> [Case; 8] {
     let bundle = Some((b"CBWPBG02", Origin::Bundled));
-    let mut retained = Case::new(
+    let retained = Case::new(
         "Retained bundle from a different theme",
         builtin::nord(),
-        "quiet-signal.png",
+        "signal-feather.png",
         bundle,
         None,
-    );
-    retained.active.background_revision = Some("cd".repeat(16));
-    retained
-        .expected
-        .background_revision
-        .clone_from(&retained.active.background_revision);
+    )
+    .after(builtin::tokyo_night());
     [
         Case::new(
             "Custom artwork with a built-in name",
@@ -167,7 +187,7 @@ pub fn cases() -> [Case; 8] {
             builtin::nord(),
             "quiet-signal.png",
             None,
-            Some("signal-feather.png"),
+            Some(Wallpaper::QuietSignal.background_filename()),
         ),
     ]
 }
@@ -197,13 +217,7 @@ pub fn normalized_choice(store: &ThemeStore) -> io::Result<Vec<u8>> {
         );
         active.background_revision = Some("00".repeat(16));
     }
-    let mut result = serde_json::to_vec(&(
-        saved.revision(),
-        saved.preferences(),
-        saved.personal_theme(),
-        saved.colors(),
-        active,
-    ))?;
+    let mut result = serde_json::to_vec(&(saved.revision(), saved.preferences(), saved.colors(), active))?;
     if let Some(bytes) = saved.wallpaper_bytes(store)? {
         let (info, pixels) = wallpaper::decode(&bytes).map_err(io::Error::other)?;
         result.extend(serde_json::to_vec(&(info.origin, info.width, info.height))?);
@@ -215,18 +229,30 @@ pub fn normalized_choice(store: &ThemeStore) -> io::Result<Vec<u8>> {
 #[cfg(feature = "images")]
 pub fn expect_selection(store: &ThemeStore, id: &str, background: Option<&str>) -> Result<ActiveTheme, String> {
     let mut lock = store.lock_appearance().map_err(|e| e.to_string())?;
-    let (active, prefs) = store.prepare_selection(id, background, None, background.map(|_| "00".repeat(16)))?;
-    let bytes = if let Some(path) = &active.background_path {
-        let image = crate::images::load(path)?;
-        Some(Origin::Bundled.encode(image.width(), image.height(), [0; 16], image.as_raw())?)
-    } else {
-        None
+    let theme = store.get_theme(id).ok_or("Theme not found.")?;
+    let name = background
+        .or_else(|| lock.current().background_for(&theme))
+        .or_else(|| theme.backgrounds.first().map(String::as_str))
+        .map(str::to_owned);
+    let path = store.resolve_background_path(&theme, name.as_deref());
+    let bytes = path
+        .map(|path| {
+            let image = crate::images::load(&path)?;
+            Origin::Bundled.encode(image.width(), image.height(), [0; 16], image.as_raw())
+        })
+        .transpose()?;
+    let wallpaper = match (&name, &bytes) {
+        (Some(name), Some(pixels)) => WallpaperEdit::Background { name, pixels },
+        _ => WallpaperEdit::Builtin,
     };
-    let picture = bytes.as_deref().map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
-    lock.commit(&prefs, Some(active.clone()), picture)
-        .map_err(|e| e.to_string())?;
+    lock.publish(DesktopChange {
+        theme: Some(&theme),
+        wallpaper,
+        preferences: None,
+    })
+    .map_err(|e| e.to_string())?;
     lock.project_app_files().check_writes()?;
-    Ok(active)
+    Ok(lock.current().active(store))
 }
 
 /// Join the private account and synchronization socket created by journey.py.
