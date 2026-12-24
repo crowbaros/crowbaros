@@ -814,27 +814,42 @@ fn a_correction_keeps_the_stricter_mode_the_person_chose_and_not_a_limit_that_ha
     assert_eq!(working.mode(), "ask-first");
 }
 
+fn move_to_another_harness(pair: &mut Pair, thread: &str) {
+    let add = json!({"op":"add-instance","instance":{"id":"agy","name":"Antigravity","kind":"antigravity","program":"example"}});
+    let added = pair
+        .service
+        .handle_request(10, true, false, &add, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(added["reply"], "instance", "{added}");
+    pair.db
+        .execute(
+            "UPDATE threads SET harness_instance='agy',session_instance='agy' WHERE id=?1",
+            [thread],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_working_child_stops_when_its_parent_moves_to_a_harness_lever_cannot_compare() {
+    let mut working = Working::new("full-access");
+    let parent = working.parent.clone();
+    working.end(&parent, 1);
+    working.pair.harness.take_calls();
+    assert!(!working.cancelled());
+    move_to_another_harness(&mut working.pair, &parent);
+    working.pair.service.on_wake(&mut working.pair.log);
+    assert!(working.cancelled());
+    working.stopped(1);
+    assert_eq!(working.task(), "stopped");
+}
+
 #[test]
 fn a_parent_that_moved_to_a_harness_lever_cannot_compare_holds_its_child() {
     let mut working = Working::new("full-access");
     let (parent, child) = (working.parent.clone(), working.child.clone());
     working.end(&child, 1);
-    let add = json!({"op":"add-instance","instance":{"id":"agy","name":"Antigravity","kind":"antigravity","program":"example"}});
-    let added = working
-        .pair
-        .service
-        .handle_request(10, true, false, &add, &mut working.pair.log)
-        .reply
-        .unwrap();
-    assert_eq!(added["reply"], "instance", "{added}");
-    working
-        .pair
-        .db
-        .execute(
-            "UPDATE threads SET harness_instance='agy',session_instance='agy' WHERE id=?1",
-            [&parent],
-        )
-        .unwrap();
+    move_to_another_harness(&mut working.pair, &parent);
     for mode in ["full-access", "ask-first"] {
         let sent = json!({"op":"send","thread":child,"mode":mode,"text":"Go on"});
         let reply = person(&mut working.pair, &sent);
@@ -995,22 +1010,7 @@ fn independence_never_widens_a_child_that_plans() {
     working.end(&child, 1);
     working.pair.harness.take_calls();
     assert_eq!(working.choose_mode(&child, "plan")["reply"], "mode-set");
-    let add = json!({"op":"add-instance","instance":{"id":"agy","name":"Antigravity","kind":"antigravity","program":"example"}});
-    let added = working
-        .pair
-        .service
-        .handle_request(10, true, false, &add, &mut working.pair.log)
-        .reply
-        .unwrap();
-    assert_eq!(added["reply"], "instance", "{added}");
-    working
-        .pair
-        .db
-        .execute(
-            "UPDATE threads SET harness_instance='agy',session_instance='agy' WHERE id=?1",
-            [&parent],
-        )
-        .unwrap();
+    move_to_another_harness(&mut working.pair, &parent);
     assert_eq!(working.promote()["reply"], "ok");
     assert_eq!(working.mode(), "plan");
 }

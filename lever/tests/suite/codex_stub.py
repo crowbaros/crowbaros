@@ -34,6 +34,7 @@ offline = {"message": "Reconnecting... waiting for network", "additionalDetails"
 ready = False
 review = "agents.enabled=false" in sys.argv
 desktop = review and (home / "desktop-calls").exists()
+windows = owner and not review and (home / "window-calls").exists()
 bridge = None
 command = None
 if review and (home / "exit-early").exists():
@@ -111,7 +112,7 @@ def call_tools(bridge, calls):
                 call["_meta"]["threadId"] = sid if caller == "main" else caller
             if call.get("arguments", {}).get("task") == "receipt":
                 call["arguments"]["task"] = task
-            if desktop and call.get("arguments", {}).get("id") == "opened-window":
+            if (desktop or windows) and call.get("arguments", {}).get("id") == "opened-window":
                 assert window
                 call["arguments"]["id"] = window
             reply = rpc("tools/call", call)
@@ -122,12 +123,12 @@ def call_tools(bridge, calls):
                 try:
                     result = json.loads(text)
                 except json.JSONDecodeError:
-                    if not desktop:
+                    if not (desktop or windows):
                         raise
                     result = {"text": text}
                 if "task" in result and isinstance(result["task"], str):
                     task = result["task"]
-                if desktop and isinstance(result, dict) and result.get("event") == "window_opened":
+                if (desktop or windows) and isinstance(result, dict) and result.get("event") == "window_opened":
                     window = result["window"]["id"]
                     deadline = time.monotonic() + 90
                     while (home / "hold-desktop").exists() and time.monotonic() < deadline:
@@ -719,6 +720,8 @@ for line in sys.stdin:
         emit("unknown/future", secret="never-persist")
         if desktop:
             done(json.dumps(call_tools(bridge, json.loads((home / "desktop-calls").read_text()))))
+        elif windows and text == "Open the sample app.":
+            done(json.dumps(call_tools(bridge, json.loads((home / "window-calls").read_text()))))
         elif text == "Discuss the draft":
             discuss_draft()
         elif review and bridge and text.startswith("Check the draft."):
