@@ -2,10 +2,32 @@
 
 use crate::{
     ActiveTheme, Appearance, Theme, ThemeColors, ThemeStore,
-    store::{AppearanceLock, DesktopChange, StagedTheme, WallpaperEdit},
+    store::{AppFiles, AppearanceLock, DesktopChange, FileStatus, StagedTheme, WallpaperEdit},
     wallpaper::Origin,
 };
 use std::{fs, path::PathBuf};
+
+impl AppFiles {
+    pub fn check_writes(self) -> Result<(), String> {
+        let failed = [
+            ("Foot", self.foot),
+            ("Ghostty", self.ghostty),
+            ("GTK 3", self.gtk3),
+            ("GTK 4", self.gtk4),
+        ]
+        .into_iter()
+        .filter_map(|(name, status)| (status == FileStatus::Failed).then_some(name))
+        .collect::<Vec<_>>();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Appearance saved. Could not update {}. Run crowbar appearance sync to retry.",
+                failed.join(", ")
+            ))
+        }
+    }
+}
 
 impl ThemeStore {
     /// Apply a theme as a person would, with a picture of one pixel for a named background.

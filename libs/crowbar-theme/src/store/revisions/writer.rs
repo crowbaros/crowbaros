@@ -265,6 +265,14 @@ fn set_aside(dir: &Path) -> io::Result<()> {
     let (active, aside) = (dir.join(ACTIVE_FILE_NAME), dir.join(UNREADABLE_FILE_NAME));
     match renameat_with(CWD, &active, CWD, &aside, RenameFlags::NOREPLACE) {
         Err(Errno::NOENT) => Ok(()),
+        Err(Errno::EXIST) if aside.symlink_metadata()?.is_dir() => {
+            let kept = tempfile::Builder::new()
+                .prefix("active.unreadable-")
+                .tempdir_in(dir)?
+                .keep();
+            fs::rename(&aside, kept)?;
+            fs::rename(active, aside)
+        }
         Err(Errno::EXIST) => Ok(renameat_with(CWD, active, CWD, aside, RenameFlags::EXCHANGE)?),
         result => Ok(result?),
     }

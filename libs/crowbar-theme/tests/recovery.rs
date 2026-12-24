@@ -151,6 +151,32 @@ fn a_reset_replaces_a_link_a_folder_or_nothing_without_following_it() {
 }
 
 #[test]
+fn every_reset_works_whatever_an_earlier_one_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(&root);
+    publish_personal(&store, &builtin::nord(), &personal(3));
+    let active = store.active_path();
+    for folder in [true, false, true, true, false, false] {
+        fs::remove_file(&active).unwrap();
+        if folder {
+            fs::create_dir(&active).unwrap();
+            fs::write(active.join("note"), b"theirs").unwrap();
+        } else {
+            fs::write(&active, b"{broken").unwrap();
+        }
+        store.reset_appearance(false).unwrap();
+        assert_nullkeel(&store);
+        assert!(active.symlink_metadata().unwrap().is_file());
+        assert_eq!(unreadable(&store).is_dir(), folder);
+    }
+    let notes = fs::read_dir(store.appearance_directory())
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().path().join("note").exists())
+        .count();
+    assert_eq!(notes, 3);
+}
+
+#[test]
 fn a_second_reset_still_offers_the_persons_own_desktop() {
     let root = tempfile::tempdir().unwrap();
     let store = store(&root);

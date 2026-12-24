@@ -68,6 +68,10 @@ fn every_preference_flag_sets_what_the_same_json_sets() {
         assert!(help.contains(flag), "{flag} missing from {help}");
         args.extend([flag, value]);
     }
+    for (flag, value) in flags {
+        let twice = ["appearance", "set", flag, value, flag, value];
+        refused(&by_flag, &twice, ErrorKind::InvalidInput);
+    }
     let first = result(&by_flag, &args);
     assert_eq!(first, result(&by_json, &["appearance", "set", "--input", input]));
     assert_eq!(

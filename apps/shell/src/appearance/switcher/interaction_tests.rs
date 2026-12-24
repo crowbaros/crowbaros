@@ -610,11 +610,20 @@ fn theme_cards_name_the_id_the_state_and_a_favorite(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_edited_theme_can_be_previewed_and_kept_over_its_applied_colors(cx: &mut TestAppContext) {
+    previews_and_keeps_an_edited_theme(|applied| applied.colors.accent = 0x7ec8e3, cx);
+}
+
+#[gpui::test]
+fn a_theme_that_lost_the_picture_on_screen_can_be_previewed_and_kept(cx: &mut TestAppContext) {
+    previews_and_keeps_an_edited_theme(|applied| applied.background = Some("removed.png".into()), cx);
+}
+
+fn previews_and_keeps_an_edited_theme(edited_since: fn(&mut crowbar_theme::ActiveTheme), cx: &mut TestAppContext) {
     use gpui::Role;
     let mut ui = Switcher::open(false, cx);
     ui.window.update(|_, cx| {
         ui.model.update(cx, |m, _| {
-            m.themes.as_mut().unwrap().active.colors.accent = 0x7ec8e3;
+            edited_since(&mut m.themes.as_mut().unwrap().active);
         });
         toggle(ui.model.clone(), cx);
         toggle(ui.model.clone(), cx);

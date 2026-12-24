@@ -129,7 +129,11 @@ impl SavedAppearance {
 
     /// Whether the desktop shows this theme as it is now, so applying it would change nothing.
     pub fn shows_edition(&self, theme: &Theme) -> bool {
-        self.desktop.theme == theme.into()
+        let shows_its_picture = self.wallpaper_pinned()
+            || self.background().map_or(theme.backgrounds.is_empty(), |name| {
+                theme.backgrounds.iter().any(|entry| entry == name)
+            });
+        self.desktop.theme == theme.into() && shows_its_picture
     }
 
     /// Theme IDs from the one applied last to the one applied longest ago.

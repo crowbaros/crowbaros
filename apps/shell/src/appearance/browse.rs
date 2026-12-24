@@ -91,16 +91,23 @@ impl Browser {
                 .map(str::to_owned)
         });
         let active = Self::saved_index(model);
-        let edited = catalog.zip(active).is_some_and(|(c, index)| {
-            let edition = ActiveTheme::from_theme(&themes[index], None);
-            (&edition.theme_name, edition.appearance, &edition.colors)
-                != (&c.active.theme_name, c.active.appearance, &c.active.colors)
-        });
         let pin = model
             .wallpaper_info
             .as_ref()
             .filter(|info| info.origin.pinned())
             .cloned();
+        let edited = catalog.zip(active).is_some_and(|(c, index)| {
+            let edition = ActiveTheme::from_theme(&themes[index], None);
+            let listed = &themes[index].backgrounds;
+            let shows_its_picture = pin.is_some()
+                || c.active
+                    .background
+                    .as_ref()
+                    .map_or(listed.is_empty(), |name| listed.contains(name));
+            !shows_its_picture
+                || (&edition.theme_name, edition.appearance, &edition.colors)
+                    != (&c.active.theme_name, c.active.appearance, &c.active.colors)
+        });
         let cursor = active.or_else(|| (!themes.is_empty()).then_some(0)).map(Choice::theme);
         Self {
             model: shared,

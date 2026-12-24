@@ -476,7 +476,7 @@ fn a_staged_theme_holds_only_safe_files_it_lists() {
 }
 
 #[test]
-fn deleting_the_theme_on_screen_moves_the_desktop_first_and_undo_restores_its_look() {
+fn deleting_the_theme_on_screen_moves_the_desktop_and_undo_restores_its_look() {
     for (id, tone) in [
         ("warm-paper", "nullkeel-light"),
         ("nord", "nullkeel-dark"),
@@ -507,6 +507,43 @@ fn deleting_the_theme_on_screen_moves_the_desktop_first_and_undo_restores_its_lo
     fs::write(home.store.active_path(), b"partial").unwrap();
     assert!(home.store.lock_appearance().is_err());
     assert_eq!(home.entry("nord").theme.version(), version);
+}
+
+#[test]
+fn a_theme_that_cannot_be_deleted_leaves_the_desktop_alone() {
+    let home = Home::new();
+    let own = home
+        .store
+        .save_custom_theme("Jetty", builtin::nord().colors, Appearance::Light, &[])
+        .unwrap();
+    home.edit("nord", |theme| theme.colors.accent = 0x0a5a6a);
+    let themes = home.store.user_themes_dir();
+    for id in [own.id.as_str(), "nord", "warm-paper"] {
+        home.store.apply_theme(id, None).unwrap();
+        let desktop = home.store.display_appearance().unwrap();
+        fs::set_permissions(&themes, fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = home.delete(id);
+        fs::set_permissions(&themes, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied, "{id}");
+        assert_eq!(home.store.display_appearance().unwrap(), desktop, "{id}");
+        assert!(home.store.list_themes().iter().any(|theme| theme.id == id), "{id}");
+    }
+}
+
+#[test]
+fn an_applied_theme_without_the_picture_on_screen_has_changed() {
+    let home = Home::new();
+    let mut theme = Theme::named("Jetty", Appearance::Dark, builtin::nord().colors).unwrap();
+    theme.backgrounds = vec!["one.png".into(), "two.png".into()];
+    home.save(&theme, &[("one.png", b"one"), ("two.png", b"two")], None)
+        .unwrap();
+    home.store.apply_theme("jetty", Some("two.png")).unwrap();
+    let shown = home.store.display_appearance().unwrap();
+    assert!(shown.shows_edition(&home.entry("jetty").theme));
+    home.edit("jetty", |theme| theme.backgrounds.reverse());
+    assert!(shown.shows_edition(&home.entry("jetty").theme));
+    home.edit("jetty", |theme| theme.backgrounds = vec!["one.png".into()]);
+    assert!(!shown.shows_edition(&home.entry("jetty").theme));
 }
 
 #[test]

@@ -242,7 +242,7 @@ impl AppearanceLock {
     }
 
     /// Remove a personal theme, or the edits of another theme and then hide it. If the desktop
-    /// shows it, the desktop moves to embedded Nullkeel in the same tone first.
+    /// shows it, the desktop then moves to embedded Nullkeel in the same tone.
     pub fn delete_theme(&mut self, id: &str, expected: &str) -> io::Result<DeletedTheme> {
         let entry = expected_entry(&self.store, id, expected)?;
         if entry.hidden {
@@ -261,6 +261,12 @@ impl AppearanceLock {
             Err(_) if personal => None,
             Err(error) => return Err(error),
         };
+        if let Some(decisions) = decisions {
+            self.store.save_decisions(&decisions)?;
+        }
+        if personal || entry.modified {
+            remove_bundle(&self.store, id)?;
+        }
         let mut desktop_theme = None;
         if self.current().is_theme(&entry.theme) {
             let theme = builtin::nullkeel(self.current().appearance());
@@ -275,12 +281,6 @@ impl AppearanceLock {
                 preferences: None,
             })?;
             desktop_theme = changed.then_some(theme.id);
-        }
-        if let Some(decisions) = decisions {
-            self.store.save_decisions(&decisions)?;
-        }
-        if personal || entry.modified {
-            remove_bundle(&self.store, id)?;
         }
         Ok(DeletedTheme {
             hidden: !personal,

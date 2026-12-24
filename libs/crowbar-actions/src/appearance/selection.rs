@@ -79,6 +79,14 @@ pub(super) enum Picture {
     Personal(PersonalPicture),
 }
 
+fn draws_its_picture(store: &ThemeStore, saved: &SavedAppearance, theme: &Theme) -> bool {
+    saved.wallpaper_info().is_none()
+        && saved.shows_edition(theme)
+        && saved
+            .background()
+            .is_none_or(|name| store.shipped_backgrounds(theme).iter().any(|shipped| shipped == name))
+}
+
 /// What a change will show, prepared from the saved desktop before the writer is taken.
 pub(super) struct Selection {
     pub(super) saved: SavedAppearance,
@@ -100,7 +108,7 @@ impl Selection {
             (Some(WallpaperChange::Personal(picture)), _) => Picture::Personal(picture.clone()),
             (None, None) => Picture::Keep,
             (None, Some(_)) if saved.wallpaper_pinned() => Picture::Keep,
-            (None, Some(theme)) if saved.wallpaper_info().is_none() && saved.shows_edition(theme) => Picture::Keep,
+            (None, Some(theme)) if draws_its_picture(&store, &saved, theme) => Picture::Keep,
             (wallpaper, Some(theme)) => own_picture(&store, &saved, theme, wallpaper)?,
             (wallpaper, None) => {
                 let applied = store.get_theme(saved.theme_id()).ok_or_else(|| {

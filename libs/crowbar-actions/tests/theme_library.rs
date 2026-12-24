@@ -335,6 +335,35 @@ fn applying_shows_the_picture_put_first_and_keeps_a_pinned_one() {
 }
 
 #[test]
+fn new_pictures_in_the_applied_theme_reach_the_desktop_when_it_is_applied_again() {
+    for (id, applied_first, picture) in [
+        (None, true, "Shore.bmp"),
+        (Some("nullkeel-dark"), true, "Shore.bmp"),
+        (Some("nullkeel-dark"), false, "Shore.bmp"),
+        (Some("nullkeel-dark"), true, "signal-feather.png"),
+    ] {
+        let home = Home::new();
+        let mut theme = id.map_or_else(|| home.save(&named("Shore")), |id| home.open(id));
+        let id = theme.id().unwrap().to_owned();
+        if applied_first {
+            apply(&home, &id);
+        }
+        while !theme.pictures().is_empty() {
+            theme.remove(0).unwrap();
+        }
+        let source = home.picture(picture, [20, 176, 200], [17, 68, 236]);
+        home.add(&mut theme, &source, PictureUse::Add);
+        home.save(&theme);
+        apply(&home, &id);
+        let shown = appearance::get(&home.paths).unwrap();
+        let listed = home.store().get_theme(&id).unwrap().backgrounds;
+        assert_eq!(shown.selected_background, listed.first().cloned(), "{id} {picture}");
+        assert_eq!(shown.wallpaper_origin, WallpaperKind::Bundled, "{id} {picture}");
+        assert!(!shown.theme_changed);
+    }
+}
+
+#[test]
 fn a_saved_theme_keeps_the_chosen_colors_and_pictures_after_their_files_move() {
     let home = Home::new();
     let source = home.picture("Sea Glass.bmp", [20, 176, 200], [17, 68, 236]);

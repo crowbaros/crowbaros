@@ -68,28 +68,6 @@ pub struct AppFiles {
     pub gtk4: FileStatus,
 }
 
-impl AppFiles {
-    pub fn check_writes(self) -> Result<(), String> {
-        let failed = [
-            ("Foot", self.foot),
-            ("Ghostty", self.ghostty),
-            ("GTK 3", self.gtk3),
-            ("GTK 4", self.gtk4),
-        ]
-        .into_iter()
-        .filter_map(|(name, status)| (status == FileStatus::Failed).then_some(name))
-        .collect::<Vec<_>>();
-        if failed.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "Appearance saved. Could not update {}. Run crowbar appearance sync to retry.",
-                failed.join(", ")
-            ))
-        }
-    }
-}
-
 impl AppearanceLock {
     /// Project only the current committed choice. A retry never publishes a revision.
     pub fn project_app_files(&self) -> AppFiles {

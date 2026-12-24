@@ -396,7 +396,10 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                     "--reduced-motion" => {
                         let val = take_val(&mut i)?;
-                        map.insert("reduced_motion".to_string(), Value::from(parse_bool(flag, &val)?));
+                        let reduced = Value::from(parse_bool(flag, &val)?);
+                        if map.insert("reduced_motion".into(), reduced).is_some() {
+                            return Err(ActionError::invalid_input("Supply --reduced-motion only once."));
+                        }
                     }
                     "--text-size" => {
                         let size = take_val(&mut i)?
