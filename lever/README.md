@@ -4057,6 +4057,8 @@ that reports each result go on and say that the person decides.
 A restart holds what has not arrived. Lever starts no turn for it, and the
 next turn the person starts gets the notice. [Stop](#stop) and
 [Stop group](#stop-group) cancel what has not arrived.
+[Codex and Claude Code as the parent](../docs/development/lever-result-notices-2026-12-24.md)
+show how each one takes a notice.
 
 #### Moving a parent
 

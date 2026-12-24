@@ -1717,6 +1717,29 @@ mod tests {
     }
 
     #[test]
+    fn what_lever_told_the_agent_leaves_the_answer_and_the_steers_whole() {
+        let mut turn = stub_turn(3, TurnState::Done);
+        turn.answer = "One.Two.Three.".into();
+        let told = |id: &str, at: u64, order: u64| serde_json::json!({"note":id,"text":"Lever told the Agent: “Check” finished.","told":{"at":at,"order":order}});
+        for note in [
+            serde_json::json!({"note":"first","text":"Cache warm"}),
+            told("second", 4, 2),
+            told("third", 8, 5),
+        ] {
+            turn.notes.push(serde_json::from_value(note).unwrap());
+        }
+        turn.steered
+            .push(serde_json::from_value(serde_json::json!({"text": "More", "at": 4, "order": 3})).unwrap());
+        let mut answer = Answer::new();
+        write_answer(&mut answer, &turn).unwrap();
+        answer.end().unwrap();
+        assert_eq!(
+            String::from_utf8(answer.transcript).unwrap(),
+            "One.\n> More\nTwo.Three.\n"
+        );
+    }
+
+    #[test]
     fn a_cut_text_lever_no_longer_has_as_it_was_stays_cut_with_an_ellipsis() {
         let (mut lever, handle, _quiet) = crate::connection::mock_lever(
             1,
