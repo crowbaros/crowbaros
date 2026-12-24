@@ -46,7 +46,7 @@ pub fn parse_cpu(text: &str) -> BTreeMap<String, CpuTime> {
 pub fn cpu_percent(before: CpuTime, after: CpuTime) -> Option<f64> {
     let total = after.total.checked_sub(before.total)?;
     let busy = after.busy.checked_sub(before.busy)?;
-    (total > 0 && busy <= total).then(|| 100.0 * busy as f64 / total as f64)
+    (total > 0 && busy <= total).then_some(100.0 * busy as f64 / total as f64)
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

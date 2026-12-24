@@ -689,7 +689,7 @@ impl Harness for FakeHarness {
                     let is_exited = matches!(ev, HarnessEvent::Exited);
                     taken.push(ev);
                     if is_exited {
-                        kept.extend(g.events.drain(..));
+                        kept.append(&mut g.events);
                         break;
                     }
                 } else {
