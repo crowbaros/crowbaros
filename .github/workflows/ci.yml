@@ -212,7 +212,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever", "Codex"]' || '["Crates"]') }}
+        suite: ${{ fromJSON(contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') && '["Crates", "Lever 1 of 3", "Lever 2 of 3", "Lever 3 of 3", "Codex"]' || '["Crates"]') }}
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
@@ -340,8 +340,9 @@ jobs:
           fi
 
       - name: Test Lever
-        if: matrix.suite == 'Lever'
+        if: startsWith(matrix.suite, 'Lever')
         env:
+          SUITE: ${{ matrix.suite }}
           RUST_TEST_THREADS: "8"
         run: |
           python3 -u .github/workflows/lever_tests.py
