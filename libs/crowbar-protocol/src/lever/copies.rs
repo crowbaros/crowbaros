@@ -126,7 +126,8 @@ pub struct ProjectCopyStatus {
     /// The thread that works in this copy. Another one cannot start there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_by: Option<CopyUser>,
-    /// Whether a launch or setup that has not finished holds this copy.
+    /// Whether another caller's launch, or setup that has not finished, holds
+    /// this copy.
     #[serde(default, skip_serializing_if = "is_false")]
     pub held: bool,
 }
@@ -180,7 +181,7 @@ pub struct WorkFolder {
     /// its own leaves them to the person.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<String>,
-    /// Threads at work here now that can change files.
+    /// Threads at work now that can change files here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writers: Vec<FolderWriter>,
 }
@@ -209,6 +210,9 @@ pub struct FolderWriter {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
     pub count: u32,
+    /// Whether it works in a folder that contains this one.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub around: bool,
 }
 
 impl FolderWriter {
@@ -219,7 +223,12 @@ impl FolderWriter {
     pub fn notice(&self) -> String {
         let title = on_one_line(&self.title);
         let Some(first) = self.files.first() else {
-            return format!("“{title}” is working here. Lever can’t tell which files it will change.");
+            let place = if self.around {
+                "in a folder that contains this one"
+            } else {
+                "here"
+            };
+            return format!("“{title}” is working {place}. Lever can’t tell which files it will change.");
         };
         let first = on_one_line(first);
         let files = match self.count {
@@ -232,29 +241,29 @@ impl FolderWriter {
 }
 
 impl WorkFolder {
-    /// How many others work in this folder, where there is no room for more.
+    /// How many others can change this folder, where there is no room for more.
     pub fn others_counted(&self) -> Option<String> {
         let who = match self.writers.len() {
             0 => return None,
-            1 => "1 other thread is".to_owned(),
-            n => format!("{n} other threads are"),
+            1 => "1 other thread".to_owned(),
+            n => format!("{n} other threads"),
         };
         Some(format!(
-            "{who} working here. Lever can’t tell whether your edits will meet."
+            "{who} can change files here now. Lever can’t tell whether your edits will meet."
         ))
     }
 
-    /// Who else works in this folder, or none when nobody does.
+    /// Who else can change this folder now, or none when nobody can.
     pub fn others(&self) -> Option<String> {
         match self.writers.as_slice() {
             [] => None,
             [one] => Some(one.notice()),
             [first, rest @ ..] => {
                 let others = match rest.len() {
-                    1 => "1 other thread is".to_owned(),
-                    n => format!("{n} other threads are"),
+                    1 => "1 other thread".to_owned(),
+                    n => format!("{n} other threads"),
                 };
-                Some(format!("{} {others} working here too.", first.notice()))
+                Some(format!("{} {others} can change files here too.", first.notice()))
             }
         }
     }
@@ -356,6 +365,7 @@ mod tests {
             title: title.into(),
             files: files.iter().map(|file| (*file).to_owned()).collect(),
             count,
+            around: false,
         }
     }
 
@@ -390,6 +400,13 @@ mod tests {
             folder.writers = vec![writer("Fix it", files, count)];
             assert_eq!(folder.others().as_deref(), Some(says));
         }
+        folder.writers[0] = FolderWriter {
+            around: true,
+            ..writer("Fix it", &[], 0)
+        };
+        let says =
+            "“Fix it” is working in a folder that contains this one. Lever can’t tell which files it will change.";
+        assert_eq!(folder.others().as_deref(), Some(says));
         for others in 1..4 {
             folder.writers.push(writer("a\nb\u{1b}", &["c\td"], 1));
             let says = folder.others().unwrap();

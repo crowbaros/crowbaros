@@ -29,6 +29,7 @@ use crate::harness::REVIEW_ACCESS;
 use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory, Switches};
 use crate::log::Log;
 use crate::mcp::Delivery;
+use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
     HandoffKind, NewThread, QueuedFolder, QueuedRecord, ReviewFolder, ReviewPlan, ReviewReturn, TaskEvidence,
@@ -1482,10 +1483,11 @@ impl Service {
             return;
         };
         let request = &mut send.request;
-        let beside = self.first_copy_is_free(&result);
+        let limits = self.check_first_copy(&result);
         let checked_copy = result.checked_copy.as_ref();
+        request.copy_limits = limits.as_ref().ok().cloned().flatten();
         send.refused = match result.destination {
-            Some(Ok(_)) if beside.is_err() => beside.err(),
+            Some(Ok(_)) if limits.is_err() => limits.err(),
             Some(Ok(folders)) if request.catalog_folder == Some(FolderFingerprint::checked(&folders)) => {
                 if let Some(thread) = &request.thread {
                     self.checked_thread_folder(thread, cwd, &folders, checked_copy).err()
@@ -1634,7 +1636,7 @@ impl Service {
                     },
                 );
             }
-            return self.send_or_query_inner(client, request, None, None, log);
+            return self.send_or_query_inner(client, request, None, None, None, log);
         }
         let cwd = if let Some((thread, instance, mode)) = selection(&request) {
             if let Err((code, message)) =
@@ -1702,9 +1704,10 @@ impl Service {
         result: ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        if let Err(outcome) = self.first_copy_is_free(&result) {
-            return outcome;
-        }
+        let limits = match self.check_first_copy(&result) {
+            Ok(limits) => limits,
+            Err(outcome) => return outcome,
+        };
         let checked_copy = result.checked_copy.as_ref();
         match result.destination {
             Some(Ok(folders)) => {
@@ -1749,10 +1752,13 @@ impl Service {
                     }
                 }
                 match request {
-                    DirectoryRequest::Client(request) => self.send_or_query(client, *request, Some(&folders), log),
+                    DirectoryRequest::Client(request) => {
+                        self.send_or_query_inner(client, *request, Some(&folders), None, limits, log)
+                    }
                     DirectoryRequest::Send(mut request) => {
                         request.catalog_folder = Some(FolderFingerprint::checked(&folders));
                         request.retry_folders = Some(folders);
+                        request.copy_limits = limits;
                         self.send_from_client(client, &request, None, None, log)
                     }
                 }
@@ -1765,12 +1771,12 @@ impl Service {
         }
     }
 
-    fn first_copy_is_free(&self, result: &ProjectResult) -> Result<(), RequestOutcome> {
+    fn check_first_copy(&self, result: &ProjectResult) -> Result<Option<CopyLimits>, RequestOutcome> {
         let (Some((copy, _)), Some(others)) = (&result.checked_copy, &result.other_working_folders) else {
-            return Ok(());
+            return Ok(None);
         };
         match self.recorded().free_copy(copy) {
-            Ok(now) if now.is_subset(others) => Ok(()),
+            Ok(now) if now.is_subset(others) => result.copy_limits(self),
             Ok(_) => Err(error_outcome(
                 ErrorCode::ProjectError,
                 "Another thread started while the copy was checked. Try again.",
@@ -1792,10 +1798,11 @@ impl Service {
             Some(Err(error)) => return error_outcome(error.code(), error.message()),
             None => None,
         };
-        if let Err(outcome) = self.first_copy_is_free(result) {
-            return outcome;
-        }
-        self.send_or_query_inner(client, request, checked_folders, Some((folders, result)), log)
+        let limits = match self.check_first_copy(result) {
+            Ok(limits) => limits,
+            Err(outcome) => return outcome,
+        };
+        self.send_or_query_inner(client, request, checked_folders, Some((folders, result)), limits, log)
     }
 
     fn send_or_query(
@@ -1805,7 +1812,7 @@ impl Service {
         folders: Option<&[Folder]>,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.send_or_query_inner(client, request, folders, None, log)
+        self.send_or_query_inner(client, request, folders, None, None, log)
     }
 
     fn send_or_query_inner(
@@ -1814,6 +1821,7 @@ impl Service {
         request: ClientRequest,
         folders: Option<&[Folder]>,
         review_check: Option<(&ReviewFolders, &ProjectResult)>,
+        copy_limits: Option<CopyLimits>,
         log: &mut Log,
     ) -> RequestOutcome {
         use super::catalog::CatalogDirectory;
@@ -1973,6 +1981,7 @@ impl Service {
                     text,
                     cwd,
                     workspace,
+                    copy_limits,
                     instance,
                     mode,
                     model,

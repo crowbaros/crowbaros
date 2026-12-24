@@ -240,31 +240,82 @@ fn a_project_that_starts_in_copies_waits_for_a_choice() {
 
 #[test]
 fn limits_on_the_original_folder_hold_in_its_copy() {
-    let mut desk = Desk::new();
-    let folder = desk.folder("Book");
-    let project = desk.open(&folder);
-    let copy = desk.copy(json!({"project":project,"key":"draft"}));
-    let rules = json!([{"folder":folder,"allowed":[]}]);
-    let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
-    let saved = desk.svc.handle_request(1, true, false, &set, &mut desk.log).reply;
-    assert!(saved.is_none_or(|reply| reply["reply"] == "ok"));
-    project_reply(&mut desk.svc, &mut desk.log, 1);
-    let refused = desk.call(&first(
-        &project,
-        &folder,
-        json!({"type":"existing_copy","id":copy["id"]}),
-    ));
-    assert_eq!(refused["code"], "refused", "{refused}");
-    assert!(
-        refused["message"]
-            .as_str()
+    for linked in [false, true] {
+        let mut desk = Desk::new();
+        let folder = desk.folder("Book");
+        let link = desk.home.0.join("Link");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        let project = desk.open(&folder);
+        let copy = desk.copy(json!({"project":project,"key":"draft"}));
+        let request = first(&project, &folder, json!({"type":"existing_copy","id":copy["id"]}));
+        let mut expected = json!([]);
+        for (allowed, code) in [(json!([]), "refused"), (json!(["fake"]), "")] {
+            let rules = json!([{"folder":if linked { &link } else { &folder },"allowed":allowed}]);
+            let set = json!({"op":"set-project-delegation","expected":expected,"projects":rules});
+            let saved = desk
+                .svc
+                .handle_request(1, true, false, &set, &mut desk.log)
+                .reply
+                .unwrap_or_else(|| project_reply(&mut desk.svc, &mut desk.log, 1));
+            assert_eq!(saved["reply"], "ok", "{saved}");
+            expected = rules;
+            let answer = desk.call(&request);
+            if code.is_empty() {
+                assert_eq!(answer["reply"], "sent", "{answer}");
+                continue;
+            }
+            assert_eq!(answer["code"], code, "{answer}");
+            let says = answer["message"].as_str().unwrap();
+            assert!(says.contains("not allowed in this project"), "{answer}");
+            assert!(desk.threads().is_empty());
+            let listed = desk.call(&json!({"op":"project-copies","project":project}));
+            assert!(listed["copies"][0].get("used_by").is_none());
+        }
+    }
+}
+
+#[test]
+fn a_copy_is_held_exactly_when_a_first_message_there_is_refused() {
+    for (caller, held) in [("", false), ("another-thread", true)] {
+        let mut desk = Desk::new();
+        let folder = desk.folder("Book");
+        let project = desk.open(&folder);
+        let copy = desk.copy(json!({"project":project,"key":"draft"}));
+        let id = copy["id"].as_str().unwrap();
+        rusqlite::Connection::open(&desk.database)
             .unwrap()
-            .contains("not allowed in this project"),
-        "{refused}"
+            .execute(
+                "INSERT INTO launch_requests(caller,request_id,digest,preparing_copy) VALUES (?1,'refused',x'',?2)",
+                [caller, id],
+            )
+            .unwrap();
+        let listed = desk.call(&json!({"op":"project-copies","project":project}));
+        assert_eq!(listed["copies"][0]["held"] == true, held, "{listed}");
+        let sent = desk.call(&first(&project, &folder, json!({"type":"existing_copy","id":id})));
+        assert_eq!(sent["reply"] == "error", held, "{sent}");
+    }
+}
+
+#[test]
+fn a_folder_names_a_thread_that_works_around_it_but_not_one_that_works_at_home() {
+    let mut desk = Desk::new();
+    let all = desk.folder("Mono");
+    let folder = desk.folder("Mono/app");
+    desk.folder("Mono/apple");
+    let project = desk.open(&folder);
+    desk.work_in(&all.join("apple"), "Fix the name", "full-access");
+    desk.work_in(&all, "Only look", "plan");
+    desk.work_in(
+        &PathBuf::from(std::env::var("HOME").unwrap()),
+        "Tidy my notes",
+        "full-access",
     );
-    assert!(desk.threads().is_empty());
-    let listed = desk.call(&json!({"op":"project-copies","project":project}));
-    assert!(listed["copies"][0].get("used_by").is_none());
+    assert!(desk.visit(&project).get("writers").is_none());
+    let writer = desk.work_in(&all, "Rework everything", "full-access");
+    assert_eq!(
+        desk.visit(&project)["writers"],
+        json!([{"thread":writer,"title":"Rework everything","count":0,"around":true}])
+    );
 }
 
 #[test]

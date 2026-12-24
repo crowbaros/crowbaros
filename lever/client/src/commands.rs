@@ -1061,11 +1061,12 @@ pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Resul
     eprintln!("To retry this launch, use --key {}", plain(&key));
     request.request_id = Some(key);
     let named = request.project.is_some();
+    let chosen = matches!(request.workspace, Some(LaunchWorkspace::ExistingCopy { .. }));
     if !crate::places::settle(lever, &mut request)? {
         return Ok(Ended::Failed);
     }
-    let copy = match &request.workspace {
-        Some(LaunchWorkspace::ExistingCopy { id, .. }) => id.clone(),
+    let made = match &request.workspace {
+        Some(LaunchWorkspace::ExistingCopy { id, .. }) if !chosen => id.clone(),
         _ => None,
     };
     let reply = lever.request(&ClientRequest::LaunchThread(request))?;
@@ -1073,7 +1074,7 @@ pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Resul
         if refused(&reply) == Some(&ErrorCode::InvalidRequest) && named {
             eprintln!("Use crowbar-agent projects to check project IDs and folders.");
         }
-        if let Some(copy) = copy {
+        if let Some(copy) = made {
             eprintln!("The copy is kept. Start there with --use-copy {}", plain(&copy));
         }
         return Ok(Ended::Failed);

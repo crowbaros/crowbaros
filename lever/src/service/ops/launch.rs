@@ -3,11 +3,11 @@ use super::{
     SendRequest, SendTarget, Service, ThreadChange, TurnDispatch, TurnFiles, WireReply, error_outcome, store_failed,
     thread_updated,
 };
+use crate::project::copies::CopyLimits;
 use crate::project::{FolderFingerprint, ProjectError};
 use crate::service::workspace::Workspace;
 use crate::store::LaunchRecord;
 use crowbar_protocol::lever::{ClientRequest, LaunchWorkspace, ThreadLaunch, ThreadState, thread_link};
-use std::path::Path;
 
 impl Service {
     pub(super) fn launch_prompt(
@@ -33,20 +33,16 @@ impl Service {
                 record.project_baseline.map(str::to_owned),
             ),
             _ if target.new_thread => {
-                let Some((project, id)) = request.first_copy() else {
+                if request.first_copy().is_none() {
                     return Ok(None);
-                };
-                let copy = self
-                    .recorded()
-                    .managed_copy(project, id)
+                }
+                let allowed = request
+                    .copy_limits
+                    .as_ref()
+                    .ok_or_else(CopyLimits::unchecked)
+                    .and_then(|limits| limits.permits(self.project_revision(), &target.instance_id))
                     .map_err(|error| error_outcome(error.code(), error.message()))?;
-                let limited = self.project_delegation().iter().any(|rule| {
-                    [&copy.source.path, &copy.working.path]
-                        .into_iter()
-                        .any(|path| Path::new(path).starts_with(&rule.folder))
-                        && !rule.allowed.contains(&target.instance_id)
-                });
-                if limited {
+                if !allowed {
                     return Err(error_outcome(
                         ErrorCode::Refused,
                         &format!(

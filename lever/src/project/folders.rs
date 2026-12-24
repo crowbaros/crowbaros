@@ -582,7 +582,7 @@ pub(crate) struct ThreadAtWork {
 }
 
 impl ThreadAtWork {
-    fn in_folder(&self, folder: &Path) -> Option<FolderWriter> {
+    fn in_folder(&self, folder: &Path, home: &Path) -> Option<FolderWriter> {
         let mut files: Vec<_> = self
             .files
             .iter()
@@ -595,10 +595,10 @@ impl ThreadAtWork {
                 }
             })
             .collect();
-        let here = Path::new(&self.cwd)
-            .canonicalize()
-            .is_ok_and(|cwd| cwd.starts_with(folder));
-        if !here && files.is_empty() {
+        let cwd = Path::new(&self.cwd).canonicalize().ok();
+        let here = cwd.as_ref().is_some_and(|cwd| cwd.starts_with(folder));
+        let around = !here && cwd.is_some_and(|cwd| folder.starts_with(&cwd) && cwd != home);
+        if !here && !around && files.is_empty() {
             return None;
         }
         let count = files.len() as u32;
@@ -608,6 +608,7 @@ impl ThreadAtWork {
             title: self.title.clone(),
             files,
             count,
+            around,
         })
     }
 }
@@ -622,15 +623,16 @@ pub(crate) struct FolderVisit {
 }
 
 impl FolderVisit {
-    fn check(self) -> Result<WorkFolder, ProjectError> {
+    fn check(self, home: &Path) -> Result<WorkFolder, ProjectError> {
         copies::verify(&self.folder)?;
         let path = Path::new(&self.folder.path);
+        let home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
         Ok(WorkFolder {
             git: copies::starts(path).unwrap_or_default(),
             writers: self
                 .at_work
                 .iter()
-                .filter_map(|thread| thread.in_folder(path))
+                .filter_map(|thread| thread.in_folder(path, &home))
                 .collect(),
             project: self.project,
             copy_by_default: self.copy_by_default,
@@ -760,7 +762,7 @@ impl FolderJob {
                     .map(|folders| FolderFingerprint::checked(&folders));
                 CheckedFolders::Move(request, CheckedMove { folders, origin }, returning)
             }
-            Self::Visit(visit) => CheckedFolders::Visited(Box::new(visit.check()?)),
+            Self::Visit(visit) => CheckedFolders::Visited(Box::new(visit.check(home)?)),
             Self::InspectCopies(page, uses) => CheckedFolders::Copies {
                 copies: page
                     .copies

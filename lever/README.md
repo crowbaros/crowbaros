@@ -5919,8 +5919,9 @@ List up to 16 copies, newest first. Each entry has `copy`,
 `source_available` and `working_available`. The two checks verify the
 folder identities on disk. `used_by` has the `thread` and `title` of the
 thread that works in the copy, archived threads included. `held` is `true`
-while a launch or its setup has not finished there. A thread can start only
-in a copy with neither. Keep unavailable copies visible. Send the
+while a launch by another caller, or setup, has not finished there. A copy
+that your own refused launch left is free. A thread can start only in a copy
+with neither. Keep unavailable copies visible. Send the
 returned `before` value to get the next page, or supply `id` alone with
 `project` to inspect one copy. A project with no copies returns an
 empty list.
@@ -5999,9 +6000,10 @@ its folders. A folder that is missing or was replaced gives `project-error`.
   It lists what a
   [copy](#create-project-copy-project-copies-cancel-project-copy) can start
   from, with up to 256 local branches. Lever doesn't fetch.
-- `writers` lists the threads at work there now, in the folder or a subfolder,
-  that can change files. Threads in Plan or read-only access are left out.
-  A thread elsewhere is listed once it changed a file here. `files` names up
+- `writers` lists the threads at work now that can change files here. They
+  work in the folder, in a subfolder or in a folder that contains it, which
+  sets `around` to `true`. Threads in Plan or read-only access are left out.
+  A thread at home or elsewhere is listed once it changed a file here. `files` names up
   to eight of `count` files that its harness
   [said it changed](#overlapping-edits) in this turn or that it was given.
   No harness reports what a command changes, so Lever can't tell whether the

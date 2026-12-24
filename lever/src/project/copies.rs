@@ -43,6 +43,32 @@ pub(crate) struct CopyPage {
     pub(crate) before: Option<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct CopyLimits {
+    revision: u64,
+    allowed: Option<Vec<String>>,
+}
+
+impl CopyLimits {
+    pub(crate) fn new(revision: u64, allowed: Option<Vec<String>>) -> Self {
+        Self { revision, allowed }
+    }
+
+    pub(crate) fn unchecked() -> ProjectError {
+        ProjectError::Filesystem(
+            "Lever could not check which harnesses this copy allows. Check the project’s folders and try again.".into(),
+        )
+    }
+
+    pub(crate) fn permits(&self, revision: u64, instance: &str) -> Result<bool> {
+        if self.revision != revision {
+            return Err(Self::unchecked());
+        }
+        let named = |ids: &Vec<String>| ids.iter().any(|id| id == instance);
+        Ok(self.allowed.as_ref().is_none_or(named))
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct CopyUse {
     pub(crate) used_by: Option<CopyUser>,

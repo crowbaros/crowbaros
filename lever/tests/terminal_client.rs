@@ -2712,7 +2712,38 @@ fn a_terminal_launch_shows_the_copy_it_made_before_it_sends_and_never_falls_back
     assert!(!listed.out.contains("Copy from"), "{listed:?}");
     let taken = lab.run(&["launch", "Book", "--use-copy", id, "Do not send"], "");
     assert_eq!(taken.status, 1, "{taken:?}");
+    assert!(!taken.err.contains("The copy is kept"), "{taken:?}");
     assert_eq!(only_thread(&lab), thread);
+
+    let made = lab.run(
+        &[
+            "launch",
+            "Book",
+            "--copy",
+            "current",
+            "--model",
+            "missing",
+            "Do not send",
+        ],
+        "",
+    );
+    assert_eq!(made.status, 1, "{made:?}");
+    let kept = made.err.rsplit("--use-copy ").next().unwrap().trim();
+    let refused = query(
+        json!({"op":"launch-thread","project":project,"request_id":"refused","model":"missing",
+        "workspace":{"type":"copy"},"message":"Do not send"}),
+    );
+    assert_eq!(refused["code"], "invalid-model", "{refused}");
+    let copies = query(json!({"op":"project-copies","project":project}))["copies"].clone();
+    let free: Vec<_> = copies
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row.get("used_by").is_none())
+        .collect();
+    assert_eq!(free.len(), 2, "{copies}");
+    assert!(free.iter().any(|row| row["copy"]["id"] == kept), "{made:?}");
+    assert!(free.iter().all(|row| row.get("held").is_none()), "{copies}");
 
     let beside = lab.run(&["launch", "Book", "--folder", art.to_str().unwrap()], "");
     assert_eq!(beside.status, 0, "{beside:?}");

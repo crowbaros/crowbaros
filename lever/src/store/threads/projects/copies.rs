@@ -142,14 +142,9 @@ impl Store {
                         },
                     )
                     .optional()?;
-                let reserved = self.conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1)",
-                    [&copy.id],
-                    |row| row.get::<_, bool>(0),
-                )?;
                 Ok(CopyUse {
                     used_by,
-                    held: reserved || self.setup_open(copy)?,
+                    held: self.copy_reserved(&copy.id, None)? || self.setup_open(copy)?,
                 })
             })
             .collect()
@@ -376,16 +371,20 @@ impl Store {
         Ok(Box::new(copy))
     }
 
+    fn copy_reserved(&self, id: &str, caller: Option<&str>) -> Result<bool, ProjectError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1 AND caller<>?2)",
+            params![id, caller.unwrap_or_default()],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(in crate::store::threads) fn check_copy_reservation(
         &self,
         id: &str,
         caller: Option<&str>,
     ) -> Result<(), ProjectError> {
-        if self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM launch_requests WHERE preparing_copy=?1 AND caller<>?2)",
-            params![id, caller.unwrap_or_default()],
-            |row| row.get::<_, bool>(0),
-        )? {
+        if self.copy_reserved(id, caller)? {
             return Err(invalid(
                 "Another caller reserved this copy. Retry the original launch or choose another copy.",
             ));
