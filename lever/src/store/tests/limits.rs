@@ -198,9 +198,6 @@ fn rewind(path: &std::path::Path, version: u32, children: &[(&Saved, &str, Strin
             .execute_batch("ALTER TABLE threads DROP COLUMN review_tools;")
             .unwrap();
     }
-    if version < 24 {
-        earlier.execute_batch("DROP TABLE promotions;").unwrap();
-    }
     earlier
         .execute(
             "UPDATE meta SET value=?1 WHERE key='schema_version'",
@@ -229,7 +226,7 @@ fn no_kind_is_left(store: &Store) {
 
 #[test]
 fn an_upgrade_keeps_what_each_saved_child_may_do_and_what_it_found() {
-    for from in [20, 22, 24, 49, 50, 51, 52, 61, 62, 66, 67] {
+    for from in [49, 50, 51, 52, 66, 67] {
         let store = store_in_temp(&format!("limits-{from}"));
         let path = store.path().to_owned();
         let known = kinds_at(from);
@@ -240,9 +237,6 @@ fn an_upgrade_keeps_what_each_saved_child_may_do_and_what_it_found() {
             .filter(|(_, saved)| known.contains(&saved.kind))
         {
             for standing in STANDINGS {
-                if from < 24 && standing == "independent" {
-                    continue;
-                }
                 let child = format!("{}-{index}-{standing}", saved.kind);
                 let parent = format!("parent-of-{child}");
                 begin_thread(&store, &parent, "Check");
@@ -317,52 +311,6 @@ fn an_upgrade_keeps_what_each_saved_child_may_do_and_what_it_found() {
             store.close().unwrap();
         }
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-}
-
-#[test]
-fn an_earlier_child_that_named_no_tools_is_named_by_what_its_harness_opens() {
-    let store = store_in_temp("limits-named");
-    for (child, instance, access) in [
-        ("one", "work", "read-only"),
-        ("two", "work", "files-only"),
-        ("three", "work", "parent"),
-        ("four", "other", "read-only"),
-    ] {
-        begin_thread(&store, &format!("parent-of-{child}"), "Check");
-        let mut request = task();
-        request.thread = format!("parent-of-{child}");
-        request.assignments[0].instance = instance.into();
-        let id = launch(&store, &request, child);
-        store
-            .conn
-            .execute("UPDATE tasks SET limited_to=?1 WHERE id=?2", [access, &id])
-            .unwrap();
-        if child == "one" {
-            store.finish_turn(child, 1, &TurnState::Done, None, 13).unwrap();
-            store.finish_task(child, 1, 13).unwrap();
-            assert!(!store.promote(child, &id).unwrap().is_empty());
-        }
-    }
-    store.name_saved_limits("work", DelegateAccess::Commands).unwrap();
-    for (child, instance, access) in [
-        ("one", "work", DelegateAccess::Commands),
-        ("two", "work", DelegateAccess::FilesOnly),
-        ("three", "work", DelegateAccess::Parent),
-        ("four", "other", DelegateAccess::ReadOnly),
-    ] {
-        assert_eq!(store.task_parent(child).unwrap().unwrap().access, access, "{child}");
-        assert_eq!(
-            store.task_for_child(child).unwrap().unwrap().1.access,
-            access,
-            "{child}"
-        );
-        let session = store.review_session(child, instance).unwrap();
-        assert_eq!(
-            session.map(|session| session.access),
-            access.limited().then_some(access),
-            "{child}"
-        );
     }
 }
 

@@ -542,23 +542,6 @@ impl Store {
             .transpose()
     }
 
-    pub(crate) fn name_saved_limits(&self, instance: &str, limit: DelegateAccess) -> Result<(), String> {
-        self.all_or_none("name what earlier children may do", || {
-            for table in ["tasks", "promotions"] {
-                self.conn
-                    .execute(
-                        &format!(
-                            "UPDATE {table} SET limited_to=?1
-                             WHERE limited_to='read-only' AND instance=?2 AND child_thread IS NOT NULL"
-                        ),
-                        params![limit.id(), instance],
-                    )
-                    .map_err(|e| format!("could not name what earlier children may do: {e}"))?;
-            }
-            Ok(())
-        })
-    }
-
     fn saved_limit(&self, child: &str) -> Result<DelegateAccess, String> {
         self.conn
             .query_row(

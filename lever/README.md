@@ -3145,8 +3145,7 @@ its source. A thread [gives a task](#delegate) through the Agent or a terminal.
 
 Tasks saved before every delegate was given its work the same way still open,
 show their results and keep the access they had. One that was given its own
-windows for a turn keeps read-only commands and has no windows. One that could
-only read and did not say with which tools shows those its harness gives it.
+windows for a turn keeps read-only commands and has no windows.
 
 While a group has unfinished tasks and still reports to the parent, the
 parent’s first `tasks` page carries `parent_activity`.

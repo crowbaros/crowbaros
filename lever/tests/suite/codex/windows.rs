@@ -401,17 +401,16 @@ fn a_saved_desktop_task_opens_with_read_only_commands_and_no_windows() {
         }
         desk.lever.kill_and_wait();
         let db = rusqlite::Connection::open(desk.lever.state.join("lever.sqlite")).unwrap();
-        let tools = if interrupted { "NULL" } else { "'commands'" };
-        db.execute_batch(&format!(
+        db.execute_batch(
             "ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'desktop';
              ALTER TABLE promotions ADD COLUMN kind TEXT NOT NULL DEFAULT 'desktop';
              ALTER TABLE threads ADD COLUMN review_tools TEXT;
              UPDATE turns SET origin='desktop' WHERE origin='assignment';
-             UPDATE threads SET review_tools={tools} WHERE id IN (SELECT child_thread FROM tasks);
+             UPDATE threads SET review_tools='commands' WHERE id IN (SELECT child_thread FROM tasks);
              DROP INDEX tasks_with_parent_access;
              ALTER TABLE tasks DROP COLUMN limited_to;
-             ALTER TABLE promotions DROP COLUMN limited_to;"
-        ))
+             ALTER TABLE promotions DROP COLUMN limited_to;",
+        )
         .unwrap();
         drop(db);
         let _ = fs::remove_file(dir.0.join("hold-review"));

@@ -849,6 +849,8 @@ fn a_v22_child_keeps_its_receipt_and_can_be_reassigned_after_upgrading() {
     old.execute_batch(
         "ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research'));
          UPDATE task_groups SET kind='research';
+         ALTER TABLE threads ADD COLUMN review_tools TEXT;
+         UPDATE threads SET review_tools=(SELECT limited_to FROM tasks WHERE child_thread=threads.id);
          DROP TABLE promotions;
          DROP INDEX tasks_with_parent_access;
          UPDATE meta SET value='22' WHERE key='schema_version';

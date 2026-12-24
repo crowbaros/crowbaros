@@ -854,9 +854,6 @@ impl Service {
             let _ = captures.ensure_worker();
         }
         let settings = instances.settings_error().is_none().then(|| instances.settings());
-        for instance in settings.iter().flat_map(|settings| &settings.instances) {
-            let _ = store.name_saved_limits(&instance.id, crate::factory::unnamed_tools(instance.kind));
-        }
         let mut catalog = CatalogState::restore(&store, settings);
         if settings.is_some() && !instances.checking() {
             for inst in instances.settings().enabled_instances() {
