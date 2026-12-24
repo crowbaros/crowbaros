@@ -3,6 +3,7 @@ use super::super::state::{ModePick, SettingPick};
 use super::super::types::AgentCommand;
 use super::*;
 use crate::agent::slash::{self, Menu, Resolve, Run, Take};
+use crowbar_protocol::lever::CopyStart;
 
 impl AgentController {
     pub(super) fn acknowledge_message(&mut self, thread: &str, open: bool) -> Option<String> {
@@ -399,7 +400,7 @@ impl AgentController {
         if self.state.stopping(self.stopping_threads()) || self.asks.question_prompt(&self.state).is_some() {
             return;
         }
-        if self.in_hand.forks.folders_for(&self.state).is_some() {
+        if self.folder_picker_open() {
             self.refuse("Finish choosing the working folder before sending.".into(), effects);
             return;
         }
@@ -488,6 +489,7 @@ impl AgentController {
                 AgentCommand::Send {
                     draft_key: None,
                     project: None,
+                    workspace: None,
                     thread: self.state.thread().map(str::to_owned),
                     instance: None,
                     text,
@@ -530,6 +532,17 @@ impl AgentController {
         if let Some(problem) = self.state.draft_problem() {
             self.refuse(problem, effects);
             return;
+        }
+        if let Some(place) = self.work_place() {
+            if let Some(problem) = place.workspace.blocker() {
+                self.refuse(format!("{problem}."), effects);
+                return;
+            }
+            if place.undecided {
+                self.folder_action(super::FolderAction::Create(CopyStart::Current), effects);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
+                return;
+            }
         }
         if self.state.no_models_available() {
             self.state.report_no_models_available();
@@ -669,6 +682,7 @@ impl AgentController {
                     project.start = project.start.for_send(self.state.inherited_instance(None));
                     Box::new(project)
                 }),
+                workspace: self.composer.workspace(&self.state).cloned().map(Box::new),
                 thread,
                 instance,
                 text,

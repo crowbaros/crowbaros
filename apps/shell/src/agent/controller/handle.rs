@@ -357,6 +357,7 @@ impl AgentController {
             self.in_hand.organization.dismiss();
         }
         self.mark_visible_thread_seen(&mut effects);
+        self.tend_work_folders(&mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects.append(&mut guidance);
         effects
@@ -805,6 +806,7 @@ impl AgentController {
         let previous_targets = self.mark_revision();
         let was_stopping = self.stopping();
         self.in_hand.on_event(&event, &mut effects);
+        self.hear_work_folders(&event, &mut effects);
         let (error_code, error_request) = match &event {
             AgentEvent::Error { code, request, .. } => (Some(code.clone()), request.clone()),
             _ => (None, None),
@@ -1171,7 +1173,7 @@ impl AgentController {
             && !self.state.needs_first_run_card()
             && !self.in_hand.confirm_delete()
             && !self.confirm_promotion()
-            && !self.fork_folders_open()
+            && !self.folder_picker_open()
     }
 
     pub(crate) fn accepts_input(&self, pending: &super::PendingIntake) -> bool {
@@ -1187,7 +1189,7 @@ impl AgentController {
             || !self.state.connected()
             || self.in_hand.confirm_delete()
             || self.project_form_open()
-            || self.fork_folders_open()
+            || self.folder_picker_open()
         {
             return false;
         }
@@ -1226,7 +1228,7 @@ impl AgentController {
 
     /// Whether `AgentIntent::Dismiss` would navigate from a delegated child back to its parent.
     pub(crate) fn dismiss_returns_to_parent(&self) -> bool {
-        !self.fork_folders_open()
+        !self.folder_picker_open()
             && !self.unfolded.header_menu
             && !self.shares.share_menu_open()
             && !self.in_hand.confirm_delete()
@@ -1268,6 +1270,7 @@ impl AgentController {
         {
             self.keep_selection();
         }
+        self.tend_work_folders(&mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects
     }
@@ -1531,8 +1534,8 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::Dismiss => {
-                if self.in_hand.forks.folders_for(&self.state).is_some() {
-                    self.apply_action(ThreadAction::ForkFolder(super::FolderAction::Close), &mut effects);
+                if self.folder_picker_open() {
+                    self.apply_action(ThreadAction::WorkFolder(super::FolderAction::Close), &mut effects);
                 } else if self.unfolded.header_menu {
                     self.unfolded.header_menu = false;
                     effects.push(AgentEffect::NotifyDrawer);

@@ -196,7 +196,7 @@ fn a_folder_choice_uses_the_saved_project_and_rechecks_before_releasing_the_draf
         json!({"reply":"projects","projects":[{"id":"one","name":"Site","primary":"/work/site"}]}),
     );
     ctrl.handle_intent(AgentIntent::DraftChanged("Edit a copy".into()));
-    let show = act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Show));
+    let show = act(&mut ctrl, ThreadAction::WorkFolder(FolderAction::Show));
     assert!(has_command(
         &show,
         |cmd| matches!(cmd,AgentCommand::ProjectCopies(q) if q.project=="one" && q.before.is_none())
@@ -209,13 +209,16 @@ fn a_folder_choice_uses_the_saved_project_and_rechecks_before_releasing_the_draf
         &mut ctrl,
         json!({"reply":"project-copies","copies":[],"before":"earlier"}),
     );
-    let more = act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::More));
+    let more = act(&mut ctrl, ThreadAction::WorkFolder(FolderAction::More));
     assert!(has_command(
         &more,
         |cmd| matches!(cmd,AgentCommand::ProjectCopies(q) if q.before.as_deref()==Some("earlier"))
     ));
     receive(&mut ctrl, json!({"reply":"project-copies","copies":[]}));
-    let make = act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Create));
+    let make = act(
+        &mut ctrl,
+        ThreadAction::WorkFolder(FolderAction::Create(crowbar_protocol::lever::CopyStart::Current)),
+    );
     let key = make
         .iter()
         .find_map(|effect| match effect {
@@ -227,32 +230,38 @@ fn a_folder_choice_uses_the_saved_project_and_rechecks_before_releasing_the_draf
             _ => None,
         })
         .unwrap();
-    let choose = receive(
-        &mut ctrl,
-        json!({"reply":"project-copy","copy":{
-            "project":"one","id":"copy-a","key":key,"created_at":1,"start":"current","files":3,"bytes":26,"exclusions":[],
-            "source":{"path":"/work/site","identity":"source"},"working":{"path":"/work/copy","identity":"copy"}
-        }}),
-    );
+    let made = json!({
+        "project":"one","id":"copy-a","key":key,"created_at":1,"start":"current","files":3,"bytes":26,
+        "exclusions":[{"reason":"sensitive","count":1,"examples":[".env"]}],
+        "source":{"path":"/work/site","identity":"source"},"working":{"path":"/work/copy","identity":"copy"}
+    });
+    let choose = ctrl.handle_event(AgentEvent::CopyFinished {
+        key: key.clone(),
+        made: Ok(serde_json::from_value(made).unwrap()),
+    });
     assert!(has_command(
         &choose,
         |cmd| matches!(cmd,AgentCommand::ChooseForkCopy(choice) if choice.thread=="child" && choice.copy=="copy-a" && !choice.original)
     ));
-    assert!(ctrl.fork_folders_open());
+    assert!(ctrl.folder_picker_open());
     let done = receive(
         &mut ctrl,
         json!({"reply":"fork-folder","thread":"child","copy":"copy-a","cwd":"/work/copy"}),
     );
-    assert!(!ctrl.fork_folders_open());
+    assert!(!ctrl.folder_picker_open());
     assert!(done.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert_eq!(ctrl.current_draft(), "Edit a copy");
+    assert_eq!(
+        ctrl.render_snapshot().fork_left_out.as_deref(),
+        Some("Left out 1 item with a sensitive name (.env).")
+    );
     assert_eq!(ctrl.state().cwd(), Some("/work/copy"));
     assert_eq!(ctrl.state().threads()[0].cwd, "/work/site");
-    act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Show));
+    act(&mut ctrl, ThreadAction::WorkFolder(FolderAction::Show));
     ctrl.handle_event(AgentEvent::Disconnected);
-    assert!(ctrl.render_snapshot().fork_folders.unwrap().error.is_some());
+    assert!(ctrl.render_snapshot().folder_picker.unwrap().error.is_some());
     ctrl.handle_intent(AgentIntent::Dismiss);
-    assert!(!ctrl.fork_folders_open());
+    assert!(!ctrl.folder_picker_open());
 }
 
 #[test]
@@ -356,7 +365,7 @@ fn a_fork_in_its_own_copy_still_knows_the_folder_it_was_copied_from() {
             {"turn":1,"message":"Which day?","state":"done","answer":"Monday"}
         ]}),
     );
-    act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Show));
+    act(&mut ctrl, ThreadAction::WorkFolder(FolderAction::Show));
     receive(
         &mut ctrl,
         json!({"reply":"project-copies","before":"earlier","copies":[{"copy":{
@@ -364,10 +373,13 @@ fn a_fork_in_its_own_copy_still_knows_the_folder_it_was_copied_from() {
             "source":{"path":"/work/site","identity":"source"},"working":{"path":"/work/copies/b","identity":"b"}
         },"source_available":true,"working_available":true}]}),
     );
-    let folders = ctrl.render_snapshot().fork_folders.unwrap();
+    let folders = ctrl.render_snapshot().folder_picker.unwrap();
     assert_eq!(folders.source.as_deref(), Some("/work/site"));
     assert_eq!(folders.selected.as_deref(), Some("copy-a"));
-    let make = act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Create));
+    let make = act(
+        &mut ctrl,
+        ThreadAction::WorkFolder(FolderAction::Create(crowbar_protocol::lever::CopyStart::Current)),
+    );
     assert!(has_command(&make, |cmd| matches!(
         cmd,
         AgentCommand::CreateProjectCopy(c) if c.folder.as_deref() == Some("/work/site")
@@ -643,8 +655,8 @@ fn a_hidden_project_keeps_its_fork_source_and_existing_quote_target() {
         &mut ctrl,
         json!({"event":"projects","projects":[],"hidden":[{"id":"one","name":"Site","primary":"/work/site"}]}),
     );
-    act(&mut ctrl, ThreadAction::ForkFolder(FolderAction::Show));
-    let folders = ctrl.render_snapshot().fork_folders.unwrap();
+    act(&mut ctrl, ThreadAction::WorkFolder(FolderAction::Show));
+    let folders = ctrl.render_snapshot().folder_picker.unwrap();
     assert_eq!(folders.source.as_deref(), Some("/work/site"));
     let choices = ctrl.quote_target_options();
     assert_eq!(choices[0].target, QuoteTarget::Thread("child".into()));

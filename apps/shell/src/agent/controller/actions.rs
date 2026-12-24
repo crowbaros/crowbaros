@@ -422,14 +422,7 @@ impl AgentController {
                 };
                 self.in_hand.forks.begin(request, Some(text), &self.state, effects);
             }
-            ThreadAction::ForkFolder(action) => {
-                let key = (action == FolderAction::Create)
-                    .then(|| self.composer.operation_key())
-                    .flatten();
-                self.in_hand
-                    .forks
-                    .folder_action(action, key, &self.state, &self.project, effects);
-            }
+            ThreadAction::WorkFolder(action) => return self.folder_action(action, effects),
             ThreadAction::List => {
                 let previous = self.current_destination();
                 self.unfolded.changes = None;
@@ -527,6 +520,9 @@ impl AgentController {
                     None => None,
                 };
                 self.project.close();
+                if self.state.draft_project().map(|draft| &draft.id) != project.as_ref().map(|chosen| &chosen.id) {
+                    self.composer.leave_workspace();
+                }
                 let recheck =
                     self.state.offer_known() || self.state.modes_loading() || self.state.new_thread_model().is_some();
                 self.state.choose_destination(project);

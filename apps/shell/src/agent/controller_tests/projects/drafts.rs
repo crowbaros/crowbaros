@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod work_folder;
+
 use super::*;
 use crate::agent::controller::{
     ClipboardShareMode, DraftArchive, QuoteSource, QuoteTarget, StagedDocument, StagedImage,

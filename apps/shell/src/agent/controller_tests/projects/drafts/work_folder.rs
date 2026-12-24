@@ -1,0 +1,385 @@
+use super::*;
+use crate::agent::controller::{DraftPlace, FolderAction};
+use crowbar_protocol::lever::{
+    CheckWorkFolder, CopyStart, CreateProjectCopy, FolderWriter, GitStarts, LaunchWorkspace, ProjectCopy, WorkFolder,
+};
+use serde_json::json;
+
+fn choose(ctrl: &mut AgentController, action: FolderAction) -> Vec<AgentEffect> {
+    act(ctrl, ThreadAction::WorkFolder(action))
+}
+
+fn found(project: &str, folder: &str) -> WorkFolder {
+    WorkFolder {
+        project: project.into(),
+        folder: folder.into(),
+        copy_by_default: false,
+        git: None,
+        setup: Vec::new(),
+        writers: Vec::new(),
+    }
+}
+
+fn tell(ctrl: &mut AgentController, folder: WorkFolder) {
+    ctrl.handle_event(AgentEvent::WorkFolder {
+        request: CheckWorkFolder {
+            project: folder.project.clone(),
+            folder: Some(folder.folder.clone()),
+        },
+        found: Ok(Box::new(folder)),
+    });
+}
+
+fn asked(effects: &[AgentEffect]) -> Vec<CheckWorkFolder> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::CheckWorkFolder(request)) => Some(request.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn copying(effects: &[AgentEffect]) -> CreateProjectCopy {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::CreateProjectCopy(request)) => Some(request.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{effects:?}"))
+}
+
+fn cancelled(effects: &[AgentEffect]) -> Option<&str> {
+    effects.iter().find_map(|effect| match effect {
+        AgentEffect::SendLeverCommand(AgentCommand::CancelProjectCopy(request)) => Some(request.key.as_str()),
+        _ => None,
+    })
+}
+
+fn copy_of(request: &CreateProjectCopy) -> Box<ProjectCopy> {
+    let copy = json!({
+        "id":"c-one","project":request.project,"key":request.key,"start":request.start,"created_at":1,
+        "files":3,"bytes":26,
+        "exclusions":[{"reason":"sensitive","count":1,"examples":[".env"]}],
+        "source":{"path":request.folder,"identity":"source"},
+        "working":{"path":"/state/copies/c-one","identity":"copy"}
+    });
+    Box::new(serde_json::from_value(copy).unwrap())
+}
+
+fn finish(ctrl: &mut AgentController, request: &CreateProjectCopy, made: Result<(), &str>) -> Vec<AgentEffect> {
+    ctrl.handle_event(AgentEvent::CopyFinished {
+        key: request.key.clone(),
+        made: made.map(|()| copy_of(request)).map_err(str::to_owned),
+    })
+}
+
+fn place(ctrl: &AgentController) -> DraftPlace {
+    ctrl.render_snapshot().work_place.unwrap().workspace.place
+}
+
+fn draft(text: &str) -> AgentController {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let scope = ctrl.state().catalog_scope();
+    ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::DraftChanged(text.into()));
+    ctrl
+}
+
+fn sent(ctrl: &mut AgentController) -> (String, Option<LaunchWorkspace>) {
+    let entered = ctrl.handle_intent(AgentIntent::Enter);
+    let drafts = archive(&entered);
+    let effects = ctrl.handle_event(saved_event(&drafts, true));
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::Send { project, workspace, .. }) => Some((
+                workspace.as_ref().map_or_else(
+                    || project.as_ref().unwrap().primary.clone(),
+                    |place| place.folder.clone(),
+                ),
+                workspace.as_ref().and_then(|place| place.for_send()),
+            )),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{effects:?}"))
+}
+
+fn in_copy() -> Option<LaunchWorkspace> {
+    Some(LaunchWorkspace::ExistingCopy {
+        id: Some("c-one".into()),
+        path: None,
+    })
+}
+
+#[test]
+fn a_draft_waits_for_its_copy_shows_what_it_leaves_out_and_sends_only_there() {
+    let mut ctrl = draft("Check the ending");
+    assert_eq!(place(&ctrl), DraftPlace::Folder);
+    let shown = choose(&mut ctrl, FolderAction::Show);
+    assert!(has_command(
+        &shown,
+        |c| matches!(c, AgentCommand::ProjectCopies(q) if q.project == "one")
+    ));
+    assert_eq!(asked(&shown).len(), 1);
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    ctrl.handle_event(AgentEvent::ProjectCopies {
+        copies: Vec::new(),
+        before: None,
+    });
+    let request = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+    assert_eq!(
+        (request.project.as_str(), request.folder.as_deref()),
+        ("one", Some("/work/Books"))
+    );
+    assert!(!ctrl.folder_picker_open());
+    assert_eq!(place(&ctrl), DraftPlace::Copying(request.clone()));
+    assert!(
+        ctrl.render_snapshot()
+            .send_blocker()
+            .unwrap()
+            .contains("Wait for the copy")
+    );
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check the ending again".into()));
+    finish(&mut ctrl, &request, Ok(()));
+    let DraftPlace::Copy(copy) = place(&ctrl) else {
+        panic!("{:?}", place(&ctrl))
+    };
+    assert_eq!(
+        copy.left_out().collect::<Vec<_>>(),
+        ["1 item with a sensitive name (.env)"]
+    );
+    assert_eq!(ctrl.current_draft(), "Check the ending again");
+    assert_eq!(sent(&mut ctrl), ("/work/Books".into(), in_copy()));
+}
+
+#[test]
+fn a_failed_copy_keeps_the_draft_and_never_sends_to_the_original_until_that_is_chosen() {
+    let mut ctrl = draft("Check the ending");
+    let request = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+    finish(&mut ctrl, &request, Err("There is not enough free space."));
+    assert_eq!(
+        place(&ctrl),
+        DraftPlace::Failed {
+            request: request.clone(),
+            reason: "There is not enough free space.".into()
+        }
+    );
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(ctrl.state().error().unwrap().contains("Choose where to work"));
+    assert_eq!(ctrl.current_draft(), "Check the ending");
+    assert_eq!(copying(&choose(&mut ctrl, FolderAction::Retry)), request);
+    finish(&mut ctrl, &request, Err("Still full."));
+    choose(&mut ctrl, FolderAction::Show);
+    ctrl.handle_event(AgentEvent::ProjectCopies {
+        copies: Vec::new(),
+        before: None,
+    });
+    choose(&mut ctrl, FolderAction::Folder);
+    assert_eq!(ctrl.current_draft(), "Check the ending");
+    assert_eq!(
+        sent(&mut ctrl),
+        ("/work/Books".into(), Some(LaunchWorkspace::Root { folder: None }))
+    );
+}
+
+#[test]
+fn cancelling_or_leaving_a_copy_stops_it_and_a_late_copy_changes_nothing() {
+    let mut ctrl = draft("Check the ending");
+    let request = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+    let effects = choose(&mut ctrl, FolderAction::Cancel);
+    assert_eq!(cancelled(&effects), Some(request.key.as_str()));
+    assert!(matches!(place(&ctrl), DraftPlace::Failed { .. }));
+    finish(&mut ctrl, &request, Ok(()));
+    assert!(matches!(place(&ctrl), DraftPlace::Failed { .. }));
+    no_start(&ctrl.handle_intent(AgentIntent::Enter));
+    assert_eq!(ctrl.current_draft(), "Check the ending");
+
+    let again = copying(&choose(&mut ctrl, FolderAction::Retry));
+    let left = retarget(&mut ctrl, Some("two"));
+    assert_eq!(cancelled(&left), Some(again.key.as_str()));
+    assert_eq!(place(&ctrl), DraftPlace::Folder);
+    assert_eq!(
+        ctrl.render_snapshot().work_place.unwrap().workspace.folder,
+        "/other/Books"
+    );
+
+    let mut ctrl = draft("Throw this away");
+    let request = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+    let id = active(&ctrl);
+    let effects = act(&mut ctrl, ThreadAction::DiscardDraft(id));
+    assert_eq!(cancelled(&effects), Some(request.key.as_str()));
+}
+
+#[test]
+fn a_restart_keeps_the_choice_and_says_when_a_copy_was_interrupted() {
+    for ready in [false, true] {
+        let mut ctrl = draft("Check the ending");
+        let started = choose(&mut ctrl, FolderAction::Create(CopyStart::Current));
+        let request = copying(&started);
+        let saved = if ready {
+            archive(&finish(&mut ctrl, &request, Ok(())))
+        } else {
+            archive(&started)
+        };
+        let mut ctrl = AgentController::restore(saved, 40);
+        ctrl.handle_event(connected(true));
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_event(AgentEvent::Projects(
+            vec![],
+            vec![super::saved("one", "/work/Books")],
+            None,
+        ));
+        assert_eq!(ctrl.current_draft(), "Check the ending");
+        let scope = ctrl.state().catalog_scope();
+        ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
+        if ready {
+            assert_eq!(sent(&mut ctrl), ("/work/Books".into(), in_copy()));
+        } else {
+            let DraftPlace::Failed { reason, .. } = place(&ctrl) else {
+                panic!("{:?}", place(&ctrl))
+            };
+            assert!(reason.contains("interrupted"));
+            no_start(&ctrl.handle_intent(AgentIntent::Enter));
+            assert_eq!(copying(&choose(&mut ctrl, FolderAction::Retry)).key, request.key);
+        }
+    }
+}
+
+#[test]
+fn a_copy_without_a_message_is_a_draft_to_return_to() {
+    let mut ctrl = draft("");
+    let request = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+    let id = active(&ctrl);
+    act(&mut ctrl, ThreadAction::New);
+    assert!(ctrl.render_snapshot().work_place.is_none());
+    finish(&mut ctrl, &request, Ok(()));
+    act(&mut ctrl, ThreadAction::OpenDraft(id));
+    assert!(matches!(place(&ctrl), DraftPlace::Copy(_)));
+}
+
+#[test]
+fn a_project_that_starts_in_copies_makes_one_and_waits_for_a_second_send() {
+    let mut ctrl = draft("Check the ending");
+    tell(
+        &mut ctrl,
+        WorkFolder {
+            copy_by_default: true,
+            ..found("one", "/work/Books")
+        },
+    );
+    assert!(ctrl.render_snapshot().work_place.unwrap().undecided);
+    let entered = ctrl.handle_intent(AgentIntent::Enter);
+    no_start(&entered);
+    let request = copying(&entered);
+    finish(&mut ctrl, &request, Ok(()));
+    assert!(!ctrl.state().sending());
+    assert_eq!(sent(&mut ctrl).1, in_copy());
+}
+
+#[test]
+fn each_folder_of_a_project_can_be_worked_in_or_copied() {
+    let mut ctrl = draft("Fix the cover");
+    let project = ProjectSummary {
+        folders: vec!["/work/Art".into()],
+        ..super::saved("one", "/work/Books")
+    };
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None));
+    choose(&mut ctrl, FolderAction::Show);
+    ctrl.handle_event(AgentEvent::ProjectCopies {
+        copies: Vec::new(),
+        before: None,
+    });
+    let looked = choose(&mut ctrl, FolderAction::Root("/work/Art".into()));
+    assert_eq!(asked(&looked)[0].folder.as_deref(), Some("/work/Art"));
+    tell(
+        &mut ctrl,
+        WorkFolder {
+            git: Some(GitStarts {
+                branch: Some("main".into()),
+                committed: true,
+                branches: vec!["main".into()],
+                remote_default: None,
+            }),
+            ..found("one", "/work/Art")
+        },
+    );
+    assert!(
+        ctrl.render_snapshot()
+            .folder_picker
+            .unwrap()
+            .folder
+            .unwrap()
+            .git
+            .is_some()
+    );
+    assert!(!has_command(
+        &choose(&mut ctrl, FolderAction::Root("/work/Elsewhere".into())),
+        |c| matches!(c, AgentCommand::CheckWorkFolder(_))
+    ));
+    choose(&mut ctrl, FolderAction::Folder);
+    assert_eq!(
+        sent(&mut ctrl),
+        ("/work/Art".into(), Some(LaunchWorkspace::Root { folder: None }))
+    );
+}
+
+#[test]
+fn the_draft_names_who_else_works_there_and_asks_again_when_that_changes() {
+    let mut ctrl = restored();
+    let opened = act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    let request = asked(&opened).remove(0);
+    assert_eq!(
+        (request.project.as_str(), request.folder.as_deref()),
+        ("one", Some("/work/Books"))
+    );
+    assert!(asked(&ctrl.handle_intent(AgentIntent::DraftChanged("Check".into()))).is_empty());
+    assert!(ctrl.render_snapshot().work_place.unwrap().others.is_none());
+
+    let rows = |working: bool| -> Vec<crate::agent::types::ThreadSummary> {
+        serde_json::from_value(json!([
+            {"thread":"other","title":"Fix the ending","turns":1,"working":working,"cwd":"/work/Books"}
+        ]))
+        .unwrap()
+    };
+    let changed = ctrl.handle_event(AgentEvent::Threads {
+        threads: rows(true),
+        finished: false,
+    });
+    assert_eq!(asked(&changed), [request.clone()]);
+    tell(
+        &mut ctrl,
+        WorkFolder {
+            writers: vec![FolderWriter {
+                thread: "other".into(),
+                title: "Fix the ending".into(),
+                files: vec!["chapters/two.md".into()],
+                count: 1,
+            }],
+            ..found("one", "/work/Books")
+        },
+    );
+    tell(&mut ctrl, found("two", "/other/Books"));
+    let others = ctrl.render_snapshot().work_place.unwrap().others.unwrap();
+    assert!(
+        others.contains("“Fix the ending” is working here on chapters/two.md"),
+        "{others}"
+    );
+    assert!(others.contains("can’t tell"), "{others}");
+    let copy = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+    assert_eq!(copy.folder.as_deref(), Some("/work/Books"));
+    assert_eq!(
+        asked(&ctrl.handle_event(AgentEvent::Threads {
+            threads: rows(false),
+            finished: false,
+        }))
+        .len(),
+        1
+    );
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    assert_eq!(asked(&ctrl.handle_intent(AgentIntent::DrawerOpened)).len(), 1);
+    assert!(matches!(place(&ctrl), DraftPlace::Copying(_)));
+}

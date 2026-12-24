@@ -1,0 +1,500 @@
+use super::*;
+use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, WorkPlace, left_out};
+use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopy, ProjectCopyStatus};
+
+const SHOWN_BRANCHES: usize = 5;
+
+/// One place to work in the picker.
+struct Choice {
+    id: SharedString,
+    title: String,
+    details: Vec<String>,
+    action: FolderAction,
+    chosen: bool,
+    /// Why it cannot be chosen.
+    held: Option<String>,
+}
+
+impl Choice {
+    fn new(id: impl Into<SharedString>, title: impl Into<String>, action: FolderAction) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            details: Vec::new(),
+            action,
+            chosen: false,
+            held: None,
+        }
+    }
+
+    fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.details.push(detail.into());
+        self
+    }
+}
+
+fn section(title: &'static str, p: Palette) -> Div {
+    div().w_full().flex().flex_col().gap(px(2.)).child(
+        div()
+            .px(px(8.))
+            .pb(px(2.))
+            .text_size(p.interface.px(style::SMALL))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(p.muted))
+            .child(title),
+    )
+}
+
+fn copy_leaves_out(copy: &ProjectCopy) -> String {
+    left_out(&copy.left_out().collect::<Vec<_>>())
+}
+
+fn new_copies(git: Option<&GitStarts>, all: bool) -> Vec<Choice> {
+    let current = Choice::new(
+        "copy-new:current",
+        "Current work",
+        FolderAction::Create(CopyStart::Current),
+    )
+    .detail(if git.is_some() {
+        "With edits that are not committed"
+    } else {
+        "The files as they are now"
+    });
+    let mut choices = vec![current];
+    let Some(git) = git else { return choices };
+    if git.committed {
+        choices.push(
+            Choice::new(
+                "copy-new:commit",
+                "Last commit",
+                FolderAction::Create(CopyStart::Revision("HEAD".into())),
+            )
+            .detail(git.branch.as_ref().map_or_else(
+                || "Without edits that are not committed".to_owned(),
+                |branch| format!("{branch}, without edits that are not committed"),
+            )),
+        );
+    }
+    if let Some(remote) = &git.remote_default {
+        choices.push(
+            Choice::new(
+                "copy-new:remote",
+                remote.clone(),
+                FolderAction::Create(CopyStart::RemoteDefault),
+            )
+            .detail("Default branch, as last fetched"),
+        );
+    }
+    let others = git.branches.iter().filter(|name| Some(*name) != git.branch.as_ref());
+    let most = if all { usize::MAX } else { SHOWN_BRANCHES };
+    choices.extend(others.take(most).map(|name| {
+        Choice::new(
+            format!("copy-new:branch:{name}"),
+            name.clone(),
+            FolderAction::Create(CopyStart::Branch(name.clone())),
+        )
+        .detail("Local branch")
+    }));
+    choices
+}
+
+fn saved_copy(row: &ProjectCopyStatus, chosen: bool) -> Choice {
+    let copy = &row.copy;
+    let mut choice = Choice::new(
+        format!("copy-{}", copy.id),
+        copy.start.describe(),
+        FolderAction::Choose(copy.id.clone()),
+    )
+    .detail(copy.working.path.clone());
+    if let Some(git) = &copy.git {
+        choice = choice.detail(format!("New branch {}", git.branch));
+    }
+    choice = choice.detail(copy_leaves_out(copy));
+    choice.chosen = chosen;
+    choice.held = row.unavailable().filter(|_| !chosen);
+    choice
+}
+
+impl AgentSurface {
+    fn choice_row(&self, choice: Choice, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Choice {
+            id,
+            title,
+            mut details,
+            action,
+            chosen,
+            held,
+        } = choice;
+        let enabled = enabled && !chosen && held.is_none();
+        details.extend(held);
+        let label = std::iter::once(title.clone())
+            .chain(chosen.then(|| "chosen".into()))
+            .chain(details.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.button(id, "", ThreadAction::WorkFolder(action), enabled, p, cx)
+            .aria_label(label)
+            .w_full()
+            .items_start()
+            .gap(px(8.))
+            .px(px(8.))
+            .py(px(5.))
+            .opacity(1.)
+            .when(chosen, |row| row.bg(rgb(p.surface)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .truncate()
+                            .line_height(p.interface.line(18.))
+                            .text_color(rgb(if enabled || chosen { p.text } else { p.muted }))
+                            .child(title),
+                    )
+                    .children(details.into_iter().map(|detail| {
+                        div()
+                            .text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.line(16.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(p.muted))
+                            .child(detail)
+                    })),
+            )
+            .when(chosen, |row| {
+                row.child(div().flex_none().pt(px(2.)).child(icon("check", p.text, 14.)))
+            })
+    }
+
+    fn folder_choices(
+        &self,
+        picker: &FolderPicker,
+        home: Option<&str>,
+        connected: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut list = div().w_full().flex().flex_col().gap(px(16.));
+        if let Some(error) = &picker.error {
+            list = list.child(
+                div()
+                    .id("work-folder-error")
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .px(px(8.))
+                    .text_color(rgb(p.danger()))
+                    .child(error.clone()),
+            );
+        }
+        let Some(source) = &picker.source else {
+            return list.child(
+                div()
+                    .px(px(8.))
+                    .child("No matching project folder is available to copy."),
+            );
+        };
+        if picker.roots.len() > 1 {
+            let mut roots = section("Project folder", p);
+            for root in &picker.roots {
+                let mut choice = Choice::new(
+                    format!("work-root:{root}"),
+                    display_folder_path(root, home),
+                    FolderAction::Root(root.clone()),
+                );
+                choice.chosen = root == source;
+                roots = roots.child(self.choice_row(choice, connected, p, cx));
+            }
+            list = list.child(roots);
+        }
+        let others = picker.folder.as_ref().and_then(|folder| folder.others());
+        if picker.for_draft() || picker.selected.is_some() {
+            let mut choice = Choice::new("work-in-folder", "Work in the folder itself", FolderAction::Folder)
+                .detail(display_folder_path(source, home));
+            choice.details.extend(others);
+            choice.chosen = picker.in_folder;
+            list = list.child(section("Folder", p).child(self.choice_row(choice, connected, p, cx)));
+        }
+        let git = picker.folder.as_ref().and_then(|folder| folder.git.as_ref());
+        let mut fresh = section("New separate copy", p);
+        for choice in new_copies(git, picker.all_branches) {
+            fresh = fresh.child(self.choice_row(choice, connected, p, cx));
+        }
+        let more = git.map_or(0, |git| {
+            git.branches
+                .iter()
+                .filter(|name| Some(*name) != git.branch.as_ref())
+                .count()
+        });
+        if more > SHOWN_BRANCHES && !picker.all_branches {
+            fresh = fresh.child(div().flex().child(self.button(
+                "copy-branches",
+                format!("Show all {more} branches"),
+                ThreadAction::WorkFolder(FolderAction::Branches),
+                connected,
+                p,
+                cx,
+            )));
+        }
+        list = list.child(fresh.child(div().px(px(8.)).pt(px(4.)).child(
+            "Edits in a copy leave the project’s folder as it is. A copy leaves out files with sensitive names and generated files. You see which before you send.",
+        )));
+        let saved: Vec<_> = picker
+            .copies
+            .iter()
+            .filter(|row| row.copy.source.path == *source)
+            .collect();
+        if !saved.is_empty() {
+            let mut copies = section("Copies there are", p);
+            for row in saved {
+                let chosen = picker.selected.as_ref() == Some(&row.copy.id);
+                copies = copies.child(self.choice_row(saved_copy(row, chosen), connected, p, cx));
+            }
+            list = list.child(copies);
+        }
+        if picker.before.is_some() {
+            list = list.child(div().flex().child(self.button(
+                "copy-more",
+                "Earlier copies",
+                ThreadAction::WorkFolder(FolderAction::More),
+                connected,
+                p,
+                cx,
+            )));
+        }
+        list
+    }
+
+    pub(super) fn folder_picker_layer(
+        &self,
+        controller: &AgentRenderSnapshot,
+        picker: &FolderPicker,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let size = window.viewport_size();
+        let connected = controller.state.connected();
+        let home = controller.project.browse_home.as_deref();
+        let status = if picker.copying() {
+            "Copying the folder…"
+        } else if picker.busy() {
+            "Checking your choice…"
+        } else {
+            ""
+        };
+        let end = if picker.copying() {
+            self.button(
+                "copy-cancel",
+                "Cancel copy",
+                ThreadAction::WorkFolder(FolderAction::Cancel),
+                connected,
+                p,
+                cx,
+            )
+        } else {
+            self.button(
+                "work-folder-close",
+                "Close",
+                ThreadAction::WorkFolder(FolderAction::Close),
+                !picker.busy(),
+                p,
+                cx,
+            )
+        };
+        let panel = div()
+            .id("work-folder-panel")
+            .role(Role::Dialog)
+            .aria_label("Where to work")
+            .w((size.width - px(28.)).min(p.grow(440.)))
+            .max_h(size.height - px(32.))
+            .p(px(14.))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow(style::popover_shadow(p))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .text_color(rgb(p.text))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(8.))
+                    .text_size(p.interface.px(style::TITLE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Where to work"),
+            )
+            .child(
+                div()
+                    .id("work-folder-list")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(17.))
+                    .text_color(rgb(p.muted))
+                    .when(!picker.busy(), |list| {
+                        list.child(self.folder_choices(picker, home, connected, p, cx))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("work-folder-status")
+                            .role(Role::Status)
+                            .aria_label(status)
+                            .px(px(8.))
+                            .text_size(p.interface.px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .child(status),
+                    )
+                    .child(end),
+            );
+        div().size_full().flex().items_center().justify_center().child(panel)
+    }
+
+    /// Says where the draft in front works, above the message box.
+    pub(super) fn work_place_note(
+        &self,
+        controller: &AgentRenderSnapshot,
+        short: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let WorkPlace {
+            workspace,
+            undecided,
+            others,
+            setup,
+        } = controller
+            .work_place
+            .as_ref()
+            .filter(|_| controller.destination_warning().is_none() && controller.draft_recovery.is_none())?;
+        let folder = display_folder_path(&workspace.folder, controller.project.browse_home.as_deref());
+        let enabled = controller.can_change_destination && controller.state.connected();
+        let button = |id: &'static str, label: &'static str, action: FolderAction, cx: &mut Context<Self>| {
+            self.button(id, label, ThreadAction::WorkFolder(action), enabled, p, cx)
+                .flex_none()
+                .px(px(8.))
+                .text_size(p.interface.px(style::SMALL))
+        };
+        let change = |cx: &mut Context<Self>| {
+            button("work-folder", "Change", FolderAction::Show, cx).aria_label("Choose where to work")
+        };
+        let mut role = Role::Status;
+        let mut ink = p.muted;
+        let mut glyph = icon("folder", p.muted, 14.);
+        let mut more = None;
+        let (says, buttons) = match &workspace.place {
+            DraftPlace::Folder if *undecided => (
+                "This project starts in a separate copy.".to_owned(),
+                vec![
+                    button("copy-make", "Make a copy", FolderAction::Create(CopyStart::Current), cx),
+                    change(cx),
+                ],
+            ),
+            DraftPlace::Folder => {
+                more = others.clone().map(|others| {
+                    (
+                        others,
+                        Some(button(
+                            "copy-offer",
+                            "Use a separate copy",
+                            FolderAction::Create(CopyStart::Current),
+                            cx,
+                        )),
+                    )
+                });
+                (format!("Works in {folder}"), vec![change(cx)])
+            }
+            DraftPlace::Copying(_) => {
+                glyph = icon("clock", p.muted, 14.);
+                (
+                    format!("Copying {folder}…"),
+                    vec![button("copy-cancel", "Cancel copy", FolderAction::Cancel, cx)],
+                )
+            }
+            DraftPlace::Failed { reason, .. } => {
+                role = Role::Alert;
+                ink = p.text;
+                glyph = icon("alert", p.danger(), 14.);
+                (
+                    reason.clone(),
+                    vec![button("copy-retry", "Try again", FolderAction::Retry, cx), change(cx)],
+                )
+            }
+            DraftPlace::Copy(copy) => {
+                glyph = icon("copy", p.muted, 14.);
+                let mut about = copy_leaves_out(copy);
+                if !setup.is_empty() {
+                    about = format!(
+                        "{about} Setup has not run here. To set it up, run {} from the project’s menu.",
+                        setup.join(", ")
+                    );
+                }
+                more = Some((about, None));
+                (format!("Works in a separate copy of {folder}"), vec![change(cx)])
+            }
+        };
+        let failed = role == Role::Alert;
+        let row = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(div().flex_none().child(glyph))
+            .child(
+                div()
+                    .id("work-place")
+                    .role(role)
+                    .aria_label(says.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .when(!failed, Styled::truncate)
+                    .child(says),
+            )
+            .children(buttons);
+        let detail = more.filter(|_| !short).map(|(text, offer)| {
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(6.))
+                .pl(px(20.))
+                .child(
+                    div()
+                        .id("work-place-detail")
+                        .role(Role::Status)
+                        .aria_label(text.clone())
+                        .flex_1()
+                        .min_w(px(160.))
+                        .max_h(p.grow(72.))
+                        .overflow_y_scroll()
+                        .child(text),
+                )
+                .children(offer)
+        });
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(p.interface.line(17.))
+                .text_color(rgb(ink))
+                .child(row)
+                .children(detail),
+        )
+    }
+}

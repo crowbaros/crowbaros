@@ -4561,6 +4561,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         effort: None,
     });
     sender.dispatch(AgentCommand::Send {
+        workspace: None,
         draft_key: None,
         project: Some(Box::new(crowbar_protocol::lever::ProjectSummary {
             archive: None,
@@ -9971,4 +9972,76 @@ fn a_recordings_acts_read_as_sentences_and_never_as_tool_names_or_json() {
         shown(r#"{"what":"Files","path":"/t/a.mp4"}"#).as_deref(),
         Some("/t/a.mp4")
     );
+}
+
+#[test]
+fn a_long_copy_leaves_other_requests_free_and_can_be_cancelled() {
+    use crowbar_protocol::lever::{CancelProjectCopy, CheckWorkFolder, CopyStart, CreateProjectCopy};
+    use serde_json::json;
+    let sock = short_temp_dir("copy").join("lever");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let copying = std::sync::Arc::new(std::sync::Mutex::new(None::<UnixStream>));
+    std::thread::spawn(move || {
+        for peer in listener.incoming() {
+            let copying = copying.clone();
+            std::thread::spawn(move || {
+                let mut peer = peer.unwrap();
+                while let Ok(request) = read_frame(&mut peer) {
+                    let reply = match request["op"].as_str() {
+                        None => request,
+                        Some("create-project-copy") => {
+                            *copying.lock().unwrap() = peer.try_clone().ok();
+                            continue;
+                        }
+                        Some("check-work-folder") => {
+                            json!({"reply":"work-folder","project":request["project"],"folder":"/work/book"})
+                        }
+                        Some("cancel-project-copy") => {
+                            assert_eq!((&request["project"], &request["key"]), (&json!("one"), &json!("draft")));
+                            let stopped = json!({"reply":"error","code":"cancelled","message":"Stopped."});
+                            let mut waiting = copying.lock().unwrap().take().unwrap();
+                            waiting.write_all(&encode_frame(&stopped)).unwrap();
+                            json!({"reply":"ok"})
+                        }
+                        Some(_) => continue,
+                    };
+                    peer.write_all(&encode_frame(&reply)).unwrap();
+                }
+            });
+        }
+    });
+    let (tx, mut rx) = events::channel();
+    let sender = start(sock, tx.carrying());
+    sender.dispatch(AgentCommand::CreateProjectCopy(CreateProjectCopy {
+        project: "one".into(),
+        key: "draft".into(),
+        folder: None,
+        start: CopyStart::Current,
+        branch: None,
+        exclude: Vec::new(),
+    }));
+    let look = CheckWorkFolder {
+        project: "one".into(),
+        folder: None,
+    };
+    sender.dispatch(AgentCommand::CheckWorkFolder(look.clone()));
+    let mut looked = false;
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| match event {
+        AgentEvent::WorkFolder { request, found } => {
+            assert_eq!(request, look);
+            assert_eq!(found.unwrap().folder, "/work/book");
+            sender.dispatch(AgentCommand::CancelProjectCopy(CancelProjectCopy {
+                project: "one".into(),
+                key: "draft".into(),
+            }));
+            looked = true;
+            false
+        }
+        AgentEvent::CopyFinished { key, made } => {
+            assert!(looked);
+            assert_eq!((key.as_str(), made), ("draft", Err("Stopped.".into())));
+            true
+        }
+        _ => false,
+    });
 }

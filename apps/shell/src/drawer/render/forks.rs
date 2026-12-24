@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::controller::{FolderAction, ForkFolders};
+use crate::agent::controller::FolderAction;
 use crate::drawer::focus::reveal_on_focus;
 use crowbar_protocol::lever::{ForkMessage, ForkPoint, ThreadSummary};
 
@@ -338,11 +338,12 @@ impl AgentSurface {
             .text_color(rgb(p.muted))
             .child(detail)
             .child("Attachments, tool activity, shares and root allowance stay with the source. The mode carries over.")
-            .child(div().text_color(rgb(p.text)).child(label));
+            .child(div().text_color(rgb(p.text)).child(label))
+            .children(controller.fork_left_out.clone());
         if fresh && row.project.is_some() {
-            let action = ThreadAction::ForkFolder(FolderAction::Show);
+            let action = ThreadAction::WorkFolder(FolderAction::Show);
             note = note.child(div().flex().child(self.button(
-                "fork-folders",
+                "work-folder",
                 if fork.copy.is_some() {
                     "Change folder"
                 } else {
@@ -355,149 +356,5 @@ impl AgentSurface {
             )));
         }
         Some((fork.point.turn, note))
-    }
-
-    fn folder_choices(&self, folder: &ForkFolders, connected: bool, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut list = div().w_full().flex().flex_col().gap(px(10.));
-        if let Some(error) = &folder.error {
-            list = list.child(div().text_color(rgb(p.danger())).child(error.clone()));
-        }
-        if folder.selected.is_some() {
-            list = list.child(div().flex().child(self.button(
-                "fork-original",
-                "Use project folder",
-                ThreadAction::ForkFolder(FolderAction::Original),
-                connected,
-                p,
-                cx,
-            )));
-        }
-        if folder.source.is_none() && folder.copies.is_empty() && connected && folder.error.is_none() {
-            list = list.child("No matching project folder is available to copy.");
-        }
-        if let Some(path) = &folder.source {
-            let detail = "Copy current work. Git projects get a new branch in a separate worktree. Sensitive and generated files may be excluded.";
-            let create = self.button(
-                "fork-create",
-                "Create and use a copy",
-                ThreadAction::ForkFolder(FolderAction::Create),
-                connected,
-                p,
-                cx,
-            );
-            list = list
-                .child(div().text_color(rgb(p.text)).child(path.clone()))
-                .child(detail)
-                .child(div().flex().child(create));
-        }
-        for row in folder
-            .copies
-            .iter()
-            .filter(|s| folder.source.as_ref().is_none_or(|path| path == &s.copy.source.path))
-        {
-            let copy = &row.copy;
-            let selected = folder.selected.as_ref() == Some(&copy.id);
-            let available = row.source_available && row.working_available;
-            let omitted: u64 = copy.exclusions.iter().map(|e| e.count).sum();
-            let mut choice = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .child(div().text_color(rgb(p.text)).child(copy.working.path.clone()))
-                .child(format!("{} files · {omitted} excluded", copy.files));
-            if let Some(git) = &copy.git {
-                choice = choice.child(format!("Branch · {}", git.branch));
-            }
-            let label = if !available {
-                "Folder unavailable"
-            } else if selected {
-                "Selected"
-            } else {
-                "Use this copy"
-            };
-            list = list.child(choice.child(div().flex().child(self.button(
-                SharedString::from(format!("copy-{}", copy.id)),
-                label,
-                ThreadAction::ForkFolder(FolderAction::Choose(copy.id.clone())),
-                connected && available && !selected,
-                p,
-                cx,
-            ))));
-        }
-        if folder.before.is_some() {
-            list = list.child(div().flex().child(self.button(
-                "fork-more",
-                "Earlier copies",
-                ThreadAction::ForkFolder(FolderAction::More),
-                connected,
-                p,
-                cx,
-            )));
-        }
-        list
-    }
-
-    pub(super) fn fork_folder_layer(
-        &self,
-        folder: &ForkFolders,
-        connected: bool,
-        p: Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let size = window.viewport_size();
-        let panel = div()
-            .id("fork-folders-panel")
-            .role(Role::Dialog)
-            .aria_label("Separate copy")
-            .w((size.width - px(28.)).min(px(420.)))
-            .max_h(size.height - px(32.))
-            .p(px(14.))
-            .rounded(px(style::RADIUS_L))
-            .bg(rgb(p.elevated()))
-            .border_1()
-            .border_color(rgb(p.line))
-            .shadow(style::popover_shadow(p))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .text_color(rgb(p.text))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(p.interface.px(style::TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Separate copy"),
-            )
-            .child(
-                div()
-                    .id("fork-copy-list")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.line(17.))
-                    .text_color(rgb(p.muted))
-                    .when(!folder.busy(), |list| {
-                        list.child(self.folder_choices(folder, connected, p, cx))
-                    }),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(if folder.busy() { "Checking your choice…" } else { "" })
-                    .child(self.button(
-                        "fork-close",
-                        "Close",
-                        ThreadAction::ForkFolder(FolderAction::Close),
-                        !folder.busy(),
-                        p,
-                        cx,
-                    )),
-            );
-        div().size_full().flex().items_center().justify_center().child(panel)
     }
 }

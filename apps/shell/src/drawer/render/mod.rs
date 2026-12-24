@@ -73,6 +73,7 @@ mod turn;
 mod videos;
 mod viewed_images;
 mod viewer;
+mod work_folders;
 
 use super::{
     focus::{DecisionButton, DecisionFocus, HeaderMenuFocus, activate_button, activate_once, activate_with_source},
@@ -603,7 +604,7 @@ impl Render for AgentSurface {
         if let (Some(focus), Some(ask)) = (&mut self.scroll.decision, decision) {
             let visible = !ask.collapsed
                 && !showing_project_form
-                && controller.fork_folders.is_none()
+                && controller.folder_picker.is_none()
                 && (!subagent_narrow
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
             let was_visible = focus.has_form() || !previous.decision_choices.is_empty();
@@ -1373,7 +1374,7 @@ impl Render for AgentSurface {
             })
         });
         let main = main.children(closing_notice);
-        let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
+        let main_mounted = controller.folder_picker.is_none() && !showing_project_form && !subagent_narrow;
         let main = main.when(composing && main_mounted, |main| {
             main.child(
                 self.composer_area(
@@ -1404,7 +1405,7 @@ impl Render for AgentSurface {
             .relative()
             .flex()
             .key_context("AgentSurface")
-            .when(!showing_project_form || controller.fork_folders.is_some(), |root| {
+            .when(!showing_project_form || controller.folder_picker.is_some(), |root| {
                 root.track_focus(&surface_focus)
             })
             .when(!self.attachment_tips_ready(), |d| {
@@ -1485,7 +1486,7 @@ impl Render for AgentSurface {
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
-                if this.model.read(cx).agent.fork_folders_open() {
+                if this.model.read(cx).agent.folder_picker_open() {
                     if key == "escape" {
                         this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                     }
@@ -1985,8 +1986,8 @@ impl Render for AgentSurface {
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
             .when(!self.popped, |root| root.border_l_1().border_color(rgb(p.line)));
-        let root = if let Some(folder) = controller.fork_folders.as_ref() {
-            root.child(self.fork_folder_layer(folder, state.connected(), p, window, cx))
+        let root = if let Some(picker) = controller.folder_picker.as_ref() {
+            root.child(self.folder_picker_layer(&controller, picker, p, window, cx))
         } else if showing_project_form {
             root.child(self.project_popup(&controller, viewport_width, p, &surface_focus, window, cx))
                 .children(self.thread_menu_layer(&controller, p, window, cx))

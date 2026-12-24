@@ -210,12 +210,12 @@ def exercise(stub, repo, project):
     click('thread-menu:branch')
     earlier = child(1)
     session.check('the two forks have their own IDs', earlier != latest)
-    click('fork-copies')
-    show('fork-copy-new')
+    click('work-folder')
+    show('copy-new:current')
     drawer.frame(session, 'forks-05-choice', min_canvas=0.20)
-    click('fork-copy-new')
+    click('copy-new:current')
     copy = session.wait('a separate copy is selected', lambda: (v := session.agent_view())
-                        and stub.control(v, 'fork-copies') and v['state']['cwd'] != repo and v['state']['cwd'])
+                        and stub.control(v, 'work-folder') and v['state']['cwd'] != repo and v['state']['cwd'])
     copies = stub.lever_surface({'op': 'project-copies', 'project': project})['copies']
     session.check('the separate copy has its own branch and leaves the source unchanged',
                   copy_matches(stub, copies, repo, copy, original))

@@ -88,6 +88,7 @@ impl CommandSender {
         self.dispatch(AgentCommand::Send {
             draft_key: None,
             project: None,
+            workspace: None,
             thread,
             instance: None,
             text,
@@ -424,6 +425,8 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Launch(_) => "launch-thread",
                 AgentCommand::ProjectCopies(_) => "project-copies",
                 AgentCommand::CreateProjectCopy(_) => "create-project-copy",
+                AgentCommand::CancelProjectCopy(_) => "cancel-project-copy",
+                AgentCommand::CheckWorkFolder(_) => "check-work-folder",
                 AgentCommand::ChooseForkCopy(_) => "choose-fork-copy",
                 AgentCommand::Select { .. } | AgentCommand::LoadHistory(_) => "resume",
                 AgentCommand::ResolveDraft { .. } => "resolve-draft",
@@ -513,7 +516,30 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 AgentCommand::ProjectCopies(request) => ClientRequest::ProjectCopies(request),
-                AgentCommand::CreateProjectCopy(request) => ClientRequest::CreateProjectCopy(request),
+                AgentCommand::CreateProjectCopy(request) => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let key = request.key.clone();
+                        let made = projects.prepare_copy(request);
+                        let _ = events.send(AgentEvent::CopyFinished { key, made });
+                    });
+                    continue;
+                }
+                AgentCommand::CancelProjectCopy(request) => {
+                    let projects = launch_projects.clone();
+                    std::thread::spawn(move || projects.cancel_copy(request));
+                    continue;
+                }
+                AgentCommand::CheckWorkFolder(request) => {
+                    let projects = launch_projects.clone();
+                    let events = events_for_cmds.clone();
+                    std::thread::spawn(move || {
+                        let found = projects.work_folder(request.clone());
+                        let _ = events.send(AgentEvent::WorkFolder { request, found });
+                    });
+                    continue;
+                }
                 AgentCommand::ChooseForkCopy(request) => ClientRequest::ChooseForkCopy(request),
                 AgentCommand::EarlierTurns { thread, before } => ClientRequest::ReadTurns { thread, before },
                 AgentCommand::SideParent { thread } => ClientRequest::SideParent { thread },
@@ -693,6 +719,7 @@ pub(super) fn start_with_stream_clone(
                     project: None,
                     text: String::new(),
                     cwd: None,
+                    workspace: None,
                     instance: None,
                     mode: None,
                     model: None,
@@ -706,6 +733,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Send {
                     draft_key,
                     project,
+                    workspace,
                     thread,
                     instance,
                     text,
@@ -720,7 +748,11 @@ pub(super) fn start_with_stream_clone(
                 } => ClientRequest::Send {
                     draft_key,
                     expected_start: project.as_ref().map(|p| Box::new(p.start.clone())),
-                    cwd: project.as_ref().map(|p| p.primary.clone()),
+                    cwd: workspace
+                        .as_ref()
+                        .map(|place| place.folder.clone())
+                        .or_else(|| project.as_ref().map(|p| p.primary.clone())),
+                    workspace: workspace.and_then(|place| place.for_send()),
                     project: project.map(|p| p.id),
                     thread,
                     retry: None,
@@ -919,7 +951,6 @@ pub(super) fn start_with_stream_clone(
                     | "restore-project"
                     | "recover-tasks"
                     | "project-copies"
-                    | "create-project-copy"
                     | "choose-fork-copy"
                     | "answer"
                     | "answer-secret"

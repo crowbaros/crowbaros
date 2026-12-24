@@ -11,7 +11,9 @@ use crate::agent::types::ListSnapshot;
 pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
     pub(crate) undo: Option<&'static str>,
-    pub(crate) fork_folders: Option<ForkFolders>,
+    pub(crate) folder_picker: Option<FolderPicker>,
+    pub(crate) work_place: Option<WorkPlace>,
+    pub(crate) fork_left_out: Option<String>,
     pub(crate) forking: bool,
     pub(crate) launch: Option<LaunchNotice>,
     pub(crate) place: Option<ReadingPlace>,
@@ -179,18 +181,17 @@ impl AgentRenderSnapshot {
         {
             Some("Choose access before sending")
         } else {
-            self.recheck.and_then(review::RecheckState::blocker)
+            self.work_place
+                .as_ref()
+                .and_then(|place| place.workspace.blocker())
+                .or_else(|| self.recheck.and_then(review::RecheckState::blocker))
         }
     }
 }
 
 impl AgentController {
-    pub(crate) fn fork_folders_open(&self) -> bool {
-        self.in_hand.forks.folders_for(&self.state).is_some()
-    }
-
     pub(super) fn panel_covers_thread(&self) -> bool {
-        self.project_form_open() || self.confirm_promotion() || self.fork_folders_open()
+        self.project_form_open() || self.confirm_promotion() || self.folder_picker_open()
     }
 
     pub(crate) fn confirming_retry(&self) -> bool {
@@ -229,7 +230,9 @@ impl AgentController {
         AgentRenderSnapshot {
             state: self.state.clone(),
             stopping: self.stopping_threads().clone(),
-            fork_folders: self.in_hand.forks.folders_for(&self.state).cloned(),
+            folder_picker: self.folder_picker().cloned(),
+            work_place: self.work_place(),
+            fork_left_out: self.fork_left_out(),
             forking: self.forking(),
             launch: self.in_hand.launch.notice(),
             place: self.in_hand.place(&self.state),

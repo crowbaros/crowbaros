@@ -390,7 +390,7 @@ impl AgentSurface {
         let state = agent.state();
         if agent.project_form_open()
             || state.is_busy()
-            || agent.fork_folders_open()
+            || agent.folder_picker_open()
             || agent.confirm_delete()
             || agent.confirm_promotion()
             || self.has_quote_popover()

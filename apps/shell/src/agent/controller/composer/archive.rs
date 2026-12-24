@@ -5,6 +5,8 @@ use crate::agent::types::AgentCommand;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+const INTERRUPTED: &str = "The copy was interrupted. Nothing was sent. Try again or choose a folder.";
+
 #[derive(Debug)]
 pub(in crate::agent::controller) struct Archive {
     latest: Arc<DraftArchive>,
@@ -30,6 +32,10 @@ impl Composer {
         self.attached_images.clone_from(&archive.images);
         self.attached_documents.clone_from(&archive.documents);
         self.delegates.clone_from(&archive.delegates);
+        self.workspaces.clone_from(&archive.workspaces);
+        for workspace in self.workspaces.values_mut() {
+            workspace.fail(INTERRUPTED.into());
+        }
         self.submitted.clone_from(&archive.pending);
         self.archive = Some(Archive {
             next_key: seed,
@@ -187,6 +193,7 @@ impl Composer {
                     && self.attached_images.get(id) == last.images.get(id)
                     && self.attached_documents.get(id) == last.documents.get(id)
                     && self.delegates.get(id) == last.delegates.get(id)
+                    && self.workspaces.get(id) == last.workspaces.get(id)
             })
         {
             return;
@@ -214,6 +221,7 @@ impl Composer {
             copy_owner(id, &self.attached_images, &mut drafts.images);
             copy_owner(id, &self.attached_documents, &mut drafts.documents);
             copy_owner(id, &self.delegates, &mut drafts.delegates);
+            copy_owner(id, &self.workspaces, &mut drafts.workspaces);
         }
         let next = Arc::new(drafts);
         archive.latest = next.clone();

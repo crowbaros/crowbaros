@@ -346,9 +346,10 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::DraftResolved { key, thread } => Some(AgentEvent::DraftResolved { key, thread }),
         WireReply::Forked { key, thread, origin } => Some(AgentEvent::Forked { key, thread, origin }),
         WireReply::ForkFolder { thread, cwd, copy } => Some(AgentEvent::ForkFolder { thread, cwd, copy }),
-        WireReply::ProjectCopy { copy } => Some(AgentEvent::ProjectCopy(copy)),
         WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
         WireReply::ReviewTargets { .. }
+        | WireReply::ProjectCopy { .. }
+        | WireReply::WorkFolder(_)
         | WireReply::TitleModel { .. }
         | WireReply::AgentHome(_)
         | WireReply::CapabilityStatus(_)

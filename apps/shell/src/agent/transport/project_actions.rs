@@ -6,8 +6,9 @@ use super::{
 };
 use crate::agent::types::{LaunchOutcome, RunFailure, SavedAction};
 use crowbar_protocol::lever::{
-    CancelProjectScript, ErrorCode, LaunchThread, ListProjects, MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS,
-    ProjectScriptRun, RunProjectScript, ThreadState, UpdateProject, thread_link,
+    CancelProjectCopy, CancelProjectScript, CheckWorkFolder, CreateProjectCopy, ErrorCode, LaunchThread, ListProjects,
+    MAX_PROJECT_ACTION_COMMAND_BYTES, MAX_PROJECT_ACTIONS, ProjectCopy, ProjectScriptRun, RunProjectScript,
+    ThreadState, UpdateProject, WorkFolder, thread_link,
 };
 use std::{
     collections::HashSet,
@@ -19,6 +20,9 @@ use std::{
 };
 
 const LAUNCH_DEADLINE: Duration = Duration::from_secs(210);
+const COPY_DEADLINE: Duration = Duration::from_secs(150);
+const LOOK_DEADLINE: Duration = Duration::from_secs(15);
+const OFFLINE: &str = "Lever is offline. Try again when it reconnects.";
 
 #[derive(Default)]
 pub(super) struct LaunchControl(Mutex<Submission>);
@@ -129,6 +133,38 @@ impl ProjectActions {
             }
             Some(Reply::Error { message, .. }) => LaunchOutcome::Refused(message),
             _ => LaunchOutcome::Unconfirmed,
+        }
+    }
+
+    pub(super) fn prepare_copy(&self, copy: CreateProjectCopy) -> Result<Box<ProjectCopy>, String> {
+        let start = Instant::now();
+        let mut stream = self.connect(start + INIT_DEADLINE).ok_or(OFFLINE)?;
+        let key = copy.key.clone();
+        match exchange(
+            &mut stream,
+            &ClientRequest::CreateProjectCopy(copy),
+            start + COPY_DEADLINE,
+        ) {
+            Some(Reply::ProjectCopy { copy }) if copy.key == key => Ok(copy),
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ => Err("The connection to Lever was lost. Nothing was sent. Try again.".into()),
+        }
+    }
+
+    pub(super) fn cancel_copy(&self, copy: CancelProjectCopy) {
+        let deadline = Instant::now() + INIT_DEADLINE;
+        if let Some(mut stream) = self.connect(deadline) {
+            exchange(&mut stream, &ClientRequest::CancelProjectCopy(copy), deadline);
+        }
+    }
+
+    pub(super) fn work_folder(&self, folder: CheckWorkFolder) -> Result<Box<WorkFolder>, String> {
+        let deadline = Instant::now() + LOOK_DEADLINE;
+        let mut stream = self.connect(deadline).ok_or(OFFLINE)?;
+        match exchange(&mut stream, &ClientRequest::CheckWorkFolder(folder), deadline) {
+            Some(Reply::WorkFolder(folder)) => Ok(folder),
+            Some(Reply::Error { message, .. }) => Err(message),
+            _ => Err("Could not check the folder. Try again.".into()),
         }
     }
 

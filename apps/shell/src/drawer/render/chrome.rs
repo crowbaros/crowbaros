@@ -2823,6 +2823,7 @@ impl AgentSurface {
                 .when_some(self.message_check(controller, p, cx), gpui::ParentElement::child)
                 .when(!minimal && !tools && !list_open && ask.is_none(), |area| {
                     area.when_some(self.launch_notice(controller, p, cx), gpui::ParentElement::child)
+                        .children(self.work_place_note(controller, short, p, cx))
                         .children(action_notice(self, controller, p, cx))
                 })
                 .child(

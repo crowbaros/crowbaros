@@ -2,6 +2,7 @@
 
 use super::super::focus::activate_with_source;
 use super::*;
+use crate::agent::controller::DraftPlace;
 use crowbar_protocol::lever::{RequestLink, ThreadState};
 use rows::ActivityTarget;
 use std::fmt::Write as _;
@@ -228,7 +229,7 @@ impl AgentSurface {
             || agent.project_form_open()
             || agent.confirm_delete()
             || agent.confirm_promotion()
-            || agent.fork_folders_open()
+            || agent.folder_picker_open()
             || agent.share_menu_open()
             || agent.header_menu_open()
             || self.navigation().choosing_request()
@@ -619,7 +620,10 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let state = &controller.state;
-        let folder = &state.draft_project()?.primary;
+        let folder = match &controller.work_place.as_ref()?.workspace {
+            place if place.place == DraftPlace::Folder => &place.folder,
+            _ => return None,
+        };
         if !state.connected() || state.no_harness() {
             return None;
         }
