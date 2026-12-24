@@ -12,7 +12,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-pub(super) const RESTRICTED: &str = "Only the main session of a turn the person started, or of a task that changes files given in one, can suggest a note. A native helper, a Side thread, a review, research, a desktop task or an automatic turn can't.";
+pub(super) const RESTRICTED: &str = "Only the main session of a turn the person started, or of a task that changes files given in one, can suggest a note. A native helper, a Side thread, a review, research or an automatic turn can't.";
 const TITLE: &str = "Keep this note?";
 const DECLINED: &str = "The person didn't keep this note.";
 const NOT_YET: &str = "The person hasn't answered yet. Nothing was kept.";

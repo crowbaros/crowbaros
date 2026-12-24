@@ -3,7 +3,6 @@
 
 mod actions;
 mod caller;
-mod desktop;
 mod discussion;
 mod guidance;
 mod harnesses;
@@ -344,10 +343,7 @@ impl Service {
         self.mcp_tool_list(owner, Ok(None))
     }
 
-    fn assignment_tools(&mut self, thread: &str) -> Option<Vec<Value>> {
-        if self.desktop_slot(thread).is_some() {
-            return Some(self.desktop_tools(thread));
-        }
+    fn assignment_tools(&self, thread: &str) -> Option<Vec<Value>> {
         if !self.restricted_bridge(thread) {
             return None;
         }
@@ -494,10 +490,6 @@ impl Service {
         {
             return mcp_error("The tool session has ended.");
         }
-        let desktop = self.desktop_slot(&owner_tid).is_some();
-        if desktop && let Err(message) = self.check_desktop_call(&owner_tid, &call) {
-            return mcp_error(message);
-        }
         if tool.is_empty() {
             return mcp_error("Missing tool name.");
         }
@@ -511,7 +503,7 @@ impl Service {
         if mcp::DISCUSSION_TOOLS.contains(&tool) {
             return self.start_discussion(peer_id, &owner_tid, &call);
         }
-        if !desktop && self.restricted_bridge(&owner_tid) {
+        if self.restricted_bridge(&owner_tid) {
             return mcp_error(match tool {
                 mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS | mcp::TOOL_WAIT_THREAD => {
                     crate::thread_read::UNAVAILABLE
@@ -608,9 +600,6 @@ impl Service {
         }
         if !mcp::is_builtin_tool(tool) {
             self.refresh_actions();
-            if desktop && (!self.desktop_current(&thread_id) || self.desktop_launch_action().is_none()) {
-                return mcp_error("This task can no longer start apps in its workspace.");
-            }
         }
         if confirmation.is_some() || review.is_some() {
             let changes = matches!(
@@ -780,18 +769,10 @@ impl Service {
                     Value::Object(_) => return mcp_error("desktop_context takes no arguments."),
                     _ => return mcp_error("desktop_context arguments must be a JSON object."),
                 }
-                let Some(mut snapshot) = self.fetch_fulcrum_snapshot() else {
+                let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
                     return mcp_error("Desktop context is not available right now.");
                 };
-                let closed = if desktop {
-                    if !self.desktop_current(&thread_id) {
-                        return mcp_error(desktop::UNAVAILABLE);
-                    }
-                    desktop::limit_context(&mut snapshot, &thread_id);
-                    &[][..]
-                } else {
-                    self.windows_closed_while_idle(&thread_id)
-                };
+                let closed = self.windows_closed_while_idle(&thread_id);
                 RequestOutcome {
                     reply: Some(mcp_result(
                         true,
@@ -1049,21 +1030,9 @@ impl Service {
                 if !matches!(arguments, Value::Null | Value::Object(_)) {
                     return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name));
                 }
-                let (cgroup_dir, wayland_display, workspace) = if desktop {
-                    let Some(scope) = self.desktop_slot(&thread_id) else {
-                        return mcp_error(desktop::UNAVAILABLE);
-                    };
-                    (
-                        self.cgroups.thread_dir(&thread_id),
-                        Some(scope.socket.clone()),
-                        Some(scope.workspace),
-                    )
-                } else {
-                    let group = self.cgroups.prepare_thread_group(&thread_id, log);
-                    let display = self.thread_wayland_socket(&thread_id, log);
-                    self.sync_fulcrum_wayland_generation();
-                    (group, display, None)
-                };
+                let cgroup_dir = self.cgroups.prepare_thread_group(&thread_id, log);
+                let wayland_display = self.thread_wayland_socket(&thread_id, log);
+                self.sync_fulcrum_wayland_generation();
                 self.pending_actions.spawn(super::ActionInvocationRequest {
                     peer_id,
                     thread_id,
@@ -1073,7 +1042,6 @@ impl Service {
                     arguments: arguments.clone(),
                     cgroup_dir,
                     wayland_display,
-                    workspace,
                 });
                 RequestOutcome {
                     reply: None,

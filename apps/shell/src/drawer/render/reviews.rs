@@ -321,7 +321,7 @@ impl AgentSurface {
         let compact = column < 420.;
         let description = match state.task_parent() {
             Some(parent) if parent.kind == TaskKind::Desktop => {
-                "Commands are read-only. Only the assigned turn can use its own app windows."
+                crowbar_protocol::lever::ReviewTools::Commands.description()
             }
             Some(parent) if parent.kind == TaskKind::Work && parent.independent => {
                 "Can change files. The former parent’s access no longer limits this thread."

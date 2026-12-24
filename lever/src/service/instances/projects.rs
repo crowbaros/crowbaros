@@ -318,7 +318,6 @@ pub(in super::super) enum ProjectCheck {
         folders: ReviewFolders,
     },
     Review {
-        desktop: bool,
         work: bool,
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,

@@ -2063,8 +2063,6 @@ impl Service {
                         ErrorCode::Refused,
                         if source.task.is_none() {
                             "Send text only to Side."
-                        } else if source.desktop {
-                            "Send text only to a desktop task."
                         } else {
                             "Send text only to a reviewer."
                         },
@@ -3801,10 +3799,8 @@ impl Service {
     }
 
     pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
-        self.turns.working_turns().filter(|(thread, active)| {
-            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck)
-                && !self.recovery_parent_starting(active)
-                && !self.desktop_parent_starting(thread)
+        self.turns.working_turns().filter(|(_, active)| {
+            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck) && !self.recovery_parent_starting(active)
         })
     }
 
@@ -4015,7 +4011,7 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        if self.recovery_parent_starting(active) || self.desktop_parent_starting(child) {
+        if self.recovery_parent_starting(active) {
             if let Some(active) = self.turns.working_turn_mut(child) {
                 active.dispatch = TurnDispatch::ReadyForFolderCheck;
             }
@@ -4041,13 +4037,6 @@ impl Service {
             }
         };
         let mut message = active.message.clone();
-        if self.desktop_slot(child).is_some() {
-            self.prime_turn_waits(child);
-            if !self.watched_workspace(child) || !self.desktop_current(child) {
-                return self.fail_turn(child, turn, crate::harness::review_failure::WORKSPACE, log);
-            }
-            self.turns.shares_mut().turn_reached_fulcrum(child);
-        }
         let side = match self.recorded().side_origin(child) {
             Ok(side) => side,
             Err(err) => return self.fail_turn(child, turn, &err, log),

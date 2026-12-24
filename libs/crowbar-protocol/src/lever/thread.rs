@@ -70,10 +70,7 @@ pub struct TaskParent {
 
 impl TaskParent {
     pub fn promotion_explanation(&self) -> &'static str {
-        if self.kind == TaskKind::Desktop {
-            "Making this thread independent stops its active desktop task. Later messages have read-only access. \
-             Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
-        } else if self.kind == TaskKind::Work {
+        if self.kind == TaskKind::Work {
             "This thread will keep the access it has now, and the parent’s access will no longer limit it. \
              Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
         } else {

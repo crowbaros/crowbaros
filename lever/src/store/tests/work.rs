@@ -1,4 +1,4 @@
-use super::desktop::{launch, task};
+use super::desktop::{launch, saved_desktop, task};
 use super::*;
 use crate::store::{AssignmentKind, ReviewFolder, ReviewGroup, ReviewPlan, Work};
 use crowbar_protocol::lever::TaskKind;
@@ -58,9 +58,8 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         model: model.into(),
         effort: "high".into(),
     };
-    let kinds: [fn() -> AssignmentKind; 4] = [
+    let kinds: [fn() -> AssignmentKind; 3] = [
         || AssignmentKind::Review,
-        || AssignmentKind::Desktop,
         || AssignmentKind::Research(Research::default()),
         || AssignmentKind::Work(Work::default()),
     ];
@@ -106,10 +105,7 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         assert_eq!(give("direct", "two", true), Some(true));
         assert_eq!(store.standing_choices("parent", 1).unwrap(), []);
         ends("direct", &TurnState::Failed);
-        let standing = |turn| -> Vec<_> {
-            let choices = store.standing_choices("parent", turn).unwrap();
-            choices.into_iter().map(|(target, _)| target).collect()
-        };
+        let standing = |turn| store.standing_choices("parent", turn).unwrap();
         assert_eq!(standing(1), [target("two")]);
         assert_eq!(standing(2), [target("two")], "it has yet to be reported");
         store
@@ -146,10 +142,8 @@ fn a_store_from_before_work_keeps_its_tasks_and_takes_work() {
     let store = store_in_temp("work-upgrade");
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check");
-    let mut desktop = ReviewGroup::desktop(task());
-    desktop.key = "desktop".into();
     launch(&store, &task().into(), "review");
-    launch(&store, &desktop, "desktop");
+    saved_desktop(&store, "desktop");
     store.close().unwrap();
     let earlier = Connection::open(&path).unwrap();
     earlier
@@ -187,7 +181,6 @@ fn a_work_child_is_held_until_it_is_independent_and_is_never_a_restricted_sessio
     assert_eq!((link.parent.as_str(), link.mode.as_str()), ("parent", "accept-edits"));
     assert!(link.works_beside() && link.same_folder);
     assert!(store.review_session("child", &link.instance).unwrap().is_none());
-    assert!(store.desktop_assignment("child").unwrap().is_none());
     store
         .conn
         .execute("UPDATE threads SET cwd='/other' WHERE id='parent'", [])

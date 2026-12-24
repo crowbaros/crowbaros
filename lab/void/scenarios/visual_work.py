@@ -100,6 +100,33 @@ def completed(stub, thread, number):
     return stub.session.wait(f'Turn {number} finishes', finished)
 
 
+def kept_out(card, turn, window):
+    replies = json.loads(turn['answer'])['replies']
+    return (card['kind'] == 'use_window' and card.get('target') == window
+            and len(replies) == 1 and 'error' in replies[0])
+
+
+def borrow(stub, parent):
+    session = stub.session
+    side.fixture_file(stub, 'tool-calls', json.dumps(
+        [{'name': 'apps_start', 'arguments': {'id': 'com.crowbaros.Editor.desktop'}}]))
+    sent = side.person(stub, op='send', text='Use the review tools', thread=parent)
+    window = session.wait('The thread opens Editor', lambda: next((
+        c['address'] for c in session.snapshot()['clients']
+        if c['class'] == 'com.crowbaros.Editor' and c.get('thread') == parent), None))
+    completed(stub, parent, sent['turn'])
+    side.fixture_file(stub, 'window-calls', json.dumps([{'name': 'key', 'arguments': {'id': window, 'key': 'Return'}}]))
+    receipt = side.person(stub, op='work', thread=parent, turn=sent['turn'], key='borrow', instance='fixture',
+                          model='fixture', effort='high', brief='Open the sample app.')
+    session.check('Lever accepts work for a child', receipt['reply'] == 'work-accepted')
+    child = receipt['child']
+    card = session.wait('The child asks for its own share', lambda: next((
+        card for card in side.record(stub, child)['turns'][0].get('share_requests', [])
+        if card['state'] == 'waiting'), None))
+    stub.lever_surface({'op': 'answer-share', 'thread': child, 'request': card['request'], 'answer': 'no'})
+    session.check('A child cannot act on its parent’s window', kept_out(card, completed(stub, child, 1), window))
+
+
 def exercise(stub, person):
     session = stub.session
     session.qmp.pointer(0.45, 0.5)
@@ -151,6 +178,7 @@ def exercise(stub, person):
     session.wait('The personal window receives P', lambda: 'P' in inputs(stub)[len(baseline):])
     session.check('The person can still click and type without moving',
                   inputs(stub) == baseline + ['MouseButtonPress', 'P'])
+    borrow(stub, thread)
 
 
 def run(session):

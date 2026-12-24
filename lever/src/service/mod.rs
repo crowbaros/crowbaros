@@ -1370,67 +1370,7 @@ impl Service {
         self.instances.review_settings_current(revision)
     }
 
-    fn desktop_workspace_available(&self) -> bool {
-        self.cgroups.is_enabled() && self.fulcrum.is_configured()
-    }
-
-    fn desktop_slot(&self, child: &str) -> Option<&slots::DesktopAssignment> {
-        self.harnesses.desktop_slot(child)
-    }
-
-    fn watched_workspace(&self, child: &str) -> bool {
-        self.waits.has_thread_watcher(child)
-    }
-
-    fn desktop_workspace_live(&self, child: &str) -> bool {
-        let Some(scope) = self.desktop_slot(child) else {
-            return false;
-        };
-        let record = self.recorded();
-        self.harnesses.desktop_slot_ready(child)
-            && self.turns.working_turn(child).is_some_and(|turn| {
-                !turn.from_person
-                    && turn.turn == scope.turn
-                    && turn.stop_asked.is_none()
-                    && !turn.unsaved
-                    && (!matches!(turn.dispatch, turns::TurnDispatch::PromptInFlight { .. })
-                        || self.watched_workspace(child))
-            })
-            && self
-                .cgroups
-                .thread_dir(child)
-                .and_then(|dir| crate::actions::DesktopWorkspace::at(&scope.socket, &dir))
-                == Some(scope.workspace)
-            && self.fulcrum.thread_socket_path(child).as_ref() == Some(&scope.socket)
-            && self.review_settings_current(scope.revision)
-            && !record.being_deleted(child)
-            && !record.stop_pending(Some(child))
-            && !record.being_deleted(&scope.parent)
-            && !record.stop_pending(Some(&scope.parent))
-            && record
-                .desktop_assignment(child)
-                .is_ok_and(|current| current.is_some_and(|(parent, turn)| parent == scope.parent && turn == scope.turn))
-    }
-
-    fn active_desktop_tasks(&self) -> impl Iterator<Item = (&String, u64)> {
-        self.turns
-            .working_turns()
-            .filter(|(child, active)| {
-                active.stop_asked.is_none()
-                    && matches!(active.dispatch, turns::TurnDispatch::PromptInFlight { .. })
-                    && self.desktop_slot(child).is_some_and(|scope| scope.turn == active.turn)
-            })
-            .map(|(child, active)| (child, active.turn))
-    }
-
     fn operation_socket(&mut self, thread: &str, timeout: Duration) -> Option<Result<PathBuf, String>> {
-        if let Some(scope) = self.desktop_slot(thread) {
-            return Some(if self.desktop_workspace_live(thread) {
-                Ok(scope.socket.clone())
-            } else {
-                Err("The desktop task no longer has its workspace.".into())
-            });
-        }
         self.fulcrum.ensure_thread_socket(thread, timeout)
     }
 

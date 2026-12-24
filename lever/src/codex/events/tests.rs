@@ -2007,8 +2007,8 @@ fn forget_session_preserves_background_and_abandoned_fork_archives() {
 fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_nothing_is_said() {
     let held = || {
         let mut codex = test_codex("cat >/dev/null", None);
-        codex.protocol.review = Some(review::Review::desktop(crate::harness::ReviewSession {
-            collaborate: false,
+        codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+            collaborate: true,
             tools: None,
             cwd: "/tmp".into(),
             model: "fixture".into(),
@@ -2067,7 +2067,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     assert!(codex.has_pending_events());
     assert!(matches!(
         codex.on_readable().as_slice(),
-        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::review_failure::DESKTOP
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::review_failure::DISCUSSION
     ));
     assert_eq!(codex.next_timeout(), None);
     finish_departing(Box::new(codex).stop());

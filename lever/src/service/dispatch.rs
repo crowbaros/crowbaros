@@ -125,7 +125,6 @@ impl Service {
         }
         self.peers.request_sender = None;
         self.peers.request_process = None;
-        self.cancel_expired_desktop_work();
         outcome.broadcasts.extend(self.keep_sides_within_parents(log));
         outcome.broadcasts.extend(self.take_deferred_broadcasts());
         if outcome.broadcasts.iter().any(|broadcast| {
@@ -716,12 +715,7 @@ impl Service {
                 )
             }
             ClientRequest::LaunchThread(request) => self.handle_launch(peer_id, request, None),
-            ClientRequest::Review(_)
-            | ClientRequest::Research(_)
-            | ClientRequest::Desktop(_)
-            | ClientRequest::Work(_)
-                if from_thread =>
-            {
+            ClientRequest::Review(_) | ClientRequest::Research(_) | ClientRequest::Work(_) if from_thread => {
                 error_outcome(
                     ErrorCode::Unauthorized,
                     "Only the person can give a task from the terminal.",
@@ -730,7 +724,6 @@ impl Service {
             ClientRequest::Review(review) => self.handle_review(peer_id, review.into(), None),
             ClientRequest::Research(task) => self.handle_review(peer_id, task.into(), None),
             ClientRequest::Work(task) => self.handle_review(peer_id, task.into(), None),
-            ClientRequest::Desktop(task) => self.handle_review(peer_id, crate::store::ReviewGroup::desktop(task), None),
             ClientRequest::ReviewTargets {
                 thread,
                 cwd,
@@ -741,7 +734,6 @@ impl Service {
             } => self.handle_review_targets(
                 peer_id,
                 super::delegation::ReviewTargetsQuery {
-                    desktop: false,
                     work,
                     thread: thread.as_deref(),
                     cwd: cwd.as_deref(),
@@ -868,7 +860,6 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "review"
         | "research"
         | "work"
-        | "desktop"
         | "set-project-delegation"
         | "set-project-start"
         | "set-delegation"

@@ -179,14 +179,6 @@ impl Service {
         effects.broadcasts.extend(self.expire_confirmations(log));
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
-        for (child, turn) in self.expired_desktop_tasks() {
-            effects
-                .broadcasts
-                .extend(self.withdraw_stopped_work(&child, Some(turn), false, log));
-            effects
-                .broadcasts
-                .extend(self.stop_turn_work(&child, Some(turn), false, false, log));
-        }
         let wait_effects = self.process_waits();
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
@@ -399,7 +391,6 @@ impl Service {
                     continue;
                 }
                 ProjectCheck::Review {
-                    desktop,
                     work,
                     thread,
                     parent_instance,
@@ -412,7 +403,6 @@ impl Service {
                     let check = || {
                         self.checked_review_targets(
                             super::delegation::ReviewTargetsQuery {
-                                desktop,
                                 work,
                                 thread: thread.as_deref(),
                                 cwd: Some(&cwd),
@@ -553,11 +543,9 @@ impl Service {
         effects.broadcasts.extend(self.take_video_broadcasts());
         self.take_fulcrum_input_on_wake();
         effects.extend(self.advance_closings(log));
-        self.cancel_expired_desktop_work();
         effects.extend(self.process_waits());
         self.finish_thread_waits(&mut effects.replies);
         self.finish_discussions(&mut effects);
-        self.cancel_expired_desktop_work();
         effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());

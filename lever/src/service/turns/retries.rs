@@ -183,8 +183,7 @@ impl Service {
         if let Err(status) = self.review_permission(&instance, Some(&[])) {
             return self.fail_turn(thread, turn, status.label(), log);
         }
-        let needs_parent =
-            |task: TaskSummary| task.independent && matches!(task.kind, TaskKind::Work | TaskKind::Desktop);
+        let needs_parent = |task: TaskSummary| task.independent && task.kind == TaskKind::Work;
         if self
             .recorded()
             .task_for_child(thread)

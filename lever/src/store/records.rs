@@ -144,7 +144,6 @@ pub(crate) enum TaskEvidence<'a> {
 pub(crate) enum AssignmentKind {
     Review,
     Research(Research),
-    Desktop,
     Work(Work),
 }
 
@@ -223,13 +222,6 @@ impl ReviewGroup {
         self.research().is_some_and(|r| r.collaborate)
     }
 
-    pub(crate) fn desktop(request: ReviewRequest) -> Self {
-        Self {
-            assignment: AssignmentKind::Desktop,
-            ..request.into()
-        }
-    }
-
     pub(crate) fn research(&self) -> Option<&Research> {
         match &self.assignment {
             AssignmentKind::Research(research) => Some(research),
@@ -257,7 +249,6 @@ impl ReviewGroup {
         match self.assignment {
             AssignmentKind::Review => TurnOrigin::Review,
             AssignmentKind::Research(_) => TurnOrigin::Research,
-            AssignmentKind::Desktop => TurnOrigin::Desktop,
             AssignmentKind::Work(_) => TurnOrigin::Work,
         }
     }
@@ -266,14 +257,12 @@ impl ReviewGroup {
         match self.assignment {
             AssignmentKind::Review => TaskKind::Review,
             AssignmentKind::Research(_) => TaskKind::Research,
-            AssignmentKind::Desktop => TaskKind::Desktop,
             AssignmentKind::Work(_) => TaskKind::Work,
         }
     }
 
     pub(crate) fn prompt<'a>(&self, choice: &'a ReviewAssignment) -> std::borrow::Cow<'a, str> {
-        let desktop = matches!(self.assignment, AssignmentKind::Desktop);
-        let brief = if desktop || choice.has_conditions() {
+        let brief = if choice.has_conditions() {
             let mut fields = serde_json::json!({"brief": choice.brief});
             if let Some(done) = &choice.done_when {
                 fields["done_when"] = done.as_str().into();
@@ -282,9 +271,7 @@ impl ReviewGroup {
                 fields["stop_when"] = stop.as_str().into();
             }
             let data = crate::format::escape_prompt_json(&fields.to_string());
-            let scope = if desktop {
-                "Use the desktop tools only in windows you open for this task. Commands stay read-only. Yield to the person. If the workspace is unavailable, report what remains."
-            } else if self.is_work() {
+            let scope = if self.is_work() {
                 "Do this work in this session’s folder."
             } else {
                 "Work read-only in this session’s folder."

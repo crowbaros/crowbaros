@@ -490,7 +490,6 @@ pub enum ClientRequest {
     LaunchThread(super::LaunchThread),
     Review(ReviewRequest),
     Research(ResearchRequest),
-    Desktop(ReviewRequest),
     Work(WorkRequest),
     ReviewTargets {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -776,7 +775,6 @@ pub enum Reply {
     ThreadLaunched(super::ThreadLaunch),
     ReviewAccepted(ReviewReceipt),
     ResearchAccepted(ReviewReceipt),
-    DesktopAccepted(ReviewReceipt),
     WorkAccepted(ReviewReceipt),
     Text(TextSliceWire),
     ForkFolder {

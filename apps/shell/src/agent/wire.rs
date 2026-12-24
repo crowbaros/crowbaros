@@ -365,7 +365,6 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::ThreadLaunched(_)
         | WireReply::ReviewAccepted(_)
         | WireReply::ResearchAccepted(_)
-        | WireReply::DesktopAccepted(_)
         | WireReply::WorkAccepted(_)
         | WireReply::McpTools { .. }
         | WireReply::McpResult { .. }

@@ -2,7 +2,7 @@
 //! loopback. The other Codex tests use a scripted app server, which can agree
 //! with Lever about something Codex does differently.
 
-use super::desktop::{ask_to_start_within, assignment, start_desktop_among};
+use super::windows::{self, Desk};
 use super::*;
 use crate::common::wait_within;
 use std::fs;
@@ -102,30 +102,31 @@ fn heard(peer: &mut UnixStream, child: &str) -> Vec<Value> {
         .collect()
 }
 
-fn a_desktop_task_works(model: &str) {
+fn a_child_uses_its_own_window(model: &str) {
     let dir = TempDir::new();
     let calls = json!([
         {"name":"apps_start","arguments":{"id":"sample.desktop"}},
-        {"name":"wait","arguments":{"on":"window_opened","timeout_ms":10000}},
-        {"name":"desktop_context","arguments":{}},
+        {"name":"wait","arguments":{"on":"window_opened","timeout_ms":60000}},
         {"name":"read_clipboard","arguments":{}},
         {"name":"key","arguments":{"id":"0x3","key":"Return"}}
     ]);
     let (_model, instance) = real_codex(&dir.0, model, &calls);
-    let (fulcrum, lever, mut peer, parent) = start_desktop_among(&dir.0, json!([]), false, &[], vec![instance]);
+    let Desk {
+        fulcrum,
+        lever,
+        mut peer,
+        parent,
+    } = windows::start(&dir.0, &json!([]), &[], vec![instance]);
     ready(&mut peer, &dir.0);
     let mut watcher = handshake(&lever.person);
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
-    let mut task = assignment(&parent);
+    let mut task = windows::work(&parent);
     task["instance"] = json!("real");
     task["model"] = json!(model);
     let receipt = call(&mut peer, task);
-    assert_eq!(receipt["reply"], "desktop-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
     let child = receipt["child"].as_str().unwrap();
-    let answer = ask_to_start_within(PATIENCE, &mut peer, child);
-    assert!(!dir.0.join("launched").exists());
-    assert_eq!(call(&mut peer, answer)["reply"], "ok");
     wait_within(PATIENCE, "the app to launch for the child", || {
         dir.0.join("launched").exists()
     });
@@ -143,8 +144,7 @@ fn a_desktop_task_works(model: &str) {
     let heard = heard(&mut peer, child);
     assert_eq!(heard[0]["started"], true, "{heard:?}");
     assert_eq!(heard[1]["window"]["id"], "0x3", "{heard:?}");
-    assert_eq!(heard[2]["windows"][0]["thread"], child, "{heard:?}");
-    assert!(heard[3].as_str().unwrap().contains("read_clipboard"), "{heard:?}");
+    assert!(heard[2].as_str().unwrap().contains("not shared"), "{heard:?}");
     assert_eq!(
         fulcrum.state.lock().unwrap().input,
         [(child.to_owned(), "0x3".to_owned())],
@@ -154,14 +154,14 @@ fn a_desktop_task_works(model: &str) {
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_asks_before_a_desktop_task_opens_its_app_and_uses_only_its_window() {
-    a_desktop_task_works(PLAIN_CALLS);
+fn real_codex_as_a_child_opens_an_app_and_uses_its_own_window() {
+    a_child_uses_its_own_window(PLAIN_CALLS);
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_runs_a_desktop_task_through_code_mode() {
-    a_desktop_task_works(CODE_MODE);
+fn real_codex_as_a_child_uses_its_own_window_through_code_mode() {
+    a_child_uses_its_own_window(CODE_MODE);
 }
 
 fn an_opened_image_is_named(model: &str) {

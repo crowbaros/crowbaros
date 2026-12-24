@@ -8,7 +8,7 @@ use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember, ReviewMembers,
-    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskKind, TaskState, TaskSummary, TurnDelegate,
+    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskState, TaskSummary, TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -39,9 +39,6 @@ const STANDING_CHOICES: &str = "FROM task_groups g JOIN tasks t ON t.group_id=g.
 
 fn request_hash(request: &ReviewGroup) -> String {
     let mut hash = Sha256::new();
-    if matches!(request.assignment, crate::store::AssignmentKind::Desktop) {
-        hash.update(b"desktop");
-    }
     if let crate::store::AssignmentKind::Work(work) = &request.assignment {
         hash.update(b"work");
         if let Some(child) = &work.reuse_child {
@@ -289,22 +286,21 @@ impl Store {
 
     /// The targets that the person chose, or may have chosen, for tasks which
     /// this turn gave or reports and which ended without being done.
-    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(TurnDelegate, TaskKind)>, String> {
+    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<TurnDelegate>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
         self.conn
             .prepare(&format!(
-                "SELECT DISTINCT t.instance,t.model,COALESCE(t.effort,''),g.kind {STANDING_CHOICES}"
+                "SELECT DISTINCT t.instance,t.model,COALESCE(t.effort,'') {STANDING_CHOICES}"
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
-                let target = TurnDelegate {
+                Ok(TurnDelegate {
                     tools: None,
                     instance: row.get(0)?,
                     name: String::new(),
                     model: row.get(1)?,
                     effort: row.get(2)?,
-                };
-                Ok((target, row.get::<_, String>(3)?.into()))
+                })
             })
             .map_err(failed)?
             .collect::<Result<_, _>>()
@@ -524,28 +520,6 @@ impl Store {
         }))
     }
 
-    pub(crate) fn desktop_assignment(&self, child: &str) -> Result<Option<(String, u64)>, String> {
-        self.conn
-            .query_row(
-                "SELECT g.parent_thread,t.child_turn FROM tasks t
-             JOIN task_groups g ON g.id=t.group_id
-             JOIN turns a ON a.thread_id=t.child_thread AND a.turn_number=t.child_turn
-             JOIN threads c ON c.id=t.child_thread JOIN threads p ON p.id=g.parent_thread
-             WHERE t.child_thread=?1 AND g.kind='desktop' AND a.origin='desktop'
-               AND a.review_admission IS NOT NULL AND a.state='working'
-               AND t.state='working' AND t.ended_at IS NULL AND t.stop_scope IS NULL
-               AND NOT g.stopped AND NOT p.archived AND NOT p.waits_stopped
-               AND NOT c.archived AND NOT c.waits_stopped AND p.cwd=t.cwd AND c.cwd=t.cwd
-               AND c.harness_instance=t.instance AND c.model=t.model AND c.effort=t.effort
-               AND c.mode=t.access AND t.access=?2
-               AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)",
-                params![child, REVIEW_ACCESS.id()],
-                |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)),
-            )
-            .optional()
-            .map_err(|e| format!("could not verify the desktop assignment: {e}"))
-    }
-
     pub(crate) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
         self.conn
             .query_row(
@@ -699,8 +673,6 @@ impl Store {
         let count = plans.iter().filter(|p| !matches!(p, ReviewPlan::Refused(_))).count();
         self.all_or_none("record the review", || {
             if count == 0
-                || matches!(request.assignment, crate::store::AssignmentKind::Desktop)
-                    && !matches!(plans, [ReviewPlan::Launch { .. }])
                 || plans.len() != request.assignments.len()
                 || plans.len() > MAX_ACTIVE_REVIEWS
                 || self.active_reviews(&request.thread)?.len() + count > MAX_ACTIVE_REVIEWS

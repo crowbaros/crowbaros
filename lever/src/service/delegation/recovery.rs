@@ -285,13 +285,6 @@ impl Service {
         require_capacity(self.review_capacity(&request.thread)?, plan.turns.len())?;
         let mut names = Vec::new();
         for saved in &plan.turns {
-            if saved.origin == crowbar_protocol::lever::TurnOrigin::Desktop
-                && !self.desktop_eligible(&request.thread, &parent, &saved.instance)
-            {
-                return Err(refused(
-                    "Check the parent’s Full access and the child’s desktop workspace before resuming.",
-                ));
-            }
             self.check_recovery_child(saved, result)?;
             let tools = self
                 .recorded()

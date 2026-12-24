@@ -246,7 +246,6 @@ pub struct GivenInstructions {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
     pub review: Option<ReviewSession>,
-    pub desktop_assignment: bool,
     pub review_home: Option<PathBuf>,
     pub image_generation: Option<EphemeralImageSession>,
     pub session_continuation_key: Option<String>,

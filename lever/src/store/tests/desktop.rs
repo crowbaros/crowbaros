@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_protocol::lever::{ReviewRequest, TaskKind};
+use crowbar_protocol::lever::{ReviewRequest, ReviewTools, TaskKind};
 
 pub(super) fn task() -> ReviewRequest {
     ReviewRequest {
@@ -31,103 +31,103 @@ pub(super) fn launch(store: &Store, request: &ReviewGroup, child: &str) -> Strin
     tasks[0].id.clone()
 }
 
+pub(super) fn saved_desktop(store: &Store, child: &str) -> String {
+    let mut request: ReviewGroup = task().into();
+    request.key = child.into();
+    let id = launch(store, &request, child);
+    let saved = [
+        "UPDATE task_groups SET kind='desktop' WHERE id=(SELECT group_id FROM tasks WHERE child_thread=?1)",
+        "UPDATE turns SET origin='desktop' WHERE thread_id=?1 AND turn_number=1",
+    ];
+    for change in saved {
+        assert_eq!(store.conn.execute(change, [child]).unwrap(), 1);
+    }
+    id
+}
+
 #[test]
-fn only_an_attached_live_desktop_assignment_owns_a_workspace() {
-    let store = store_in_temp("desktop");
-    let path = store.path().to_owned();
-    begin_thread(&store, "parent", "Calculate");
-    let request = ReviewGroup::desktop(task());
-    let id = launch(&store, &request, "child");
-    assert_eq!(store.desktop_assignment("parent").unwrap(), None);
-    assert_eq!(store.task_parent("child").unwrap().unwrap().kind, TaskKind::Desktop);
-    assert!(store.prior_review(&request).unwrap().unwrap().1);
-    assert!(!store.prior_review(&task().into()).unwrap().unwrap().1);
-    let mut research: ReviewGroup = task().into();
-    research.assignment = AssignmentKind::Research(Research {
-        context: None,
-        reuse_child: None,
-        ..Research::default()
-    });
-    assert!(!store.prior_review(&research).unwrap().unwrap().1);
-    for change in [
-        "UPDATE task_groups SET kind='review'",
-        "UPDATE task_groups SET kind='research'",
-        "UPDATE turns SET origin='review' WHERE thread_id='child'",
-        "UPDATE turns SET review_admission=NULL WHERE thread_id='child'",
-        "UPDATE turns SET state='stopped' WHERE thread_id='child'",
-        "UPDATE tasks SET stop_scope='task'",
-        "UPDATE tasks SET stop_scope='thread'",
-        "UPDATE task_groups SET stopped=1,delivery='suppressed'",
-        "UPDATE threads SET waits_stopped=1 WHERE id='parent'",
-        "UPDATE threads SET archived=1 WHERE id='child'",
-        "UPDATE threads SET cwd='/other' WHERE id='parent'",
-        "UPDATE threads SET mode='unrestricted' WHERE id='child'",
-        "UPDATE threads SET harness_instance='other' WHERE id='child'",
+fn a_saved_desktop_task_opens_only_as_a_read_only_session_whatever_was_saved_of_its_tools() {
+    for (tools, named) in [
+        (
+            "UPDATE threads SET review_tools='commands' WHERE id=?1",
+            Some(ReviewTools::Commands),
+        ),
+        ("UPDATE threads SET review_tools=NULL WHERE id=?1", None),
     ] {
-        assert_eq!(store.desktop_assignment("child").unwrap(), Some(("parent".into(), 1)));
-        store.conn.execute_batch("SAVEPOINT edit").unwrap();
-        store.conn.execute_batch(change).unwrap();
-        assert_eq!(store.desktop_assignment("child").unwrap(), None, "{change}");
-        store.conn.execute_batch("ROLLBACK TO edit; RELEASE edit").unwrap();
-    }
-    assert!(!store.promote("child", &id).unwrap().is_empty());
-    assert_eq!(store.desktop_assignment("child").unwrap(), None);
-    store.close().unwrap();
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-}
-
-fn a_store_takes_desktop_tasks_after_an_upgrade(from: u32) {
-    let store = store_in_temp(&format!("desktop-upgrade-{from}"));
-    let path = store.path().to_owned();
-    begin_thread(&store, "parent", "Check");
-    for kind in ["review", "research"] {
-        let mut request: ReviewGroup = task().into();
-        request.key = kind.into();
-        if kind == "research" {
-            request.assignment = AssignmentKind::Research(Research {
-                context: None,
-                reuse_child: None,
-                ..Research::default()
-            });
+        for promoted in [false, true] {
+            let store = store_in_temp("desktop");
+            let path = store.path().to_owned();
+            begin_thread(&store, "parent", "Calculate");
+            let id = saved_desktop(&store, "child");
+            store.conn.execute(tools, ["child"]).unwrap();
+            store.finish_turn("child", 1, &TurnState::Done, None, 24).unwrap();
+            store.finish_task("child", 1, 24).unwrap();
+            if promoted {
+                assert!(!store.promote("child", &id).unwrap().is_empty());
+            }
+            store.close().unwrap();
+            let store = Store::open(&path, 20).unwrap();
+            let session = store.review_session("child", "work").unwrap().unwrap();
+            assert_eq!((session.tools, session.collaborate), (named, false));
+            assert!(store.work_link("child").unwrap().is_none());
+            let parent = store.task_parent("child").unwrap().unwrap();
+            assert_eq!((parent.kind, parent.independent), (TaskKind::Desktop, promoted));
+            store.close().unwrap();
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         }
-        launch(&store, &request, kind);
-        assert_eq!(store.desktop_assignment(kind).unwrap(), None);
     }
-    store.close().unwrap();
-    let legacy = Connection::open(&path).unwrap();
-    legacy
-        .execute_batch(
-            "ALTER TABLE task_groups DROP COLUMN kind;
-         ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research'));
-         UPDATE task_groups SET kind=caller_key;
-",
-        )
-        .unwrap();
-    legacy
-        .execute(
-            "UPDATE meta SET value=?1 WHERE key='schema_version'",
-            [from.to_string()],
-        )
-        .unwrap();
-    drop(legacy);
-    let store = Store::open(&path, 20).unwrap();
-    for kind in ["review", "research"] {
-        assert_eq!(store.task_parent(kind).unwrap().unwrap().kind.as_str(), kind);
-    }
-    launch(&store, &ReviewGroup::desktop(task()), "desktop");
-    assert_eq!(store.desktop_assignment("desktop").unwrap(), Some(("parent".into(), 1)));
-    store.finish_turn("desktop", 1, &TurnState::Done, None, 24).unwrap();
-    assert_eq!(store.desktop_assignment("desktop").unwrap(), None);
-    store.finish_task("desktop", 1, 24).unwrap();
-    store.begin_turn("desktop", None, "Follow up", None, None, 25).unwrap();
-    assert_eq!(store.desktop_assignment("desktop").unwrap(), None);
-    store.close().unwrap();
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]
-fn older_records_keep_their_kind_and_only_a_new_desktop_assignment_can_start_a_workspace() {
-    for from in [49, 50, 51] {
-        a_store_takes_desktop_tasks_after_an_upgrade(from);
+fn an_upgrade_keeps_the_kind_of_each_saved_task_and_what_it_may_do() {
+    for from in [49, 50, 51, 52] {
+        let store = store_in_temp(&format!("desktop-upgrade-{from}"));
+        let path = store.path().to_owned();
+        begin_thread(&store, "parent", "Check");
+        let kinds: &[&str] = if from < 52 {
+            &["review", "research"]
+        } else {
+            &["review", "research", "desktop"]
+        };
+        for &kind in kinds {
+            if kind == "desktop" {
+                saved_desktop(&store, kind);
+                continue;
+            }
+            let mut request: ReviewGroup = task().into();
+            request.key = kind.into();
+            if kind == "research" {
+                request.assignment = AssignmentKind::Research(Research::default());
+            }
+            launch(&store, &request, kind);
+        }
+        store.close().unwrap();
+        let legacy = Connection::open(&path).unwrap();
+        let allowed = kinds
+            .iter()
+            .map(|kind| format!("'{kind}'"))
+            .collect::<Vec<_>>()
+            .join(",");
+        legacy
+            .execute_batch(&format!(
+                "ALTER TABLE task_groups DROP COLUMN kind;
+                 ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ({allowed}));
+                 UPDATE task_groups SET kind=caller_key;"
+            ))
+            .unwrap();
+        legacy
+            .execute(
+                "UPDATE meta SET value=?1 WHERE key='schema_version'",
+                [from.to_string()],
+            )
+            .unwrap();
+        drop(legacy);
+        let store = Store::open(&path, 20).unwrap();
+        for &kind in kinds {
+            assert_eq!(store.task_parent(kind).unwrap().unwrap().kind.as_str(), kind);
+            assert!(store.review_session(kind, "work").unwrap().is_some(), "{from} {kind}");
+        }
+        store.close().unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

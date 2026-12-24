@@ -168,7 +168,7 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
     };
     assert_eq!(
         denied,
-        &json!({"error":"Give an optional harness instance and one desktop or work flag."})
+        &json!({"error":"Give an optional harness instance and an optional work flag."})
     );
     assert_eq!(partial["targets"][0]["capabilities"]["tools"], "commands");
     assert_eq!(partial["targets"][0]["capabilities"]["command_network"], false);

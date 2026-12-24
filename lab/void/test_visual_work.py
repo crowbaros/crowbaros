@@ -70,6 +70,19 @@ class VisualWork(unittest.TestCase):
                        dict(clients=[dict(picture, address='0x3')]), dict(clients=[dict(picture, workspace={'id': 1})])]:
             self.assertFalse(work.undisturbed({**snap, **change}, '0x1', 'drawing', '0x2'))
 
+    def test_a_child_is_kept_out_only_when_it_asked_for_that_window_and_its_key_was_refused(self):
+        card = {'kind': 'use_window', 'target': '0x2'}
+        refused = {'error': 'Not shared'}
+
+        def kept_out(replies, **change):
+            return work.kept_out({**card, **change}, {'answer': json.dumps({'replies': replies})}, '0x2')
+
+        self.assertTrue(kept_out([refused]))
+        for replies in [], [{'text': 'Pressed Return'}], [refused, refused]:
+            self.assertFalse(kept_out(replies))
+        for change in {'target': '0x3'}, {'kind': 'window'}:
+            self.assertFalse(kept_out([refused], **change))
+
     def test_pointer_baseline_waits_for_late_motion(self):
         reads = iter([[], ['MouseMove'], ['MouseMove', 'MouseMove'], ['MouseMove', 'MouseMove']])
         probe = work.settled(lambda: next(reads), [])

@@ -77,11 +77,6 @@ impl CgroupManager {
         }
     }
 
-    /// Whether new threads will be placed into per-thread control groups.
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.root_dir.is_some() && !self.placement_disabled
-    }
-
     /// Path of `thread_id`'s control group directory, if control groups were
     /// initialized and `thread_id` is a safe single path component.
     pub fn thread_dir(&self, thread_id: &str) -> Option<PathBuf> {
@@ -633,7 +628,7 @@ mod tests {
         let missing = dir.join("no-such-cgroup");
 
         let mgr = CgroupManager::init(missing.clone(), &mut log);
-        assert!(!mgr.is_enabled());
+        assert!(mgr.project_action_dir("t-new").is_none());
         assert!(mgr.prepare_thread_group("t-abc", &mut log).is_none());
 
         let logged = fs::read_to_string(&log_path).unwrap();
@@ -656,7 +651,7 @@ mod tests {
         fs::write(root.join("cgroup.subtree_control"), "").unwrap();
 
         let mut mgr = CgroupManager::init(root.clone(), &mut log);
-        assert!(mgr.is_enabled());
+        assert!(mgr.project_action_dir("t-new").is_some());
         assert_eq!(
             fs::read_to_string(root.join("cgroup.subtree_control")).unwrap(),
             "+cpu +memory +pids\n"
@@ -722,7 +717,7 @@ mod tests {
         fs::write(root.join("cgroup.procs"), "").unwrap();
 
         let mut mgr = CgroupManager::init(root.clone(), &mut log);
-        assert!(mgr.is_enabled());
+        assert!(mgr.project_action_dir("t-new").is_some());
 
         let dir_a = mgr.prepare_thread_group("t-aaaa", &mut log).unwrap();
         fs::write(dir_a.join("cgroup.kill"), "").unwrap();
@@ -732,7 +727,7 @@ mod tests {
         assert!(dir_b.is_dir());
         mgr.note_spawn_placement_failed("t-bbbb", &io::Error::from_raw_os_error(libc::EACCES), &mut log);
 
-        assert!(!mgr.is_enabled());
+        assert!(mgr.project_action_dir("t-new").is_none());
         assert!(!dir_b.exists());
         assert!(mgr.prepare_thread_group("t-cccc", &mut log).is_none());
 

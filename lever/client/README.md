@@ -64,8 +64,6 @@ crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
 crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--context TEXT] [--reuse-child ID]
               [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
-crowbar-agent desktop THREAD TURN --harness ID --model MODEL --effort LEVEL
-              [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent work THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--reuse-child ID] [--file PATH]...
               [--done-when TEXT] [--stop-when TEXT] BRIEF
@@ -182,9 +180,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   `crowbar-agent promote CHILD` with the child ID from `tasks`. Check the
   source and type `yes` to confirm. Any other answer or Ctrl-D cancels.
   Reviews and research keep running with read-only access. Work keeps the
-  access it has. Making a desktop
-  task independent stops its active assignment. Later messages are read-only.
-  Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
+  access it has. Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
   prevent a pending return to that parent. It leaves the branch running.
   The original task keeps its answer. `tasks` shows the source and marks
   the child independent. `--list` marks it independent too.
@@ -297,25 +293,6 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   folder. The task's line then warns when another thread
   [changes or may change the same file](../README.md#overlapping-edits).
   Use `--stop CHILD` to stop it. Files it already changed stay as they are.
-- **[Give a desktop task](../README.md#desktop).** Choose a parent with
-  confirmed Full access and an eligible Codex instance, Model and effort.
-  Antigravity's Full access does not qualify.
-  `reviewers` shows read-only choices. Lever checks desktop eligibility
-  separately when you give the task.
-
-  ```sh
-  crowbar-agent desktop t-example 1 --harness codex --model gpt-5.5 --effort high \
-    --done-when 'Report the result shown in Calculator.' 'Open Calculator and check 12 + 30.'
-  crowbar-agent tasks t-example
-  ```
-
-  Each assignment starts a fresh child. Use the printed `--resume`
-  command or open the child in the drawer to check the app and allow or
-  decline its launch. Only the assigned turn can use the child's own
-  windows and wait for its own processes. Commands stay read-only.
-  The child gets no parent shares or root allowances. The usual retry
-  key, active task limit and automatic return apply. Use `--stop CHILD`
-  to stop the assignment.
 - **[Read a task discussion](../README.md#task-messages).** Use
   `crowbar-agent tasks PARENT` to read group and direct messages together.
   While watching the parent, each new message appears on standard error
@@ -494,7 +471,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
-- **`status`, `home`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `retry`, `promote`, `reviewers`, `review`, `research`, `desktop`, `work`, `efforts`, `commands`,
+- **`status`, `home`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `retry`, `promote`, `reviewers`, `review`, `research`, `work`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.

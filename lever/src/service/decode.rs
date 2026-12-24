@@ -317,7 +317,6 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::LaunchThread(_)
         | ClientRequest::Review(_)
         | ClientRequest::Research(_)
-        | ClientRequest::Desktop(_)
         | ClientRequest::Work(_)
         | ClientRequest::ReviewTargets { .. }
         | ClientRequest::Models { .. }
@@ -495,20 +494,6 @@ pub(super) fn research_fields(value: &Value) -> bool {
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
-    if matches!(review.assignment, crate::store::AssignmentKind::Desktop) && review.assignments.len() != 1 {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Give one desktop task in a fresh child thread.",
-        ));
-    }
-    if matches!(review.assignment, crate::store::AssignmentKind::Desktop)
-        && review.assignments.iter().any(|a| a.tools.is_some())
-    {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Omit tools for a desktop task. Its commands stay read-only.",
-        ));
-    }
     if review.is_work() && (review.assignments.len() != 1 || review.assignments.iter().any(|a| a.tools.is_some())) {
         return Err(error_outcome(
             ErrorCode::InvalidRequest,
@@ -1145,13 +1130,6 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Use only supported launch fields and a single destination.");
             };
             ClientRequest::LaunchThread(launch)
-        }
-        "desktop" => {
-            let Ok(ClientRequest::Desktop(task)) = serde_json::from_value(value.clone()) else {
-                return refused("Specify a parent thread and turn, key, harness, Model, effort and desktop brief.");
-            };
-            validate_review(&crate::store::ReviewGroup::desktop(task.clone())).map_err(Box::new)?;
-            ClientRequest::Desktop(task)
         }
         "work" => {
             let Ok(ClientRequest::Work(task)) = serde_json::from_value(value.clone()) else {
@@ -2281,18 +2259,6 @@ mod tests {
                 done_when: some("Identify the cause."),
                 stop_when: None,
             }),
-            ClientRequest::Desktop(crowbar_protocol::lever::ReviewRequest {
-                tools: None,
-                thread: thread(),
-                turn: 3,
-                key: "workspace".into(),
-                instance: "work".into(),
-                model: "chosen".into(),
-                effort: "high".into(),
-                brief: "Open Calculator.".into(),
-                done_when: None,
-                stop_when: some("Stop when someone takes over."),
-            }),
             ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
                 tools: None,
                 thread: thread(),
@@ -2648,12 +2614,12 @@ mod tests {
 
     #[test]
     fn assignment_conditions_must_fit_alongside_the_formatted_brief_and_context() {
-        for op in ["review", "research", "desktop", "work"] {
+        for op in ["review", "research", "work"] {
             let mut frame = json!({
                 "op":op,"thread":"parent","turn":1,"key":"one","instance":"work","model":"example",
                 "effort":"high","brief":"x".repeat(64 * 1024)
             });
-            assert_eq!(request(op, &frame).is_ok(), op != "desktop");
+            assert!(request(op, &frame).is_ok());
             frame["done_when"] = json!("Check both files.");
             assert!(request(op, &frame).is_err());
             frame["brief"] = json!("Verify the count.");
@@ -2664,7 +2630,6 @@ mod tests {
             let group: crate::store::ReviewGroup = match request(op, &frame).ok().unwrap() {
                 ClientRequest::Review(review) => review.into(),
                 ClientRequest::Research(research) => research.into(),
-                ClientRequest::Desktop(task) => crate::store::ReviewGroup::desktop(task),
                 ClientRequest::Work(task) => task.into(),
                 _ => unreachable!(),
             };

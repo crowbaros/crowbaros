@@ -215,16 +215,12 @@ impl Service {
         let kind = self
             .slot_instance_id(&super::HarnessKey::Thread(thread.to_owned()))
             .and_then(|id| self.instance_config(&id).map(|instance| instance.kind));
-        if kind.is_some_and(|kind| super::thread_access::has_full_access(kind, mode)) {
+        if kind.is_some_and(|kind| super::delegation::access_covers_review(kind, mode)) {
             return Vec::new();
         }
-        let keep_reviews = kind.is_some_and(|kind| super::delegation::access_covers_review(kind, mode));
         let mut events = Vec::new();
         for child in self.recorded().known_children(thread, None) {
             if !self.may_delegate(&child) {
-                continue;
-            }
-            if keep_reviews && matches!(self.recorded().desktop_assignment(&child), Ok(None)) {
                 continue;
             }
             if self.has_work_to_stop(&child) {

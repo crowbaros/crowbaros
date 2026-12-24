@@ -75,7 +75,6 @@ pub(super) struct ReadOnlyLink {
     pub(super) thread: String,
     pub(super) independent: bool,
     pub(super) task: Option<String>,
-    pub(super) desktop: bool,
 }
 
 pub(super) struct RecordedReviews {
@@ -1030,10 +1029,6 @@ impl<'a> Recorded<'a> {
         self.store.task_for_child(thread)
     }
 
-    pub(super) fn desktop_assignment(&self, child: &str) -> Result<Option<(String, u64)>, String> {
-        self.store.desktop_assignment(child)
-    }
-
     pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
         if let Some((parent, instance)) = self.store.review_thread(thread)? {
             if parent.kind == crowbar_protocol::lever::TaskKind::Work {
@@ -1044,7 +1039,6 @@ impl<'a> Recorded<'a> {
                     thread: parent.thread,
                     independent: parent.independent,
                     task: Some(parent.task),
-                    desktop: parent.kind == crowbar_protocol::lever::TaskKind::Desktop,
                 },
                 instance,
             )));
@@ -1055,7 +1049,6 @@ impl<'a> Recorded<'a> {
                     thread: side.parent,
                     independent: side.independent,
                     task: None,
-                    desktop: false,
                 },
                 side.instance,
             )
@@ -1451,7 +1444,7 @@ impl<'a> Recorded<'a> {
         &self,
         thread: &str,
         turn: u64,
-    ) -> Result<Vec<(crowbar_protocol::lever::TurnDelegate, crowbar_protocol::lever::TaskKind)>, String> {
+    ) -> Result<Vec<crowbar_protocol::lever::TurnDelegate>, String> {
         self.store.standing_choices(thread, turn)
     }
 

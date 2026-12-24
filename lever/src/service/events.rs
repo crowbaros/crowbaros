@@ -1897,7 +1897,7 @@ impl Service {
         }
     }
 
-    fn on_prompt_finished(&mut self, thread_id: &str, turn: u64, outcome: TurnOutcome, log: &mut Log) -> Effects {
+    fn on_prompt_finished(&mut self, thread_id: &str, turn: u64, mut outcome: TurnOutcome, log: &mut Log) -> Effects {
         if self
             .turns
             .working_turn(thread_id)
@@ -1905,16 +1905,6 @@ impl Service {
         {
             return Effects::default();
         }
-        let mut outcome = if self.desktop_slot(thread_id).is_some_and(|scope| scope.turn == turn)
-            && self
-                .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.stop_asked.is_some())
-        {
-            TurnOutcome::Stopped
-        } else {
-            outcome
-        };
         if matches!(outcome, TurnOutcome::Stopped) && self.review_slot(thread_id).is_some() {
             self.request_kill_for_thread(thread_id, "after the review stopped");
         }

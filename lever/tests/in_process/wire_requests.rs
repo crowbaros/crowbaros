@@ -116,7 +116,6 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetNewThread { .. }
         | ClientRequest::Review(_)
         | ClientRequest::Research(_)
-        | ClientRequest::Desktop(_)
         | ClientRequest::Work(_)
         | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetProjectStart(_)
@@ -513,18 +512,6 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             brief: "Check.".into(),
             done_when: Some("Report missing tests.".into()),
             stop_when: None,
-        }),
-        ClientRequest::Desktop(crowbar_protocol::lever::ReviewRequest {
-            tools: None,
-            thread: thread(),
-            turn: 1,
-            key: "workspace".into(),
-            instance: "work".into(),
-            model: "chosen".into(),
-            effort: "high".into(),
-            brief: "Open Calculator.".into(),
-            done_when: None,
-            stop_when: Some("Stop when someone takes over.".into()),
         }),
         ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
             tools: None,

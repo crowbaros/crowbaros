@@ -77,9 +77,6 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                      [--key KEY] [--context TEXT] [--reuse-child ID]
                      [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give one read-only research task
-       crowbar-agent desktop THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
-                                              give a fresh child its own desktop workspace
        crowbar-agent work THREAD TURN --harness ID --model MODEL --effort LEVEL
                      [--key KEY] [--reuse-child ID] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give a child work that changes files, with the
@@ -521,9 +518,6 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
         "research" => {
             "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF."
         }
-        "desktop" => {
-            "Use desktop THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF."
-        }
         "work" => {
             "Use work THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--reuse-child ID] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
         }
@@ -552,9 +546,7 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
         }
         let allowed = match name.as_str() {
             "--harness" | "--model" | "--effort" | "--key" => valid(value),
-            "--tools" if !matches!(op, "desktop" | "work") => {
-                crowbar_protocol::lever::ReviewTools::parse(value).is_some()
-            }
+            "--tools" if op != "work" => crowbar_protocol::lever::ReviewTools::parse(value).is_some(),
             "--reuse-child" if research || op == "work" => valid(value),
             "--context" if research => !value.trim().is_empty() && value.len() <= MAX_ASSIGNMENT_BYTES,
             "--done-when" | "--stop-when" => !value.trim().is_empty() && value.len() <= MAX_CONDITION_BYTES,
@@ -578,8 +570,6 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
             reuse_child: values.remove("--reuse-child"),
             files,
         }
-    } else if op == "desktop" {
-        Assignment::Desktop
     } else {
         Assignment::Review
     };
@@ -854,7 +844,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 _ => Err(format!("Use {first} THREAD.")),
             };
         }
-        if matches!(first, "review" | "research" | "desktop" | "work") {
+        if matches!(first, "review" | "research" | "work") {
             return parse_assignment(&args[1..], first);
         }
         if first == "reviewers" {
@@ -1426,7 +1416,7 @@ mod tests {
 
     #[test]
     fn tasks_accept_optional_assignment_conditions() {
-        for op in ["review", "research", "desktop", "work"] {
+        for op in ["review", "research", "work"] {
             let parse = |flags: &[&str]| {
                 let mut args = vec![
                     op,
@@ -1443,17 +1433,12 @@ mod tests {
                 args.push("Check the count");
                 read(&args)
             };
-            let Command::Assign(request, kind) =
+            let Command::Assign(request, _) =
                 parse(&["--stop-when", "No source", "--done-when", "Give a total"]).unwrap()
             else {
                 panic!("expected an assignment");
             };
             assert_eq!(request.brief, "Check the count");
-            assert_eq!(kind == Assignment::Desktop, op == "desktop");
-            if op == "desktop" {
-                assert!(parse(&["--reuse-child", "t-child"]).is_err());
-                assert!(parse(&["--context", "anything"]).is_err());
-            }
             if op == "work" {
                 assert!(parse(&["--context", "anything"]).is_err());
                 let flags = ["--file", "src", "--reuse-child", "t-child", "--file", "docs/a.md"];
@@ -1474,7 +1459,7 @@ mod tests {
             assert_eq!(request.stop_when.as_deref(), Some("No source"));
             assert_eq!(request.tools, None);
             for tools in crowbar_protocol::lever::ReviewTools::ALL {
-                if matches!(op, "desktop" | "work") {
+                if op == "work" {
                     assert!(parse(&["--tools", tools.id()]).is_err());
                     continue;
                 }

@@ -5,9 +5,7 @@ use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
-use crowbar_protocol::lever::{
-    DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskKind, TaskState,
-};
+use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskState};
 use serde::Serialize;
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -16,8 +14,6 @@ use std::fmt::Write as _;
 #[serde(deny_unknown_fields)]
 struct Discovery {
     instance: Option<String>,
-    #[serde(default)]
-    desktop: bool,
     #[serde(default)]
     work: bool,
 }
@@ -36,13 +32,8 @@ struct Submission {
     purpose: Option<String>,
     assignments: Vec<ReviewAssignment>,
     research: Option<crate::store::Research>,
-    desktop: Option<Desktop>,
     work: Option<crate::store::Work>,
 }
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Desktop {}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,16 +43,9 @@ enum Cancel {
 }
 
 pub(super) enum ReviewTool {
-    Targets {
-        instance: Option<String>,
-        desktop: bool,
-        work: bool,
-    },
+    Targets { instance: Option<String>, work: bool },
     Give(ReviewGroup),
-    Result {
-        page: TaskResultPage,
-        cwd: String,
-    },
+    Result { page: TaskResultPage, cwd: String },
     Stop(TaskChild),
     StopGroup(GroupStop),
 }
@@ -83,11 +67,6 @@ fn proposed_targets(assignments: &[ReviewAssignment]) -> String {
         1 => targets,
         count => format!("{count} assignments ({targets})"),
     }
-}
-
-fn proposed_desktop(assignments: &[ReviewAssignment]) -> String {
-    let targets = proposed_targets(assignments);
-    format!("A desktop task with its own windows and input ({targets})")
 }
 
 fn bad_request(message: &str) -> RequestOutcome {
@@ -179,43 +158,24 @@ impl Service {
         let args = call.arguments.clone();
         let tool = match call.tool {
             mcp::TOOL_REVIEW_TARGETS => {
-                let Discovery {
-                    instance,
-                    desktop,
-                    work,
-                } = serde_json::from_value(args)
-                    .map_err(|_| bad_request("Give an optional harness instance and one desktop or work flag."))?;
-                if desktop && work {
-                    return Err(bad_request("Ask for desktop or work choices, not both."));
-                }
+                let Discovery { instance, work } = serde_json::from_value(args)
+                    .map_err(|_| bad_request("Give an optional harness instance and an optional work flag."))?;
                 if instance.as_ref().is_some_and(|id| id.trim().is_empty()) {
                     return Err(bad_request("Choose a harness instance or omit it."));
                 }
-                ReviewTool::Targets {
-                    instance,
-                    desktop,
-                    work,
-                }
+                ReviewTool::Targets { instance, work }
             }
             mcp::TOOL_DELEGATE => {
-                if let Some(desktop) = args.get("desktop")
-                    && (!desktop.is_object() || args.get("research").is_some())
-                {
-                    return Err(bad_request(
-                        "Give desktop as an empty object for one fresh desktop task. Omit research.",
-                    ));
-                }
                 if let Some(work) = args.get("work")
                     && (!work.is_object()
                         || !work.get("reuse_child").is_none_or(Value::is_string)
                         || !work.get("files").is_none_or(|files| {
                             files.as_array().is_some_and(|files| files.iter().all(Value::is_string))
                         })
-                        || args.get("research").is_some()
-                        || args.get("desktop").is_some())
+                        || args.get("research").is_some())
                 {
                     return Err(bad_request(
-                        "Give work as an object with an optional reuse_child and a list of files. Omit research and desktop.",
+                        "Give work as an object with an optional reuse_child and a list of files. Omit research.",
                     ));
                 }
                 if !args.is_object()
@@ -241,7 +201,6 @@ impl Service {
                     purpose,
                     assignments,
                     research,
-                    desktop,
                     work,
                 } = serde_json::from_value(args).map_err(|_| {
                     bad_request(
@@ -254,11 +213,10 @@ impl Service {
                     key,
                     purpose,
                     assignments,
-                    assignment: match (desktop, research, work) {
-                        (Some(_), None, None) => AssignmentKind::Desktop,
-                        (None, Some(options), None) => AssignmentKind::Research(options),
-                        (None, None, Some(options)) => AssignmentKind::Work(options),
-                        (None, None, None) => AssignmentKind::Review,
+                    assignment: match (research, work) {
+                        (Some(options), None) => AssignmentKind::Research(options),
+                        (None, Some(options)) => AssignmentKind::Work(options),
+                        (None, None) => AssignmentKind::Review,
                         _ => return Err(bad_request("Choose one kind of assignment.")),
                     },
                 };
@@ -395,12 +353,6 @@ impl Service {
     fn assignment_ask(&self, thread: &str, request: &ReviewGroup) -> ReviewAsk {
         match self.recorded().turn_delegate(thread, request.turn) {
             Ok(Some(requested)) => {
-                if matches!(request.assignment, AssignmentKind::Desktop) {
-                    return ReviewAsk::Substitution {
-                        requested: requested.label(),
-                        proposed: proposed_desktop(&request.assignments),
-                    };
-                }
                 let exact_match = request.assignments.len() == 1
                     && request
                         .assignments
@@ -424,18 +376,16 @@ impl Service {
             }
             Ok(None) => match self.recorded().standing_choices(thread, request.turn) {
                 Ok(chosen) => {
-                    let desktop = matches!(request.assignment, AssignmentKind::Desktop);
                     let kept = request.assignments.iter().all(|a| {
-                        chosen.iter().any(|(target, kind)| {
-                            target.matches_assignment(&a.instance, &a.model, &a.effort)
-                                && (!desktop || *kind == TaskKind::Desktop)
-                        })
+                        chosen
+                            .iter()
+                            .any(|target| target.matches_assignment(&a.instance, &a.model, &a.effort))
                     });
                     if !chosen.is_empty() && !kept {
                         return ReviewAsk::Substitution {
                             requested: chosen
                                 .into_iter()
-                                .map(|(mut target, _)| {
+                                .map(|mut target| {
                                     if let Some(instance) = self.instance_config(&target.instance) {
                                         target.name.clone_from(&instance.name);
                                     }
@@ -443,11 +393,7 @@ impl Service {
                                 })
                                 .collect::<Vec<_>>()
                                 .join(", "),
-                            proposed: if desktop {
-                                proposed_desktop(&request.assignments)
-                            } else {
-                                proposed_targets(&request.assignments)
-                            },
+                            proposed: proposed_targets(&request.assignments),
                         };
                     }
                 }
@@ -515,15 +461,10 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         review_reply(match tool {
-            ReviewTool::Targets {
-                instance,
-                desktop,
-                work,
-            } => {
+            ReviewTool::Targets { instance, work } => {
                 let outcome = self.handle_review_targets(
                     peer,
                     ReviewTargetsQuery {
-                        desktop,
                         work,
                         thread: Some(thread),
                         cwd: None,

@@ -43,16 +43,7 @@ enum ForkDiscardCheck {
     Refused,
 }
 
-pub(super) struct DesktopAssignment {
-    pub(super) workspace: crate::actions::DesktopWorkspace,
-    pub(super) parent: String,
-    pub(super) turn: u64,
-    pub(super) revision: u64,
-    pub(super) socket: std::path::PathBuf,
-}
-
 struct ManagedHarness {
-    desktop: Option<DesktopAssignment>,
     review: Option<ReviewSession>,
     review_store: Option<String>,
     instance_id: String,
@@ -163,25 +154,10 @@ pub(super) struct HarnessSlots {
 }
 
 impl HarnessSlots {
-    pub(super) fn desktop_slot(&self, thread: &str) -> Option<&DesktopAssignment> {
-        self.slots.get(&HarnessKey::Thread(thread.into()))?.desktop.as_ref()
-    }
-
     /// The instance and the folder of a harness that runs for a review.
     pub(super) fn review_folder(&self, thread: &str) -> Option<(&str, &str)> {
         let slot = self.slots.get(&HarnessKey::Thread(thread.into()))?;
         Some((&slot.instance_id, &slot.review.as_ref()?.cwd))
-    }
-
-    pub(super) fn desktop_slot_ready(&self, thread: &str) -> bool {
-        self.slots.get(&HarnessKey::Thread(thread.into())).is_some_and(|slot| {
-            slot.desktop.is_some()
-                && slot.review.is_some()
-                && !slot.env_stale
-                && slot.kill_wanted.is_none()
-                && slot.in_cgroup
-                && slot.harness.is_in_cgroup()
-        })
     }
 
     pub(super) fn context_mut(&mut self, key: &HarnessKey) -> Option<&mut LiveContext> {
@@ -705,7 +681,6 @@ impl Service {
 
     pub(super) fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<crate::mcp::McpServerSpec> {
         let permissions = match self.review_slot(thread_id) {
-            Some(_) if self.desktop_slot(thread_id).is_some() => Vec::new(),
             Some((_, session, false)) if session.collaborate => Vec::new(),
             Some(_) => return Vec::new(),
             None => self.actions.permission_specs(),
@@ -1683,10 +1658,6 @@ impl Service {
             .transpose()?
             .flatten();
         let thread_id = key.thread_id().map(str::to_string);
-        let desktop = match (&review, thread_id.as_deref()) {
-            (Some(_), Some(child)) => self.recorded().desktop_assignment(child)?,
-            _ => None,
-        };
         let session_continuation_key = thread_id
             .as_deref()
             .map(|tid| self.recorded().meta(tid))
@@ -1723,7 +1694,7 @@ impl Service {
         let wayland_display = if let Some(tid) = key.thread_id() {
             let display = if self.harnesses.gather_departing_of(&key) {
                 Poll::Pending
-            } else if review.is_some() && desktop.is_none() {
+            } else if review.is_some() {
                 Poll::Ready(None)
             } else {
                 self.poll_thread_display(tid, log)
@@ -1769,29 +1740,8 @@ impl Service {
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
-        let desktop = if let Some((parent, turn)) = desktop {
-            let socket = wayland_display
-                .as_ref()
-                .ok_or(crate::harness::review_failure::WORKSPACE)?;
-            let workspace = cgroup_dir
-                .as_deref()
-                .and_then(|group| crate::actions::DesktopWorkspace::at(socket, group))
-                .ok_or(crate::harness::review_failure::WORKSPACE)?;
-            Some(DesktopAssignment {
-                parent,
-                turn,
-                revision: self.project_revision(),
-                socket: socket.clone(),
-                workspace,
-            })
-        } else {
-            None
-        };
         let wayland_display = wayland_display.filter(|_| review.is_none());
-        let mcp_server = if desktop.is_some() {
-            self.mcp.register_harness(&key, Vec::new());
-            None
-        } else if review.is_none() {
+        let mcp_server = if review.is_none() {
             self.mcp.register_harness(&key, self.actions.permission_specs())
         } else {
             if review.as_ref().is_some_and(|session| session.collaborate) {
@@ -1808,7 +1758,6 @@ impl Service {
             .instance_config(instance_id)
             .map_or_else(Vec::new, |instance| instance.sensitive_env.clone());
         let spawn_opts = HarnessLaunchOptions {
-            desktop_assignment: desktop.is_some(),
             review_home: review_home.clone(),
             review: review.clone(),
             session_continuation_key: session_continuation_key.clone(),
@@ -1829,14 +1778,9 @@ impl Service {
                 if let Some(tid) = thread_id.as_deref() {
                     self.cgroups.note_spawn_placement_failed(tid, &io_err, log);
                 }
-                if desktop.is_some() {
-                    self.mcp.remove_harness(&key);
-                    return Err(crate::harness::review_failure::WORKSPACE.into());
-                }
                 match self.harness_factory.spawn(
                     &cfg,
                     HarnessLaunchOptions {
-                        desktop_assignment: false,
                         review_home,
                         review: review.clone(),
                         session_continuation_key,
@@ -1885,7 +1829,6 @@ impl Service {
         self.harnesses.slots.insert(
             key,
             ManagedHarness {
-                desktop,
                 review,
                 review_store,
                 instance_id: instance_id.to_string(),
@@ -2575,7 +2518,6 @@ mod tests {
 
     fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, review: bool) -> ManagedHarness {
         ManagedHarness {
-            desktop: None,
             review: review.then(|| ReviewSession {
                 collaborate: false,
                 tools: None,

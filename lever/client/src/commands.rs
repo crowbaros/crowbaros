@@ -1016,7 +1016,6 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Assignment {
     Review,
-    Desktop,
     Work {
         reuse_child: Option<String>,
         files: Vec<String>,
@@ -1094,14 +1093,12 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
     }
     let noun = match task {
         Assignment::Review => "review",
-        Assignment::Desktop => "desktop task",
         Assignment::Work { .. } => "work task",
         Assignment::Research { .. } => "research task",
     };
     eprintln!("To retry this {noun}, use --key {}", plain(&request.key));
     let request = match task {
         Assignment::Review => ClientRequest::Review(request),
-        Assignment::Desktop => ClientRequest::Desktop(request),
         Assignment::Work { reuse_child, files } => ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
             thread: request.thread,
             turn: request.turn,
@@ -1135,7 +1132,6 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
     let reply = lever.request(&request)?;
     let receipt = match (task, reply) {
         (Assignment::Review, Reply::ReviewAccepted(receipt))
-        | (Assignment::Desktop, Reply::DesktopAccepted(receipt))
         | (Assignment::Work { .. }, Reply::WorkAccepted(receipt))
         | (Assignment::Research { .. }, Reply::ResearchAccepted(receipt)) => receipt,
         (_, reply) => {

@@ -705,7 +705,6 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
         json!({"op":"launch-thread","plain_talk":true,"message":"Go","request_id":"one"}),
         json!({"op":"review","thread":side,"turn":1,"key":"k","instance":"fake","model":"m","effort":"high","brief":"b"}),
         json!({"op":"research","thread":side,"turn":1,"key":"k","instance":"fake","model":"m","effort":"high","brief":"b"}),
-        json!({"op":"desktop","thread":side,"turn":1,"key":"k","instance":"fake","model":"m","effort":"high","brief":"b"}),
         json!({"op":"recheck","thread":side,"task":"task-a","text":"Again"}),
         json!({"op":"recover-tasks","thread":parent,"group":"group","revision":1,"action":{"kind":"return-results"}}),
         json!({"op":"fork-thread","thread":side,"key":"k"}),

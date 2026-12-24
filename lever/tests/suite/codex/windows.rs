@@ -16,6 +16,29 @@ pub(super) struct Desk {
     pub(super) parent: String,
 }
 
+fn open(dir: &Path, fulcrum: &FakeFulcrum, options: &[&str]) -> RunningLever {
+    let mut args = vec![
+        "--settings".into(),
+        dir.join("settings.json").display().to_string(),
+        "--cgroup-dir".into(),
+        dir.join("groups").display().to_string(),
+        "--fulcrum-wayland-socket".into(),
+        fulcrum.socket.display().to_string(),
+    ];
+    args.extend(options.iter().map(|&option| option.to_owned()));
+    let (bin, helper) = (dir.join("crowbar"), dir.join("root-helper.sock"));
+    RunningLever::start_raw(
+        dir,
+        my_uid(),
+        my_uid(),
+        &args,
+        &[
+            ("CROWBAR_BIN", bin.to_str().unwrap()),
+            ("CROWBAR_ROOT_HELPER_SOCKET", helper.to_str().unwrap()),
+        ],
+    )
+}
+
 pub(super) fn start(dir: &Path, calls: &Value, options: &[&str], others: Vec<Value>) -> Desk {
     let fulcrum = FakeFulcrum::start(dir, vec![]);
     let root = dir.join("groups");
@@ -52,34 +75,14 @@ else:
     fs::write(dir.join("full"), "").unwrap();
     fs::write(dir.join("workspace"), "example").unwrap();
     fs::write(dir.join("window-calls"), calls.to_string()).unwrap();
-    let file = dir.join("settings.json");
     let mut instances = vec![codex_instance("fixture", "Fixture", dir)];
     instances.extend(others);
     fs::write(
-        &file,
+        dir.join("settings.json"),
         json!({"version":1,"instances":instances,"new_thread":{}}).to_string(),
     )
     .unwrap();
-    let mut args = vec![
-        "--settings".into(),
-        file.display().to_string(),
-        "--cgroup-dir".into(),
-        root.display().to_string(),
-        "--fulcrum-wayland-socket".into(),
-        fulcrum.socket.display().to_string(),
-    ];
-    args.extend(options.iter().map(|&option| option.to_owned()));
-    let helper = dir.join("root-helper.sock");
-    let lever = RunningLever::start_raw(
-        dir,
-        my_uid(),
-        my_uid(),
-        &args,
-        &[
-            ("CROWBAR_BIN", bin.to_str().unwrap()),
-            ("CROWBAR_ROOT_HELPER_SOCKET", helper.to_str().unwrap()),
-        ],
-    );
+    let lever = open(dir, &fulcrum, options);
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     crate::claude_code::wait_for_instance_state(&mut peer, "fixture", "signed-in");
@@ -376,4 +379,81 @@ fn a_childs_request_leaves_its_idle_parent_asleep_and_waits_while_a_message_wake
     assert_eq!(call(&mut desk.peer, answer)["reply"], "ok");
     assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
     assert!(dir.0.join("launched").exists());
+}
+
+#[test]
+fn a_saved_desktop_task_opens_with_read_only_commands_and_no_windows() {
+    for interrupted in [false, true] {
+        let dir = TempDir::new();
+        let mut desk = start(&dir.0, &json!([]), &[], Vec::new());
+        let parent = desk.parent.clone();
+        let mut watcher = desk.watch();
+        if interrupted {
+            fs::write(dir.0.join("hold-review"), "").unwrap();
+        }
+        let receipt = call(&mut desk.peer, review(&parent, "saved", "Private review"));
+        let child = receipt["child"].as_str().unwrap();
+        if interrupted {
+            wait_until("the session to be checked", || dir.0.join("checking-review").exists());
+        } else {
+            assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+            assert_eq!(text_of(&turn_events(&mut watcher, &parent, 2)), "answered");
+        }
+        desk.lever.kill_and_wait();
+        let db = rusqlite::Connection::open(desk.lever.state.join("lever.sqlite")).unwrap();
+        db.execute_batch(
+            "UPDATE task_groups SET kind='desktop'; UPDATE turns SET origin='desktop' WHERE origin='review';",
+        )
+        .unwrap();
+        drop(db);
+        let _ = fs::remove_file(dir.0.join("hold-review"));
+        desk.lever = open(&dir.0, &desk.fulcrum, &[]);
+        desk.peer = handshake(&desk.lever.person);
+        desk.peer.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        crate::claude_code::wait_for_instance_state(&mut desk.peer, "fixture", "signed-in");
+        call(&mut desk.peer, json!({"op":"models","instance":"fixture","cwd":dir.0}));
+        if interrupted {
+            let held = call(&mut desk.peer, json!({"op":"tasks","thread":parent}))["tasks"][0].clone();
+            assert_eq!(
+                (&held["kind"], &held["state"]),
+                (&json!("desktop"), &json!("interrupted")),
+                "{held}"
+            );
+            let resumed = json!({"op":"recover-tasks","thread":parent,"group":held["group"],
+                "revision":held["recovery"]["revision"],"action":{"kind":"resume","task":held["id"]}});
+            assert_eq!(call(&mut desk.peer, resumed)["reply"], "ok");
+        } else {
+            let sent = call(
+                &mut desk.peer,
+                json!({"op":"send","thread":child,"text":"What did you see?"}),
+            );
+            assert_eq!(sent["reply"], "sent", "{sent}");
+        }
+        let expected = if interrupted { "Independent answer" } else { "answered" };
+        let mut record = Value::Null;
+        wait_until("the child to answer", || {
+            record = resume(&mut desk.peer, child);
+            let turn = record["turns"].as_array().unwrap().last().unwrap();
+            turn["state"] == "done" && turn["answer"] == expected
+        });
+        assert_eq!(record["mode"], "read-only+never", "{record}");
+        assert_eq!(record["parent"]["kind"], "desktop", "{record}");
+        assert_eq!(fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/never");
+        assert!(!dir.0.join("review-bridge").exists());
+        let sockets = &desk.fulcrum.state.lock().unwrap().thread_socket_paths;
+        assert!(
+            sockets.contains_key(&parent) && !sockets.contains_key(child),
+            "{sockets:?}"
+        );
+        let able = call(&mut desk.peer, json!({"op":"guidance","thread":child}))["capabilities"].clone();
+        assert_eq!((&able["tools"], &able["skills"]), (&json!([]), &json!([])), "{able}");
+        if interrupted {
+            wait_until("the result to return", || {
+                let turns = resume(&mut desk.peer, &parent)["turns"].clone();
+                turns.as_array().unwrap().last().unwrap()["message"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Desktop results for turn 1."))
+            });
+        }
+    }
 }

@@ -1420,18 +1420,6 @@ impl Parent {
         (detail, receipt)
     }
 
-    fn must_ask_for_desktop(&mut self) {
-        for model in ["gpt-5.4", "gpt-5.4-mini"] {
-            let key = format!("desktop {model}");
-            let mut desktop = delegate_call(&self.auth, &key, target(model));
-            desktop["arguments"]["desktop"] = json!({});
-            let detail = self.asks_for(&key, &desktop, "no").0;
-            let proposed =
-                format!("Proposed: A desktop task with its own windows and input (review-codex · {model} · high)");
-            assert!(detail.contains(&proposed), "{detail}");
-        }
-    }
-
     fn child_ends(&mut self, receipt: &Value, outcome: TurnOutcome) {
         let child = receipt["child"].as_str().unwrap();
         drive_init_and_session(
@@ -1485,7 +1473,6 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     let dir = TempDir::new();
     let mut parent = Parent::new(&dir);
     parent.begins(2, Some("gpt-5.4"));
-    parent.must_ask_for_desktop();
     let first = parent.gives("first", target("gpt-5.4"));
     assert_eq!(parent.chose(&first), Some(true));
     parent.child_ends(&first, failed());
@@ -1497,7 +1484,6 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     let mut mixed = target("gpt-5.4");
     mixed.as_array_mut().unwrap().push(target("gpt-5.4-mini")[0].clone());
     parent.must_ask("mixed", mixed, "no");
-    parent.must_ask_for_desktop();
 
     let again = parent.gives("again", target("gpt-5.4"));
     assert_eq!(parent.chose(&again), Some(true));

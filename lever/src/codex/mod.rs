@@ -92,13 +92,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
         unsaved: options.unsaved,
         protocol: Protocol {
             background_compaction: options.background_compaction,
-            review: options.review.map(|session| {
-                if options.desktop_assignment {
-                    review::Review::desktop(session)
-                } else {
-                    review::Review::new(session)
-                }
-            }),
+            review: options.review.map(review::Review::new),
             instance: config.id.clone(),
             store,
             account: options.session_continuation_key,

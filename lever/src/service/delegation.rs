@@ -20,7 +20,6 @@ use crowbar_protocol::lever::{
 };
 
 pub(super) struct ReviewTargetsQuery<'a> {
-    pub(super) desktop: bool,
     pub(super) work: bool,
     pub(super) thread: Option<&'a str>,
     pub(super) cwd: Option<&'a str>,
@@ -246,7 +245,6 @@ impl ReviewGroup {
         match self.assignment {
             AssignmentKind::Review => Reply::ReviewAccepted(receipt),
             AssignmentKind::Research(_) => Reply::ResearchAccepted(receipt),
-            AssignmentKind::Desktop => Reply::DesktopAccepted(receipt),
             AssignmentKind::Work(_) => Reply::WorkAccepted(receipt),
         }
     }
@@ -571,78 +569,6 @@ impl Service {
         Ok(parent)
     }
 
-    fn desktop_parent_fits(&self, thread: &str, parent: &ThreadMeta) -> bool {
-        self.desktop_workspace_available()
-            && parent
-                .session_instance
-                .as_deref()
-                .and_then(|id| self.instance_config(id))
-                .is_some_and(|inst| inst.enabled && has_full_access(inst.kind, &parent.mode))
-            && self.review_access_fits(thread, parent).unwrap_or(false)
-            && self.check_recovery_owner(thread, parent).is_ok()
-    }
-
-    fn desktop_eligible(&self, thread: &str, parent: &ThreadMeta, instance: &str) -> bool {
-        self.instance_config(instance)
-            .is_some_and(|inst| inst.enabled && factory::supports_desktop_assignment(inst.kind))
-            && self.desktop_parent_fits(thread, parent)
-    }
-
-    pub(super) fn desktop_current(&self, child: &str) -> bool {
-        let Some(scope) = self.desktop_slot(child) else {
-            return false;
-        };
-        let Some((instance, _, false)) = self.review_slot(child) else {
-            return false;
-        };
-        self.desktop_workspace_live(child)
-            && !self.machine_turns_stopped(child)
-            && self
-                .review_parent(&scope.parent)
-                .is_ok_and(|parent| self.desktop_eligible(&scope.parent, &parent, instance))
-    }
-
-    /// Whether the parent of a live desktop task is starting its session, or
-    /// changing its Model or effort. The task can do nothing until the
-    /// parent's access is confirmed, and ends if it is not.
-    pub(super) fn desktop_parent_starting(&self, child: &str) -> bool {
-        let Some(scope) = self.desktop_slot(child) else {
-            return false;
-        };
-        !self.desktop_current(child)
-            && self.desktop_workspace_live(child)
-            && !self.machine_turns_stopped(child)
-            && !self.machine_turns_stopped(&scope.parent)
-            && (self.turn_starting(&scope.parent) || self.session_change_pending(&scope.parent))
-            && self.review_parent(&scope.parent).is_ok_and(|parent| {
-                !parent.has_pending_move()
-                    && parent
-                        .session_instance
-                        .as_deref()
-                        .and_then(|id| self.instance_config(id))
-                        .is_some_and(|inst| inst.enabled && has_full_access(inst.kind, &parent.mode))
-            })
-    }
-
-    /// Cancels the launches, captures and waits of desktop tasks that have
-    /// lost their access, before the change that took it is answered and
-    /// before any of them can finish.
-    pub(super) fn cancel_expired_desktop_work(&mut self) {
-        for (child, turn) in self.expired_desktop_tasks() {
-            let why = "The desktop task lost its workspace or access.";
-            self.cancel_turn_work(&child, turn, why, why);
-            let ended = self.cancel_waits(|id, number, _| id == child && number == turn, why, true);
-            self.defer_broadcasts(ended);
-        }
-    }
-
-    pub(super) fn expired_desktop_tasks(&self) -> Vec<(String, u64)> {
-        self.active_desktop_tasks()
-            .filter(|(child, _)| !self.desktop_current(child) && !self.desktop_parent_starting(child))
-            .map(|(child, turn)| (child.clone(), turn))
-            .collect()
-    }
-
     fn review_limits<'a>(
         &self,
         thread: &str,
@@ -915,19 +841,9 @@ impl Service {
             {
                 return Err(requester.unavailable("Choose a harness that supports task messages."));
             }
-            if matches!(request.assignment, AssignmentKind::Desktop)
-                && !self.desktop_eligible(&request.thread, parent, &choice.instance)
-            {
-                return Err(requester.unavailable(
-                    "Desktop tasks need a parent with confirmed Full access, a supported harness and a working desktop with control groups.",
-                ));
-            }
             let selected_tools = selected
                 .as_ref()
-                .filter(|target| {
-                    !matches!(request.assignment, AssignmentKind::Desktop)
-                        && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
-                })
+                .filter(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
                 .and_then(|target| target.tools);
             let required = choice.tools.or(selected_tools);
             let plan = match self
@@ -1033,9 +949,6 @@ impl Service {
             .read_only_thread(child)
             .map_err(storage)?
             .ok_or_else(|| refused("This read-only thread is no longer available."))?;
-        if source.desktop && !active.from_person && !self.desktop_current(child) {
-            return Err(refused(crate::harness::review_failure::WORKSPACE));
-        }
         if record.stop_pending(Some(child))
             || record.being_deleted(child)
             || record.archived(child).map_err(storage)?
@@ -1397,7 +1310,6 @@ impl Service {
         self.check_project_folders(
             peer,
             ProjectCheck::Review {
-                desktop: query.desktop,
                 work: query.work,
                 caller,
                 thread: query.thread.map(str::to_owned),
@@ -1651,15 +1563,8 @@ impl Service {
             Ok(instances) => instances,
             Err(outcome) => return outcome,
         };
-        let compatible = compatible
-            && (!query.desktop
-                || query
-                    .thread
-                    .zip(parent)
-                    .is_some_and(|(thread, parent)| self.desktop_parent_fits(thread, parent)));
         let targets: Vec<_> = instances
             .iter()
-            .filter(|inst| !query.desktop || factory::supports_desktop_assignment(inst.kind))
             .map(|inst| self.review_target(inst, directory, compatible, limits))
             .collect();
         let capacity = query
@@ -1966,7 +1871,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_tasks_require_full_access_in_the_parents_own_mode_vocabulary() {
+    fn full_access_is_read_in_the_parents_own_mode_vocabulary() {
         for writes in [
             "read-only",
             "workspace-write",

@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::wait_until;
 
 fn collaborative(key: &str, options: Value) -> Value {
     let mut request = bridge_assignment(key, "Read the draft.");
@@ -110,6 +111,36 @@ fn independent_reviews_cannot_gain_a_discussion_on_a_follow_up_or_another_parent
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn a_collaborator_waits_for_its_bridge_to_start_and_fails_if_the_bridge_does() {
+    for order in ["before", "after", "failed"] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &parent);
+        std::fs::write(dir.0.join("slow-bridge"), order).unwrap();
+        let turn = send_calls(&dir.0, &mut peer, &parent, json!([collaborative("slow", json!({}))]));
+        let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
+        let child = receipt["child"].as_str().unwrap();
+        if order != "before" {
+            wait_until("the bridge to be starting", || dir.0.join("bridge-starting").exists());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let record = resume(&mut peer, child);
+            assert_eq!(record["turns"][0]["state"], "working", "{order} {record}");
+            assert!(!dir.0.join("reviews").exists());
+            std::fs::write(dir.0.join("start-bridge"), "").unwrap();
+        }
+        let task = review_ended(&mut watcher, &receipt);
+        if order == "failed" {
+            assert_eq!(task["state"], "failed", "{task}");
+            assert!(task["error"].as_str().unwrap().contains("task message tools"), "{task}");
+            assert!(!dir.0.join("reviews").exists());
+        } else {
+            assert_eq!(task["state"], "done", "{order} {task}");
+        }
+    }
 }
 
 #[test]
