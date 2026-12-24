@@ -381,7 +381,8 @@ struct Outside(std::path::PathBuf);
 
 impl Outside {
     fn new(name: &str) -> Self {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+        let folder = std::env::var("CROWBAR_OUTSIDE").unwrap_or_else(|_| env!("CARGO_TARGET_TMPDIR").to_owned());
+        let path = Path::new(&folder).join(format!("{name}-{}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }

@@ -24,12 +24,13 @@ AUTHOR = 'github-actions[bot]'
 NAMES = {'codex': 'Codex', 'opencode': 'OpenCode', 'claude': 'Claude Code', 'antigravity': 'Antigravity'}
 TITLE = 'Lever · The latest release of a harness fails its scheduled test'
 GUIDE = 'docs/development/lever-harness-releases.md'
-MOST_FAILURES = 12
-MOST_DETAIL = 900
+MOST_FAILURES = 40
+MOST_DETAILS = 10
+MOST_DETAIL = 800
 
 
 def words(text, most):
-    """One line of plain words, with nothing GitHub would act on."""
+    """One line of plain words, to show as code so that GitHub acts on none."""
     return ' '.join(re.sub(r'[^\w .,()’-]', ' ', str(text)).split())[:most].strip() or 'Unnamed'
 
 
@@ -46,21 +47,26 @@ def version(text):
 
 
 def read(folder, harness):
-    """The release a job tested, the last one tested, and what failed."""
+    """The release a job tested, the last one tested, and what failed. What a
+    comparison found comes first, because it names the cause."""
     path = folder / f'harness-{harness}' / 'result.json'
     try:
         if path.stat().st_size > 1024 * 1024:
             raise ValueError
         result = json.loads(path.read_text())
-        failures = [(words(failure['ability'], 160), failure['detail']) for failure in result['failures']]
-        return version(result['version']), version(result['tested']), failures
-    except (OSError, ValueError, LookupError, TypeError):
-        return version(''), version(''), [('Finishing the test', 'The job ended before it gave a result.')]
+        failures = [(words(failure['ability'], 100), failure['detail'], list(map(str, failure.get('changes', []))))
+                    for failure in result['failures']]
+        return (version(result['version']), version(result['tested']),
+                sorted(failures, key=lambda failure: not failure[2]))
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return version(''), version(''), [('Finishing the test', 'The job ended before it gave a result.', [])]
 
 
 def failing(results):
-    """What fails, whichever release it fails on."""
-    found = sorted((harness, ability) for harness, (_, _, failures) in results.items() for ability, _ in failures)
+    """What fails, whichever release it fails on. What a failed test said
+    differs from run to run, so only what a comparison found is part of it."""
+    found = sorted((harness, ability, changes) for harness, (_, _, failures) in results.items()
+                   for ability, _, changes in failures)
     return hashlib.sha256(json.dumps(found).encode()).hexdigest()[:16] if found else 'nothing'
 
 
@@ -69,8 +75,9 @@ def sections(results, details):
         if not failures:
             continue
         yield f'### {NAMES[harness]} {latest}\n\nThe last tested release is {tested}.\n'
-        for ability, detail in failures[:MOST_FAILURES]:
-            yield f'- **{ability}**' + (f'\n\n{fenced(detail)}\n' if details else '')
+        for place, (ability, detail, changes) in enumerate(failures[:MOST_FAILURES]):
+            shown = place < MOST_DETAILS and (details or changes)
+            yield f'- `{ability}`' + (f'\n\n{fenced(detail)}\n' if shown else '')
         if len(failures) > MOST_FAILURES:
             yield f'- {len(failures) - MOST_FAILURES} more in the run.'
 

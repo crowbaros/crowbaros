@@ -12,32 +12,37 @@ and no live Model. It never runs on a pull request, is not part of
 
 A release runs only if its archive has the hash its vendor publishes: the
 checksum file in the release for Codex and OpenCode, and the vendor's own
-manifest for Claude Code and Antigravity. It then runs with a throwaway home
-and no network but loopback, where a script stands in for the Model.
+manifest for Claude Code and Antigravity. It then runs with a throwaway home,
+in Bubblewrap: it has no network but loopback, where a script stands in for the
+Model, sees no other process, and can write only to that home and a temporary
+folder. It can still read the rest of the machine it runs on. What it started
+ends with it.
 
 | Harness | Tests through Lever | Compared with the last tested release |
 | --- | --- | --- |
 | Codex | Every `real_codex` test | Features that are on by default or cannot be turned off, and each message, field and value Lever uses in the app server's schema |
 | OpenCode | A review, a research group's message, a child with its parent's access, a forced tool call and a resumed session. A scripted `opencode.ai` answers | Tool servers, experimental features and plugins of a loaded session, except plugins for a provider, a prompt or a search service |
 | Claude Code | A review with and without commands, a child with its parent's access, a resumed session, fast mode, Ultracode and subagents | Tools offered to each review, and the control protocol's replies that Lever reads |
-| Antigravity | None. It does nothing without an account | The name, type and values of every field the [record check](../../lever/src/antigravity/review/record.rs) reads, from the definitions inside the program |
+| Antigravity | None. It does nothing without an account | The name, type and values of every field the [record check](../../lever/src/antigravity/review/record.rs) reads, and each field of the messages that may hold only the ones it knows, from the definitions inside the program |
 
 The tests of Codex and OpenCode fix the tools a review may have. The first
 comparison that fails for a harmless reason would make people ignore the rest,
 so only these count:
 
-- anything new in a list, such as a feature that is on by default or a tool
-  offered to a review
+- anything new in a list, such as a feature that is on by default, a tool
+  offered to a review or a field in Antigravity's permissions
 - a message, field or value Lever uses that is gone or has another type
 - something new that Codex requires in a message Lever sends
 
-Each failed test runs a second time on its own before it counts.
+Each failed test runs a second time on its own before it counts. The tests
+together have 25 minutes. Past that, the result names the ones that did not run.
 
 ## When something fails
 
-The issue names the release, the ability that failed and what was said. It
-gets a comment only when what fails has changed, and one when everything
-passes again. A person closes it. The workflow cannot place the issue on the
+The issue names the release, the ability that failed and what was said. What a
+comparison found comes first, since it often explains the failed tests. The
+issue gets a comment only when another test fails or a comparison finds
+something else, and one when everything passes again. A person closes it. The workflow cannot place the issue on the
 project board, so whoever takes it does that.
 
 To run the same test on a Linux PC with an x86-64 processor, Rust,
@@ -102,7 +107,10 @@ Today a delegate limited to reading is a review or a research task.
 ## What this does not cover
 
 - Antigravity's sessions, images and workers. Only its definitions are read,
-  so a field that keeps its name and type and changes its meaning passes.
+  so a field that keeps its name and type and changes its meaning passes. A new
+  field is reported only in the planner's settings, its permissions and grants,
+  and its list of prompts and tools. The record check refuses a delegate when
+  some other messages hold a field it does not know, and that is not seen here.
 - Anything that depends on a real Model, a real provider or an account.
 - A field or a value Lever starts to use after the last release was accepted.
   It is compared from the next `--record` on. A CI test holds the Antigravity

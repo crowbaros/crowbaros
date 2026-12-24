@@ -20,7 +20,7 @@ jobs:
   test:
     name: ${{ matrix.harness }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
@@ -63,6 +63,7 @@ jobs:
 
       - name: Test the latest release
         continue-on-error: true
+        timeout-minutes: 55
         env:
           HARNESS: ${{ matrix.harness }}
         run: python3 -I .github/workflows/harnesses.py "$HARNESS" --result "$RUNNER_TEMP/result.json"

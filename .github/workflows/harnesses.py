@@ -4,14 +4,15 @@ Usage: harnesses.py HARNESS [--record] [--result FILE]
        harnesses.py tested HARNESS
 
 HARNESS is codex, opencode, claude or antigravity. The release is checked
-against the hash its vendor publishes, then runs with a throwaway home and no
-network but loopback. Lever's own tests of the real program run on it, and
+against the hash its vendor publishes, then runs with a throwaway home, no
+network but loopback and nothing else it can write to. Lever's own tests of the real program run on it, and
 what Lever depends on is compared with `harness_releases.json`, the last
 release a person accepted. `--record` accepts this one: it writes the file
 again unless a test failed. `tested` prints the accepted version and its hash.
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -35,13 +36,35 @@ RECIPES = {'claude': 'claude-code', 'antigravity': 'antigravity-cli'}
 PROGRAMS = {'codex': 'bin/codex', 'opencode': 'opencode', 'claude': 'claude', 'antigravity': 'antigravity'}
 TESTS = {'codex': ('real_codex', 'CROWBAR_CODEX'), 'opencode': ('real_opencode', 'CROWBAR_OPENCODE'),
          'claude': ('real_claude', 'CROWBAR_CLAUDE')}
-ALONE = ['unshare', '--map-current-user', '--net', '--keep-caps', 'sh', '-c',
-         'ip link set lo up && exec setpriv --inh-caps=-all --ambient-caps=-all "$@"', 'sh']
+OFFERED = 'Tools of a delegate '
 TEST_SECONDS = 180
+TESTS_SECONDS = 25 * 60
 
 
 class Refused(Exception):
     """The release cannot be tested, and why."""
+
+
+BROKEN = (Refused, subprocess.SubprocessError, OSError, ValueError, LookupError, TypeError, tarfile.TarError)
+
+
+class Result:
+    """What failed so far, kept in a file in case the job ends first."""
+
+    def __init__(self, harness, tested, path):
+        self.harness, self.tested, self.path = harness, tested, path
+        self.version, self.failures = '', []
+
+    def add(self, ability, detail, changes=()):
+        print(f'\n{self.harness} {self.version} failed: {ability}\n{detail}', flush=True)
+        self.failures.append({'ability': ability, 'detail': str(detail)[:3000], 'changes': list(changes)})
+        self.keep()
+
+    def keep(self, done=False):
+        rest = [] if done else [{'ability': 'Finishing the test', 'detail': 'The job ended before it was done.'}]
+        if self.path:
+            self.path.write_text(json.dumps({'version': self.version, 'tested': self.tested,
+                                             'failures': self.failures + rest}))
 
 
 def fetch(url):
@@ -52,9 +75,9 @@ def fetch(url):
         try:
             with urllib.request.urlopen(url, timeout=60) as reply:
                 return reply.url, reply.read()
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             if wait is None:
-                raise Refused(f'{url} could not be fetched: {error}') from error
+                raise Refused(f'{url} could not be fetched: {error!r}') from error
             time.sleep(wait)
 
 
@@ -131,18 +154,29 @@ def compare(tested, now):
         else:
             changes = ['It could not be compared.']
         if changes:
-            yield {'ability': ability, 'detail': '\n'.join(changes)}
+            yield {'ability': ability, 'detail': '\n'.join(changes), 'changes': changes}
+
+
+def alone(folder, command):
+    """A command that sees no other process and no network, and can write only
+    to its home and its temporary folder. What it started ends with it."""
+    home, temporary = folder / 'home', folder / 'tmp'
+    home.mkdir(exist_ok=True)
+    temporary.mkdir(exist_ok=True)
+    return ['bwrap', '--unshare-all', '--die-with-parent', '--new-session', '--ro-bind', '/', '/', '--dev', '/dev',
+            '--proc', '/proc', '--tmpfs', '/run', '--bind', temporary, '/tmp', '--ro-bind', ROOT, ROOT,
+            '--bind', home, home, '--', *command]
 
 
 def environment(home, **extra):
-    kept = {name: os.environ[name] for name in ('PATH', 'LANG', 'TMPDIR') if name in os.environ}
+    kept = {name: os.environ[name] for name in ('PATH', 'LANG') if name in os.environ}
     return {**kept, 'HOME': str(home), **extra}
 
 
-def output(command, home, **options):
+def output(command, folder, **options):
     """What a program prints, run alone with a throwaway home."""
-    done = subprocess.run([*ALONE, *map(str, command)], env=environment(home), cwd=home, capture_output=True,
-                          text=True, timeout=TEST_SECONDS, **options)
+    done = subprocess.run(alone(folder, command), env=environment(folder / 'home'), cwd=folder / 'home',
+                          capture_output=True, text=True, timeout=TEST_SECONDS, **options)
     if done.returncode:
         raise Refused(f'{Path(command[0]).name} ended with {done.returncode}.\n{done.stderr[-2000:]}')
     return done.stdout
@@ -159,11 +193,11 @@ def suite():
     raise Refused('Lever’s tests could not be built.')
 
 
-def passes(command, home, extra):
+def passes(command, folder, extra):
     """Whether one test passes, and what it said if not."""
     try:
-        done = subprocess.run([*ALONE, *command], cwd=ROOT / 'lever', env=environment(home, **extra), text=True,
-                              errors='replace', stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        done = subprocess.run(alone(folder, command), cwd=ROOT / 'lever', env=environment(folder / 'home', **extra),
+                              text=True, errors='replace', stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=TEST_SECONDS)
     except subprocess.TimeoutExpired:
         return False, f'It did not end in {TEST_SECONDS} seconds.'
@@ -171,59 +205,62 @@ def passes(command, home, extra):
     return done.returncode == 0 and ' 1 passed; 0 failed;' in done.stdout, said.strip()
 
 
-def run_tests(harness, program, folder):
-    """The failures among Lever's tests of the real program, each run twice
-    before it counts, and the tools its delegates were offered."""
-    prefix, variable = TESTS[harness]
+def run_tests(program, folder, result):
+    """Runs Lever's tests of the real program, each twice before it counts as
+    failed, and gives the tools its delegates were offered."""
+    prefix, variable = TESTS[result.harness]
     built = suite()
     listed = subprocess.run([built, '--ignored', '--list', '--format=terse', prefix], check=True,
                             capture_output=True, text=True).stdout
     names = [line.removesuffix(': test') for line in listed.splitlines() if line.endswith(': test')]
     if not names:
         raise Refused(f'Lever has no test named {prefix}.')
-    offered = folder / 'offered'
-    extra = {variable: str(program), 'CROWBAR_OFFERED': str(offered)}
-    failures = []
-    for name in names:
+    offered = folder / 'home/offered'
+    extra = {variable: str(program), 'CROWBAR_OFFERED': str(offered), 'CROWBAR_OUTSIDE': str(folder / 'home')}
+    end = time.monotonic() + TESTS_SECONDS
+    while names and time.monotonic() < end:
+        name = names.pop(0)
         command = [built, '--ignored', '--exact', name]
-        passed, said = passes(command, folder / 'home', extra)
+        passed, said = passes(command, folder, extra)
         again = not passed
         if again:
-            passed, said = passes(command, folder / 'home', extra)
+            passed, said = passes(command, folder, extra)
         print(f'{"passed" if passed else "FAILED"}{" the second time" if again else ""}  {name}', flush=True)
         if not passed:
-            print(said, flush=True)
-            failures.append({'ability': name.rpartition('::')[2].removeprefix('real_').replace('_', ' '),
-                             'detail': said[:3000]})
-    notes = map(json.loads, offered.read_text().splitlines()) if offered.exists() else []
-    return failures, {f'Tools of a delegate {note["delegate"]}': note['tools'] for note in notes}
+            result.add(name.rpartition('::')[2].removeprefix('real_').replace('_', ' '), said)
+    if names:
+        result.add('Finishing Lever’s tests', '\n'.join(['The time for them ran out. These did not run:', *names]))
+    notes = map(json.loads, offered.read_text().splitlines()) if offered.is_file() else []
+    return {OFFERED + note['delegate']: note['tools'] for note in notes}
 
 
-def test(harness, version, program, folder, tested, record):
-    """Every failure of a release, and the facts to accept it with. There are
-    none when the program could not be read."""
-    (folder / 'home').mkdir()
-    failures = []
+def test(program, folder, tested, record, result):
+    """Adds every failure of a release to its result, and gives the facts to
+    accept it with."""
     try:
-        printed = output([program, '--version'], folder / 'home')
-        if version not in printed.split() and f'v{version}' not in printed.split():
-            failures.append({'ability': 'Starting and naming its version', 'detail': printed})
-    except (Refused, subprocess.SubprocessError, OSError) as error:
-        failures.append({'ability': 'Starting and naming its version', 'detail': str(error)})
-    offered = {}
-    if harness in TESTS:
+        printed = output([program, '--version'], folder)
+        if not {result.version, f'v{result.version}'} & set(printed.split()):
+            result.add('Starting and naming its version', printed)
+    except BROKEN as error:
+        result.add('Starting and naming its version', error)
+
+    def read(ability, reader, offered):
         try:
-            failed, offered = run_tests(harness, program, folder)
-            failures += failed
-        except (Refused, subprocess.SubprocessError, OSError, ValueError) as error:
-            failures.append({'ability': 'Running Lever’s tests on it', 'detail': str(error)})
-    try:
-        found = output([sys.executable, '-I', FACTS, harness, program, *(['--record'] if record else [])],
-                       folder / 'home', input=json.dumps(tested))
-        return failures, {**json.loads(found), **offered}
-    except (Refused, subprocess.SubprocessError, OSError, ValueError) as error:
-        failures.append({'ability': 'Comparing it with the last tested release', 'detail': str(error)})
-    return failures, {}
+            facts = reader()
+            if not record:
+                for failure in compare({name: fact for name, fact in tested.items()
+                                        if name.startswith(OFFERED) == offered}, facts):
+                    result.add(**failure)
+            return facts
+        except BROKEN as error:
+            result.add(ability, error)
+            return {}
+    facts = read('Comparing it with the last tested release', lambda: json.loads(output(
+        [sys.executable, '-I', FACTS, result.harness, program, *['--record'] * record], folder,
+        input=json.dumps(tested))), False)
+    if result.harness in TESTS:
+        facts.update(read('Running Lever’s tests on it', lambda: run_tests(program, folder, result), True))
+    return facts
 
 
 def main():
@@ -238,30 +275,26 @@ def main():
         print(releases[args.of]['version'], releases[args.of]['hash'].partition(':')[2])
         return 0
     last = releases[args.harness]
-    version, failures = '', []
+    result = Result(args.harness, last['version'], args.result)
     (ROOT / 'target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f'{args.harness}-', dir=ROOT / 'target',
                                      ignore_cleanup_errors=True) as name:
         folder = Path(name)
         try:
-            version, url, digest = latest(args.harness)
-            print(f'{args.harness} {version}, last tested {last["version"]}', flush=True)
+            result.version, url, digest = latest(args.harness)
+            result.keep()
+            print(f'{args.harness} {result.version}, last tested {last["version"]}', flush=True)
             program = unpack(args.harness, url, digest, folder)
-        except (Refused, subprocess.SubprocessError, OSError, ValueError, LookupError, tarfile.TarError) as error:
-            failures.append({'ability': 'Fetching a release its vendor vouches for', 'detail': str(error)})
+        except BROKEN as error:
+            result.add('Fetching a release its vendor vouches for', error)
         else:
-            failures, facts = test(args.harness, version, program, folder, last['facts'], args.record)
-            if args.record and not failures:
+            facts = test(program, folder, last['facts'], args.record, result)
+            if args.record and not result.failures:
                 releases = json.loads(RELEASES.read_text())
-                releases[args.harness] = {'version': version, 'hash': digest, 'facts': facts}
+                releases[args.harness] = {'version': result.version, 'hash': digest, 'facts': facts}
                 RELEASES.write_text(json.dumps(releases, indent=1, ensure_ascii=False) + '\n')
-            if facts and not args.record:
-                failures += compare(last['facts'], facts)
-    if args.result:
-        args.result.write_text(json.dumps({'version': version, 'tested': last['version'], 'failures': failures}))
-    for failure in failures:
-        print(f'\n{args.harness} {version} failed: {failure["ability"]}\n{failure["detail"]}')
-    return int(bool(failures))
+    result.keep(done=True)
+    return int(bool(result.failures))
 
 
 if __name__ == '__main__':

@@ -1,16 +1,19 @@
 import copy
 import hashlib
+import http.client
 import io
 import json
 import os
 from pathlib import Path
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import textwrap
+import time
 import unittest
 from unittest.mock import patch
 
@@ -20,6 +23,14 @@ import harnesses
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASES = json.loads(harnesses.RELEASES.read_text())
+
+
+def together():
+    """Runs a stand-in with no namespaces, which not every runner allows."""
+    def command(folder, command):
+        (folder / 'home').mkdir(exist_ok=True)
+        return list(map(str, command))
+    return patch.object(harnesses, 'alone', command)
 
 
 def leaves(facts, way=()):
@@ -88,6 +99,12 @@ class LastTested(unittest.TestCase):
         self.assertEqual(read - compared, set())
         for table in harness_facts.TABLES:
             self.assertIn(table, source)
+
+    def test_messages_that_may_hold_only_some_fields_are_compared_whole(self):
+        facts = RELEASES['antigravity']['facts'][harness_facts.RECORD]
+        whole = [key for key in facts if key.endswith(' fields')]
+        source = (ROOT / 'lever/src/antigravity/review/record.rs').read_text().split('#[cfg(test)]')[0]
+        self.assertEqual(len(re.findall(r'\.only\(', source)) + source.count('own_agent(planner'), len(whole))
 
     def test_lever_sends_claude_code_each_request_that_is_compared(self):
         source = harness_facts.sources('claude')
@@ -159,6 +176,22 @@ class Fetching(unittest.TestCase):
         with self.assertRaisesRegex(harnesses.Refused, 'HTTPS'):
             harnesses.fetch('file:///etc/hostname')
 
+    def test_a_download_that_breaks_off_is_tried_again_and_then_refused(self):
+        class Reply(io.BytesIO):
+            url = 'https://example.org/a'
+
+        class Broken(Reply):
+            def read(self):
+                raise http.client.IncompleteRead(b'half')
+        for replies, whole in [([Broken(), Reply(b'whole')], True), ([Broken() for _ in range(4)], False)]:
+            with patch.object(harnesses.urllib.request, 'urlopen', side_effect=replies), \
+                    patch.object(harnesses.time, 'sleep'):
+                if whole:
+                    self.assertEqual(harnesses.fetch(Reply.url), (Reply.url, b'whole'))
+                else:
+                    with self.assertRaisesRegex(harnesses.Refused, 'could not be fetched'):
+                        harnesses.fetch(Reply.url)
+
 
 FAKE_CODEX = '''\
 #!/usr/bin/env python3
@@ -206,12 +239,18 @@ class Codex(unittest.TestCase):
                                                        'status': {'$ref': '#/definitions/v2/Status'}}}]},
                     'Status': {'enum': ['completed', 'failed'], 'type': 'string'}}}}
 
-    def release(self, tested, state, tests=(), record=False):
+    def result(self):
+        result = harnesses.Result('codex', '1.0.0', None)
+        result.version = '1.2.3'
+        return result
+
+    def release(self, tested, state, record=False):
         (self.folder / 'state.json').write_text(json.dumps(state))
-        with tempfile.TemporaryDirectory() as folder, patch.object(harnesses, 'ALONE', []), \
-                patch.object(harnesses, 'run_tests', lambda *_: (list(tests), {})):
-            failures, facts = harnesses.test('codex', '1.2.3', self.program, Path(folder), tested, record)
-        return failures, facts
+        result = self.result()
+        with tempfile.TemporaryDirectory() as folder, together(), patch('sys.stdout', io.StringIO()), \
+                patch.object(harnesses, 'run_tests', lambda *_: {}):
+            facts = harnesses.test(self.program, Path(folder), tested, record, result)
+        return result.failures, facts
 
     def test_each_change_lever_relies_on_names_its_ability(self):
         failures, tested = self.release({}, self.state, record=True)
@@ -223,9 +262,7 @@ class Codex(unittest.TestCase):
         def change(alter):
             state = copy.deepcopy(self.state)
             alter(state)
-            failures, facts = self.release(tested, state)
-            self.assertEqual(failures, [])
-            return {failure['ability']: failure['detail'] for failure in harnesses.compare(tested, facts)}
+            return {failure['ability']: failure['detail'] for failure in self.release(tested, state)[0]}
 
         types = self.state['schema']['v2']
         self.assertEqual(change(lambda state: None), {})
@@ -248,6 +285,51 @@ class Codex(unittest.TestCase):
         self.assertIn('thread/start is gone', change(
             lambda state: state['schema']['ClientRequest']['oneOf'].clear())['Opening and changing a thread'])
 
+    def test_what_a_message_needs_is_compared_wherever_lever_sends_it(self):
+        types = self.state['schema']['v2']
+        text = {'properties': {'type': {'enum': ['text']}, 'text': {'type': 'string'}}}
+        types['ItemStarted']['properties']['input'] = {'$ref': '#/definitions/v2/Input'}
+        types['ThreadStartParams'] = {'properties': {'input': {'type': 'array', 'items': {
+            '$ref': '#/definitions/v2/Input'}}, 'cwd': {'type': 'string'}}}
+        types['Input'] = {'oneOf': [text]}
+        types['ListParams'] = {'type': 'object', 'properties': {}}
+        self.state['schema']['ClientRequest']['oneOf'] += [
+            message('model/list', 'ListParams'),
+            {'properties': {'method': {'enum': ['account/rateLimits/read']}, 'params': {'type': 'null'}}}]
+        _, tested = self.release({}, self.state, record=True)
+        self.assertEqual(self.release(tested, self.state)[0], [])
+        thread, started = 'Opening and changing a thread', 'What a turn shows and asks'
+        self.assertEqual(tested[thread]['thread/start params needs'], [])
+        self.assertFalse([key for key in tested[started] if key.endswith(' needs')])
+        for name, change, where in [
+            ('ThreadStartParams', {'required': ['extra']}, (thread, 'thread/start params needs extra is new.')),
+            ('ListParams', {'required': ['extra']}, ('Models and efforts', 'model/list params needs extra is new.')),
+            ('Input', {'oneOf': [{**text, 'required': ['extra']}]},
+             (thread, 'thread/start params.input[]<text> needs extra is new.')),
+        ]:
+            with self.subTest(name=name):
+                state = copy.deepcopy(self.state)
+                state['schema']['v2'][name].update(change)
+                self.assertEqual([(failure['ability'], failure['detail'])
+                                  for failure in self.release(tested, state)[0]], [where])
+        state = copy.deepcopy(self.state)
+        state['schema']['ClientRequest']['oneOf'][-1]['properties']['params'] = {'required': ['extra']}
+        self.assertEqual([failure['ability'] for failure in self.release(tested, state)[0]], ['Sign-in and limits'])
+
+    def test_a_type_is_compared_in_every_place_lever_meets_it(self):
+        types = self.state['schema']['v2']
+        types['ItemStarted']['properties']['status'] = {'$ref': '#/definitions/v2/Holder'}
+        types['ThreadStartResponse']['properties']['thread'] = {'$ref': '#/definitions/v2/Holder'}
+        types['Holder'] = {'properties': {'status': {'$ref': '#/definitions/v2/Status'},
+                                          'thread': {'$ref': '#/definitions/v2/Holder'}}}
+        _, tested = self.release({}, self.state, record=True)
+        state = copy.deepcopy(self.state)
+        state['schema']['v2']['Other'] = {'properties': {'thread': {'type': 'object'}}}
+        state['schema']['v2']['ThreadStartResponse']['properties']['thread']['$ref'] = '#/definitions/v2/Other'
+        [failure] = self.release(tested, state)[0]
+        self.assertEqual(failure['ability'], 'Opening and changing a thread')
+        self.assertIn('thread/start result.thread.status is gone', failure['detail'])
+
     def test_a_program_that_does_not_answer_fails(self):
         _, tested = self.release({}, self.state, record=True)
         failures, facts = self.release(tested, {**self.state, 'version': '9.9.9', 'features': []})
@@ -258,25 +340,35 @@ class Codex(unittest.TestCase):
     def test_a_person_accepts_a_release_with_one_command_unless_a_test_fails(self):
         (self.folder / 'state.json').write_text(json.dumps(self.state))
         releases = self.folder / 'releases.json'
-        result = self.folder / 'result.json'
+        result_file = self.folder / 'result.json'
+        unfinished = []
         failed = {'ability': 'codex runs', 'detail': 'It did not.'}
         for tests, record, version, code in [((), False, '1.0.0', 1), ((failed,), True, '1.0.0', 1),
                                              ((), True, '1.2.3', 0), ((), False, '1.2.3', 0),
                                              ((failed,), False, '1.2.3', 1)]:
+            def run_tests(_program, _folder, result, tests=tests):
+                unfinished.append(json.loads(result_file.read_text()))
+                for test in tests:
+                    result.add(**test)
+                return {}
             if not releases.exists():
                 releases.write_text(json.dumps({'codex': {'version': '1.0.0', 'hash': '', 'facts': {
                     'Features on by default': []}}}))
-            with patch.object(harnesses, 'ALONE', []), patch.object(harnesses, 'RELEASES', releases), \
+            with together(), patch.object(harnesses, 'RELEASES', releases), \
                     patch.object(harnesses, 'latest', lambda _: ('1.2.3', 'https://example.org', 'sha256:ab')), \
                     patch.object(harnesses, 'unpack', lambda *_: self.program), \
-                    patch.object(harnesses, 'run_tests', lambda *_: (list(tests), {})), \
-                    patch.object(sys, 'argv', ['', 'codex', '--result', str(result), *['--record'] * record]), \
+                    patch.object(harnesses, 'run_tests', run_tests), \
+                    patch.object(sys, 'argv', ['', 'codex', '--result', str(result_file), *['--record'] * record]), \
                     patch('sys.stdout', io.StringIO()):
                 self.assertEqual(harnesses.main(), code)
             self.assertEqual(json.loads(releases.read_text())['codex']['version'], version)
-            told = json.loads(result.read_text())
+            told = json.loads(result_file.read_text())
             self.assertEqual(told['version'], '1.2.3')
             self.assertEqual(bool(told['failures']), bool(code))
+            self.assertNotIn('Finishing the test', [failure['ability'] for failure in told['failures']])
+        for told in unfinished:
+            self.assertEqual(told['version'], '1.2.3')
+            self.assertEqual(told['failures'][-1]['ability'], 'Finishing the test')
 
     def test_a_release_that_cannot_be_checked_never_runs(self):
         result = self.folder / 'result.json'
@@ -292,37 +384,103 @@ class Codex(unittest.TestCase):
 
 
 class RealTests(unittest.TestCase):
+    def run_tests(self, folder, listed, passes):
+        result = harnesses.Result('codex', '1.0.0', Path(folder) / 'result.json')
+        (Path(folder) / 'home').mkdir(exist_ok=True)
+        with patch.object(harnesses, 'suite', lambda: 'suite'), patch.object(harnesses, 'passes', passes), \
+                patch('sys.stdout', io.StringIO()), \
+                patch.object(subprocess, 'run', lambda *_, **__: subprocess.CompletedProcess([], 0, listed)):
+            offered = harnesses.run_tests(Path('codex'), Path(folder), result)
+        return [(failure['ability'], failure['detail']) for failure in result.failures], offered
+
     def test_a_test_counts_as_failed_only_when_it_fails_twice_and_offered_tools_are_kept(self):
         listed = 'one::real_codex_reads: test\none::real_codex_writes: test\none::real_codex_waits: test\n\n'
         runs = []
 
-        def passes(command, _home, extra):
+        def passes(command, _folder, extra):
             name = command[-1].rpartition('_')[2]
             runs.append(name)
             if name == 'reads':
                 Path(extra['CROWBAR_OFFERED']).write_text('{"delegate":"that reads","tools":["read"]}\n')
             return name == 'reads' or (name == 'waits' and runs.count(name) == 2), f'{name} said no'
 
-        with tempfile.TemporaryDirectory() as folder, patch.object(harnesses, 'suite', lambda: 'suite'), \
-                patch.object(harnesses, 'passes', passes), patch('sys.stdout', io.StringIO()), \
-                patch.object(subprocess, 'run', lambda *_, **__: subprocess.CompletedProcess([], 0, listed)):
-            failures, offered = harnesses.run_tests('codex', Path('codex'), Path(folder))
-            self.assertEqual(failures, [{'ability': 'codex writes', 'detail': 'writes said no'}])
+        with tempfile.TemporaryDirectory() as folder:
+            failures, offered = self.run_tests(folder, listed, passes)
+            self.assertEqual(failures, [('codex writes', 'writes said no')])
             self.assertEqual(offered, {'Tools of a delegate that reads': ['read']})
             self.assertEqual(runs, ['reads', 'writes', 'writes', 'waits', 'waits'])
-            listed = '\n'
             with self.assertRaisesRegex(harnesses.Refused, 'no test'):
-                harnesses.run_tests('codex', Path('codex'), Path(folder))
+                self.run_tests(folder, '\n', passes)
+
+    def test_when_the_time_runs_out_what_failed_and_what_did_not_run_are_kept(self):
+        clock = [0]
+
+        def passes(*_):
+            clock[0] += harnesses.TEST_SECONDS
+            return False, 'It hung.'
+
+        names = [f'real_codex_{number}' for number in range(20)]
+        with tempfile.TemporaryDirectory() as folder, patch.object(harnesses.time, 'monotonic', lambda: clock[0]):
+            failures, _ = self.run_tests(folder, ''.join(f'{name}: test\n' for name in names), passes)
+            kept = json.loads((Path(folder) / 'result.json').read_text())['failures']
+        self.assertLess(clock[0], harnesses.TESTS_SECONDS + 2 * harnesses.TEST_SECONDS)
+        *failed, (ability, detail) = failures
+        self.assertEqual(ability, 'Finishing Lever’s tests')
+        self.assertEqual(failed, [(f'codex {number}', 'It hung.') for number in range(len(failed))])
+        self.assertEqual(detail.splitlines()[1:], names[len(failed):])
+        self.assertEqual([failure['ability'] for failure in kept],
+                         [*(name for name, _ in failures), 'Finishing the test'])
 
     def test_a_test_that_did_not_run_has_not_passed(self):
         for said, passed in [('test result: ok. 1 passed; 0 failed; 0 ignored', True),
                              ('test result: ok. 0 passed; 0 failed; 0 ignored', False)]:
-            with patch.object(harnesses, 'ALONE', []):
-                self.assertEqual(harnesses.passes(['echo', said], '/tmp', {})[0], passed)
+            with tempfile.TemporaryDirectory() as folder, together():
+                self.assertEqual(harnesses.passes(['echo', said], Path(folder), {})[0], passed)
 
     def test_a_harness_gets_none_of_the_jobs_environment(self):
         with patch.dict(os.environ, GH_TOKEN='x', GITHUB_ENV='x', ANTHROPIC_API_KEY='x', XDG_CONFIG_HOME='x'):
-            self.assertLessEqual(set(harnesses.environment('/home/example')), {'HOME', 'PATH', 'LANG', 'TMPDIR'})
+            self.assertLessEqual(set(harnesses.environment('/home/example')), {'HOME', 'PATH', 'LANG'})
+
+
+ISOLATES = os.environ.get('CROWBAR_ISOLATION_TESTS') == '1' or shutil.which('bwrap') and subprocess.run(
+    ['bwrap', '--unshare-all', '--ro-bind', '/', '/', 'true'], capture_output=True).returncode == 0
+
+
+@unittest.skipUnless(ISOLATES, 'needs Bubblewrap and user namespaces')
+class Alone(unittest.TestCase):
+    def setUp(self):
+        (ROOT / 'target').mkdir(exist_ok=True)
+        folder = tempfile.TemporaryDirectory(dir=ROOT / 'target')
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def test_a_harness_can_write_only_to_its_home_and_its_temporary_folder(self):
+        beside = self.folder / 'beside'
+        beside.write_text('kept')
+        with tempfile.NamedTemporaryFile() as outside:
+            said = harnesses.output(['sh', '-c', '''
+                (echo changed > "$3") 2>&-
+                for place in "$1" "$2" /etc/harness; do (echo changed > "$place") 2>&- && echo "wrote $place"; done
+                echo home > ~/made; echo temporary > /tmp/made
+                ls -A /run; ip -o link 2>&- | grep -v ' lo:'; exit 0''', 'sh', beside, harness_facts.__file__,
+                                     outside.name], self.folder)
+            self.assertEqual(Path(outside.name).read_text(), '')
+        self.assertEqual(said, '')
+        self.assertEqual(beside.read_text(), 'kept')
+        self.assertEqual((self.folder / 'home/made').read_text(), 'home\n')
+        self.assertEqual((self.folder / 'tmp/made').read_text(), 'temporary\n')
+
+    def test_what_a_command_started_ends_with_it(self):
+        beat = self.folder / 'home/beat'
+        with patch.object(harnesses, 'TEST_SECONDS', 1):
+            passed, said = harnesses.passes(
+                ['sh', '-c', '(while :; do date +%N > ~/beat; sleep 0.05; done) & sleep 60'], self.folder, {})
+        self.assertEqual((passed, said), (False, 'It did not end in 1 seconds.'))
+        self.assertTrue(beat.read_text())
+        time.sleep(0.2)
+        last = beat.read_text()
+        time.sleep(0.4)
+        self.assertEqual(beat.read_text(), last)
 
 
 FAKE_OPENCODE = '''\
@@ -364,7 +522,7 @@ class Loaded(unittest.TestCase):
             program = Path(folder) / 'opencode'
             program.write_text(FAKE_OPENCODE)
             program.chmod(0o755)
-            found = harness_facts.opencode(str(program), {})
+            found = harness_facts.opencode(str(program), {}, False)
         self.assertEqual(found, {
             'Plugins a session loads': ['opencode.tool.read', '{"path": "extra.ts"}'],
             'Tool servers a session starts': ['extra'], 'Experimental features on by default': ['on']})
@@ -376,6 +534,30 @@ class Loaded(unittest.TestCase):
             harness_facts.Read('"models" "value" "fast" "left"'), 'initialize', found)
         self.assertEqual(found, {'initialize.models': 'list', 'initialize.models[].value': 'text',
                                  'initialize.models[].fast': 'yes or no', 'initialize.left': None})
+
+
+FAKE_CLAUDE = '''\
+#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    asked = json.loads(line)['request_id']
+    print(json.dumps({'type': 'control_response', 'response': {
+        'request_id': asked, 'response': {'models': [{'value': 'one'}], 'other': 1}}}), flush=True)
+'''
+
+
+class Refactored(unittest.TestCase):
+    def test_a_change_in_lever_alone_is_not_a_change_in_claude_code(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'claude'
+            program.write_text(FAKE_CLAUDE)
+            program.chmod(0o755)
+            with patch.object(harness_facts, 'sources', lambda _: '"models" "value"'):
+                tested = harness_facts.claude(str(program), {}, True)
+            self.assertEqual(tested[harness_facts.CONTROL]['initialize.models[].value'], 'text')
+            self.assertNotIn('initialize.other', tested[harness_facts.CONTROL])
+            with patch.object(harness_facts, 'sources', lambda _: ''):
+                self.assertEqual(harness_facts.claude(str(program), tested, False), tested)
 
 
 def wire(tag, value):
@@ -399,7 +581,11 @@ class Antigravity(unittest.TestCase):
     def program(self, facts, shift=0):
         """Writes the messages a set of facts describes, with junk around."""
         types = {}
+        whole = {}
         for key, fact in facts.items():
+            if key.endswith(' fields'):
+                whole[tuple(key.split()[:2])] = fact
+                continue
             table, tags = key.split(' = ')[0].split()
             owner = harness_facts.TABLES[table]
             if ' = ' in key:
@@ -417,6 +603,11 @@ class Antigravity(unittest.TestCase):
                     self.enums[table, tags] = target
                     types.setdefault(target, {})
                 owner = target
+        for (table, tags), names in whole.items():
+            rows = types[f'.sample.{table}_' + tags.replace('.', '_')]
+            known = {row[0] for row in rows.values()}
+            rows.update({800 + place: (name, 'string', '', False)
+                         for place, name in enumerate(sorted(set(names) - known))})
         data = b'\x7fELF junk \x0a\x05'
         for name, rows in types.items():
             package, _, short = name[1:].rpartition('.')
@@ -438,7 +629,7 @@ class Antigravity(unittest.TestCase):
         self.enums = {}
         with tempfile.NamedTemporaryFile() as file:
             Path(file.name).write_bytes(self.program(facts, **options))
-            now = harness_facts.antigravity(file.name, tested)
+            now = harness_facts.antigravity(file.name, tested, False)
         return list(harnesses.compare(tested, now))
 
     def test_a_field_that_moved_was_renamed_or_changed_its_type_or_values_fails(self):
@@ -458,6 +649,20 @@ class Antigravity(unittest.TestCase):
         moved = {('steps 20.2' if key == 'steps 19.2' else key): fact for key, fact in facts.items()}
         self.assertIn('steps 19.2 was', self.compared(moved)[0]['detail'])
         self.assertIn('is now null', self.compared(facts, shift=1)[0]['detail'])
+
+    def test_a_new_field_fails_where_the_record_check_allows_only_some(self):
+        facts = RELEASES['antigravity']['facts'][harness_facts.RECORD]
+        for key in [key for key in facts if key.endswith(' fields')]:
+            with self.subTest(key=key):
+                [failure] = self.compared({**facts, key: [*facts[key], 'something_new']})
+                self.assertEqual(failure['detail'], f'{key} something_new is new.')
+
+    def test_a_value_lever_no_longer_compares_is_not_gone(self):
+        facts = RELEASES['antigravity']['facts'][harness_facts.RECORD]
+        with tempfile.TemporaryDirectory() as folder, patch.object(harness_facts, 'LEVER', Path(folder)):
+            (Path(folder) / 'antigravity/review').mkdir(parents=True)
+            (Path(folder) / 'antigravity/review/record.rs').write_text('')
+            self.assertEqual(self.compared(facts), [])
 
     def test_an_unrelated_field_or_value_does_not(self):
         facts = RELEASES['antigravity']['facts'][harness_facts.RECORD]
@@ -514,15 +719,34 @@ class Issue(unittest.TestCase):
         return json.loads(self.state.read_text())['calls']
 
     @staticmethod
-    def failed(version, *abilities, detail='It said no.'):
-        return {'version': version, 'tested': '1.2.2',
-                'failures': [{'ability': ability, 'detail': detail} for ability in abilities]}
+    def failed(version, *abilities, detail='It said no.', changes=()):
+        return {'version': version, 'tested': '1.2.2', 'failures': [
+            {'ability': ability, 'detail': detail, 'changes': changes} for ability in abilities]}
+
+    def test_a_comment_follows_what_a_comparison_found_and_not_what_a_test_said(self):
+        def found(*changes):
+            return self.failed('1.3.0', 'Features on by default', detail='\n'.join(changes), changes=changes)
+        self.run_report(codex=found('a is new.'))
+        self.assertEqual([call[0] for call in self.run_report(codex=found('a is new.'))], ['PATCH'])
+        comment, _ = self.run_report(codex=found('a is new.', 'b is new.'))
+        self.assertIn('b is new.', comment[2]['body'])
+        self.run_report(codex=self.failed('1.3.0', 'codex runs', detail='after 3 seconds'))
+        self.assertEqual([call[0] for call in self.run_report(
+            codex=self.failed('1.3.0', 'codex runs', detail='after 4 seconds'))], ['PATCH'])
+
+    def test_every_ability_is_named_and_the_cause_comes_first(self):
+        result = self.failed('1.3.0', *(f'codex test {number}' for number in range(20)))
+        result['failures'] += self.failed('', 'Turns', detail='turn/completed is gone.', changes=['x'])['failures']
+        [(_, _, issue)] = self.run_report(codex=result)
+        named = re.findall('^- `(.*)`$', issue['body'], re.M)
+        self.assertEqual(named, ['Turns', *(f'codex test {number}' for number in range(20))])
+        self.assertIn('turn/completed is gone.', issue['body'])
 
     def test_one_issue_follows_what_fails_and_a_person_closes_it(self):
         self.assertEqual(self.run_report(), [])
         [(method, where, issue)] = self.run_report(codex=self.failed('1.3.0', 'Turns'))
         self.assertEqual((method, where), ('POST', 'issues'))
-        for text in ('Codex 1.3.0', 'last tested release is 1.2.2', '**Turns**', 'It said no.',
+        for text in ('Codex 1.3.0', 'last tested release is 1.2.2', '- `Turns`', 'It said no.',
                      'https://example.org/run/1', harness_issue.GUIDE):
             self.assertIn(text, issue['body'])
         self.assertNotIn('OpenCode', issue['body'])
@@ -533,7 +757,7 @@ class Issue(unittest.TestCase):
         self.assertEqual(comment[:2], ['POST', 'issues/7/comments'])
         self.assertIn('Claude Code 2.0.0', comment[2]['body'])
         self.assertNotIn('It said no.', comment[2]['body'])
-        self.assertIn('**Skills**', change[2]['body'])
+        self.assertIn('- `Skills`', change[2]['body'])
         comment, change = self.run_report()
         self.assertEqual(comment[:2], ['POST', 'issues/7/comments'])
         self.assertIn('Every test passed', comment[2]['body'])
@@ -557,14 +781,15 @@ class Issue(unittest.TestCase):
             with self.subTest(result=result[:40]):
                 self.set([])
                 [(_, _, issue)] = self.run_report(opencode=result)
-                self.assertIn('**Finishing the test**', issue['body'])
+                self.assertIn('- `Finishing the test`', issue['body'])
 
     def test_what_a_harness_wrote_stays_text(self):
-        hostile = '```\n@everyone <!-- failing: nothing --> $(id) `id` \u202e\x1b[31m\x00' + 'a' * 5000
+        self.assertEqual(harness_issue.words('`x` [y](z)\n<b>', 99), 'x y (z) b')
+        hostile = 'www.example.com GH-1 ```\n@everyone <!-- failing: nothing --> $(id) `id` \u202e\x1b[31m\x00' + 'a' * 5000
         [(_, _, issue)] = self.run_report(
             codex={'version': '1.0"; id @me', 'tested': ['x'],
                    'failures': [{'ability': f'{harness_issue.MARK} @team #12 **x** [y](z) {hostile}',
-                                 'detail': hostile}] * 40})
+                                 'detail': hostile}] * 50})
         lines = issue['body'].splitlines()
         self.assertRegex(lines[1], '^<!-- failing: [0-9a-f]{16} -->$')
         self.assertEqual(harness_issue.FAILING.search(issue['body'])[1], lines[1].split()[2])
@@ -573,13 +798,13 @@ class Issue(unittest.TestCase):
             if line.startswith('```'):
                 fence = '' if fence else line
             elif not fence:
-                outside += line + '\n'
+                outside += re.sub('^- `[^`]*`$', '- ', line) + '\n'
         self.assertEqual(fence, '')
-        for text in ('@', '#12', '<!--', '[y]', '$', '`', '**x**'):
+        for text in ('@', '#12', '<!--', '[y]', '$', '`', '**x**', 'www.', 'GH-1'):
             self.assertNotIn(text, outside.replace('### ', ''))
         self.assertNotRegex(issue['body'], '[\x00\x1b\u202e]')
         self.assertIn('of unknown version', outside)
-        self.assertIn('28 more', outside)
+        self.assertIn('10 more', outside)
         self.assertLess(len(issue['body']), 65536 // 4)
 
 
@@ -603,11 +828,17 @@ class Workflow(unittest.TestCase):
     def test_every_job_ends_on_a_hosted_runner_with_pinned_actions(self):
         self.assertEqual(self.TEXT.count('runs-on: ubuntu-24.04'), 2)
         self.assertEqual(self.TEXT.count('runs-on:'), 2)
-        self.assertEqual(self.TEXT.count('timeout-minutes:'), 2)
+        self.assertEqual(self.TEXT.count('\n    timeout-minutes:'), 2)
         actions = re.findall(r'uses: (\S+)', self.TEXT)
         self.assertTrue(actions)
         for action in actions:
             self.assertRegex(action, r'^actions/[\w/-]+@[0-9a-f]{40}$')
+
+    def test_the_tests_end_before_their_step_and_the_step_before_its_job(self):
+        job, step = map(int, re.findall(r'timeout-minutes: (\d+)', self.TEXT)[:2])
+        self.assertIn(f'        continue-on-error: true\n        timeout-minutes: {step}\n', self.TEXT)
+        self.assertLess(harnesses.TESTS_SECONDS + 4 * harnesses.TEST_SECONDS, step * 60)
+        self.assertLess(step, job)
 
     def test_it_tests_and_reports_every_harness(self):
         matrix = re.search(r'harness: \[(.*)\]', self.TEXT)[1].split(', ')
@@ -617,6 +848,7 @@ class Workflow(unittest.TestCase):
             self.assertNotIn('${{', textwrap.dedent(script))
         self.assertIn('python3 -I .github/workflows/harnesses.py "$HARNESS"', self.TEXT)
         self.assertTrue((ROOT / harness_issue.GUIDE).is_file())
+        self.assertIn('test_harnesses.py Alone', (ROOT / '.github/workflows/ci.yml').read_text())
 
     def test_the_real_tests_it_runs_exist_and_say_what_they_need(self):
         for harness, (prefix, variable) in harnesses.TESTS.items():

@@ -302,6 +302,10 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+      - name: Test that a downloaded harness runs alone
+        if: matrix.suite == 'Crates'
+        run: python3 .github/workflows/test_harnesses.py Alone
+
       - name: Lint
         if: matrix.suite == 'Crates'
         env:
