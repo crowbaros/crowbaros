@@ -416,7 +416,8 @@ class LogRun(unittest.TestCase):
         tool(self.tools, 'getent', '[ "$1 $2" = "passwd 1003" ] && echo "jim:x:1003:1003::/home/jim:/bin/bash"\n')
         tool(self.tools, 'id', '[ "$1 $2" = "-gn jim" ] && echo jim\n')
         self.script = self.root / 'log-run'
-        self.script.write_text((HERE / 'desktop/log-run').read_text().replace('/var/log/', f'{self.logs}/'))
+        self.script.write_text((HERE / 'desktop/log-run').read_text().replace('/var/log/', f'{self.logs}/')
+                               .replace('/usr/local/bin/', f'{self.tools}/'))
 
     def tearDown(self):
         self.temporary.cleanup()
@@ -444,6 +445,13 @@ class LogRun(unittest.TestCase):
             self.assertEqual((directory / 'config').read_text(),
                              f'{boot_checks.LOG_SIZE}\n{boot_checks.LOG_FILES}\n'
                              f'{boot_checks.LOG_FILES_ON_A_FULL_DISK}\n')
+
+    def test_the_logger_runs_behind_the_limit_on_floods_where_base_has_it(self):
+        directory = self.logs / 'crowbar-shell'
+        self.assertEqual(self.start('crowbar-shell')[1:], [f'svlogd -tt {directory}'])
+        tool(self.tools, 'crowbar-log-limit', f'printf "limit %s\\n" "$*" >> {self.calls}\n')
+        self.assertEqual(self.start('crowbar-lever')[1:], [
+            f'limit {self.logs / "crowbar-lever"}'])
 
     def test_every_desktop_service_has_it_and_sends_its_errors_there(self):
         image_sh = ((HERE / 'host/image.sh').read_text() + '\n'

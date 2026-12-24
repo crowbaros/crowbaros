@@ -132,7 +132,7 @@ enable_system_services() {
 
 install_helpers() {
   install -d "$R/usr/local/bin"
-  for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel; do
+  for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel log-limit; do
     ln -sfn crowbar-helpers "$R/usr/local/bin/crowbar-$helper"
   done
 }

@@ -1,6 +1,6 @@
 //! Base's desktop helpers, one binary for the unlock helper, the root helper,
 //! snapshots, the boot menu's kernel, the shell's connection to the
-//! compositor, and Ctrl+Alt+Del. See README.md.
+//! compositor, Ctrl+Alt+Del, and the limit on what a service logs. See README.md.
 //!
 //! `unsafe` code lives in `sys` and in `crypt`, libcrypt's binding, alone.
 
@@ -9,6 +9,7 @@ mod boot_kernel;
 mod crypt;
 mod ctrl_alt_del;
 mod keyring;
+mod log_limit;
 mod root_helper;
 mod root_password;
 mod shell_connect;
@@ -28,15 +29,17 @@ enum Helper {
     Snapshots,
     Root,
     BootKernel,
+    LogLimit,
 }
 
-const HELPERS: [(&str, Helper); 6] = [
+const HELPERS: [(&str, Helper); 7] = [
     ("snapshots", Helper::Snapshots),
     ("unlock", Helper::Unlock),
     ("shell-connect", Helper::ShellConnect),
     ("ctrl-alt-del", Helper::CtrlAltDel),
     ("root-helper", Helper::Root),
     ("boot-kernel", Helper::BootKernel),
+    ("log-limit", Helper::LogLimit),
 ];
 
 fn named(name: &str) -> Option<Helper> {
@@ -58,7 +61,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let Some((helper, rest)) = helper(&args) else {
         eprintln!(
-            "usage: crowbar-helpers {{unlock | shell-connect | ctrl-alt-del | snapshots | root-helper | boot-kernel}} [ARGS]"
+            "usage: crowbar-helpers {{unlock | shell-connect | ctrl-alt-del | snapshots | root-helper | boot-kernel | log-limit}} [ARGS]"
         );
         return ExitCode::from(2);
     };
@@ -69,6 +72,7 @@ fn main() -> ExitCode {
         Helper::CtrlAltDel => ctrl_alt_del::main(rest),
         Helper::Root => root_helper::main(rest),
         Helper::BootKernel => boot_kernel::main(rest),
+        Helper::LogLimit => log_limit::main(rest),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
