@@ -64,42 +64,43 @@ The driver starts the participants in a private directory
 with a temporary home and sockets. The clients use the normal read-only
 system catalog and a private personal catalog. Five test functions marked
 `appearance_journey_*` need this driver. Ordinary Settings tests also
-exercise the selection, failed save, motion, Studio Mode and stale draft
-without the driver.
+exercise the selection, failed save, motion and open edit without the
+driver.
 
 1. Theme Studio extracts Harbor from a generated image and saves it
    with a second image. A file size limit on one command interrupts the
-   first save during staging. History stays empty. The launcher and shell
+   first save during staging. Nothing is saved. The launcher and shell
    read the defaults.
-2. Studio Settings chooses Classic, Compact density and large dock
-   icons, Minimal effects and the second picture. It locks large Inter
-   across themes and gives Harbor semibold JetBrains Mono. A writer
-   holding the lock prevents Save. The draft survives. After retry,
-   the person changes only reduced motion and turns Studio Mode on and
-   off. Before each Save, check that the shell has the complete draft
-   and its pixels while the command still reads the saved revision.
-   At each revision, compare Settings, the shell's transferred
-   pixels, the frame command sent to a test peer, a newly opened Viewer,
-   the terminal query and the generated Foot and Ghostty background colors.
+2. Studio Settings chooses Sharp, Compact density and large dock icons,
+   Harbor and its second picture, large Inter with semibold JetBrains
+   Mono, duotone icons with gold folders and the Solid cursor at 40 px. A
+   writer holding the lock prevents Save, and the edit survives. After
+   retry, the person changes only reduced motion. Before each Save, check
+   that the shell has the complete edit and its pixels while the command
+   still reads the saved revision. At each revision, compare Settings,
+   the shell's transferred pixels, the frame command sent to a test peer,
+   a newly opened Viewer, the terminal query and the generated Foot and
+   Ghostty background colors.
 3. Preview Light in Settings and leave Appearance. Check that Harbor
-   returns while Settings keeps the draft. Preview Light from the command
+   returns while Settings keeps the edit. Preview Light from the command
    line and verify the command's trial ID. Cancel and check the
    returned revision. Repeat with a connected editor killed during Preview.
-   Both previews use the interface lock with Light's default monospace.
-   Both paths must keep the style choices and restore Harbor before expiry.
-   Check the desktop revision, saved history, file contents, permissions
-   and modification times.
-4. Refuse a missing design. Apply Nord from the command line while
-   Settings has a different draft. Saving the stale draft must fail.
+   Both paths must keep every preference and restore Harbor before expiry.
+   Check the desktop revision, file contents, permissions and
+   modification times.
+4. Refuse a missing theme. Apply Nord from the command line while
+   Settings has a different edit. Settings names Nord as active, and Undo
+   gives up the edit.
    Discover the actions with `crowbar describe` and use the Agent's
-   `--json --input -` convention to read Nord and undo its revision.
+   `--json --input -` convention to read Nord and undo that change.
 5. Remove a managed palette to simulate incomplete application updates.
    Restart the launcher and shell peers. Check the repaired palette,
-   Harbor's second picture and the motion choice. Enable high contrast.
-   Repeat both previews. Verify that the frame, palette and apps follow
-   the light and dark high contrast choices. Stop both peers and run
-   recovery from the terminal. Verify both access preferences survive
-   while the original style, density, overrides and bundled fonts return.
+   Harbor's second picture and the motion choice. Apply High Contrast
+   Dark. Repeat both previews. Check that Light draws at its own contrast
+   and that canceling brings the strong frame back. Stop both peers and
+   run recovery from the terminal. The motion choice survives while the
+   original style, density, fonts, icons and cursor return. One Undo
+   takes the reset back.
 
 The check uses GPUI test windows, the launcher's request handlers and
 a synthetic Agent thread hint. A live conversation, a real Fulcrum
