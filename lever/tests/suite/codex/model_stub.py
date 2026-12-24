@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""A scripted Model for the real Claude Code and OpenCode.
+
+Usage: model_stub.py claude CALLS
+       model_stub.py opencode CALLS FOLDER
+
+Prints its loopback port. A session told to `Make the calls` makes each tool
+call in CALLS, a JSON list of `{"name", "arguments"}`, one per request. Its
+answer is then a JSON list of what each tool said, with the names of the tools
+it was offered last. Every other request is answered with `ready`.
+
+For Claude Code it is the address in ANTHROPIC_BASE_URL. OpenCode has the
+address of its provider built in, so for it this is an HTTPS proxy that answers
+as `opencode.ai` itself, with the certificate it leaves in FOLDER, and refuses
+every other name.
+"""
+import gzip
+import http.server
+import json
+import ssl
+import subprocess
+import sys
+
+STYLE = sys.argv[1]
+CALLS = json.loads(sys.argv[2])
+HOSTS = ("opencode.ai", "models.opencode.ai")
+MODEL = {"id": "example-free", "name": "Example Free", "attachment": False, "reasoning": True, "tool_call": True,
+         "temperature": True, "release_date": "2026-01-01", "last_updated": "2026-01-01",
+         "modalities": {"input": ["text"], "output": ["text"]}, "open_weights": True,
+         "cost": {"input": 0, "output": 0}, "limit": {"context": 200000, "output": 32000},
+         "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high"]}]}
+CATALOG = {"opencode": {"id": "opencode", "name": "OpenCode", "env": ["OPENCODE_API_KEY"],
+                        "npm": "@ai-sdk/openai-compatible", "api": "https://opencode.ai/zen/v1",
+                        "doc": "https://opencode.ai/docs", "models": {MODEL["id"]: MODEL}}}
+
+
+def text(content):
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", part["type"]) for part in content or [])
+
+
+def results(messages):
+    for message in messages:
+        if message["role"] == "tool":
+            yield text(message["content"])
+        elif isinstance(message["content"], list):
+            yield from (text(part.get("content")) for part in message["content"] if part["type"] == "tool_result")
+
+
+def step(request):
+    """The next call to make, or the text to answer with."""
+    tools = [tool.get("function", tool)["name"] for tool in request.get("tools") or []]
+    if not tools or "Make the calls" not in json.dumps(request["messages"]):
+        return None, "ready"
+    said = list(results(request["messages"]))
+    if len(said) < len(CALLS):
+        return {"id": f"call_{len(said)}", **CALLS[len(said)]}, None
+    return None, json.dumps([*said, json.dumps(sorted(tools))])
+
+
+def claude(request):
+    call, answer = step(request)
+    if call:
+        block = {"type": "tool_use", "id": call["id"], "name": call["name"], "input": {}}
+        delta = {"type": "input_json_delta", "partial_json": json.dumps(call["arguments"])}
+    else:
+        block, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": answer}
+    for event in (
+        {"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": request["model"], "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": block},
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use" if call else "end_turn", "stop_sequence": None},
+         "usage": {"output_tokens": 1}},
+        {"type": "message_stop"},
+    ):
+        yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+
+
+def opencode(request):
+    call, answer = step(request)
+    delta = {"role": "assistant", "content": answer}
+    if call:
+        delta = {"role": "assistant", "tool_calls": [{
+            "index": 0, "id": call["id"], "type": "function",
+            "function": {"name": call["name"], "arguments": json.dumps(call["arguments"])}}]}
+    base = {"id": "answer", "object": "chat.completion.chunk", "created": 1, "model": request["model"]}
+    ended = {"index": 0, "delta": {}, "finish_reason": "tool_calls" if call else "stop"}
+    for chunk in (
+        {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+        {**base, "choices": [ended], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}},
+    ):
+        yield f"data: {json.dumps(chunk)}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, body, kind="application/json"):
+        self.send_response(200)
+        self.send_header("content-type", kind)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def body(self):
+        if self.headers.get("transfer-encoding", "").lower() != "chunked":
+            data = self.rfile.read(int(self.headers.get("content-length", 0)))
+        else:
+            data = b""
+            while size := int(self.rfile.readline(), 16):
+                data += self.rfile.read(size)
+                self.rfile.readline()
+            self.rfile.readline()
+        return gzip.decompress(data) if self.headers.get("content-encoding") == "gzip" else data
+
+    def do_CONNECT(self):
+        if self.path.partition(":")[0] not in HOSTS:
+            return self.send_error(403)
+        self.send_response(200)
+        self.end_headers()
+        self.connection = CONTEXT.wrap_socket(self.connection, server_side=True)
+        self.rfile = self.connection.makefile("rb")
+        self.wfile = self.connection.makefile("wb", 0)
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        self.reply(json.dumps(CATALOG if "api.json" in self.path else {}).encode())
+
+    def do_POST(self):
+        request = json.loads(self.body() or b"{}")
+        if "count_tokens" in self.path:
+            self.reply(b'{"input_tokens":1}')
+        elif "messages" in request:
+            events = claude(request) if STYLE == "claude" else opencode(request)
+            self.reply("".join(events).encode(), "text/event-stream")
+        else:
+            self.reply(b"{}")
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), OSError):
+            super().handle_error(request, client_address)
+
+
+if STYLE == "opencode":
+    certificate, key = (f"{sys.argv[3]}/{name}.pem" for name in ("certificate", "key"))
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-days", "2", "-subj", "/CN=opencode.ai", "-addext",
+                    "subjectAltName=" + ",".join(f"DNS:{host}" for host in HOSTS),
+                    "-keyout", key, "-out", certificate], check=True, stderr=subprocess.DEVNULL)
+    CONTEXT = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    CONTEXT.load_cert_chain(certificate, key)
+server = Server(("127.0.0.1", 0), Handler)
+print(server.server_port, flush=True)
+server.serve_forever()

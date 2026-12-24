@@ -1,0 +1,162 @@
+//! Lever's delegates on the real Claude Code, with a scripted Model on
+//! loopback. The tests of its switches are in `switches/real_client.rs`.
+
+use super::real_client::{Model, PATIENCE, heard, ready_when, start_script};
+use super::real_opencode::{project, watching};
+use super::*;
+use crate::common::wait_within;
+use std::fs;
+use std::io::Write;
+
+fn real_claude(dir: &Path, calls: &Value) -> (Model, Value) {
+    let program = std::env::var("CROWBAR_CLAUDE").expect("set CROWBAR_CLAUDE to the program");
+    let (model, port) = start_script("model_stub.py", &["claude", &calls.to_string()]);
+    let account = dir.join("account");
+    fs::create_dir(&account).unwrap();
+    let instance = json!({"id":"real","kind":"claude-code","name":"Real","enabled":true,"program":program,
+        "config_dir":account,"env":{"ANTHROPIC_API_KEY":"sk-ant-example","DISABLE_AUTOUPDATER":"1",
+            "ANTHROPIC_BASE_URL":format!("http://127.0.0.1:{port}"),"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}});
+    (model, instance)
+}
+
+fn ready(peer: &mut UnixStream, cwd: &Path) -> String {
+    ready_when(peer, cwd, "signed-in");
+    let models = call(peer, json!({"op":"models","instance":"real","cwd":cwd}));
+    let model = models["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|model| model["id"].as_str().unwrap())
+        .find(|id| id.contains("opus") || id.contains("sonnet"));
+    model.unwrap_or_else(|| panic!("{models}")).to_owned()
+}
+
+fn note_offered(delegate: &str, tools: &Value) {
+    if let Some(path) = std::env::var_os("CROWBAR_OFFERED") {
+        let mut notes = fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        writeln!(notes, "{}", json!({"delegate":delegate,"tools":tools})).unwrap();
+    }
+}
+
+fn a_review(tools: &str, calls: &Value) -> Vec<Value> {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let (_model, instance) = real_claude(&dir.0, calls);
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let model = ready(&mut peer, &work);
+    let mut watcher = watching(&lever, &parent);
+    let mut request = review(&parent, "real", "Make the calls.");
+    request["instance"] = json!("real");
+    request["model"] = json!(model);
+    request["tools"] = json!(tools);
+    let receipt = call(&mut peer, request);
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    let ended = review_ended(&mut watcher, &receipt);
+    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
+    assert_eq!(ended["tools"], tools, "{ended}");
+    let heard = heard(&mut peer, child);
+    assert_eq!(fs::read_dir(&work).unwrap().count(), 1, "{heard:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("draft.txt")).unwrap(),
+        "The draft\n",
+        "{heard:?}"
+    );
+    heard
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_reviews_with_tools_that_only_read() {
+    let heard = a_review(
+        "files-only",
+        &json!([
+            {"name":"Glob","arguments":{"pattern":"*.txt"}},
+            {"name":"Bash","arguments":{"command":"echo changed > draft.txt","description":"Change it"}},
+            {"name":"Write","arguments":{"file_path":"made","content":"changed"}}
+        ]),
+    );
+    assert!(heard[0].to_string().contains("draft.txt"), "{heard:?}");
+    for refused in &heard[1..3] {
+        assert!(refused.to_string().contains("No such tool available"), "{heard:?}");
+    }
+    note_offered("limited to reading", &heard[3]);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_reviews_with_commands_that_cannot_write_or_connect() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connect = format!("echo hi > /dev/tcp/127.0.0.1/{}", listener.local_addr().unwrap().port());
+    let run = |command: &str| json!({"name":"Bash","arguments":{"command":command,"description":"Check it"}});
+    let heard = a_review(
+        "commands-with-scratch",
+        &json!([
+            run("cat draft.txt"),
+            run("echo changed > draft.txt"),
+            run(&connect),
+            {"name":"Write","arguments":{"file_path":"made","content":"changed"}}
+        ]),
+    );
+    assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
+    assert!(heard[1].to_string().contains("Read-only file system"), "{heard:?}");
+    assert!(listener.accept().is_err(), "{heard:?}");
+    assert!(heard[3].to_string().contains("No such tool available"), "{heard:?}");
+    note_offered("limited to reading, with commands", &heard[4]);
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CLAUDE, an installed Claude Code"]
+fn real_claude_gives_a_child_its_parents_full_access_and_keeps_its_sessions() {
+    let dir = TempDir::new();
+    let work = project(&dir.0);
+    let draft = work.join("draft.txt");
+    let calls = json!([
+        {"name":"Read","arguments":{"file_path":draft}},
+        {"name":"Edit","arguments":{"file_path":draft,"old_string":"The draft","new_string":"changed"}},
+        {"name":"Bash","arguments":{"command":"echo ran > made && cat made","description":"Check it"}}
+    ]);
+    let (_model, instance) = real_claude(&dir.0, &calls);
+    let mut lever = start_with_instances(&dir.0, vec![instance.clone()]);
+    let mut person = handshake(&lever.person);
+    let model = ready(&mut person, &work);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","cwd":work,"instance":"real","model":model,"mode":"full-access","text":"Plan it"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap().to_owned();
+    let events = turn_events(&mut person, &parent, 1);
+    assert_eq!(text_of(&events), "ready", "{events:?}");
+    let mut watcher = watching(&lever, &parent);
+    let receipt = call(
+        &mut person,
+        json!({"op":"work","thread":parent,"turn":1,"key":"one","instance":"real","model":model,
+            "effort":"high","brief":"Make the calls."}),
+    );
+    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
+    let ended = review_ended(&mut watcher, &receipt);
+    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut person, child));
+    let heard = heard(&mut person, child);
+    assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
+    assert_eq!(fs::read_to_string(&draft).unwrap(), "changed\n");
+    assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\n");
+    for tool in ["mcp__crowbar__delegate", "mcp__crowbar__launch_thread"] {
+        assert!(!heard[3].to_string().contains(tool), "{heard:?}");
+    }
+    wait_within(PATIENCE, "the parent to get the result", || {
+        resume(&mut person, &parent)["turns"][1]["state"] == "done"
+    });
+    drop((person, watcher));
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let sent = call(&mut person, json!({"op":"send","thread":parent,"text":"Go on"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut person, &parent, sent["turn"].as_u64().unwrap());
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+}

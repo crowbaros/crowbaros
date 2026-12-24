@@ -11,11 +11,11 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 /// A cold start of the real client on a small machine.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(super) const PATIENCE: Duration = Duration::from_secs(30);
 const PLAIN_CALLS: &str = "gpt-5.5";
 const CODE_MODE: &str = "gpt-6.2-astra";
 
-struct Model(Child);
+pub(super) struct Model(Child);
 
 impl Drop for Model {
     fn drop(&mut self) {
@@ -25,7 +25,13 @@ impl Drop for Model {
 }
 
 fn start_model(args: &[&str]) -> (Model, String) {
-    let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/codex/responses_stub.py");
+    start_script("responses_stub.py", args)
+}
+
+pub(super) fn start_script(name: &str, args: &[&str]) -> (Model, String) {
+    let stub = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/suite/codex")
+        .join(name);
     let mut server = Model(
         Command::new("/usr/bin/python3")
             .arg(stub)
@@ -80,19 +86,23 @@ requires_openai_auth = false
 }
 
 fn ready(peer: &mut UnixStream, cwd: &Path) {
+    ready_when(peer, cwd, "signed-in");
+}
+
+pub(super) fn ready_when(peer: &mut UnixStream, cwd: &Path, state: &str) {
     peer.set_read_timeout(Some(PATIENCE)).unwrap();
-    wait_within(PATIENCE, "the real Codex to be ready", || {
+    wait_within(PATIENCE, "the real harness to be ready", || {
         call(peer, json!({"op":"instances"}))["instances"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|instance| instance["id"] == "real" && instance["state"] == "signed-in")
+            .any(|instance| instance["id"] == "real" && instance["state"] == state)
     });
     let models = call(peer, json!({"op":"models","instance":"real","cwd":cwd}));
     assert_eq!(models["reply"], "models", "{models}");
 }
 
-fn heard(peer: &mut UnixStream, child: &str) -> Vec<Value> {
+pub(super) fn heard(peer: &mut UnixStream, child: &str) -> Vec<Value> {
     let record = resume(peer, child);
     let answer = record["turns"][0]["answer"].as_str().unwrap();
     serde_json::from_str::<Vec<String>>(answer)

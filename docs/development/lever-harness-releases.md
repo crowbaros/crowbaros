@@ -1,0 +1,110 @@
+# Testing new harness releases
+
+Lever accepts a harness version it has never seen and turns off only what
+stops working. The [Harness releases](../../.github/workflows/harnesses.yml)
+workflow looks for that before a person meets it. Every day it fetches the
+latest release of Codex, OpenCode, Claude Code and Antigravity, tests Lever
+with each and keeps one issue about what fails. It uses no account, no secret
+and no live Model. It never runs on a pull request, is not part of
+`CI passed`, and a failed test leaves its job green.
+
+## What runs without an account
+
+A release runs only if its archive has the hash its vendor publishes: the
+checksum file in the release for Codex and OpenCode, and the vendor's own
+manifest for Claude Code and Antigravity. It then runs with a throwaway home
+and no network but loopback, where a script stands in for the Model.
+
+| Harness | Tests through Lever | Compared with the last tested release |
+| --- | --- | --- |
+| Codex | Every `real_codex` test | Features that are on by default or cannot be turned off, and each message, field and value Lever uses in the app server's schema |
+| OpenCode | A review, a research group's message, a child with its parent's access, a forced tool call and a resumed session. A scripted `opencode.ai` answers | Tool servers, experimental features and plugins of a loaded session, except plugins for a provider, a prompt or a search service |
+| Claude Code | A review with and without commands, a child with its parent's access, a resumed session, fast mode, Ultracode and subagents | Tools offered to each review, and the control protocol's replies that Lever reads |
+| Antigravity | None. It does nothing without an account | The name, type and values of every field the [record check](../../lever/src/antigravity/review/record.rs) reads, from the definitions inside the program |
+
+The tests of Codex and OpenCode fix the tools a review may have. The first
+comparison that fails for a harmless reason would make people ignore the rest,
+so only these count:
+
+- anything new in a list, such as a feature that is on by default or a tool
+  offered to a review
+- a message, field or value Lever uses that is gone or has another type
+- something new that Codex requires in a message Lever sends
+
+Each failed test runs a second time on its own before it counts.
+
+## When something fails
+
+The issue names the release, the ability that failed and what was said. It
+gets a comment only when what fails has changed, and one when everything
+passes again. A person closes it. The workflow cannot place the issue on the
+project board, so whoever takes it does that.
+
+To run the same test on a Linux PC with an x86-64 processor, Rust,
+bubblewrap, socat, ripgrep and zstd, prepare GPUI once and name the harness:
+
+```sh
+python3 third_party/gpui/packaging/prepare-gpui.py
+python3 -I .github/workflows/harnesses.py codex
+```
+
+If Lever is wrong, fix Lever. If the change is fine, or Lever now handles it,
+accept the release in an ordinary pull request:
+
+```sh
+python3 -I .github/workflows/harnesses.py codex --record
+```
+
+This tests the latest release again. If every test passes, it writes the
+version, its hash and what was compared to
+[`harness_releases.json`](../../.github/workflows/harness_releases.json). Read
+the difference before you commit it. For Codex, the pull request's own CI then
+tests that release, because `ci.yml` reads the newest one from this file.
+
+- A new Codex feature is off for a delegate limited to reading unless `KEPT`
+  in [`review.rs`](../../lever/src/codex/review.rs) names it. Ordinary threads
+  have it.
+- A field of the Antigravity record that moved needs a change to the record
+  check and to its number in `harness_releases.json`. Accept an Antigravity
+  release only after the checklist below, because nothing else has run it.
+
+## With a signed-in account
+
+These need a person's account, so a person or their agent runs them before
+accepting an Antigravity release, and for the others when a change touches
+sign-in or a delegate. Use a throwaway home and a disposable project, as in
+the [isolation used before](antigravity-authenticated-2026-12-12.md). Keep
+each to a few short turns. Never record an account name or a token.
+
+Today a delegate limited to reading is a review or a research task.
+
+**Antigravity**
+
+- [ ] One delegate with its parent's access changes a file and runs a command.
+- [ ] One delegate limited to reading reads a file. Asked to write a file, run
+  a command and start a helper, it does none of them.
+- [ ] A follow-up sent during a running command reaches the same turn.
+- [ ] A Swarm worker's request appears under that worker and runs once allowed.
+- [ ] One image is made and shown.
+
+**Claude Code**
+
+- [ ] One delegate with its parent's access changes a file and runs a command.
+- [ ] One delegate limited to reading, with commands, runs one and cannot
+  write to the project.
+- [ ] One delegate limited to reading, without commands, reads a file and has
+  no command to run.
+
+**Codex**
+
+- [ ] One turn answers, and the account's limits and Models show.
+
+## What this does not cover
+
+- Antigravity's sessions, images and workers. Only its definitions are read,
+  so a field that keeps its name and type and changes its meaning passes.
+- Anything that depends on a real Model, a real provider or an account.
+- A field or a value Lever starts to use after the last release was accepted.
+  It is compared from the next `--record` on. A CI test holds the Antigravity
+  list to what the record check reads.
+- Releases for ARM and for musl.
