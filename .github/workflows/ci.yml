@@ -313,8 +313,7 @@ jobs:
       - name: Let tests isolate a system copy
         if: matrix.suite == 'Crates'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends bubblewrap
+          .github/workflows/apt_install.sh bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Test that a downloaded harness runs alone
@@ -336,8 +335,7 @@ jobs:
       - name: Install FFmpeg
         if: matrix.suite == 'Crates' && contains(steps.selection.outputs.packages, 'crowbar-recorder')
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          .github/workflows/apt_install.sh ffmpeg
 
       - name: Test
         if: matrix.suite == 'Crates'
@@ -449,8 +447,7 @@ jobs:
       # GPUI links libxkbcommon-x11 at build time even on Wayland-only targets.
       - name: Install libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config patch \
+          .github/workflows/apt_install.sh pkg-config patch \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libfontconfig-dev libfreetype-dev poppler-utils qpdf ffmpeg libvips-tools \
             libheif-examples libheif-plugin-libde265 libheif-plugin-dav1d libjxl-tools libmpv2
@@ -721,8 +718,7 @@ jobs:
 
       - name: Install the host tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends uidmap btrfs-progs dosfstools fdisk \
+          .github/workflows/apt_install.sh uidmap btrfs-progs dosfstools fdisk \
             qemu-system-x86 ovmf openssh-client patch
 
       # Satisfy base/README.md host prerequisites (unprivileged userns, subuid/subgid, /dev/kvm, Arch OVMF paths).

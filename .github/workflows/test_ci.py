@@ -1233,6 +1233,44 @@ class Changes(unittest.TestCase):
         self.assertEqual(calls.read_text().splitlines(), commands * 2)
         self.assertEqual(stamp.read_text().strip(), self.git('rev-parse', 'HEAD'))
 
+    def test_a_slow_package_mirror_gives_way_to_the_next_and_the_last_is_waited_for(self):
+        script = WORKFLOW_DIR / 'apt_install.sh'
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            sources, asked = temp / 'sources', temp / 'asked'
+            for name, body in {
+                'sudo': 'case "$1" in rm) ;; *) exec "$@" ;; esac',
+                'apt-get': f'at=$(sed -n "s/^URIs: //p" {sources})\necho "$at $*" >> {asked}\n'
+                           'case " $* " in *" --download-only "*) case " $SLOW " in *" $at "*) exec sleep 9 ;; esac ;; esac',
+            }.items():
+                (temp / name).write_text(f'#!/bin/sh\n{body}\n')
+                (temp / name).chmod(0o755)
+
+            def install(*slow, **changes):
+                sources.write_text('URIs: first\n')
+                asked.write_text('')
+                env = {**self.env, 'PATH': f"{temp}:{self.env['PATH']}", 'SOURCES': str(sources), 'LIMIT': '0.3',
+                       'SLOW': ' '.join(slow), 'CI': 'true', **changes}
+                result = subprocess.run([script, 'one', 'two'], env=env, text=True, capture_output=True)
+                return result, [line.split() for line in asked.read_text().splitlines()]
+
+            mirrors = ['first', 'http://archive.ubuntu.com/ubuntu', 'https://mirrors.edge.kernel.org/ubuntu']
+            for slow in range(len(mirrors) + 1):
+                with self.subTest(slow=slow):
+                    result, calls = install(*mirrors[:slow])
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    used = mirrors[:slow + 1]
+                    self.assertEqual([call[0] for call in calls if call[1] == 'update'], used)
+                    self.assertEqual(calls[-1], [used[-1], *'install -y -q --no-install-recommends one two'.split()])
+                    self.assertEqual(result.stdout.count('::warning'), slow)
+            result, calls = install(CI='')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(calls, [])
+
+    def test_every_job_installs_packages_through_the_mirrors(self):
+        for path in WORKFLOW_DIR.glob('*.yml'):
+            self.assertNotIn('apt-get', path.read_text(), path.name)
+
     def test_pruning_keeps_every_build_the_commands_use_and_no_other(self):
         pick = random.Random(20261224)
         for _ in range(60):
