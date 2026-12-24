@@ -977,6 +977,96 @@ fn lever_started_session_and_its_subagent_are_never_duplicated_by_discovery() {
 }
 
 #[test]
+fn a_session_a_harness_still_lists_comes_back_as_a_new_thread_once_the_store_is_set_aside() {
+    let dir = TempDir::new();
+    let store_dir = dir.0.join("harness-store");
+    let sessions_file = store_dir.join("sessions.json");
+    let rpc_log = dir.0.join("rpc.jsonl");
+    let book = dir.0.join("Book");
+    std::fs::create_dir_all(&book).unwrap();
+    write_sessions_file(&sessions_file, &json!([]));
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "list_sessions": true,
+            "sessions_file": sessions_file.to_str().unwrap(),
+            "modes": true,
+            "turns": [{"chunks": ["Read."]}, {"chunks": ["Read."]}],
+        }),
+    );
+    let mut lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
+    let mut peer = handshake(&lever.person);
+    let open = json!({"op":"open-project","path":book});
+    let threads = |peer: &mut _| {
+        let listed = ask_lever(peer, json!({"op":"list","archived":true}));
+        listed["threads"].as_array().unwrap().clone()
+    };
+
+    let project = ask_lever(&mut peer, open.clone())["project"].clone();
+    let sent: Vec<_> = ["Read the draft", "Read it once"]
+        .map(|text| {
+            let sent = ask_lever(
+                &mut peer,
+                json!({"op":"send","project":project,"cwd":book,"mode":"full-access","text":text}),
+            );
+            assert_eq!(sent["reply"], "sent", "{sent}");
+            turn_events(&mut peer, sent["thread"].as_str().unwrap(), 1);
+            sent["thread"].clone()
+        })
+        .into();
+    let deleted = ask_lever(&mut peer, json!({"op":"delete","thread":sent[1]}));
+    assert_eq!(deleted["reply"], "deleted", "{deleted}");
+    let mut sessions = session_ids(&required_log_entries(&rpc_log), "session/prompt");
+    sessions.dedup();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    let session =
+        |id: &str, title: &str| json!({"session_id":id,"cwd":book,"title":title,"updated_at":"2026-04-10T12:00:00Z"});
+    write_sessions_file(
+        &sessions_file,
+        &json!([
+            session(&sessions[0], "Its harness's title"),
+            session(&sessions[1], "Deleted in Lever"),
+            session("ses_by_hand", "By hand"),
+        ]),
+    );
+    wait_until("the session started by hand is listed", || {
+        threads(&mut peer).len() == 2
+    });
+    let before = threads(&mut peer);
+    let (kept, by_hand): (Vec<_>, Vec<_>) = before.iter().partition(|t| t["thread"] == sent[0]);
+    let (kept, by_hand) = (kept[0], by_hand[0]);
+    assert_eq!((&kept["mode"], &kept["project"]), (&json!("full-access"), &project));
+    assert_ne!(by_hand["mode"], "full-access");
+    lever.kill_and_wait();
+    rusqlite::Connection::open(lever.state.join("lever.sqlite"))
+        .unwrap()
+        .execute("UPDATE meta SET value='66' WHERE key='schema_version'", [])
+        .unwrap();
+
+    let lever = start_lever_with_discovery(&dir.0, &script, Some(&rpc_log), &store_dir);
+    let mut peer = handshake(&lever.person);
+    wait_until("the harness's sessions are listed again", || {
+        threads(&mut peer).len() == 3
+    });
+    let after = threads(&mut peer);
+    let mut titles = Vec::new();
+    for thread in &after {
+        assert!(before.iter().all(|t| t["thread"] != thread["thread"]));
+        assert_eq!(thread["mode"], by_hand["mode"], "{thread}");
+        assert!(thread["project"].is_null(), "{thread}");
+        titles.push(thread["title"].as_str().unwrap());
+    }
+    titles.sort_unstable();
+    assert_eq!(titles, ["By hand", "Deleted in Lever", "Its harness's title"]);
+
+    let again = ask_lever(&mut peer, open)["project"].clone();
+    assert_ne!(again, project);
+    wait_until("the threads join the project of their folder", || {
+        threads(&mut peer).iter().all(|t| t["project"] == again)
+    });
+}
+
+#[test]
 fn external_session_load_failure_is_retryable_and_delete_does_not_resurrect() {
     let dir = TempDir::new();
     let store_dir = dir.0.join("harness-store");

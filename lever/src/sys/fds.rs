@@ -104,6 +104,18 @@ pub fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     Ok(())
 }
 
+const F_SETSIG: libc::c_int = 10;
+
+pub(crate) fn hold_alone(file: &impl AsRawFd) -> io::Result<()> {
+    for (command, value) in [(F_SETSIG, libc::SIGURG), (libc::F_SETLEASE, libc::F_WRLCK)] {
+        // SAFETY: `fcntl` on an open file descriptor.
+        if unsafe { libc::fcntl(file.as_raw_fd(), command, value) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Sets the file mode bits on an open descriptor.
 pub fn fchmod(fd: &impl AsRawFd, mode: u32) -> io::Result<()> {
     // SAFETY: `fchmod` on a valid open file descriptor.

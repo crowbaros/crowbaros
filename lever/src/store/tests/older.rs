@@ -1,7 +1,7 @@
 use super::*;
 use proptest::prelude::*;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::OnceLock;
 
 const OLDER: u32 = schema::SCHEMA_VERSION - 1;
@@ -140,6 +140,15 @@ impl Drop for State {
     }
 }
 
+fn without_a_log(database: &Path) -> Connection {
+    let conn = Connection::open(database).unwrap();
+    let journal: String = conn
+        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(journal, "delete");
+    conn
+}
+
 fn threads_in(database: &Path) -> usize {
     let conn = Connection::open(database).unwrap();
     let count: i64 = conn
@@ -269,7 +278,12 @@ fn every_store_of_the_same_older_version_gets_a_name_nothing_has() {
     let name = |rest: &str| format!("lever-v{OLDER}{rest}");
     fs::write(state.folder().join(name("-2.sqlite")), "something else").unwrap();
     fs::write(state.folder().join(name("-4.sqlite-wal")), "a log left behind").unwrap();
-    for (threads, kept) in [(1, ".sqlite"), (2, "-3.sqlite"), (3, "-5.sqlite")] {
+    let links = [name("-5.sqlite-wal"), name("-6.sqlite-journal"), name("-7.sqlite")];
+    for link in &links {
+        symlink("nothing here", state.folder().join(link)).unwrap();
+    }
+    let names = [(1, ".sqlite"), (2, "-3.sqlite"), (3, "-8.sqlite")];
+    for (threads, kept) in names {
         state.save(&version, threads, Left::InLog);
         let (store, set_aside) = Store::open_or_replace(&state.database(), 2).unwrap();
         assert_eq!(
@@ -278,7 +292,7 @@ fn every_store_of_the_same_older_version_gets_a_name_nothing_has() {
         );
         store.close().unwrap();
     }
-    for (threads, kept) in [(1, ".sqlite"), (2, "-3.sqlite"), (3, "-5.sqlite")] {
+    for (threads, kept) in names {
         assert_eq!(threads_in(&state.folder().join(name(kept))), threads);
     }
     assert_eq!(
@@ -289,18 +303,19 @@ fn every_store_of_the_same_older_version_gets_a_name_nothing_has() {
         fs::read(state.folder().join(name("-4.sqlite-wal"))).unwrap(),
         b"a log left behind"
     );
+    for link in &links {
+        assert_eq!(
+            fs::read_link(state.folder().join(link)).unwrap(),
+            Path::new("nothing here")
+        );
+    }
 }
 
 #[test]
 fn an_older_store_that_cannot_be_renamed_stays_where_it_is_with_every_row() {
     let state = State::new();
     state.save(&Saved::Version(OLDER.to_string()), 4, Left::Closed);
-    let conn = Connection::open(state.database()).unwrap();
-    let journal: String = conn
-        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(journal, "delete");
-    conn.close().unwrap();
+    without_a_log(&state.database()).close().unwrap();
     let before = state.contents();
     fs::set_permissions(state.folder(), fs::Permissions::from_mode(0o500)).unwrap();
     let error = Store::open_or_replace(&state.database(), 2)
@@ -335,4 +350,50 @@ fn an_older_store_whose_log_cannot_be_finished_stays_where_it_is_with_every_row(
 
     let (_store, set_aside) = Store::open_or_replace(&state.database(), 3).unwrap();
     assert_eq!(threads_in(&set_aside.unwrap()), 4);
+}
+
+#[test]
+fn an_older_store_another_program_has_open_stays_where_it_is_until_it_is_closed() {
+    let cases = [
+        (true, "BEGIN IMMEDIATE; UPDATE threads SET title='Revised';", "COMMIT"),
+        (true, "SELECT * FROM threads", "UPDATE threads SET title='Revised'"),
+        (false, "", "UPDATE threads SET title='Revised'"),
+    ];
+    std::thread::scope(|scope| {
+        for (no_log, before, after) in cases {
+            scope.spawn(move || {
+                let state = State::new();
+                state.save(&Saved::Version(OLDER.to_string()), 4, Left::Closed);
+                let other = if no_log {
+                    without_a_log(&state.database())
+                } else {
+                    Connection::open(state.database()).unwrap()
+                };
+                other.execute_batch(before).unwrap();
+                let error = Store::open_or_replace(&state.database(), 2)
+                    .err()
+                    .expect("another program has the store open");
+                assert!(error.contains("another program has it open"), "{error}");
+                assert_eq!(state.databases(), ["lever.sqlite"]);
+                other.execute_batch(after).unwrap();
+                other.close().unwrap();
+
+                let (store, set_aside) = Store::open_or_replace(&state.database(), 3).unwrap();
+                assert!(store.list_threads().unwrap().is_empty());
+                let kept = set_aside.unwrap();
+                let revised: i64 = Connection::open(&kept)
+                    .unwrap()
+                    .query_row("SELECT count(*) FROM threads WHERE title='Revised'", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(revised, 4);
+                for left in [
+                    sidecar(&state.database(), "-journal"),
+                    sidecar(&kept, "-journal"),
+                    sidecar(&kept, "-wal"),
+                ] {
+                    assert!(!left.exists(), "{}", left.display());
+                }
+            });
+        }
+    });
 }

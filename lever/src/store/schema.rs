@@ -3,8 +3,10 @@
 use super::sidecar;
 use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
+use std::fs::File;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The version of the schema this Lever writes, and the only one it reads.
 /// A database with a newer version is not opened, and one with an older
@@ -12,6 +14,7 @@ use std::time::Duration;
 pub(super) const SCHEMA_VERSION: u32 = 67;
 
 const LOCK_WAIT: Duration = Duration::from_secs(5);
+const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 pub(super) enum Found {
     Empty,
@@ -99,6 +102,7 @@ pub(super) fn set_aside(path: &Path, version: Option<u32>) -> Result<PathBuf, St
         return Err(failed(&"its write-ahead log could not be finished"));
     }
     conn.close().map_err(|(_, e)| failed(&e))?;
+    let _held = hold_alone(path).map_err(|e| failed(&e))?;
     crate::sys::chmod(path, 0o600).map_err(|e| failed(&e))?;
 
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -111,7 +115,9 @@ pub(super) fn set_aside(path: &Path, version: Option<u32>) -> Result<PathBuf, St
             format!("{kept}-{number}.sqlite")
         };
         let target = path.with_file_name(name);
-        if ["-wal", "-journal"].iter().any(|kind| sidecar(&target, kind).exists()) {
+        if is_there(&sidecar(&target, "-wal")).map_err(|e| failed(&e))?
+            || is_there(&sidecar(&target, "-journal")).map_err(|e| failed(&e))?
+        {
             number += 1;
             continue;
         }
@@ -120,9 +126,30 @@ pub(super) fn set_aside(path: &Path, version: Option<u32>) -> Result<PathBuf, St
                 let _ = crowbar_fs::sync_parent_dir(&target);
                 return Ok(target);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
             Err(e) => return Err(failed(&e)),
         }
+    }
+}
+
+fn hold_alone(path: &Path) -> std::io::Result<File> {
+    let file = File::open(path)?;
+    let give_up = Instant::now() + LOCK_WAIT;
+    loop {
+        match crate::sys::hold_alone(&file) {
+            Ok(()) => return Ok(file),
+            Err(e) if e.kind() != ErrorKind::WouldBlock => return Err(e),
+            Err(_) if Instant::now() >= give_up => return Err(std::io::Error::other("another program has it open")),
+            Err(_) => std::thread::sleep(LOCK_RETRY),
+        }
+    }
+}
+
+fn is_there(path: &Path) -> std::io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
