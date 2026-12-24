@@ -883,6 +883,39 @@ fn a_thread_that_began_as_a_child_is_told_plainly_that_it_cannot_give_work() {
 }
 
 #[test]
+fn guidance_lists_only_what_a_child_can_use_and_says_why() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    working.end(&child, 1);
+    let guidance = |working: &mut Working, thread: &str| {
+        let reply = person(&mut working.pair, &json!({"op":"guidance","thread":thread}));
+        reply["capabilities"].to_string()
+    };
+    let parent = guidance(&mut working, &parent);
+    assert!(
+        parent.contains("delegate") && parent.contains("make_project"),
+        "{parent}"
+    );
+    let attached = guidance(&mut working, &child);
+    assert!(attached.contains("A child can’t give work"), "{attached}");
+    assert_eq!(working.promote()["reply"], "ok");
+    let former = guidance(&mut working, &child);
+    assert!(former.contains("This thread began as a child"), "{former}");
+    for text in [attached, former] {
+        for tool in [
+            "delegate",
+            "launch_thread",
+            "make_project",
+            "update_project",
+            "message_thread",
+        ] {
+            assert!(!text.contains(&format!("\"{tool}\"")), "{tool}: {text}");
+        }
+        assert!(!text.contains("Side can’t"), "{text}");
+    }
+}
+
+#[test]
 fn a_mode_the_person_picks_holds_even_when_the_child_is_already_in_it() {
     for by_message in [false, true] {
         let mut working = Working::new("full-access");

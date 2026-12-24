@@ -8,7 +8,7 @@ use crate::log::Log;
 use crate::store::SideLink;
 use crowbar_protocol::lever::{AccessMode, ErrorCode, HarnessKind, WriteScope, canonical_mode_name};
 
-pub(super) const CANNOT_DELEGATE: &str =
+const CANNOT_DELEGATE: &str =
     "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread.";
 
 const CHILD_CANNOT_DELEGATE: &str = "A child can’t give work to other threads, message them or change the project. Finish with what remains so the parent can decide.";
