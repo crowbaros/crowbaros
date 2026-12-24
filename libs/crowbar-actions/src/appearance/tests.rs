@@ -1004,27 +1004,36 @@ proptest! {
 
     #[test]
     fn the_last_change_of_every_setting_holds_and_undo_reverses_exactly_one(edits in prop::collection::vec(edit(), 1..7)) {
+        let desktop = |saved: &Appearance| Appearance {
+            revision: 0,
+            can_undo: false,
+            ..saved.clone()
+        };
         let fx = Fixture::new();
         let mut before = None;
         let mut current = get(&fx.paths).unwrap();
         for edit in &edits {
-            let saved = apply(&fx.paths, &edit.change()).unwrap();
-            if saved.appearance != current {
+            let saved = apply(&fx.paths, &edit.change()).unwrap().appearance;
+            if desktop(&saved) != desktop(&current) {
                 before = Some(current);
-                current = saved.appearance;
             }
+            prop_assert_eq!(saved.can_undo, before.is_some());
+            current = saved;
         }
         for slot in 0..5 {
             if let Some(last) = edits.iter().rev().find(|edit| edit.slot() == slot) {
                 prop_assert!(last.holds(&current), "{:?}", last);
             }
         }
-        let mut undone = undo(&fx.paths, None).unwrap().appearance;
-        let previous = before.unwrap();
-        prop_assert_eq!(undone.revision, current.revision + 1);
-        undone.revision = previous.revision;
-        undone.can_undo = previous.can_undo;
-        prop_assert_eq!(undone, previous);
+        let undone = undo(&fx.paths, None);
+        if let Some(previous) = before {
+            let undone = undone.unwrap().appearance;
+            prop_assert_eq!(undone.revision, current.revision + 1);
+            prop_assert_eq!(desktop(&undone), desktop(&previous));
+        } else {
+            prop_assert_eq!(undone.unwrap_err().message, "There is no change to undo.");
+            prop_assert_eq!(get(&fx.paths).unwrap(), current);
+        }
     }
 
     #[test]

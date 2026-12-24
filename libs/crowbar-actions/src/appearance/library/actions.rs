@@ -9,7 +9,7 @@ use crate::{
     appearance::{AppearancePaths, ThemeEntry, ThemeMarks, pictures::read_background, revision},
 };
 use crowbar_theme::{
-    Appearance,
+    Appearance, Theme,
     artwork::{self, Composition, Generator, Level, Recipe, Settings},
     color::Rgb,
     editing::Role,
@@ -168,7 +168,7 @@ impl ThemeReceipt {
             version: theme.version(),
             backgrounds: theme.backgrounds.clone(),
             import,
-            contrast: saved.contrast(),
+            contrast: as_saved(theme).contrast(),
         })
     }
 }
@@ -194,6 +194,10 @@ pub struct ThemeDeletion {
     pub hidden: bool,
     /// The theme the desktop moved to, if it showed the deleted one.
     pub desktop_theme: Option<String>,
+}
+
+fn as_saved(theme: &Theme) -> WorkingTheme {
+    WorkingTheme::from_palette(theme.name.clone(), theme.appearance, theme.colors.clone(), None)
 }
 
 fn entry(paths: &AppearancePaths, listed: LibraryTheme) -> Result<ThemeEntry, ActionError> {
@@ -223,7 +227,7 @@ pub fn show(paths: &AppearancePaths, args: &ThemeIdArgs) -> Result<ThemeDetails,
         recipes.insert(name.clone(), recipe);
     }
     let credits = credit(&theme);
-    let colors = WorkingTheme::from_palette(theme.name, theme.appearance, theme.colors, None);
+    let colors = as_saved(&theme);
     Ok(ThemeDetails {
         entry: entry(paths, listed)?,
         author: theme.author,

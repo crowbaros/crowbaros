@@ -1856,7 +1856,16 @@ mod tests {
         for id in ["nord", "a", "high-contrast-dark", &"n".repeat(64)] {
             assert_eq!(linked_theme(&theme_link(id)), Some(id));
         }
-        for id in ["", "-nord", "nord-", "Nord", "nord/..", "nord?x", "no rd", &"n".repeat(65)] {
+        for id in [
+            "",
+            "-nord",
+            "nord-",
+            "Nord",
+            "nord/..",
+            "nord?x",
+            "no rd",
+            &"n".repeat(65),
+        ] {
             assert!(is_theme_link(&theme_link(id)));
             assert_eq!(linked_theme(&theme_link(id)), None, "{id}");
         }
