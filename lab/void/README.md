@@ -18,7 +18,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eleven `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
-| [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, evidence, reviewer access and keyboard selection in both themes |
+| [Delegates](#review-delegated-work) | `lab/void/project_gallery.py --delegates` | Failures, evidence, the access each delegate has and keyboard selection in both themes |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Images the Agent looked at](#review-the-images-the-agent-looked-at) | `lab/void/project_gallery.py --viewed-images` | 84 frames of thumbnail rows, the full-size view, keyboard focus, a missing larger picture and a subagent in both themes |
 | [Quote from the full-size view](#review-quote-in-the-full-size-view) | `lab/void/project_gallery.py --quoted-images` | 48 frames of the Quote button, the staged picture, a full message, the reasons Quote is off and a subagent's picture in both themes |
@@ -28,7 +28,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
-| [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent reviewer |
+| [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent thread |
 | [Task messages](#review-task-messages) | `lab/void/desktop_check.py --only task-messages` | Four `drawer-messages-*.png` frames, a group discussion, a decision in the child and Back to the parent |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
@@ -447,7 +447,7 @@ and `desktop.log` for the checks on saved selection and each destination.
 
 ### Review delegated work
 
-Run `lab/void/project_gallery.py --reviews` with the
+Run `lab/void/project_gallery.py --delegates` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
 Inspect the 128 numbered captures in order. Each set of sixteen uses fixed
 records. In Dark and then Light, check the 360 px drawer at default and
@@ -461,20 +461,22 @@ large text, then the 760 px split view and 1024 px window at large text.
    first” appears in the parent draft.
 2. The sixth frame opens a separate scene with evidence expanded.
    Check the assigned access, text, controls and scrolling space.
-3. In the `@` menu, read the capacity and the tools for each reviewer.
-   Down twice moves from **Reference files** to the command reviewer
-   and then to the file-only reviewer. Check that the rows stay put and
-   the scratch space label and keyboard hint fit in full.
-4. Up and Enter select the command reviewer. The next capture should
-   show “before merging” in the draft with that reviewer still selected.
-   The next scene has no available reviewers. Check the explanation and
-   confirm that **Reference files** remains available.
+3. In the `@` menu, read the capacity and the access each delegate would
+   have. Down twice moves from **Reference files** to a target with its
+   parent’s access and then to one with less. Check that the second says
+   why, that the rows stay put and that the access labels and keyboard
+   hint fit in full.
+4. Up and Enter select the target with its parent’s access. The next
+   capture should show “before merging” in the draft with that target
+   still selected. The next scene has no harness that can take a task.
+   Check the explanation and confirm that **Reference files** remains
+   available.
 5. In the thirteenth frame, check that each interrupted task gives its
    reason above the recovery controls.
-6. In the next frame, one review is done, one waits to start again and one
+6. In the next frame, one task is done, one waits to start again and one
    is on its second attempt. Check that **Trying again** is muted and that
    the line below gives the attempt and the reason and says no prompt was
-   sent. In the frame after it, the failed review shows its reason, the
+   sent. In the frame after it, the failed task shows its reason, the
    next step and how many times Lever tried.
 7. In the last frame, the child is in front while Lever waits. Its status
    should say **Trying again, attempt 2 of 3**.
@@ -667,7 +669,8 @@ for actual answers, withdrawal and return.
 Run `lab/void/desktop_check.py --only assignment-recovery` on its own.
 The [scenario](scenarios/assignment_recovery.py) interrupts Lever twice
 in the disposable guest. It uses the scripted Codex app server and needs
-no live Model or account.
+no live Model or account. Every assignment asks for `commands`, because
+Lever never sends work again to a delegate that has its parent’s access.
 
 Open the eight `drawer-recovery-*.png` captures in order. Compare the
 choices with `crowbar-agent tasks` in `desktop.log`.
@@ -684,8 +687,9 @@ choices with `crowbar-agent tasks` in `desktop.log`.
 
 Run `lab/void/desktop_check.py --only task-messages` on its own. The
 [scenario](scenarios/task_messages.py) uses a scripted Codex parent and two
-scripted Codex children in the disposable guest. It needs no account or
-live Model. It checks `crowbar-agent tasks PARENT` before and after the
+scripted Codex children in the disposable guest. The parent asks for
+`commands`, so both children are read-only. The scenario needs no account
+or live Model. It checks `crowbar-agent tasks PARENT` before and after the
 decision and opens the question with `crowbar-agent --resume CHILD`.
 Open `drawer-messages-*.png` in order.
 
@@ -703,15 +707,15 @@ Run `lab/void/desktop_check.py --only group-stop` on its own. The
 the disposable guest. It needs no account or live Model.
 
 Open `drawer-group-*.png` in order. In 01, find **Stop group** beside
-the review of the draft. In 02, check the completed answer and the
-stopped review. The other group keeps working. In 03, check its one
+the group for the draft. In 02, check the completed answer and the
+stopped task. The other group keeps working. In 03, check its one
 return. In 04, compare the same answers after restarting Lever and
 repeating Stop. Check `results.json` for the matching terminal outcomes.
 
-The last three captures show a second parent with one reviewer. In 05,
-the person has made that reviewer independent. **Return pending** and
+The last three captures show a second parent with one delegate. In 05,
+the person has made that delegate independent. **Return pending** and
 **Stop group** refer to the report. In 06, the group has stopped and the
-reviewer is still working. In 07, the reviewer has finished. The parent
+independent thread is still working. In 07, it has finished. The parent
 has no new turn. In the terminal, `tasks` lists the completed child.
 Opening it with `--resume` shows the answer from 07.
 
@@ -1137,8 +1141,9 @@ the desktop stays undisturbed. They make no desktop calls. With capture withheld
 checks the saved dimensions and reports the colors as visually unverified.
 
 <a id="review-a-desktop-assignment"></a>Last, the thread opens Editor and gives a
-child some work. The child tries to press a key in that window. The check
-declines the child's own share request and confirms that the key was refused.
+task to a child with the same access. The child tries to press a key in that
+window. The check declines the child's own share request and confirms that the
+key was refused.
 
 This exercises [the completion rule](../../lever/README.md#checking-visible-work)
 and the tools available to one thread. A scripted comparison cannot

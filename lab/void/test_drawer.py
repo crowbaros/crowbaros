@@ -15,7 +15,7 @@ from scenarios import agent_threads, drawer
 
 
 class ProjectGallery(unittest.TestCase):
-    def test_review_captures_follow_focus_selection_and_typing_back_in_the_draft(self):
+    def test_delegate_captures_follow_focus_selection_and_typing_back_in_the_draft(self):
         steps = []
         keys = []
 
@@ -30,12 +30,12 @@ class ProjectGallery(unittest.TestCase):
 
         with patch.object(project_gallery, 'gallery_scene') as scene:
             scene.return_value.__enter__.return_value = run, capture, 0, 0
-            project_gallery.reviews()
+            project_gallery.delegates()
         self.assertEqual(steps, [
             ('failed', []), ('task-focus', ['shift', 'Tab', 'Tab', 'shift']),
             ('failed-child', ['Return']), ('back', ['Escape']),
             ('parent-draft', ['Tab', 'Tab', 'Check this first']), ('details', []),
-            ('picker', []), ('commands', ['Down']), ('files-only', ['Down']),
+            ('picker', []), ('parent-access', ['Down']), ('less-access', ['Down']),
             ('selected', ['Up', 'Return']), ('draft', ['before merging']), ('empty', []),
             ('interrupted', []), ('retrying', []), ('retry-spent', []), ('child-retrying', []),
         ])

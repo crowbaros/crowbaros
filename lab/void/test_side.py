@@ -41,6 +41,22 @@ class Side(unittest.TestCase):
         self.assertEqual(session.guest.ssh.call_args.kwargs['input'], side.SCRIPT.read_text())
         self.assertEqual(session.run.call_args_list, [call('sv stop crowbar-lever'), call('sv start crowbar-lever')] * 2)
 
+    def test_a_task_counts_as_given_only_when_lever_started_it(self):
+        stub = Mock()
+        started = dict(task='t-1', child='child', access='commands', mode='read-only+never', overlaps=[])
+        accepted = dict(reply='delegated', thread='parent', turn=2, key='check', group='g-1')
+        stub.session.ask_framed.return_value = dict(accepted, tasks=[started])
+        self.assertEqual(side.delegate(stub, 'parent', 'check', 'Read it.', turn=2, access='commands'),
+                         dict(started, group='g-1'))
+        self.assertEqual(stub.session.ask_framed.call_args.args[1], dict(
+            op='delegate', thread='parent', turn=2, key='check',
+            assignments=[dict(instance='fixture', model='fixture', effort='high', brief='Read it.', access='commands')]))
+        for reply in (dict(accepted, tasks=[dict(task='t-1', refusal='No access')]),
+                      dict(reply='error', code='invalid-request', message='No access')):
+            stub.session.ask_framed.return_value = reply
+            with self.subTest(reply=reply), self.assertRaisesRegex(AssertionError, 'No access'):
+                side.delegate(stub, 'parent', 'check', 'Read it.')
+
     def test_an_empty_side_is_a_different_state_from_a_quoted_draft_or_a_send(self):
         draft = drawer(controls=['side-back', 'send'])
         self.assertTrue(side.open_draft(draft, ''))
