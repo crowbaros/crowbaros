@@ -124,6 +124,7 @@ pub(super) struct WorkingTurn {
     pub(super) turn: u64,
     pub(super) message: String,
     pub(super) from_person: bool,
+    pub(super) given_by_person: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
     /// moved to a new project folder. Kept apart from `context_prompt` so it
     /// is never recorded as desktop context.
@@ -193,6 +194,7 @@ impl WorkingTurn {
             recovery: None,
             delivery: None,
             from_person: false,
+            given_by_person: false,
             handoff_prompt: None,
             handoff_pending: false,
             move_commit: None,

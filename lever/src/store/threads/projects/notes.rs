@@ -1,4 +1,4 @@
-use super::{AGENT_HISTORY, Store};
+use super::Store;
 use crate::store::{NoteError, NotesProject};
 use crate::sys;
 use crowbar_protocol::lever::{
@@ -168,12 +168,20 @@ impl Store {
         }
     }
 
-    pub(crate) fn agent_notes_project(&self, caller: &str) -> rusqlite::Result<Option<String>> {
+    pub(crate) fn agent_notes_project(&self, caller: &str) -> rusqlite::Result<Option<Option<String>>> {
         self.conn
-            .prepare_cached(&format!("{AGENT_HISTORY} AND t.id=?1"))?
-            .query_row([caller], |row| row.get(1))
+            .prepare_cached(
+                "SELECT CASE WHEN t.project_state IN ('matched','chosen') AND t.project_choices IS NULL
+                             THEN nullif(t.project_id,'') END
+                   FROM threads t
+                  WHERE t.id=?1 AND t.archived=0
+                    AND NOT EXISTS (SELECT 1 FROM tasks k JOIN task_groups g ON g.id=k.group_id
+                                     WHERE k.child_thread=t.id AND g.kind<>'work')
+                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id AND kind<>'work')
+                    AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0 AND read_only=1)",
+            )?
+            .query_row([caller], |row| row.get(0))
             .optional()
-            .map(|project| project.flatten().filter(|id: &String| !id.is_empty()))
     }
 
     pub(crate) fn project_notes(&self, project: &str, filter: &NoteFilter) -> Result<Vec<ProjectNote>, NoteError> {

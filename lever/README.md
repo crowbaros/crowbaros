@@ -2537,11 +2537,14 @@ no turn or Model call for one.
   that was never written, a path outside the project and a project folder
   itself.
 - **Who can look.** `find_notes` answers for the calling thread's own
-  project, to the callers that can use [`list_threads`](#who-can-read-a-thread).
-  An attached Side can look notes up, unless it keeps the read-only access
-  it had before Side could work. It can't suggest one. An assignment and a
-  thread without a project get nothing. Notes of another project are never
-  found, named or counted.
+  project, to the callers that can use [`list_threads`](#who-can-read-a-thread)
+  and to a child doing [work that changes files](#work). The child gets the
+  notes alone. It sees where each came from but can't list or read those
+  threads, so it gives its parent the link. An attached Side can look notes
+  up, unless it keeps the read-only access it had before Side could work. It
+  can't suggest one. A review, research, a desktop task and a thread without
+  a project get nothing. Notes of another project are never found, named or
+  counted.
 - **What it returns.** Each match has its `kind`, `text`, `date` and
   `source`, newest first, with `corrected` when it changed on a later day.
   Dates are in UTC. A search matches notes that have every word, in any
@@ -2558,7 +2561,12 @@ no turn or Model call for one.
   what they were given or returned. Lever refuses a suggestion with
   characters you could not see.
   A suggestion without a source links to the message the turn answers.
-  Only the main session of a turn you started can suggest one. It waits
+  Only the main session of a turn you started can suggest one, or the main
+  session of a child doing work that such a turn gave it. A child given work
+  by a wait or another automatic turn can't, and neither can a native helper.
+  A child's source is a message in its own thread, a web address or a file.
+  Its card is in the child's thread, and the parent shows that the child
+  waits for you, as with its other requests. A suggestion waits
   up to 200 seconds. After that, or when the turn, the connection or Lever
   ends, nothing is kept.
 - **When a source goes away.** If its thread is archived, deleted or moved
@@ -3559,6 +3567,8 @@ one assignment. The folder needs no Git repository or registered project.
   requests from a terminal in the thread. The harness's own helpers run inside
   the child's session and access. The parent's shares and root allowances
   stay with the parent. The child asks for its own.
+- **Project notes.** The child can look up its [project's notes](#project-notes)
+  and, when the person started the turn that gave the work, suggest one.
 - **The same folder.** Lever locks nothing and undoes nothing. The brief tells
   the child to read a file again before editing it and to keep changes it did
   not make. The parent checks the result before relying on it.
@@ -3574,8 +3584,9 @@ one assignment. The folder needs no Git repository or registered project.
 - **Independence.** After [promotion](#promote) the thread keeps the access it
   has, and the parent's no longer limits it. If Lever couldn't compare the two
   harnesses any more, it asks first from then on. A thread that began as a child
-  still can't give work to other threads, message or stop them, change its
-  project or run the project's actions.
+  still can't give work to other threads, message, stop or read them, change
+  its project or run the project's actions. In a turn the person starts there
+  it can suggest a project note, also before it is independent.
 
 The [work checks](tests/in_process/service_in_process/thread_actions/work.rs)
 use a harness in the test. Two more run the

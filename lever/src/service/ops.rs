@@ -4493,6 +4493,8 @@ impl Service {
         } else {
             Default::default()
         };
+        let given_by_person = matches!(origin, SendOrigin::Review(TurnOrigin::Work))
+            && self.recorded().person_gave_work(&target.thread_id);
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
@@ -4500,6 +4502,7 @@ impl Service {
                 turn,
                 message: request.text.clone(),
                 from_person: origin.is_person_message(),
+                given_by_person,
                 recovery: target.recovery,
                 delivery: match origin {
                     SendOrigin::Action { permit, peer } => Some(Box::new(ThreadDelivery {

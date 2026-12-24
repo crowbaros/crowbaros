@@ -2023,17 +2023,21 @@ today from the deliveries that establish these guarantees.
   Neither Undo nor restore can supply consent, restart work or replay
   messages.
 - **Project notes live beside the threads they come from.** Lever keeps
-  them in its own database, so the check that decides which threads the
-  Agent can read also decides which notes it finds, and forgetting one
-  deletes it at once. They are not in the Agent's home, whose Git history
-  would keep what the person forgot, nor in the project's folder, where
-  they would join the person's repository. A lookup scans the saved notes.
-  There is no index and nothing derived from a note to go stale. Lever puts
-  nothing about notes into a prompt. The Agent learns of them from the
-  tools `find_notes` and `keep_note`. The person confirms each suggested
-  note in every mode, since text from a web page or a file would otherwise
-  reach later threads through it. A correction names the revision it
-  read. Lever refuses a stale one and returns the note as it stands.
+  them in its own database, so forgetting one deletes it at once. A thread
+  finds the notes of its own project alone, where it can read that
+  project's threads or does work that changes files for one of them. Both
+  tools ask one rule, which opens no thread to such a child. A child can
+  suggest a note only in a turn the person starts there or in work that
+  such a turn gave it, so no automatic turn reaches the person through it.
+  They are not in the Agent's home, whose Git history would keep what the
+  person forgot, nor in the project's folder, where they would join the
+  person's repository. A lookup scans the saved notes. There is no index
+  and nothing derived from a note to go stale. Lever puts nothing about
+  notes into a prompt. The Agent learns of them from the tools
+  `find_notes` and `keep_note`. The person confirms each suggested note in
+  every mode, since text from a web page or a file would otherwise reach
+  later threads through it. A correction names the revision it read. Lever
+  refuses a stale one and returns the note as it stands.
 - **Opening a project folder is a desktop action.** Lever supplies the
   saved paths and their directory identities with each project. The
   shell checks the selected project and folder against that list.
@@ -2495,23 +2499,25 @@ from what [Lever supports today](../lever/README.md#review).
   Sharing context never transfers a protected decision, a credential, a share
   or private reasoning. A parent can replace an automatic choice within the
   same limits. Preserve a person's explicit instance, Model and effort.
-- **Work runs in an ordinary session under the parent's access.** A
-  [work task](../lever/README.md#work) is chosen for each assignment, never
+- **Work runs in an ordinary session under the parent's access.** A [work
+  task](../lever/README.md#work) is chosen for each assignment, never
   inferred. Its child takes the ordinary turn, approval and Stop paths. It
-  shares one rule with Side, held in [one module](../lever/src/service/sides.rs):
-  nothing it runs may exceed the parent's access now, planning included.
-  Lever compares the live sessions after every request and harness event
-  and stops work that exceeds it. Two harnesses compare only when they use
-  the same kind of access, or when the parent has Full access that its own
-  harness provides. Refuse any other pair. Check the parent, folder, project
-  limits, access and Model again right before sending the brief. Refuse the
-  child's calls that would delegate, launch or message another thread or
-  change the project. Leave out the parent's shares and root allowances. The
-  answer returns even if the parent has less access by then, since the work
-  used the parent's own. After an interruption, never offer to send the brief
-  again. The parent checks the folder and gives what remains. Reviews and
-  research keep their restricted sessions, and a child never changes from
-  one kind to the other.
+  shares one rule with Side, held in [one
+  module](../lever/src/service/sides.rs): nothing it runs may exceed the
+  parent's access now, planning included. Lever compares the live sessions
+  after every request and harness event and stops work that exceeds it.
+  Two harnesses compare only when they use the same kind of access, or
+  when the parent has Full access that its own harness provides. Refuse
+  any other pair. Check the parent, folder, project limits, access and
+  Model again right before sending the brief. Refuse the child's calls
+  that would delegate, launch, message or read another thread or change
+  the project. It can look up the project's notes and suggest one. Leave
+  out the parent's shares and root allowances. The answer returns even if
+  the parent has less access by then, since the work used the parent's
+  own. After an interruption, never offer to send the brief again. The
+  parent checks the folder and gives what remains. Reviews and research
+  keep their restricted sessions, and a child never changes from one kind
+  to the other.
 - **Desktop access belongs to one assigned turn.** A [desktop task](../lever/README.md#desktop)
   needs a fresh attached child, confirmed Full access in the parent
   and a verified restricted session in the child. Keep commands read-only.

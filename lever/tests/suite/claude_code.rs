@@ -2724,6 +2724,76 @@ fn claude_suggests_a_note_from_its_parent_alone_and_a_fresh_thread_finds_it_with
 }
 
 #[test]
+fn claude_doing_work_for_a_parent_suggests_a_note_from_its_main_agent_alone() {
+    let dir = TempDir::new();
+    let step = |id: &str, tool: &str, arguments: Value| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":tool,"arguments":arguments});
+    let keep = |id: &str| {
+        step(
+            id,
+            "keep_note",
+            json!({"kind":"fact","text":"The count starts at one."}),
+        )
+    };
+    let find = |id: &str| step(id, "find_notes", json!({}));
+    let mut work = delegation("give");
+    work["arguments"]["work"] = json!({});
+    work["arguments"]["assignments"][0]["brief"] = json!("Fix the count");
+    let (lever, mut peer) = configured_parent(
+        &dir.0,
+        json!({"version":"2.1.345","rules":[
+            {"contains":"Fix the count","steps":[
+                {"step":"subagent","task_id":"worker","tool_use_id":"worker-step","description":"Check","prompt":"Help","steps":[
+                    keep("worker-keep"),find("worker-find"),{"step":"text","text":"Native reply"}
+                ]},
+                find("child-find"),keep("child-keep"),{"step":"text","text":"Fixed"}
+            ]},
+            {"contains":"Give the work","steps":[work,{"step":"text","text":"Given"}]}
+        ]}),
+    );
+    let book = dir.0.join("work");
+    std::fs::create_dir(&book).unwrap();
+    let mut person = handshake(&lever.person);
+    let project = call(&mut person, json!({"op":"open-project","path":book}))["project"].clone();
+    let parent = start_review_parent(&mut peer, &book);
+    send_to(&mut peer, Some(&parent), None, "Give the work", &book);
+    let mut tasks = Value::Null;
+    common::wait_until("the child to wait for the person", || {
+        tasks = call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0].clone();
+        tasks["waiting"] == true
+    });
+    let child = tasks["child"]["thread"].clone();
+    let record = call(&mut person, json!({"op":"resume","thread":child}));
+    let requests = record["turns"][0]["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 1, "{record}");
+    assert_eq!(requests[0]["kind"], "keep_note");
+    assert!(requests[0]["subagent"].is_null(), "{record}");
+    let kept = call(
+        &mut person,
+        json!({"op":"answer","thread":child,"request":requests[0]["request"],"answer":"once"}),
+    );
+    assert_eq!(kept["reply"], "note-kept", "{kept}");
+    common::wait_until("the work to end", || {
+        call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"] == "done"
+    });
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp" && v["id"] != "give")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["worker-keep", false],
+            ["worker-find", true],
+            ["child-find", true],
+            ["child-keep", true]
+        ])
+    );
+    let notes = call(&mut person, json!({"op":"project-notes","project":project}));
+    assert_eq!(notes["notes"].as_array().unwrap().len(), 1, "{notes}");
+}
+
+#[test]
 fn claude_launches_from_an_observed_main_call_and_rejects_the_native_helpers_call() {
     let dir = TempDir::new();
     let launch = |id: &str| {

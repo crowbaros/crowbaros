@@ -17,7 +17,7 @@ impl Recorded<'_> {
         self.store.thread_place(thread).ok().flatten()
     }
 
-    fn ordinary_thread(&self, thread: &str) -> bool {
+    pub(super) fn ordinary_thread(&self, thread: &str) -> bool {
         self.agent_history_access(thread, thread).is_some()
             && self
                 .side_origin(thread)

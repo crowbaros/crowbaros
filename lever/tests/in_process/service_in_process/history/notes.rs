@@ -1,6 +1,6 @@
 use super::*;
 
-const NEVER: &str = "Only the main session of a turn the person started can suggest a note.";
+const NEVER: &str = "Only the main session of a turn the person started";
 
 fn draft(kind: &str, text: &str) -> Value {
     json!({"kind":kind,"text":text})

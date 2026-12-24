@@ -12,7 +12,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-pub(super) const RESTRICTED: &str = "Only the main session of a turn the person started can suggest a note. A native helper, a Side thread, an assigned task or an automatic turn can't.";
+pub(super) const RESTRICTED: &str = "Only the main session of a turn the person started, or of a task that changes files given in one, can suggest a note. A native helper, a Side thread, a review, research, a desktop task or an automatic turn can't.";
 const TITLE: &str = "Keep this note?";
 const DECLINED: &str = "The person didn't keep this note.";
 const NOT_YET: &str = "The person hasn't answered yet. Nothing was kept.";
@@ -76,7 +76,7 @@ impl Service {
         let Some((session, turn, None)) = self.request_caller(thread, call) else {
             return refusal(RESTRICTED);
         };
-        if !self.recorded().may_ask_the_person(thread, turn) {
+        if !self.recorded().may_suggest_note(thread, turn) {
             return refusal(RESTRICTED);
         }
         let session = session.to_owned();
@@ -185,7 +185,7 @@ impl Service {
         };
         let record = self.recorded();
         if record.history_turn(thread, &held.session, false) != Some((held.turn, None))
-            || !record.may_ask_the_person(thread, held.turn)
+            || !record.may_suggest_note(thread, held.turn)
             || record.notes_project_of(thread).as_ref() != Ok(&held.project)
         {
             return RequestOutcome {

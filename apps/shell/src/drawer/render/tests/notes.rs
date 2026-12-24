@@ -903,6 +903,34 @@ fn the_agents_note_is_changed_in_its_card_and_kept_once(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_note_a_child_suggests_is_reached_and_kept_from_its_parent(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, Vec::new(), WIDE, Value::Null);
+    let link = json!({"thread":"t-2","turn":1,"request":"ask"});
+    let threads = json!({"event":"threads","threads":[
+        {"thread":"t-1","title":"Choose a format","project":"book","turns":1},
+        {"thread":"t-2","title":"Fix the count","project":"book","turns":1,"working":true,"waiting":true,
+         "pending":[{"link":link,"title":"Keep this note?"}],
+         "parent":{"thread":"t-1","turn":1,"group":"group-a","task":"task-a","kind":"work"}}]});
+    deliver(&drawer.view, drawer.win, threads);
+    drawer.frame();
+    assert!(drawer.sees(Role::Button, "Waiting for you · Fix the count"));
+    click_drawer_control(&drawer.view, drawer.win, "review-waiting:task-a");
+    let opened = json!({"reply":"resumed","thread":"t-2","working":true,"project":"book",
+        "parent":{"thread":"t-1","turn":1,"group":"group-a","task":"task-a","kind":"work"},
+        "turns":[{"turn":1,"state":"working","message":"Fix the count.","answer":"","requests":[suggestion("Print on A4.")]}]});
+    deliver(&drawer.view, drawer.win, opened);
+    drawer.frame();
+    drawer.rewrite_suggestion("Print on A5.");
+    drawer.commands.try_iter().for_each(drop);
+    drawer.win.simulate_keystrokes("ctrl-enter");
+    let sent = answer(&drawer);
+    let AgentCommand::AnswerQuestion { thread, responses, .. } = &sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!((thread.as_str(), responses["text"].as_str()), ("t-2", "Print on A5."));
+}
+
+#[gpui::test]
 fn a_kind_picked_for_the_persons_note_leaves_the_agents_alone(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, Vec::new(), WIDE, suggestion("The printer needs A4."));
     drawer.notes();

@@ -3,12 +3,13 @@ use super::{Recorded, Recorder};
 use crate::mcp::notes::NoteSearch;
 use crate::store::{NoteError, NoteFilter, NotesProject};
 use crowbar_protocol::lever::{
-    FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind, NoteSource, ProjectNote,
+    FindNotes, ForgetNote, FoundNotes, KeepNote, NoteDraft, NoteKind, NoteSource, ProjectNote, TaskKind,
 };
 use serde::Serialize;
 
 const MAX_FOUND_BYTES: usize = 64 * 1024;
 const NO_PROJECT: &str = "This thread has no project, so it has no notes.";
+const NOT_FOR_THREAD: &str = "This thread cannot look up project notes.";
 const UNREAD: &str = "Could not read the project's notes.";
 const REMOVED: &str = "Bring this project back before adding or correcting its notes.";
 const NO_NEW_NOTES: &str = "The person removed this project, so it takes no new notes.";
@@ -53,9 +54,12 @@ impl Recorded<'_> {
         note
     }
 
-    fn seen_by_agent(&self, caller: &str, note: ProjectNote) -> AgentNote {
-        let source_unavailable =
-            passage(note.source.as_deref()).is_some_and(|thread| self.agent_history_access(caller, thread).is_none());
+    fn seen_by_agent(&self, caller: &str, project: &str, note: ProjectNote) -> AgentNote {
+        let readable = |thread: &str| {
+            self.notes_project_of(thread).as_deref() == Ok(project)
+                && (thread == caller || self.ordinary_thread(thread))
+        };
+        let source_unavailable = passage(note.source.as_deref()).is_some_and(|thread| !readable(thread));
         let (first, last) = (date(note.created), date(note.updated));
         AgentNote {
             kind: note.kind,
@@ -82,12 +86,24 @@ impl Recorded<'_> {
     }
 
     pub(in crate::service) fn notes_project_of(&self, caller: &str) -> Result<String, String> {
-        self.agent_history_access(caller, caller)
-            .ok_or("This thread cannot look up project notes.")?;
-        self.store
-            .agent_notes_project(caller)
-            .map_err(|_| UNREAD)?
-            .ok_or_else(|| NO_PROJECT.into())
+        if self.being_deleted(caller) || self.holds_old_session(caller) {
+            return Err(NOT_FOR_THREAD.into());
+        }
+        let project = self.store.agent_notes_project(caller).map_err(|_| UNREAD)?;
+        project.ok_or(NOT_FOR_THREAD)?.ok_or_else(|| NO_PROJECT.into())
+    }
+
+    pub(in crate::service) fn person_gave_work(&self, child: &str) -> bool {
+        matches!(self.task_for_child(child), Ok(Some((parent, task)))
+            if task.kind == TaskKind::Work && self.may_ask_the_person(&parent, task.turn))
+    }
+
+    pub(in crate::service) fn may_suggest_note(&self, thread: &str, turn: u64) -> bool {
+        self.may_ask_the_person(thread, turn)
+            || matches!(self.began_as_work(thread), Ok(true))
+                && self.turns.working_turn(thread).is_some_and(|active| {
+                    active.turn == turn && active.stop_asked.is_none() && (active.from_person || active.given_by_person)
+                })
     }
 
     pub(in crate::service) fn find_notes_mcp(&self, caller: &str, search: &NoteSearch) -> Result<String, String> {
@@ -110,7 +126,7 @@ impl Recorded<'_> {
         let mut last = None;
         for note in found.into_iter().skip(first) {
             let id = note.id.clone();
-            let note = self.seen_by_agent(caller, note);
+            let note = self.seen_by_agent(caller, &project, note);
             bytes += serde_json::to_string(&note).map_err(|_| UNREAD)?.len() + 1;
             if bytes > MAX_FOUND_BYTES {
                 page.next_cursor = last;
@@ -131,7 +147,9 @@ impl Recorded<'_> {
         if self.store.notes_project(project)?.removed {
             return Err(NoteError::Refused(NO_NEW_NOTES));
         }
-        if passage(draft.source.as_deref()).is_some_and(|thread| self.agent_history_access(caller, thread).is_none()) {
+        if passage(draft.source.as_deref())
+            .is_some_and(|thread| thread != caller && self.agent_history_access(caller, thread).is_none())
+        {
             return Err(NoteError::Refused(
                 "That source is not a message in this project you can read. Give another or leave it out.",
             ));
