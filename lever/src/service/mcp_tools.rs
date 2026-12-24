@@ -697,7 +697,7 @@ impl Service {
         }
 
         if let Some((caller, op)) = review {
-            return self.run_review_tool(peer_id, &thread_id, caller, op, log);
+            return self.run_review_tool(peer_id, &thread_id, caller, op, confirmed.is_some(), log);
         }
         match tool {
             mcp::TOOL_MAKE_PROJECT => {

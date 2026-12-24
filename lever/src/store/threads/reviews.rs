@@ -36,11 +36,18 @@ const PARTIAL_ANSWER: &str = "COALESCE(
     (SELECT p.answer FROM interrupted_progress p WHERE p.task=t.id),
     CASE WHEN t.state='failed' AND c.state='failed' THEN c.answer END)";
 
+const TOLD_TURN: &str = "COALESCE(t.return_turn,t.read_turn,(
+    SELECT COALESCE(g.heard_turn,g.parent_turn) FROM task_arrivals WHERE task=t.id AND arrival='never'))";
+
 fn standing_choices_of(columns: &str) -> String {
     format!(
         "SELECT {columns} FROM task_groups g JOIN tasks t ON t.group_id=g.id
-         WHERE g.parent_thread=?1 AND (?2 IN (g.parent_turn,g.heard_turn) OR g.parent_turn<?2 AND {STILL_REPORTS})
-           AND t.ended_at IS NOT NULL AND t.state<>'done' AND t.person_chose IS NOT 0"
+         WHERE g.parent_thread=?1 AND g.parent_turn<=?2 AND t.person_chose IS NOT 0 AND t.state<>'done'
+           AND (t.ended_at IS NOT NULL OR t.stop_scope IS NOT NULL)
+           AND (g.heard_turn IS ?2 OR {STILL_REPORTS} OR NOT (
+             t.replaced_turn IS NOT NULL AND t.replaced_turn<?2 OR EXISTS (
+               SELECT 1 FROM turns p WHERE p.thread_id=g.parent_thread AND p.turn_number<=?2
+                 AND p.turn_number>{TOLD_TURN} AND p.origin IS NULL AND p.sent_by IS NULL)))"
     )
 }
 
@@ -243,6 +250,9 @@ impl Store {
             if changed == 0 {
                 return Ok(Vec::new());
             }
+            if !stop.by_person {
+                self.stopped_by_parent(&stop.group)?;
+            }
             self.conn
                 .execute(
                     "UPDATE tasks SET stop_scope=COALESCE(stop_scope,'task'),
@@ -300,8 +310,9 @@ impl Store {
     }
 
     /// The targets that the person chose, or may have chosen, for tasks which
-    /// ended without being done, in a group that this turn gave, heard from or
-    /// may still hear from.
+    /// were not done. Each stands until a report or the parent's own reading
+    /// has told the parent, or no report will come, and the person has written
+    /// since or approved another target.
     pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(TurnDelegate, TaskKind)>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
         self.conn
@@ -322,6 +333,20 @@ impl Store {
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
+    }
+
+    pub(crate) fn replacement_approved(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                &format!(
+                    "UPDATE tasks SET replaced_turn=?2 WHERE id IN ({}) AND NOT EXISTS (
+                       SELECT 1 FROM turns WHERE thread_id=?1 AND turn_number=?2 AND delegate IS NOT NULL)",
+                    standing_choices_of("t.id")
+                ),
+                params![thread, turn as i64],
+            )
+            .map(drop)
+            .map_err(|e| format!("could not record that the person approved another target: {e}"))
     }
 
     /// Whether the person chose the target of what the parent gives on this

@@ -485,8 +485,13 @@ impl TaskSummary {
     }
 
     /// What this task says about its own report beside what its group says.
+    /// A task that still works has no report to speak of.
     pub fn own_recovery(&self, group: Option<RecoveryState>) -> Option<RecoveryState> {
-        self.recovery.map(|r| r.state).filter(|state| group != Some(*state))
+        let too_early =
+            |state| self.state.is_active() && matches!(state, RecoveryState::Returning | RecoveryState::Held);
+        self.recovery
+            .map(|r| r.state)
+            .filter(|state| group != Some(*state) && !too_early(*state))
     }
 
     /// When a parent that waits hears of a group's results, while the choice
@@ -515,6 +520,8 @@ impl TaskSummary {
         let prior_messages = previous.discussion.as_ref().map(|d| d.revision);
         let revision = self.recovery.map_or(0, |r| r.revision);
         let before = previous.recovery.map_or(0, |r| r.revision);
+        let arrival = self.recovery.and_then(|r| r.state.arrival());
+        let prior_arrival = previous.recovery.and_then(|r| r.state.arrival());
         let resumed = revision > before
             && !previous.group_stopped
             && !previous.return_pending
@@ -530,6 +537,7 @@ impl TaskSummary {
                 .is_some_and(|(old, new)| old.thread == new.thread && old.turn < new.turn);
         self.id == previous.id
             && revision >= before
+            && (revision > before || arrival >= prior_arrival)
             && messages >= prior_messages
             && self.group == previous.group
             && self.turn == previous.turn
@@ -549,11 +557,8 @@ impl TaskSummary {
                             || messages > prior_messages
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
-                            || self.recovery != previous.recovery
-                                && self.recovery.is_some_and(|r| {
-                                    r.state.arrival() > previous.recovery.and_then(|r| r.state.arrival())
-                                        || r.state.held() && previous.recovery.is_none()
-                                })
+                            || arrival > prior_arrival
+                            || previous.recovery.is_none() && self.recovery.is_some_and(|r| r.state.held())
                             || previous.recovery.is_some_and(|r| r.state.held())
                                 && !self.recovery.is_some_and(|r| r.state.held())
                             || previous.child.is_some()

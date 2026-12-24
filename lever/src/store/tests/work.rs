@@ -116,7 +116,7 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
             .conn
             .execute("UPDATE task_groups SET delivery='held',on_hold=1", [])
             .unwrap();
-        assert_eq!((standing(1).len(), standing(2).len()), (1, 0));
+        assert_eq!((standing(1).len(), standing(2).len()), (1, 1));
         assert_eq!(give("again", "two", false), Some(true));
         ends("again", &TurnState::Done);
         store.conn.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();

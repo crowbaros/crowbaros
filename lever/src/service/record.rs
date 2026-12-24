@@ -1472,6 +1472,9 @@ impl<'a> Recorded<'a> {
         thread: &str,
         turn: u64,
     ) -> Result<Vec<(crowbar_protocol::lever::TurnDelegate, crowbar_protocol::lever::TaskKind)>, String> {
+        if self.journal.stop_pending(None) {
+            return Err("a Stop is not saved yet".into());
+        }
         self.store.standing_choices(thread, turn)
     }
 
@@ -2104,6 +2107,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn heard_of(&mut self, parent: &str, turn: u64, work: &[&str]) -> Result<(), String> {
         self.store.heard_of(parent, turn, work)
+    }
+
+    pub(super) fn replacement_approved(&mut self, thread: &str, turn: u64) -> Result<(), String> {
+        self.store.replacement_approved(thread, turn)
     }
 
     pub(super) fn result_read(&mut self, parent: &str, task: &str, turn: u64, arrives: bool) -> Result<(), String> {

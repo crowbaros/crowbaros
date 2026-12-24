@@ -2577,8 +2577,12 @@ from what [Lever supports today](../lever/README.md#review).
   The `task_arrivals` view in the [schema](../lever/src/store/schema.rs) alone
   decides whether a result has arrived, goes in the next report, comes later,
   waits on hold or never comes. Reports, notices, handoffs and what the clients
-  show all read it. Each group records the last parent turn that heard of it,
-  so mark that turn wherever Lever tells a parent about its tasks.
+  show all read it. A target the person chose
+  [stands until the outcome was reported or read](../lever/README.md#review)
+  and the person wrote since. Don't end it because of another way in which a
+  parent can learn that work ended: one that nobody recorded then asks once too
+  often, and never replaces the choice unasked. Each group also records the last
+  parent turn that Lever told about it.
   [One module](../lever/src/service/notices.rs) tells a working parent. Record
   a notice only when the harness took it, and send it again in a later turn
   otherwise. Keep it out of the person's messages: it is a note with a place in

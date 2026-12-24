@@ -3914,13 +3914,26 @@ gets these fields, in reports, handoffs and `task_result`:
 
 When a task ends without being done and the person chose its target, giving
 work to another instance, Model or effort needs their approval. So does
-turning that choice into a desktop task. This holds in the turn that gave
-the task, while the group still has something to report, and in every later
-turn that hears of the group. A turn hears of it through a report, a notice,
-`task_result`, `task_messages` or a handoff, or when the parent stops the work
-itself. It holds too if Lever has no record of who chose. The parent can
-replace a target it chose itself without that approval, within the same
-access, privacy and cost limits.
+turning that choice into a desktop task. Work the parent asked to stop counts
+as not done, also before it has stopped. The choice stands until both have
+happened:
+
+1. A report brought the outcome, the parent read it with `task_result`, or
+   the parent or the person stopped the group.
+2. The person began a later turn with a message of their own.
+
+A notice, a task message or a handoff alone doesn't end it, because the parent
+can learn that work ended in more ways than Lever could list. The choice also
+stands while its group has something to report, and in any later turn in
+which Lever tells the parent about the group again. Once the person approves
+another target in its place, it no longer stands in the turns after that, unless
+its group still has something to report. All of this holds too if Lever has no
+record of who chose. If Lever can't check, it asks.
+
+A message that names its own [delegation target](#send) decides for its turn,
+and an approval in that turn settles no earlier choice.
+The parent can replace a target it chose itself without approval, within the
+same access, privacy and cost limits.
 
 The copied transcript, title prompt and handoff include the review
 heading and the parent's answer. They omit the return prompt.

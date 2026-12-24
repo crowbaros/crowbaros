@@ -532,11 +532,20 @@ impl Store {
     }
 
     pub(crate) fn cancel_task(&self, child: &TaskChild) -> Result<(), String> {
-        self.conn.execute(
-            "UPDATE tasks SET stop_scope='task' WHERE child_thread=?1 AND child_turn=?2 AND ended_at IS NULL AND stop_scope IS NULL
-             AND child_thread NOT IN (SELECT child_thread FROM promotions)",
-            params![child.thread,child.turn as i64],
-        ).map(|_| ()).map_err(|e|format!("could not cancel the assignment: {e}"))
+        self.all_or_none("cancel the assignment", || {
+            let group: Option<String> = self
+                .conn
+                .query_row(
+                    "UPDATE tasks SET stop_scope=COALESCE(stop_scope,'task')
+                     WHERE child_thread=?1 AND child_turn=?2 AND ended_at IS NULL
+                       AND child_thread NOT IN (SELECT child_thread FROM promotions) RETURNING group_id",
+                    params![child.thread, child.turn as i64],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("could not cancel the assignment: {e}"))?;
+            group.map_or(Ok(()), |group| self.stopped_by_parent(&group))
+        })
     }
 
     pub(crate) fn stop_tasks(
