@@ -5917,7 +5917,10 @@ Use `exclude` for up to 32 additional relative paths totaling
 
 List up to 16 copies, newest first. Each entry has `copy`,
 `source_available` and `working_available`. The two checks verify the
-folder identities on disk. Keep unavailable copies visible. Send the
+folder identities on disk. `used_by` has the `thread` and `title` of the
+thread that works in the copy, archived threads included. `held` is `true`
+while a launch or its setup has not finished there. A thread can start only
+in a copy with neither. Keep unavailable copies visible. Send the
 returned `before` value to get the next page, or supply `id` alone with
 `project` to inspect one copy. A project with no copies returns an
 empty list.
@@ -5965,8 +5968,11 @@ still returns its saved copy. The worker checks a two-minute
 deadline, 150,000 entry visits across the tree, index and files, 64
 directory levels, 1 GiB per file and 4 GiB across working files and Git
 blobs. Each Git blob must fit in 64 MiB. If preparation fails, reduce
-the scope or choose another starting point. No operation falls back to
-working in the original.
+the scope or choose another starting point. A disk without room for the
+copy says so and Lever removes what it had copied. No operation falls back to
+working in the original. A copy can't start from an earlier
+[recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
+yet, since Lever keeps none.
 
 #### `check-work-folder`
 
@@ -6033,7 +6039,7 @@ saved choice, initially the project folder. **No project** has no copies.
 
 | `workspace` | Working folder |
 | --- | --- |
-| `{"type":"root"}` | Work directly in the selected project folder. |
+| `{"type":"root"}` | Work directly in the selected project folder. Set `folder` to another folder of the project named by `project`. |
 | `{"type":"copy"}` | Prepare a separate copy of current work, including local edits. |
 | `{"type":"existing_copy","id":"c-ending"}` | Continue in an available managed copy of this project. Its exact absolute working `path` can replace `id`. |
 
@@ -6327,12 +6333,24 @@ Request:
   Include its absolute primary path in `cwd`. Lever checks the folder's
   identity and saves the project, working directory and first turn
   together. An unknown ID, mismatched path or missing or replaced folder
-  gives `project-error` before a thread starts. Omit both fields for an
+  gives `project-error` before a thread starts. With `workspace`, `cwd` can
+  be any of the project's folders. Omit both fields for an
   ordinary start at home outside projects. Resuming a thread keeps its
   destination. When a harness reads Models by folder, Lever checks the
   idle thread's recorded working folder before using saved project offers.
   If the folder changed while the session was open, Lever returns
   `project-error`. Restore the folder or start a new thread there.
+- `workspace` says where a first message in a `project` works, in the
+  [same form as a launch](#launch-thread). `{"type":"root"}` is the folder in
+  `cwd`. `{"type":"existing_copy","id":"c-ending"}` is a copy of that folder.
+  It needs a `draft_key`. Lever checks the copy, its original folder, its Git
+  branch, the limits on both folders and that nothing else uses the copy. It
+  gives the copy to the thread together with the first turn. A refusal starts
+  nothing, in the copy or in the original. To make a new copy, use
+  [`create-project-copy`](#create-project-copy-project-copies-cancel-project-copy)
+  first, so its exclusions are known before the message goes. A project that
+  starts work in copies refuses a first message without `workspace`. As with a
+  [fork's copy](#fork-thread-and-choose-fork-copy), no setup runs.
 - `expected_start` on a first message with `cwd` holds the project
   preferences the client saw, including `{}` when it saw none. Lever
   compares them again before accepting the turn. For a project with

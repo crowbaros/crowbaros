@@ -33,6 +33,7 @@ use std::{
 use crate::{
     agent::{
         AgentController, AgentEffect, AgentEvent, AgentIntent, AgentViewSnapshot, CommandSender,
+        controller::DraftArchive,
         types::{AgentCommand, ResumedThread},
     },
     catalog::AppEntry,
@@ -53,6 +54,7 @@ use crate::{
 mod bar;
 mod dock;
 mod fixtures;
+mod folders;
 mod notes;
 mod record;
 mod scenes;
@@ -77,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 133] = [
+pub(crate) const SCENES: [&str; 140] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -198,6 +200,13 @@ pub(crate) const SCENES: [&str; 133] = [
     "action-notice",
     "project-clone",
     "project-clone-parent",
+    "draft-folder",
+    "draft-writers",
+    "draft-copying",
+    "draft-copy-failed",
+    "draft-copy",
+    "folder-picker",
+    "folder-picker-plain",
     "notes",
     "notes-empty",
     "note-changed",
@@ -409,7 +418,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
         composer::bind(cx);
         ui::bind_keys(cx);
 
-        let controller = AgentController::new(true);
+        let controller = AgentController::restore(DraftArchive::default(), folders::FIRST_KEY);
         let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
             state: controller.state().clone(),
             ..Default::default()

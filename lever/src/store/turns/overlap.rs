@@ -199,8 +199,6 @@ impl Store {
             .map_err(failed)
     }
 
-    /// Each thread at work now, with the files its harness said it changed and
-    /// those it was given, by full path.
     pub(crate) fn threads_at_work(&self) -> Result<Vec<ThreadAtWork>, String> {
         self.writers("w.state='working' ORDER BY w.id", [])?
             .into_iter()

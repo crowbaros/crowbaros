@@ -131,7 +131,6 @@ impl DraftArchive {
     }
 }
 
-/// Where a new thread in a project works, once the person chose.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DraftWorkspace {
     pub(crate) project: String,
@@ -157,7 +156,6 @@ impl DraftWorkspace {
         }
     }
 
-    /// The choice as Lever takes it, once there is one to send.
     pub(crate) fn for_send(&self) -> Option<SendWorkspace> {
         let workspace = match &self.place {
             DraftPlace::Folder => LaunchWorkspace::Root { folder: None },

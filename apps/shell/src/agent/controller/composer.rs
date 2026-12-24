@@ -254,8 +254,6 @@ impl Composer {
         self.delegates.insert(key, delegate);
     }
 
-    /// Where the draft in front works, when the person chose that for the
-    /// project it is still in.
     pub(super) fn workspace(&self, state: &AgentState) -> Option<&DraftWorkspace> {
         let project = state.draft_project().filter(|_| state.thread().is_none())?;
         self.workspaces

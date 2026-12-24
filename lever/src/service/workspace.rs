@@ -9,7 +9,6 @@ use std::path::Path;
 
 const UNAVAILABLE: &str = "Choose an available managed copy of this project.";
 
-/// Where new work goes once the person's or the Agent's choice is checked.
 pub(super) enum Workspace {
     Root(String),
     Create(Box<CreateProjectCopy>),
@@ -72,9 +71,6 @@ fn new_copy(project: &str, folder: &str, options: &LaunchCopy) -> Result<Workspa
 }
 
 impl Service {
-    /// Turns a choice of where to work into the project's folder, a copy to
-    /// make or a copy that is there. Without a choice the project's own
-    /// setting decides. This starts no copy and claims none.
     pub(super) fn resolve_workspace(
         &self,
         project: &str,
@@ -108,7 +104,6 @@ impl Service {
         }
     }
 
-    /// Whether a thread in this mode can change files, as far as its mode says.
     pub(super) fn mode_writes(mode: &str) -> bool {
         mode != "plan"
             && crowbar_protocol::lever::AccessMode::parse(mode)

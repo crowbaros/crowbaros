@@ -228,7 +228,6 @@ impl From<SendRequest> for ClientRequest {
     }
 }
 
-/// The project and copy a first message asks to work in.
 pub(super) fn first_copy<'a>(
     project: Option<&'a str>,
     workspace: Option<&'a LaunchWorkspace>,

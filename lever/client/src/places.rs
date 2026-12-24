@@ -1,5 +1,3 @@
-//! Where a launch works, shown before anything is sent.
-
 use crate::connection::{Connection, plain};
 use crate::ended::Ended;
 use crate::render::refused;
@@ -67,9 +65,6 @@ fn prepare(
     }))
 }
 
-/// Shows the folder a launch would work in, who else works there and what a
-/// copy leaves out. A copy it asks for is made now, so that is known before
-/// the message goes. Says whether the launch can go on.
 pub(crate) fn settle(lever: &mut Connection, launch: &mut LaunchThread) -> Result<bool> {
     let Some(project) = launch.project.clone() else {
         return Ok(true);

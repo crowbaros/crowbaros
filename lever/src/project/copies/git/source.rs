@@ -242,7 +242,6 @@ fn loose_branches(
     Ok(())
 }
 
-/// What a copy of this folder can start from, when it is a repository's root.
 pub(in crate::project) fn starts(root: &Path) -> Result<Option<GitStarts>> {
     let Some((admin, common)) = directories(root)? else {
         return Ok(None);

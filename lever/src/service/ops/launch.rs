@@ -119,8 +119,6 @@ impl Service {
         })))
     }
 
-    /// Points a first message at the folder it chose. A project that asks for
-    /// separate copies needs that choice.
     pub(super) fn place_first_message(&self, request: &mut ClientRequest) -> Result<(), RequestOutcome> {
         let ClientRequest::Send {
             thread: None,

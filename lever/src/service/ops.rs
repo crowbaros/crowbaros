@@ -1765,8 +1765,6 @@ impl Service {
         }
     }
 
-    /// Refuses a first message in a copy when a thread has started near it
-    /// since its folders were checked.
     fn first_copy_is_free(&self, result: &ProjectResult) -> Result<(), RequestOutcome> {
         let (Some((copy, _)), Some(others)) = (&result.checked_copy, &result.other_working_folders) else {
             return Ok(());

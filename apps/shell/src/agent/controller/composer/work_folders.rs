@@ -11,11 +11,9 @@ use std::path::Path;
 
 const CANCELLED: &str = "You cancelled the copy. Nothing was sent.";
 
-/// The folder or copy that the draft in front will work in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkPlace {
     pub(crate) workspace: DraftWorkspace,
-    /// Whether the project asks for a copy and the person has yet to choose.
     pub(crate) undecided: bool,
     pub(crate) others: Option<String>,
     pub(crate) setup: Vec<String>,
@@ -27,7 +25,6 @@ enum Owner {
     Draft(String),
 }
 
-/// The choice between a project's folder, a new copy and the copies there are.
 #[derive(Clone, Debug)]
 pub(crate) struct FolderPicker {
     owner: Owner,
@@ -127,19 +124,15 @@ impl FolderPicker {
     }
 }
 
-/// What the drawer last asked Lever about a folder. The threads at work are
-/// part of the question, so it is asked again when they change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Question {
     request: CheckWorkFolder,
     working: Vec<(String, u64)>,
 }
 
-/// What a choice of folder reads and changes in the drawer.
 pub(in crate::agent::controller) struct Desk<'a> {
     pub(in crate::agent::controller) state: &'a mut AgentState,
     pub(in crate::agent::controller) project: &'a ProjectFormState,
-    /// Whether the draft in front can still go elsewhere.
     pub(in crate::agent::controller) movable: bool,
 }
 
@@ -148,9 +141,7 @@ pub(in crate::agent::controller) struct WorkFolders {
     picker: Option<FolderPicker>,
     asked: Option<Question>,
     known: Option<Box<WorkFolder>>,
-    /// Copies in preparation, by request key, and the project of each.
     copying: HashMap<String, String>,
-    /// What each copy seen here leaves out, by ID.
     left_out: HashMap<String, Vec<String>>,
 }
 
@@ -178,15 +169,12 @@ impl Composer {
         })
     }
 
-    /// What the copy of the fork in front leaves out, when that is known here.
     pub(in crate::agent::controller) fn fork_left_out(&self, state: &AgentState) -> Option<String> {
         let copy = state.open_thread_summary()?.fork.as_ref()?.copy.as_ref()?;
         let left = self.folders.left_out.get(copy)?;
         Some(left_out(left))
     }
 
-    /// Where the draft in front works. A draft outside projects, a Side and a
-    /// thread have no such choice.
     pub(in crate::agent::controller) fn work_place(&self, state: &AgentState) -> Option<WorkPlace> {
         if state.thread().is_some() || state.list_view() || state.in_side() {
             return None;
@@ -433,8 +421,6 @@ impl Composer {
         true
     }
 
-    /// Asks Lever about the folder in view when that can have changed, and
-    /// cancels a copy that no draft waits for any more.
     pub(in crate::agent::controller) fn tend_folders(
         &mut self,
         state: &AgentState,
@@ -600,7 +586,6 @@ impl Composer {
     }
 }
 
-/// What a copy does not have, in one sentence.
 pub(crate) fn left_out(lines: &[String]) -> String {
     if lines.is_empty() {
         "Everything was copied.".into()

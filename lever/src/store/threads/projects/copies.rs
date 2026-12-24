@@ -106,7 +106,6 @@ impl Store {
         }))
     }
 
-    /// The folders other threads work in, once nothing holds this copy.
     pub(crate) fn free_copy(&self, copy: &ProjectCopy) -> Result<BTreeSet<String>, ProjectError> {
         if self.setup_open(copy)? {
             return Err(invalid(
@@ -156,8 +155,6 @@ impl Store {
             .collect()
     }
 
-    /// The project of a first message in a copy, once the folder is that copy
-    /// and nothing holds it.
     pub(super) fn project_for_copy(
         &self,
         project: &str,
@@ -176,7 +173,6 @@ impl Store {
         Ok(crate::store::ThreadProject::Chosen(project.to_owned()))
     }
 
-    /// Gives a copy to the thread that a first message begins there.
     pub(in crate::store) fn claim_copy(
         &self,
         receipt: &ThreadLaunch,

@@ -43,7 +43,6 @@ pub(crate) struct CopyPage {
     pub(crate) before: Option<String>,
 }
 
-/// What keeps a copy from taking another thread.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct CopyUse {
     pub(crate) used_by: Option<CopyUser>,

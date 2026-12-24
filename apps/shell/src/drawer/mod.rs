@@ -1784,6 +1784,12 @@ impl AgentSurface {
         } else {
             action
         };
+        if matches!(
+            action,
+            ThreadAction::WorkFolder(agent::controller::FolderAction::Show | agent::controller::FolderAction::ShowFork)
+        ) {
+            self.project_folder_input.review_scroll.set_offset(Point::default());
+        }
         if matches!(action, ThreadAction::BrowseProjectDir(_)) {
             self.project_row.reset();
             self.project_search.update(cx, |input, cx| input.set_text("", cx));

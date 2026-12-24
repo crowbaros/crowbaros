@@ -335,7 +335,6 @@ impl<'a> Recorded<'a> {
         self.store.free_copy(copy)
     }
 
-    /// Threads at work now that can change files.
     pub(super) fn threads_writing(&self) -> Result<Vec<crate::project::ThreadAtWork>, String> {
         let mut writing = Vec::new();
         for thread in self.store.threads_at_work()? {

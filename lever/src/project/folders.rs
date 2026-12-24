@@ -572,7 +572,6 @@ impl ForkChoice {
     }
 }
 
-/// A thread at work now and the files Lever knows of, by full path.
 #[derive(Clone)]
 pub(crate) struct ThreadAtWork {
     pub(crate) thread: String,
@@ -613,7 +612,6 @@ impl ThreadAtWork {
     }
 }
 
-/// A look at a project's folder before a thread starts there.
 #[derive(Clone)]
 pub(crate) struct FolderVisit {
     pub(crate) project: String,

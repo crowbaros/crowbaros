@@ -95,7 +95,6 @@ pub(crate) enum LaunchOutcome {
     Unconfirmed,
 }
 
-/// Where a first message works: the project's folder, or a copy of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SendWorkspace {
     pub(crate) folder: String,

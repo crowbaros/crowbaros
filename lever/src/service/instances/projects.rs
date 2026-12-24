@@ -367,7 +367,6 @@ pub(in super::super) enum ProjectCheck {
 }
 
 impl ProjectCheck {
-    /// The project and copy that a first message starts in.
     fn first_copy(&self) -> Option<(&str, &str)> {
         match self {
             Self::Destination { request, .. } => request.first_copy(),

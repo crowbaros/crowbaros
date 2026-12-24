@@ -307,7 +307,7 @@ impl CopyStart {
     /// The files a copy starts with, as the person would name them.
     pub fn describe(&self) -> String {
         match self {
-            Self::Current => "Current work, with edits that are not committed".into(),
+            Self::Current => "Current work".into(),
             Self::Revision(id) if id == "HEAD" => "Last commit".into(),
             Self::Revision(id) => format!("Commit {}", on_one_line(id)),
             Self::Branch(name) => format!("Branch {}", on_one_line(name)),

@@ -1,17 +1,16 @@
 use super::*;
 use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, WorkPlace, left_out};
+use crate::drawer::focus::reveal_on_focus;
 use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopy, ProjectCopyStatus};
 
 const SHOWN_BRANCHES: usize = 5;
 
-/// One place to work in the picker.
 struct Choice {
     id: SharedString,
     title: String,
     details: Vec<String>,
     action: FolderAction,
     chosen: bool,
-    /// Why it cannot be chosen.
     held: Option<String>,
 }
 
@@ -90,22 +89,24 @@ fn new_copies(git: Option<&GitStarts>, all: bool) -> Vec<Choice> {
     choices.extend(others.take(most).map(|name| {
         Choice::new(
             format!("copy-new:branch:{name}"),
-            name.clone(),
+            format!("Branch {name}"),
             FolderAction::Create(CopyStart::Branch(name.clone())),
         )
-        .detail("Local branch")
     }));
     choices
 }
 
-fn saved_copy(row: &ProjectCopyStatus, chosen: bool) -> Choice {
+fn saved_copy(row: &ProjectCopyStatus, chosen: bool, home: Option<&str>) -> Choice {
     let copy = &row.copy;
     let mut choice = Choice::new(
         format!("copy-{}", copy.id),
         copy.start.describe(),
         FolderAction::Choose(copy.id.clone()),
     )
-    .detail(copy.working.path.clone());
+    .detail(style::middle_ellipsis(
+        &display_folder_path(&copy.working.path, home),
+        72,
+    ));
     if let Some(git) = &copy.git {
         choice = choice.detail(format!("New branch {}", git.branch));
     }
@@ -116,7 +117,14 @@ fn saved_copy(row: &ProjectCopyStatus, chosen: bool) -> Choice {
 }
 
 impl AgentSurface {
-    fn choice_row(&self, choice: Choice, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn choice_row(
+        &self,
+        choice: Choice,
+        enabled: bool,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let Choice {
             id,
             title,
@@ -132,7 +140,8 @@ impl AgentSurface {
             .chain(details.iter().cloned())
             .collect::<Vec<_>>()
             .join(", ");
-        self.button(id, "", ThreadAction::WorkFolder(action), enabled, p, cx)
+        let button = self.button(id, "", ThreadAction::WorkFolder(action), enabled, p, cx);
+        reveal_on_focus(button, &[self.project_review_scroll()], window, cx)
             .aria_label(label)
             .w_full()
             .items_start()
@@ -175,6 +184,7 @@ impl AgentSurface {
         home: Option<&str>,
         connected: bool,
         p: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut list = div().w_full().flex().flex_col().gap(px(16.));
@@ -205,7 +215,7 @@ impl AgentSurface {
                     FolderAction::Root(root.clone()),
                 );
                 choice.chosen = root == source;
-                roots = roots.child(self.choice_row(choice, connected, p, cx));
+                roots = roots.child(self.choice_row(choice, connected, p, window, cx));
             }
             list = list.child(roots);
         }
@@ -215,12 +225,12 @@ impl AgentSurface {
                 .detail(display_folder_path(source, home));
             choice.details.extend(others);
             choice.chosen = picker.in_folder;
-            list = list.child(section("Folder", p).child(self.choice_row(choice, connected, p, cx)));
+            list = list.child(section("Folder", p).child(self.choice_row(choice, connected, p, window, cx)));
         }
         let git = picker.folder.as_ref().and_then(|folder| folder.git.as_ref());
         let mut fresh = section("New separate copy", p);
         for choice in new_copies(git, picker.all_branches) {
-            fresh = fresh.child(self.choice_row(choice, connected, p, cx));
+            fresh = fresh.child(self.choice_row(choice, connected, p, window, cx));
         }
         let more = git.map_or(0, |git| {
             git.branches
@@ -247,10 +257,10 @@ impl AgentSurface {
             .filter(|row| row.copy.source.path == *source)
             .collect();
         if !saved.is_empty() {
-            let mut copies = section("Copies there are", p);
+            let mut copies = section("Saved copies", p);
             for row in saved {
                 let chosen = picker.selected.as_ref() == Some(&row.copy.id);
-                copies = copies.child(self.choice_row(saved_copy(row, chosen), connected, p, cx));
+                copies = copies.child(self.choice_row(saved_copy(row, chosen, home), connected, p, window, cx));
             }
             list = list.child(copies);
         }
@@ -272,9 +282,10 @@ impl AgentSurface {
         controller: &AgentRenderSnapshot,
         picker: &FolderPicker,
         p: Palette,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let scroll = self.project_review_scroll().clone();
         let size = window.viewport_size();
         let connected = controller.state.connected();
         let home = controller.project.browse_home.as_deref();
@@ -330,15 +341,25 @@ impl AgentSurface {
             )
             .child(
                 div()
-                    .id("work-folder-list")
+                    .relative()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.line(17.))
-                    .text_color(rgb(p.muted))
-                    .when(!picker.busy(), |list| {
-                        list.child(self.folder_choices(picker, home, connected, p, cx))
-                    }),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("work-folder-list")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .pr(px(10.))
+                            .text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.line(17.))
+                            .text_color(rgb(p.muted))
+                            .when(!picker.busy(), |list| {
+                                list.child(self.folder_choices(picker, home, connected, p, window, cx))
+                            }),
+                    )
+                    .child(controls::overflow(scroll, p.elevated(), p, true)),
             )
             .child(
                 div()
@@ -362,7 +383,6 @@ impl AgentSurface {
         div().size_full().flex().items_center().justify_center().child(panel)
     }
 
-    /// Says where the draft in front works, above the message box.
     pub(super) fn work_place_note(
         &self,
         controller: &AgentRenderSnapshot,
@@ -477,7 +497,7 @@ impl AgentSurface {
                         .role(Role::Status)
                         .aria_label(text.clone())
                         .flex_1()
-                        .min_w(px(160.))
+                        .min_w(px(280.))
                         .max_h(p.grow(72.))
                         .overflow_y_scroll()
                         .child(text),
