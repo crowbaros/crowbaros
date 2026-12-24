@@ -2572,7 +2572,8 @@ no turn or Model call for one.
 - **When a source goes away.** If its thread is archived, deleted or moved
   to another project, the note stays and says only that its source is no
   longer available. For the Agent the same goes for a thread it cannot
-  read, such as a Side. Moving a thread moves no notes.
+  read, such as a Side or a child. Moving a thread moves no notes. A child
+  whose parent has moved to another project gets no notes any more.
 - **Archiving or removing a project** keeps its notes. In the terminal the
   project's ID still reads and forgets them. Bring the project back to see
   them in the drawer, and to add or correct one. Until then the threads of

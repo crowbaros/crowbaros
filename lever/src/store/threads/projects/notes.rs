@@ -178,6 +178,12 @@ impl Store {
                     AND NOT EXISTS (SELECT 1 FROM tasks k JOIN task_groups g ON g.id=k.group_id
                                      WHERE k.child_thread=t.id AND g.kind<>'work')
                     AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id AND kind<>'work')
+                    AND (EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.id)
+                         OR NOT EXISTS (SELECT 1 FROM tasks k JOIN task_groups g ON g.id=k.group_id
+                                                              JOIN threads p ON p.id=g.parent_thread
+                                         WHERE k.child_thread=t.id AND t.project_id IS NOT
+                                               CASE WHEN p.project_state IN ('matched','chosen')
+                                                     AND p.project_choices IS NULL THEN p.project_id END))
                     AND NOT EXISTS (SELECT 1 FROM thread_sides WHERE child=t.id AND independent=0 AND read_only=1)",
             )?
             .query_row([caller], |row| row.get(0))

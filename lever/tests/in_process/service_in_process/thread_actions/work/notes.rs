@@ -318,3 +318,79 @@ fn a_thread_that_began_as_a_child_suggests_in_the_persons_turns_and_reaches_no_m
         assert!(reply["text"].as_str().unwrap().starts_with(NEVER), "{reply}");
     }
 }
+
+#[test]
+fn a_child_reused_after_its_parent_moved_reaches_neither_projects_notes() {
+    let mut working = Working::new("full-access");
+    let (parent, child) = (working.parent.clone(), working.child.clone());
+    let old = working.project();
+    working.keeps(&fact("Print on A4."));
+    let folder = working.pair.project.clone();
+    working.end(&child, 1);
+    working.end(&parent, 1);
+    let chosen = "UPDATE threads SET project_state='chosen'";
+    working.pair.db.execute(chosen, []).unwrap();
+    let outer = json!({"op":"open-project","path":folder.parent().unwrap()});
+    let new = person(&mut working.pair, &outer)["project"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let known = person(&mut working.pair, &json!({"op":"projects"}));
+    let place = |id: &str| {
+        let project = known["projects"].as_array().unwrap().iter().find(|p| p["id"] == *id);
+        let project: crowbar_protocol::lever::ProjectSummary =
+            serde_json::from_value(project.unwrap().clone()).unwrap();
+        let identity = project.folder_identity(folder.to_str().unwrap()).unwrap();
+        json!({"project":id,"cwd":folder,"folder_identity":identity})
+    };
+    let count = "SELECT CAST(COUNT(*) AS TEXT) FROM turns WHERE thread_id=?1";
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while working.state(&parent) != "working" {
+        assert!(Instant::now() < deadline, "the child's report starts a turn");
+        working.pair.service.on_wake(&mut working.pair.log);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    offer_high(&working.pair, "main");
+    working.prompt_in(&parent, 2);
+    working.end(&parent, 2);
+    let turns: u64 = working.text(count, &parent).parse().unwrap();
+    let (from, to) = (place(&old), place(&new));
+    let moves = json!({"op":"move-to-project","thread":parent,"turns":turns,"from":from,"to":to});
+    let moved = person(&mut working.pair, &moves);
+    assert_ne!(moved["reply"], "error", "{moved}");
+    let project = "SELECT project_id FROM threads WHERE id=?1";
+    assert_eq!(working.text(project, &parent), new);
+    assert_eq!(working.text(project, &child), old);
+
+    let sent = person(&mut working.pair, &json!({"op":"send","thread":parent,"text":"Go on"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    offer_high(&working.pair, "moved");
+    let pair = &mut working.pair;
+    drive_init_and_session(
+        &mut pair.service,
+        &pair.harness,
+        &mut pair.log,
+        &parent,
+        "moved",
+        "full-access",
+    );
+    assert!(working.prompt_in(&parent, turns + 1).is_some());
+    (working.pair.auth, working.pair.token) = mcp_credentials(&working.pair.harness, &parent);
+    let again = json!({"key":"again","work":{"reuse_child":child},"assignments":[
+        {"instance":"fake","model":MODEL,"effort":"high","brief":"Fix chapter three."}]});
+    let call = tool(&working.pair, "moved", "delegate", again);
+    let reused = working.pair.response(&call);
+    assert_eq!(reused["ok"], true, "{reused}");
+    offer_high(&working.pair, "child");
+    assert!(working.prompt(2).is_some());
+    working.act_as_child();
+    for (tool, arguments) in [("find_notes", json!({})), ("keep_note", fact("Fold twice."))] {
+        let refused = working.asks("child", tool, arguments).unwrap_err();
+        assert_eq!(refused["ok"], false, "{tool} {refused}");
+        assert!(!refused.to_string().contains("A4"), "{refused}");
+    }
+    for (project, notes) in [(old, 1), (new, 0)] {
+        let found = person(&mut working.pair, &json!({"op":"project-notes","project":project}));
+        assert_eq!(found["total"], notes, "{found}");
+    }
+}
