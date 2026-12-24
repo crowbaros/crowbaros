@@ -2953,15 +2953,19 @@ impl Service {
         }
         let passing =
             passing.or_else(|| (cause == Some(FailureCause::Unreachable)).then_some(StartFailure::Unreachable));
-        if let Some(reason) = passing
-            && let AfterFailure::StartsAgain(broadcasts) = self.start_failed(thread_id, turn, &reason, log)
-        {
-            return broadcasts;
+        let mut told = Vec::new();
+        if let Some(reason) = passing {
+            match self.start_failed(thread_id, turn, &reason, log) {
+                AfterFailure::StartsAgain(broadcasts) => return broadcasts,
+                AfterFailure::Spent(broadcasts) => told = broadcasts,
+                AfterFailure::Ends => {}
+            }
         }
-        let mut broadcasts = self.withdraw_waiting_shares(
+        let mut broadcasts = told;
+        broadcasts.extend(self.withdraw_waiting_shares(
             |w| w.thread_id == thread_id && w.turn == turn,
             "The turn failed before the share request was answered.",
-        );
+        ));
         self.cancel_terminal_reads(
             |r| r.thread_id == thread_id && r.turn == turn,
             "The turn failed before the terminal read finished.",

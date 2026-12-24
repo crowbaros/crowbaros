@@ -8,7 +8,7 @@ use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember, ReviewMembers,
-    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskState, TaskSummary, TurnDelegate,
+    ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskKind, TaskState, TaskSummary, TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -34,7 +34,7 @@ const PARTIAL_ANSWER: &str = "COALESCE(
     CASE WHEN t.state='failed' AND c.state='failed' THEN c.answer END)";
 
 const STANDING_CHOICES: &str = "FROM task_groups g JOIN tasks t ON t.group_id=g.id
-    WHERE g.parent_thread=?1 AND (g.return_turn=?2 OR g.parent_turn=?2)
+    WHERE g.parent_thread=?1 AND (g.return_turn=?2 OR g.parent_turn=?2 OR g.parent_turn<?2 AND g.delivery IN ('collecting','ready'))
       AND t.ended_at IS NOT NULL AND t.state<>'done' AND t.person_chose IS NOT 0";
 
 fn request_hash(request: &ReviewGroup) -> String {
@@ -289,21 +289,22 @@ impl Store {
 
     /// The targets that the person chose, or may have chosen, for tasks which
     /// this turn gave or reports and which ended without being done.
-    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<TurnDelegate>, String> {
+    pub(crate) fn standing_choices(&self, thread: &str, turn: u64) -> Result<Vec<(TurnDelegate, TaskKind)>, String> {
         let failed = |e| format!("could not read the chosen targets: {e}");
         self.conn
             .prepare(&format!(
-                "SELECT DISTINCT t.instance,t.model,COALESCE(t.effort,'') {STANDING_CHOICES}"
+                "SELECT DISTINCT t.instance,t.model,COALESCE(t.effort,''),g.kind {STANDING_CHOICES}"
             ))
             .map_err(failed)?
             .query_map(params![thread, turn as i64], |row| {
-                Ok(TurnDelegate {
+                let target = TurnDelegate {
                     tools: None,
                     instance: row.get(0)?,
                     name: String::new(),
                     model: row.get(1)?,
                     effort: row.get(2)?,
-                })
+                };
+                Ok((target, row.get::<_, String>(3)?.into()))
             })
             .map_err(failed)?
             .collect::<Result<_, _>>()

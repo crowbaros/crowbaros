@@ -3132,9 +3132,14 @@ only the person can [send it again](#recover-tasks).
 The task keeps its child, turn, brief, conditions, harness, Model and effort,
 and stays `working`. Lever checks the harness's settings before each start and
 the folder, access, limits and Model again before it sends the brief. Messages
-to the child wait in its queue. A [Stop](#stop), a [group Stop](#stop-group),
-`cancel_task` and archiving end the task without another start. A restart
-holds it as `unsent`, and the person can resume it.
+to the child wait in its queue. Files that change during the wait don't count
+as the child's. What a harness wrote before it exited stays in the child's
+thread where the adapter can read it. A [Stop](#stop), a
+[group Stop](#stop-group), `cancel_task` and archiving end the task without
+another start. Turning off the harness or its delegation fails the task. So
+does making a work or desktop child independent, since it needs its parent. A
+restart holds the task as `unsent`. If the person resumes it, its starts
+count afresh and `retry` goes away.
 
 From the first failed start on, the task carries `retry`:
 

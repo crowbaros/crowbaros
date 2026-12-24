@@ -106,8 +106,17 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         assert_eq!(give("direct", "two", true), Some(true));
         assert_eq!(store.standing_choices("parent", 1).unwrap(), []);
         ends("direct", &TurnState::Failed);
-        assert_eq!(store.standing_choices("parent", 1).unwrap(), [target("two")]);
-        assert_eq!(store.standing_choices("parent", 2).unwrap(), []);
+        let standing = |turn| -> Vec<_> {
+            let choices = store.standing_choices("parent", turn).unwrap();
+            choices.into_iter().map(|(target, _)| target).collect()
+        };
+        assert_eq!(standing(1), [target("two")]);
+        assert_eq!(standing(2), [target("two")], "it has yet to be reported");
+        store
+            .conn
+            .execute("UPDATE task_groups SET delivery='held'", [])
+            .unwrap();
+        assert_eq!((standing(1).len(), standing(2).len()), (1, 0));
         assert_eq!(give("again", "two", false), Some(true));
         ends("again", &TurnState::Done);
         store.conn.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();

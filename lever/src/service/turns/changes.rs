@@ -98,6 +98,12 @@ impl History {
         self.active.get(thread).is_some_and(|entry| entry.turn == turn)
     }
 
+    pub(super) fn forget(&mut self, thread: &str, turn: u64) -> Option<ChangeTarget> {
+        self.has_turn(thread, turn)
+            .then(|| self.active.remove(thread))?
+            .map(|capture| capture.target)
+    }
+
     pub(super) fn start(
         &mut self,
         thread: &str,

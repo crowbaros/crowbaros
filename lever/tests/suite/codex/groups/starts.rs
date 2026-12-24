@@ -1,5 +1,7 @@
-use super::recovery::tasks;
+use super::recovery::claude::{ready, reviewer};
+use super::recovery::{decision, tasks};
 use super::*;
+use crate::claude_code::write_stub_account;
 use crate::common::wait_until;
 
 fn exits(dir: &Path, times: u32) {
@@ -89,4 +91,52 @@ fn a_restart_of_lever_holds_a_waiting_start_for_the_person() {
     assert_eq!(task["recovery"]["state"], "unsent", "{task}");
     assert_eq!(task["retry"]["attempt"], 1, "{task}");
     assert_eq!(sent(&dir.0), "");
+    std::fs::write(dir.0.join("hold-review"), "").unwrap();
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let resume = decision(&parent, &task, json!({"kind":"resume","task":task["id"]}));
+    assert_eq!(call(&mut peer, resume)["reply"], "ok");
+    let working = tasks(&mut peer, &parent)[0].clone();
+    assert_eq!(
+        (&working["state"], &working["retry"]),
+        (&json!("working"), &Value::Null),
+        "{working}"
+    );
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+    wait_until("the resumed answer", || tasks(&mut peer, &parent)[0]["state"] == "done");
+    assert_eq!(sent(&dir.0), "Review fixture\n");
+}
+
+#[test]
+fn what_a_reviewer_wrote_before_each_failed_start_stays_in_its_thread() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    write_stub_account(&dir.0.join("account"), "person@example.org");
+    let mut reader = reviewer(&dir.0);
+    let program = reader["program"].as_str().unwrap().to_owned();
+    let (wrapper, broken) = (dir.0.join("reader"), dir.0.join("broken"));
+    let script = format!(
+        "#!/bin/sh\n[ -e '{}' ] && {{ echo 'Private startup trouble' >&2; exit 1; }}\nexec '{program}' \"$@\"\n",
+        broken.display()
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    reader["program"] = json!(wrapper);
+    let (_lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![reader]);
+    ready(&mut peer);
+    std::fs::write(&broken, "").unwrap();
+    let request = json!({"op":"review","thread":parent,"turn":1,"key":"words",
+        "instance":"checker","model":"sonnet","effort":"high","brief":"Withheld"});
+    let receipt = call(&mut peer, request);
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    wait_until("every start to fail", || {
+        tasks(&mut peer, &parent)[0]["state"] == "failed"
+    });
+    let task = tasks(&mut peer, &parent)[0].to_string();
+    assert!(task.contains("The harness stopped before it was ready."), "{task}");
+    assert!(!task.contains("Private startup trouble"), "{task}");
+    let child = resume(&mut peer, receipt["child"].as_str().unwrap()).to_string();
+    assert_eq!(child.matches("Private startup trouble").count(), 3, "{child}");
 }

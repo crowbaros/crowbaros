@@ -1,4 +1,4 @@
-use crowbar_protocol::lever::{ReviewStatus, TaskRetry, TurnFailure};
+use crowbar_protocol::lever::{ReviewStatus, StartFailure, TaskRetry, TurnFailure};
 use std::borrow::Cow;
 
 pub(crate) const TOOLS: &str = "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings. An update to the harness can also cause this.";
@@ -30,8 +30,10 @@ pub(crate) const DESKTOP: &str =
 pub(crate) const WORKSPACE: &str = "The desktop task lost its workspace or access. No message was sent.";
 pub(crate) const FOLDER_CHECK: &str =
     "Lever could not check the folder in time, so no message was sent. Try again shortly.";
-pub(crate) const TURNED_OFF: &str =
-    "The harness was turned off before the task could start. Check it in Lever Settings.";
+pub(crate) const UNAVAILABLE: &str =
+    "The harness became unavailable before the task could start. Check it in Lever Settings.";
+pub(crate) const INDEPENDENT: &str =
+    "The thread became independent before the task could start. Send it a message to give it the work.";
 pub(crate) const CHANGED: &str = "The session’s access changed. Check the child thread before starting another task.";
 
 pub(crate) fn explanation(
@@ -41,10 +43,14 @@ pub(crate) fn explanation(
     checked_folder: bool,
     never_sent: bool,
 ) -> Cow<'static, str> {
+    let failed_start = failed_start.filter(|_| never_sent);
+    if let Some(retry) = failed_start.filter(|retry| retry.reason != StartFailure::Exited) {
+        return retry.advice().into();
+    }
     if let Some(known) = known(error, never_sent) {
         return known.into();
     }
-    if let Some(retry) = failed_start.filter(|_| never_sent) {
+    if let Some(retry) = failed_start {
         return retry.advice().into();
     }
     if let Some(reason) = failure.and_then(TurnFailure::reason) {
@@ -81,7 +87,8 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(DESKTOP) => DESKTOP,
         Some(WORKSPACE) => WORKSPACE,
         Some(FOLDER_CHECK) => FOLDER_CHECK,
-        Some(TURNED_OFF) => TURNED_OFF,
+        Some(UNAVAILABLE) => UNAVAILABLE,
+        Some(INDEPENDENT) => INDEPENDENT,
         Some("The harness exited unexpectedly.") if never_sent => return None,
         Some("The harness exited unexpectedly.") => {
             "The harness exited unexpectedly. Check the child thread before trying again."
@@ -107,7 +114,7 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_protocol::lever::{FailureCause, RetryState, StartFailure};
+    use crowbar_protocol::lever::{FailureCause, RetryState};
 
     fn explanation(error: Option<&str>, checked_folder: bool) -> Cow<'static, str> {
         super::explanation(error, None, None, checked_folder, false)
@@ -169,7 +176,10 @@ mod tests {
             assert!(said(true).starts_with(retry.reason()), "{reason}");
             assert!(said(true).len() > retry.reason().len(), "{reason}");
             assert!(said(false).contains("failed during setup"), "{reason}");
-            assert_eq!(super::explanation(Some(START), None, Some(&retry), false, true), START);
+            for ours in [START, TOOLS, FOLDER_CHECK] {
+                let told = super::explanation(Some(ours), None, Some(&retry), false, true);
+                assert_eq!(told == ours, *reason == StartFailure::Exited, "{reason} {told}");
+            }
         }
     }
 
@@ -195,7 +205,8 @@ mod tests {
             WORKSPACE,
             CHANGED,
             FOLDER_CHECK,
-            TURNED_OFF,
+            UNAVAILABLE,
+            INDEPENDENT,
         ] {
             assert_eq!(explanation(Some(reason), true), reason);
         }

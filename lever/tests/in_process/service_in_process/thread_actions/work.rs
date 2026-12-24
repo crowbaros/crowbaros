@@ -3,6 +3,7 @@ mod notes;
 use super::*;
 
 mod overlaps;
+mod starts;
 
 const PERSON: u64 = 5;
 const MODEL: &str = "example";

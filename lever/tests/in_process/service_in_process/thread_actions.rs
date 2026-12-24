@@ -962,7 +962,7 @@ fn a_thread_send_refused_at_its_turn_is_dropped_and_the_persons_message_goes_nex
 }
 
 #[test]
-fn relast_start_failed_for_stop_and_rechecks_permissions_before_starting() {
+fn restart_waits_for_stop_and_rechecks_permissions_before_starting() {
     for blocked in [false, true] {
         let mut pair = Pair::new("full-access");
         assert!(pair.begin(&pair.send("restart")).is_none());
@@ -1854,7 +1854,7 @@ fn stop_withdraws_the_actual_subagent_and_holds_the_wait_named_by_the_request() 
 }
 
 #[test]
-fn relast_start_failed_for_the_last_subagent_and_never_undoes_the_persons_stop() {
+fn restart_waits_for_the_last_subagent_and_never_undoes_the_persons_stop() {
     for stop in [false, true] {
         let mut pair = Pair::new("full-access");
         pair.selected(task_helper(&pair.target, "working"));

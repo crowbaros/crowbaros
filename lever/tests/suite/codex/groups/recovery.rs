@@ -1,4 +1,4 @@
-mod claude;
+pub(super) mod claude;
 mod stores;
 
 use super::*;

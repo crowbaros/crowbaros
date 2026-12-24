@@ -147,7 +147,7 @@ fn starts_run_out_and_the_report_is_ready_without_anything_sent() {
     );
     assert_eq!(
         failed["error"],
-        "The harness stopped before it was ready. Open the child thread for what it last said."
+        "The harness stopped before it was ready. Open the child thread to check what happened."
     );
     assert_eq!(failed["recovery"], Value::Null);
     assert_eq!((run.handle.spawns() - spawned, run.briefs()), (2, 0));
@@ -283,7 +283,8 @@ fn a_folder_check_without_an_answer_is_tried_again_in_a_new_session() {
     assert_eq!(task["retry"]["state"], "waiting", "{task}");
     assert_eq!(run.briefs(), 0);
     run.open();
-    ready(&mut run.svc, &run.handle, &mut run.log, &child, neon());
+    session_ready(&mut run.svc, &run.handle, &mut run.log, &child, neon());
+    wait_for_project_prompt(&mut run.svc, &run.handle, &mut run.log, &child, 1);
     assert_eq!(run.briefs(), 1);
 }
 
@@ -313,7 +314,7 @@ fn a_harness_turned_off_while_an_assignment_waits_does_not_start_again() {
     run.wait_out();
     let task = run.task();
     assert_eq!(task["state"], "failed", "{task}");
-    assert!(task["error"].as_str().unwrap().contains("turned off"), "{task}");
+    assert!(task["error"].as_str().unwrap().contains("became unavailable"), "{task}");
     assert_eq!(run.handle.spawns(), spawned);
     run.stays_closed("turned off");
 }
@@ -332,4 +333,21 @@ fn a_start_that_is_refused_ends_the_task_with_its_own_cause() {
         "{task}"
     );
     run.stays_closed("refused");
+}
+
+#[test]
+fn a_harness_that_may_no_longer_take_tasks_does_not_start_again() {
+    let mut run = Started::new(PAUSE);
+    run.exit();
+    let changed = run.person(&json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fake"]}}));
+    assert_eq!(changed["reply"], "ok", "{changed}");
+    let spawned = run.handle.spawns();
+    run.wait_out();
+    let task = run.task();
+    assert_eq!(task["state"], "failed", "{task}");
+    assert!(
+        task["error"].as_str().unwrap().contains("Delegation is disabled"),
+        "{task}"
+    );
+    assert_eq!(run.handle.spawns(), spawned);
 }

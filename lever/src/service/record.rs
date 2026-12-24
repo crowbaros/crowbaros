@@ -1451,7 +1451,7 @@ impl<'a> Recorded<'a> {
         &self,
         thread: &str,
         turn: u64,
-    ) -> Result<Vec<crowbar_protocol::lever::TurnDelegate>, String> {
+    ) -> Result<Vec<(crowbar_protocol::lever::TurnDelegate, crowbar_protocol::lever::TaskKind)>, String> {
         self.store.standing_choices(thread, turn)
     }
 
@@ -1755,6 +1755,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn begin_changes(&self, target: &crate::store::ChangeTarget) -> Result<(), ProjectError> {
         self.store.begin_changes(target)
+    }
+
+    pub(super) fn forget_changes(&self, target: &crate::store::ChangeTarget) -> Result<(), ProjectError> {
+        self.store.forget_changes(target)
     }
 
     pub(super) fn confirm_change_project(

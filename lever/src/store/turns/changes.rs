@@ -99,6 +99,12 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn forget_changes(&self, target: &ChangeTarget) -> Result<(), ProjectError> {
+        self.conn
+            .execute("DELETE FROM turn_changes WHERE turn_id=?1", [target.id])?;
+        Ok(())
+    }
+
     pub(crate) fn save_changes(
         &self,
         target: &ChangeTarget,

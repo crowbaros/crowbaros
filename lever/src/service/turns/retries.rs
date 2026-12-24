@@ -4,11 +4,11 @@
 
 use super::{HarnessKey, Service, SessionStart, TurnDispatch, TurnTracker};
 use crate::harness::Failure;
-use crate::harness::review_failure::TURNED_OFF;
+use crate::harness::review_failure::{INDEPENDENT, UNAVAILABLE};
 use crate::log::Log;
 use crate::service::wire::{Broadcast, store_failed};
 use crate::store::NextStart;
-use crowbar_protocol::lever::{FailureCause, StartFailure};
+use crowbar_protocol::lever::{FailureCause, StartFailure, TaskKind, TaskSummary};
 use std::time::{Duration, Instant};
 
 const START_AGAIN_AFTER: Duration = Duration::from_secs(2);
@@ -18,7 +18,7 @@ const LONGER_EACH_TIME: u32 = 4;
 pub(super) enum AfterFailure {
     StartsAgain(Vec<Broadcast>),
     /// Nothing was sent, and every start is used.
-    Spent,
+    Spent(Vec<Broadcast>),
     /// The failure ends the turn as any other does.
     Ends,
 }
@@ -87,14 +87,25 @@ impl Service {
             return AfterFailure::Ends;
         };
         let session = active.existing_session_id.clone();
-        let start = match self.record().start_failed(thread, turn, session.as_deref(), reason) {
-            Ok(NextStart::Waits(start)) => start,
-            Ok(NextStart::Spent) => return AfterFailure::Spent,
+        let next = match self.record().start_failed(thread, turn, session.as_deref(), reason) {
             Ok(NextStart::No) => return AfterFailure::Ends,
+            Ok(next) => next,
             Err(err) => {
                 store_failed(log, &err);
                 return AfterFailure::Ends;
             }
+        };
+        let mut broadcasts = match reason {
+            StartFailure::Exited => self.note_last_words(thread, log),
+            _ => Vec::new(),
+        };
+        self.stop_harness_slot(
+            &HarnessKey::Thread(thread.to_owned()),
+            "after its assignment could not start",
+            log,
+        );
+        let NextStart::Waits(start) = next else {
+            return AfterFailure::Spent(broadcasts);
         };
         let due = Instant::now() + wait_before(self.turns.start_again_after.unwrap_or(START_AGAIN_AFTER), start);
         if let Some(active) = self.turns.working_turn_mut(thread) {
@@ -104,14 +115,30 @@ impl Service {
             active.instructions = SessionStart::default();
         }
         self.cancel_prompt_check(thread, turn);
+        self.forget_changes(thread, turn, log);
         self.catalog.forget_pending_effort(thread);
         self.catalog.mode_settled(thread);
-        self.stop_harness_slot(
-            &HarnessKey::Thread(thread.to_owned()),
-            "so that its assignment can start again",
-            log,
-        );
-        AfterFailure::StartsAgain(self.record().task_changed(thread, turn, log))
+        broadcasts.extend(self.record().task_changed(thread, turn, log));
+        AfterFailure::StartsAgain(broadcasts)
+    }
+
+    /// Keeps what a harness that could not start wrote outside its protocol.
+    fn note_last_words(&mut self, thread: &str, log: &mut Log) -> Vec<Broadcast> {
+        let said = self
+            .thread_harness(thread)
+            .and_then(crate::harness::Harness::off_protocol)
+            .and_then(crate::harness::OffProtocolTail::collect);
+        said.map_or_else(Vec::new, |said| self.note_harness_exit(thread, &said.tail, log))
+    }
+
+    /// Drops the folder as an earlier start saw it, so that the next one looks
+    /// again.
+    fn forget_changes(&mut self, thread: &str, turn: u64, log: &mut Log) {
+        if let Some(target) = self.turns.changes.forget(thread, turn)
+            && let Err(error) = self.record().forget_changes(&target)
+        {
+            store_failed(log, error.message());
+        }
     }
 
     /// Ends the turn of a harness that exited by itself before its prompt was
@@ -125,8 +152,10 @@ impl Service {
         let turn = self.turns.working_turn_number(thread)?;
         match self.start_failed(thread, turn, &StartFailure::Exited, log) {
             AfterFailure::StartsAgain(broadcasts) => Some(broadcasts),
-            AfterFailure::Spent => {
-                Some(self.fail_turn(thread, turn, Failure::new(why, Some(FailureCause::HarnessStopped)), log))
+            AfterFailure::Spent(mut broadcasts) => {
+                let failure = Failure::new(why, Some(FailureCause::HarnessStopped));
+                broadcasts.extend(self.fail_turn(thread, turn, failure, log));
+                Some(broadcasts)
             }
             AfterFailure::Ends => None,
         }
@@ -149,8 +178,20 @@ impl Service {
             .and_then(|meta| self.resolve_thread_instance(&meta))
             .filter(|_| self.is_thread_instance_runnable(thread));
         let Some(instance) = instance else {
-            return self.fail_turn(thread, turn, TURNED_OFF, log);
+            return self.fail_turn(thread, turn, UNAVAILABLE, log);
         };
+        if let Err(status) = self.review_permission(&instance, Some(&[])) {
+            return self.fail_turn(thread, turn, status.label(), log);
+        }
+        let needs_parent =
+            |task: TaskSummary| task.independent && matches!(task.kind, TaskKind::Work | TaskKind::Desktop);
+        if self
+            .recorded()
+            .task_for_child(thread)
+            .is_ok_and(|assignment| assignment.is_some_and(|(_, task)| needs_parent(task)))
+        {
+            return self.fail_turn(thread, turn, INDEPENDENT, log);
+        }
         match self.record().start_again(thread, turn) {
             Ok(true) => {}
             Ok(false) => return self.end_turn_as_stopped(thread, turn, log),

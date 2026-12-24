@@ -1390,9 +1390,13 @@ impl Parent {
     }
 
     fn must_ask(&mut self, key: &str, assignments: Value, answer: &str) -> Value {
-        let before = task_count(&self.db);
         let call = delegate_call(&self.auth, key, assignments);
-        let ask = self.svc.handle_request(2, false, true, &call, &mut self.log);
+        self.asks_for(key, &call, answer)
+    }
+
+    fn asks_for(&mut self, key: &str, call: &Value, answer: &str) -> Value {
+        let before = task_count(&self.db);
+        let ask = self.svc.handle_request(2, false, true, call, &mut self.log);
         assert!(ask.reply.is_none(), "{key}: {:?}", ask.reply);
         let card = &ask
             .broadcasts
@@ -1479,6 +1483,9 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     let mut mixed = target("gpt-5.4");
     mixed.as_array_mut().unwrap().push(target("gpt-5.4-mini")[0].clone());
     parent.must_ask("mixed", mixed, "no");
+    let mut desktop = delegate_call(&parent.auth, "desktop", target("gpt-5.4"));
+    desktop["arguments"]["desktop"] = json!({});
+    parent.asks_for("desktop", &desktop, "no");
 
     let again = parent.gives("again", target("gpt-5.4"));
     assert_eq!(parent.chose(&again), Some(true));
@@ -1537,4 +1544,19 @@ fn a_direct_request_and_a_task_with_an_unknown_chooser_keep_their_target() {
         assert_eq!(parent.chose(&again), known.then_some(true));
         parent.svc.shutdown(&mut parent.log).unwrap();
     }
+}
+
+#[test]
+fn a_chosen_target_that_failed_is_kept_on_the_turns_before_its_report() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    parent.begins(2, Some("gpt-5.4"));
+    let first = parent.gives("first", target("gpt-5.4"));
+    parent.child_ends(&first, failed());
+    parent.svc.on_wake(&mut parent.log);
+    let thread = parent.thread.clone();
+    finish_turn(&mut parent.svc, &parent.handle, &mut parent.log, &thread, 2);
+    parent.begins(3, None);
+    parent.must_ask("other", target("gpt-5.4-mini"), "no");
+    parent.svc.shutdown(&mut parent.log).unwrap();
 }

@@ -88,7 +88,7 @@ fn a_row_and_its_child_follow_each_start_of_an_assignment(cx: &mut TestAppContex
         json!({"thread":"parent","turns":[{"turn":1,"message":"Review the work","state":"done",
             "answer":"Done","tasks":[task]}]})
     };
-    let error = format!("{REASON} Open the child thread for what it last said.");
+    let error = format!("{REASON} Open the child thread to check what happened.");
     let mut failed = task("failed", 3, "unsent");
     failed["error"] = json!(error);
     for (task, expected) in [

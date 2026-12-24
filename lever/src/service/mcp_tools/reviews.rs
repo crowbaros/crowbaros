@@ -5,7 +5,9 @@ use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
-use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskState};
+use crowbar_protocol::lever::{
+    DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskKind, TaskState,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -87,6 +89,7 @@ fn bad_request(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, message)
 }
 
+const DESKTOP_WORK: &str = "A desktop task with its own windows and input";
 pub(super) const STALE_REVIEW: &str = "A review tool needs the live main session and its current turn.";
 
 pub(in super::super) fn stale_review_caller() -> RequestOutcome {
@@ -391,7 +394,7 @@ impl Service {
                 if matches!(request.assignment, AssignmentKind::Desktop) {
                     return ReviewAsk::Substitution {
                         requested: requested.label(),
-                        proposed: "A desktop task with its own windows and input".into(),
+                        proposed: DESKTOP_WORK.into(),
                     };
                 }
                 let exact_match = request.assignments.len() == 1
@@ -417,16 +420,18 @@ impl Service {
             }
             Ok(None) => match self.recorded().standing_choices(thread, request.turn) {
                 Ok(chosen) => {
+                    let desktop = matches!(request.assignment, AssignmentKind::Desktop);
                     let kept = request.assignments.iter().all(|a| {
-                        chosen
-                            .iter()
-                            .any(|target| target.matches_assignment(&a.instance, &a.model, &a.effort))
+                        chosen.iter().any(|(target, kind)| {
+                            target.matches_assignment(&a.instance, &a.model, &a.effort)
+                                && (!desktop || *kind == TaskKind::Desktop)
+                        })
                     });
                     if !chosen.is_empty() && !kept {
                         return ReviewAsk::Substitution {
                             requested: chosen
                                 .into_iter()
-                                .map(|mut target| {
+                                .map(|(mut target, _)| {
                                     if let Some(instance) = self.instance_config(&target.instance) {
                                         target.name.clone_from(&instance.name);
                                     }
@@ -434,7 +439,11 @@ impl Service {
                                 })
                                 .collect::<Vec<_>>()
                                 .join(", "),
-                            proposed: proposed_targets(&request.assignments),
+                            proposed: if desktop {
+                                DESKTOP_WORK.into()
+                            } else {
+                                proposed_targets(&request.assignments)
+                            },
                         };
                     }
                 }

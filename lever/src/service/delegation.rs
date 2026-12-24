@@ -1770,7 +1770,11 @@ impl Service {
         }
     }
 
-    fn review_permission(&self, instance: &str, limits: Option<&[&ProjectDelegation]>) -> Result<(), ReviewStatus> {
+    pub(super) fn review_permission(
+        &self,
+        instance: &str,
+        limits: Option<&[&ProjectDelegation]>,
+    ) -> Result<(), ReviewStatus> {
         let delegation = self.delegation_settings().ok_or(ReviewStatus::SettingsError)?;
         if delegation.disabled.iter().any(|id| id == instance) {
             return Err(ReviewStatus::DelegationOff);

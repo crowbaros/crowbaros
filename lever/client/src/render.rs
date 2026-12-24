@@ -1283,7 +1283,7 @@ mod tests {
         use super::{Answer, TaskSummary, ThreadActivity, task_line};
         use serde_json::json;
         const REASON: &str = "The harness could not reach its provider.";
-        const NEXT: &str = "Open the child thread for what it last said.";
+        const NEXT: &str = "Open the child thread to check what happened.";
         let task = |state: &str, attempt: u32, retry: &str| -> TaskSummary {
             let ended = state != "working";
             serde_json::from_value(json!({

@@ -31,7 +31,7 @@ impl TaskRetry {
     /// Why no start worked and what to do about it.
     pub fn advice(&self) -> String {
         let next = match self.reason {
-            StartFailure::Exited => "Open the child thread for what it last said.",
+            StartFailure::Exited => "Open the child thread to check what happened.",
             StartFailure::Resources => "Close other work, then give the task again.",
             StartFailure::Unreachable => "Check your connection.",
             StartFailure::FolderCheck => "Give the task again shortly.",

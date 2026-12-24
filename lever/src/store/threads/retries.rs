@@ -93,9 +93,17 @@ impl Store {
     pub(crate) fn start_again(&self, child: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .execute(
-                "UPDATE tasks SET starts=starts+1,last_start_failed=0
-                 WHERE child_thread=?1 AND child_turn=?2 AND state='working' AND ended_at IS NULL
-                   AND stop_scope IS NULL AND last_start_failed AND starts<?3",
+                &format!(
+                    "UPDATE tasks AS t SET starts=t.starts+1,last_start_failed=0
+                     WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.state='working' AND t.ended_at IS NULL
+                       AND t.stop_scope IS NULL AND t.last_start_failed AND t.starts<?3
+                       AND EXISTS (SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
+                                   WHERE c.thread_id=?1 AND c.turn_number=?2 AND {NEVER_SENT}
+                                     AND NOT h.archived AND NOT h.waits_stopped)
+                       AND (EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)
+                         OR EXISTS (SELECT 1 FROM task_groups g JOIN threads p ON p.id=g.parent_thread
+                                    WHERE g.id=t.group_id AND NOT g.stopped AND NOT p.archived AND NOT p.waits_stopped))"
+                ),
                 params![child, turn as i64, NextStart::LIMIT],
             )
             .map(|changed| changed == 1)
