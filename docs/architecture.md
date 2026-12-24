@@ -68,8 +68,9 @@ in `PROGRAMS`.
 | The apps' output, `crowbar-apps` | runit (`apps-run`), which links `/run/crowbar-apps-output` to its own output, the pipe runsv keeps for its svlogd, and then waits | The person's account |
 
 `crowbar-root-helper`, `crowbar-unlock`, `crowbar-ctrl-alt-del`,
-`crowbar-shell-connect`, `crowbar-snapshots`, and `crowbar-boot-kernel` are
-one binary,
+`crowbar-shell-connect`, `crowbar-snapshots`, `crowbar-boot-kernel`, and
+`crowbar-log-limit`, which every desktop service's log service runs before
+svlogd, are one binary,
 `crowbar-helpers`, which takes the helper from the name it runs by
 ([`base/helpers/`](../base/helpers/README.md)). The launcher service is a
 program of its own ([`base/launcher/`](../base/launcher/README.md)).

@@ -274,6 +274,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &[],
     },
     OutsideInterface {
+        name: "svlogd",
+        spelled_by: &["base/helpers"],
+        started_by: &["base/helpers"],
+    },
+    OutsideInterface {
         name: "/usr/bin/zzz",
         spelled_by: &["libs/crowbar-ipc"],
         started_by: &[],

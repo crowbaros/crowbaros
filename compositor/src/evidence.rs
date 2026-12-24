@@ -4,8 +4,10 @@
 //!
 //! The commit report is written after a commit or a frame, and at most every
 //! [`EVERY`], so a still desktop, which commits nothing and draws nothing,
-//! writes nothing, and no timer wakes the compositor for it. CrowbarOS's
-//! desktop check reads it, as it read the spike's:
+//! writes nothing, and no timer wakes the compositor for it. It gives the total
+//! of each window and layer that committed since the report before, so the last
+//! report that names one has its total. CrowbarOS's desktop check reads it, as
+//! it read the spike's:
 //!
 //! ```text
 //! commits so far: layer crowbaros-bar: 3, window 0x7 foot: 12 frames=41
@@ -55,11 +57,11 @@ impl State {
     /// A window's or a layer surface's root committed.
     pub(crate) fn count_commit(&mut self, surface: SurfaceId) {
         let root = self.root_of(surface);
-        let (label, mapped) = if let Some(layer) = self.layer_of(root) {
-            (format!("layer {}", layer.namespace), layer.mapped)
+        let (label, mapped, window) = if let Some(layer) = self.layer_of(root) {
+            (format!("layer {}", layer.namespace), layer.mapped, None)
         } else if self.window_stack().iter().any(|window| window.surface == root) {
             let app_id = self.xdg_surface(root).map_or("", |xdg| xdg.toplevel.app_id.as_str());
-            (format!("window {} {app_id}", window_id(root)), true)
+            (format!("window {} {app_id}", window_id(root)), true, Some(root))
         } else {
             return;
         };
@@ -85,7 +87,7 @@ impl State {
             );
             changed.drawn.push((label.clone(), after));
         }
-        self.evidence.record_commit(label);
+        self.evidence.record_commit(label, window);
         self.report();
     }
 
@@ -249,21 +251,33 @@ impl State {
         if !self.evidence.report_due(Instant::now(), EVERY) {
             return;
         }
-        log::info!("{}", self.commit_report());
+        let line = self.commit_report();
+        log::info!("{line}");
+        #[cfg(any(test, feature = "test-support"))]
+        self.evidence.record_report(line);
     }
 
-    /// The report's line, as it is logged.
+    /// Every `commits so far:` line logged since the compositor started.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
-    pub fn commit_report(&self) -> String {
-        let counts: Vec<String> = self
+    pub fn commit_reports(&self) -> Vec<String> {
+        self.evidence.reports()
+    }
+
+    /// The next report's line, as it is logged.
+    #[doc(hidden)]
+    pub fn commit_report(&mut self) -> String {
+        let surfaces = &self.surfaces;
+        let commits: Vec<String> = self
             .evidence
-            .commit_counts()
+            .take_commits(|window| surfaces.contains_key(&window))
             .iter()
-            .map(|(label, count)| format!("{label}: {count}"))
+            .map(|(label, total)| format!("{label}: {total}"))
             .collect();
+        let gap = if commits.is_empty() { "" } else { " " };
         format!(
-            "commits so far: {} frames={}",
-            counts.join(", "),
+            "commits so far: {}{gap}frames={}",
+            commits.join(", "),
             self.redraws.frames_drawn()
         )
     }

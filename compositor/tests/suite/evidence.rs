@@ -52,14 +52,37 @@ fn the_report_counts_commits_by_window_and_layer_and_the_frames_drawn() {
     client.redraw(&window, (100, 60), 0xff00_0000).unwrap();
     compositor.wait_until_still();
 
-    let report = compositor.with(|state| state.commit_report());
+    let reports = compositor.with(|state| {
+        let last = state.commit_report();
+        let mut reports = state.commit_reports();
+        reports.push(last);
+        reports
+    });
 
     // Format consumed by the lab desktop check.
-    assert!(report.starts_with("commits so far: "), "{report}");
-    assert!(report.contains("layer crowbaros-bar: 2"), "{report}");
-    assert!(report.contains(" com.crowbaros.StudioSettings: 2"), "{report}");
-    let frames: u64 = report.rsplit("frames=").next().unwrap().parse().unwrap();
-    assert!(frames >= 1, "{report}");
+    assert!(
+        reports.iter().all(|report| report.starts_with("commits so far: ")),
+        "{reports:?}"
+    );
+    for total in ["layer crowbaros-bar: 2", " com.crowbaros.StudioSettings: 2"] {
+        assert_eq!(
+            reports.iter().filter(|report| report.contains(total)).count(),
+            1,
+            "{total} in {reports:?}"
+        );
+    }
+    let frames: u64 = reports
+        .last()
+        .unwrap()
+        .rsplit("frames=")
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(frames >= 1, "{reports:?}");
+
+    let quiet = compositor.with(State::commit_report);
+    assert_eq!(quiet, format!("commits so far: frames={frames}"));
 }
 
 /// After the workspaces change, the time until each layer draws is kept and
