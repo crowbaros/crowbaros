@@ -1894,8 +1894,10 @@ For example, after reviewing a rollback, confirm with
 `crowbar theme update harbor --rollback --accept "$review" --json`.
 Rollback uses the retained files even if the original source and
 parents are gone. It remembers the previous version’s wallpaper choices
-even if the update removed a picture or variant. Older editions stay
-on disk.
+even if the update removed a picture or variant. Your edits of a variant
+that an update dropped stay in the library as a theme of your own. They
+return over the original when a rollback or the next update brings it back.
+Older editions stay on disk.
 
 The Agent's `theme_update` action and `--input` take `id`, optional
 `proposal` and optional `accept`. The proposal is an absolute path,
@@ -2288,9 +2290,11 @@ crowbar theme create "Sea Glass Night" --counterpart sea-glass
   Indices count from zero. A theme holds up to 16 pictures. Use absolute
   paths in JSON input. Terminal arguments also accept relative paths.
 - Both take `--appearance dark|light`,
-  `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`, which
-  derive a new palette. A supplied accent wins over a picture's. The same
-  choices give the same palette offline.
+  `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`. A
+  study or accent, even the one the theme has, or the other tone derives a
+  new palette and [replaces most colors](#colors-that-stay). A supplied
+  accent wins over a picture's. The same choices give the same palette
+  offline.
 - Both also take [exact role colors](#inspect-and-edit-the-palette).
   Repeat `--color ROLE=#rrggbb` to set several at once.
 
@@ -2317,14 +2321,16 @@ by filename. The other backgrounds are pictures.
 
 ### Inspect and edit the palette
 
-`roles` holds the 36 role values. Each has its `value`, a `link` that is
-`linked` for a color that follows another and `custom` for one that does
-not, and a `correction` where correcting would change it.
+`roles` holds the 36 role values. Each has its `value`, a `link` and a
+`correction` where correcting would change it. A `custom` color is one the
+theme sets against its source. A `linked` one follows its source or, for a
+role without one, belongs to the palette.
 
 ```sh
 crowbar theme create "Lagoon" --color 'canvas=#0c161c' --color 'text=#e8f1f2'
 crowbar theme edit lagoon --expected-version "$version" --color 'accent=#ffbb44'
-crowbar theme edit lagoon --expected-version "$version" --relink accent
+crowbar theme edit lagoon --expected-version "$version" --color 'focus=#ffffff'
+crowbar theme edit lagoon --expected-version "$version" --relink focus
 crowbar theme edit lagoon --expected-version "$version" --correct
 ```
 
@@ -2334,16 +2340,34 @@ study and accent change and before a generated wallpaper.
 report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
 Repeat it for up to all 36 roles, in any order. They are saved together
 or not at all. An unknown or repeated role or a bad color refuses the
-whole edit and names that role. `--relink ROLE` lets a color follow its
-source again. `--correct` repairs the pairs it can and keeps every
-passing pair. A custom color stays when you change the accent, tone or
-study.
+whole edit and names that role. `--relink ROLE` lets a custom color follow
+its source again and refuses a role that has none. `--correct` repairs the
+pairs it can and keeps every passing pair.
+
+#### Colors that stay
+
+| Role | Source |
+| --- | --- |
+| `on-accent`, `focus`, `hover`, `pressed`, `ansi6`, `ansi14` | `accent` |
+| `keyword`, `selection` | `focus` |
+| `comment`, `punctuation`, `ansi8` | `muted` |
+| `string`, `ansi2`, `ansi10` | `success` |
+| `number`, `ansi3`, `ansi11` | `warning` |
+| `ansi1`, `ansi9` | `danger` |
+| `ansi7`, `ansi15` | `text` |
+
+The other 15 roles, such as `canvas`, `text`, `accent` and `danger`, have
+no source. A new study, accent or tone replaces them, even if you set them
+by hand. A custom color of a role with a source stays under a new study or
+accent, and a new tone drops it. Colors given in the same edit apply last
+and always hold. To keep a palette and change its accent, set the role with
+`--color accent=#rrggbb` instead of `--accent`.
 
 The JSON `colors` argument of `theme create` and `theme edit` is a list,
 such as `[{"role":"canvas","value":"#0c161c"},{"role":"text","value":"#e8f1f2"}]`.
 The `color` argument of an edit is one operation:
 `{"action":"set","role":"accent","value":"#ffbb44"}`,
-`{"action":"relink","role":"accent"}` or `{"action":"correct"}`.
+`{"action":"relink","role":"focus"}` or `{"action":"correct"}`.
 An edit takes `colors` or `color`.
 
 In `contrast`, `pairs` lists each pair below target by its `foreground`
@@ -2522,7 +2546,9 @@ theme and the wallpapers they added, and returns the original's entry.
 one is hidden until `theme restore`, and its edits are discarded. The
 reply has the `id`, whether it is `hidden`, and `desktop_theme`. If the
 desktop shows the deleted theme it moves to Nullkeel in the same tone,
-and `desktop_theme` names it. Otherwise that field is null.
+and `desktop_theme` names it. The reply then has the
+[`applications`](#retrying-application-settings) report, with `warnings` if
+an app's settings could not be updated. Otherwise `desktop_theme` is null.
 
 [Undo](#undo) brings back the desktop and never a theme or its edits, so
 the Agent asks before resetting or deleting one.

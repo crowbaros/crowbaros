@@ -683,6 +683,15 @@ fn post_commit_warnings_appear_in_json_and_human_output() {
     let human = format_human(id, &out);
     assert!(human.contains("warning: Appearance saved"), "{human}");
 
+    let version = paths.theme_store().get_theme("nullkeel-light").unwrap().version();
+    let args = json!({"id":"nullkeel-light","expected_version":version});
+    let (id, out) = run_json("theme", "delete", args, &paths).unwrap();
+    assert_eq!(out["desktop_theme"], "nullkeel-light");
+    assert_eq!(out["applications"]["gtk4"], "write-failed");
+    assert_eq!(out["warnings"].as_array().unwrap().len(), 1);
+    let human = format_human(id, &out);
+    assert!(human.contains("warning: Appearance saved"), "{human}");
+
     let _ = fs::remove_dir_all(&root);
 }
 

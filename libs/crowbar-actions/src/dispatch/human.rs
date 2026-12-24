@@ -329,7 +329,15 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 } else {
                     String::new()
                 };
-                format!("Deleted {}. {desktop}{back}", deleted.id)
+                let mut lines = vec![format!("Deleted {}. {desktop}{back}", deleted.id)];
+                lines.extend(
+                    deleted
+                        .warnings
+                        .iter()
+                        .map(|warning| format!("warning: {}", warning.escape_debug())),
+                );
+                lines.extend(deleted.applications.and_then(AppReport::restart_notice));
+                lines.join("\n")
             },
         ),
         ActionId::ThemeArtwork => serde_json::from_value::<ArtworkResult>(output.clone())

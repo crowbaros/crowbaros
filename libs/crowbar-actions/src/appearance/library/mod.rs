@@ -18,7 +18,7 @@ pub use actions::{
 };
 pub use artwork::{ArtworkGeneration, ArtworkOffer, ArtworkResult, ThemeArtworkArgs, artwork_offer, generate_picture};
 pub use colors::{ColorChange, ContrastReport, FailingPair, RoleColor, RoleColors};
-pub use crowbar_theme::store::{DeletedTheme, LibraryTheme, ThemeOrigin};
+pub use crowbar_theme::store::{LibraryTheme, ThemeOrigin};
 pub use imports::{ImportFormat, ImportReport, ImportSource, Imported, import_omarchy, import_palette};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
 pub use save::{delete_theme, open_theme, reset_theme, restore_theme, save_and_apply, save_theme};
@@ -27,10 +27,11 @@ use crate::ActionError;
 use crowbar_theme::{
     Appearance, Theme, ThemeColors,
     color::Rgb,
-    editing::{self, ColorPlan},
+    editing::{self, ColorPlan, Link, Role},
     extract::Study,
     slugify, validate_slug,
 };
+use std::borrow::Cow;
 
 const SAMPLES: usize = 8;
 
@@ -43,7 +44,8 @@ pub struct WorkingTheme {
     pub study: Study,
     pub accent: Rgb,
     pub plan: ColorPlan,
-    start: Option<(Appearance, ThemeColors)>,
+    opened_in: Appearance,
+    start: Option<ThemeColors>,
     credits: Option<String>,
     samples: Vec<Rgb>,
     pictures: Vec<Picture>,
@@ -71,6 +73,7 @@ impl WorkingTheme {
             study: Study::Natural,
             accent: samples[0],
             plan: ColorPlan::default(),
+            opened_in: Appearance::Dark,
             start: None,
             credits: None,
             samples: samples.into(),
@@ -82,7 +85,6 @@ impl WorkingTheme {
     }
 
     fn from_palette(name: String, appearance: Appearance, mut colors: ThemeColors, credits: Option<String>) -> Self {
-        let plan = ColorPlan::from_palette(&mut colors);
         let mut samples = Vec::new();
         for color in [
             colors.accent,
@@ -99,12 +101,14 @@ impl WorkingTheme {
                 samples.push(color);
             }
         }
+        let plan = ColorPlan::from_palette(&mut colors);
         Self {
             name,
             appearance,
             accent: Rgb::from_color(colors.accent),
             plan,
-            start: Some((appearance, colors)),
+            opened_in: appearance,
+            start: Some(colors),
             credits,
             samples,
             ..Self::blank()
@@ -158,13 +162,33 @@ impl WorkingTheme {
     }
 
     pub fn colors(&self) -> ThemeColors {
-        self.plan.resolve(&self.base())
+        self.choices().resolve(&self.base())
+    }
+
+    /// Whether this color was chosen by hand. A new tone drops the choices the theme was opened with.
+    pub fn link(&self, role: Role) -> Link {
+        self.choices().link(role)
+    }
+
+    /// The role that a linked color follows, if it follows one.
+    pub fn follows(&self, role: Role) -> Option<Role> {
+        self.choices().follows(role)
+    }
+
+    fn choices(&self) -> Cow<'_, ColorPlan> {
+        if self.appearance == self.opened_in {
+            Cow::Borrowed(&self.plan)
+        } else {
+            Cow::Owned(self.plan.since_opened())
+        }
     }
 
     fn base(&self) -> ThemeColors {
         match &self.start {
-            Some((tone, colors))
-                if self.study == Study::Natural && self.appearance == *tone && self.accent.rgb() == colors.accent =>
+            Some(colors)
+                if self.study == Study::Natural
+                    && self.appearance == self.opened_in
+                    && self.accent.rgb() == colors.accent =>
             {
                 colors.clone()
             }

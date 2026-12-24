@@ -6,13 +6,13 @@ use super::{
 };
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, ThemeEntry, ThemeMarks, pictures::read_background, revision},
+    appearance::{AppReport, AppearancePaths, ThemeEntry, ThemeMarks, pictures::read_background, revision},
 };
 use crowbar_theme::{
     Appearance, Theme,
     artwork::{self, Composition, Generator, Level, Recipe, Settings},
     color::Rgb,
-    editing::Role,
+    editing::{ColorPlan, Role},
     extract::Study,
     store::LibraryTheme,
 };
@@ -194,6 +194,11 @@ pub struct ThemeDeletion {
     pub hidden: bool,
     /// The theme the desktop moved to, if it showed the deleted one.
     pub desktop_theme: Option<String>,
+    /// The application settings that moved with the desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applications: Option<AppReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 fn as_saved(theme: &Theme) -> WorkingTheme {
@@ -238,7 +243,10 @@ pub fn show(paths: &AppearancePaths, args: &ThemeIdArgs) -> Result<ThemeDetails,
     })
 }
 
-fn choices(theme: &mut WorkingTheme, appearance: Option<Appearance>, study: Option<Study>, accent: Option<Rgb>) {
+fn derive(theme: &mut WorkingTheme, appearance: Option<Appearance>, study: Option<Study>, accent: Option<Rgb>) {
+    if study.is_some() || accent.is_some() {
+        theme.start = None;
+    }
     theme.appearance = appearance.unwrap_or(theme.appearance);
     theme.study = study.unwrap_or(theme.study);
     theme.accent = accent.unwrap_or(theme.accent);
@@ -276,7 +284,7 @@ pub fn create(
         _ => return Err(ActionError::invalid_input("Choose just one theme, picture or palette.")),
     };
     theme.name.clone_from(&args.name);
-    choices(&mut theme, args.appearance, args.study, args.accent);
+    derive(&mut theme, args.appearance, args.study, args.accent);
     if let Some(colors) = &args.colors {
         theme.set_colors(colors);
     }
@@ -314,8 +322,13 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<ThemeReceip
     if let Some(name) = &args.name {
         theme.name.clone_from(name);
     }
-    choices(&mut theme, args.appearance, args.study, args.accent);
+    derive(&mut theme, args.appearance, args.study, args.accent);
     match (args.color, &args.colors) {
+        (Some(ColorChange::Relink { role }), None) if ColorPlan::default().follows(role).is_none() => {
+            return Err(ActionError::invalid_input(format!(
+                "{role} follows no other color. Set it instead."
+            )));
+        }
         (Some(change), None) => theme.change_color(change)?,
         (None, Some(colors)) => theme.set_colors(colors),
         (None, None) => (),
@@ -336,12 +349,7 @@ pub fn reset(paths: &AppearancePaths, args: &ThemeVersionArgs) -> Result<ThemeEn
 }
 
 pub fn delete(paths: &AppearancePaths, args: &ThemeVersionArgs) -> Result<ThemeDeletion, ActionError> {
-    let deleted = delete_theme(paths, &args.id, &args.expected_version)?;
-    Ok(ThemeDeletion {
-        id: args.id.clone(),
-        hidden: deleted.hidden,
-        desktop_theme: deleted.desktop_theme,
-    })
+    delete_theme(paths, &args.id, &args.expected_version)
 }
 
 pub fn restore(paths: &AppearancePaths, args: &ThemeIdArgs) -> Result<ThemeEntry, ActionError> {

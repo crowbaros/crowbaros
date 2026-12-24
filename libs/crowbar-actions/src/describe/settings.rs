@@ -126,18 +126,19 @@ pub(super) fn app_report_schema() -> Value {
     })
 }
 
+pub(super) fn app_warnings_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "App file problems after saving."
+    })
+}
+
 pub(super) fn appearance_set_output_schema() -> Value {
     let mut schema = appearance_output_schema();
     if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         props.insert("applications".into(), app_report_schema());
-        props.insert(
-            "warnings".to_string(),
-            json!({
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "App file problems after saving."
-            }),
-        );
+        props.insert("warnings".into(), app_warnings_schema());
     }
     schema
 }

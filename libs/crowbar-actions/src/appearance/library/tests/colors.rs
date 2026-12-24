@@ -9,9 +9,9 @@ use crate::{
     dispatch::{format_human, run_json},
 };
 use crowbar_theme::{
-    Appearance,
+    Appearance, builtin,
     color::Rgb,
-    editing::{ColorPlan, Role, measurements},
+    editing::{ColorPlan, Link, Role, measurements},
     extract::Study,
 };
 use proptest::prelude::*;
@@ -254,6 +254,110 @@ fn a_copy_keeps_its_palette_when_roles_are_set_and_loses_it_to_another_sample_to
 }
 
 #[test]
+fn a_shipped_theme_reads_well_after_its_tone_changes_and_keeps_what_the_same_edit_sets() {
+    let desk = Desk::new();
+    for theme in builtin::builtin_themes() {
+        let opened = WorkingTheme::from_palette(theme.name, theme.appearance, theme.colors, None);
+        let mut switched = opened.clone();
+        switched.appearance = theme.appearance.opposite();
+        assert_eq!(switched.contrast().failing, 0, "{}", theme.id);
+        assert_eq!(switched.link(Role::Focus), Link::Linked);
+        switched.appearance = theme.appearance;
+        assert_eq!(switched.colors(), opened.colors(), "{}", theme.id);
+    }
+    let night = builtin::builtin_theme("tokyo-night").unwrap().colors;
+    desk.paths
+        .theme_store()
+        .save_custom_theme("Night", night, Appearance::Dark, &[])
+        .unwrap();
+    for change in [json!({}), json!({"study":"muted"}), json!({"accent":"#335577"})] {
+        desk.run("create", json!({"name":"Fjord","from":"night"}));
+        let mut args = change;
+        args["appearance"] = json!("light");
+        args["colors"] = rows(&[(Role::Focus, 0x10_20_30)]);
+        let edited = desk.edit("fjord", args);
+        assert_eq!(edited["contrast"]["failing"], 0);
+        let roles = desk.show("fjord")["roles"].clone();
+        assert_eq!(roles["focus"], json!({"value":"#102030","link":"custom"}));
+        assert_eq!(roles["ansi1"]["value"], roles["danger"]["value"]);
+        let version = &edited["version"];
+        desk.run("delete", json!({"id":"fjord","expected_version":version}));
+    }
+}
+
+#[test]
+fn a_saved_color_follows_its_source_again_and_one_without_a_source_is_refused() {
+    let desk = Desk::new();
+    for &role in Role::ALL {
+        desk.run("create", json!({"name":"Lagoon","colors":rows(&[(role, 0x9a_c0_30)])}));
+        let before = desk.show("lagoon");
+        let relink = json!({"action":"relink","role":role});
+        if ColorPlan::default().follows(role).is_some() {
+            assert_eq!(before["roles"][role.to_string()]["link"], "custom", "{role}");
+            desk.edit("lagoon", json!({"color":relink}));
+            desk.run("create", json!({"name":"Plain"}));
+            assert_same_palette(&desk.open("lagoon"), &desk.open("plain"));
+            desk.run(
+                "delete",
+                json!({"id":"plain","expected_version":desk.open("plain").version()}),
+            );
+        } else {
+            let error = desk.refuse(
+                "edit",
+                json!({"id":"lagoon","expected_version":before["version"],"color":relink}),
+            );
+            assert_eq!(error.kind, ErrorKind::InvalidInput);
+            assert_eq!(error.message, format!("{role} follows no other color. Set it instead."));
+            assert_eq!(desk.show("lagoon"), before);
+        }
+        desk.run(
+            "delete",
+            json!({"id":"lagoon","expected_version":desk.open("lagoon").version()}),
+        );
+    }
+}
+
+#[test]
+fn a_requested_study_or_accent_gives_a_new_palette_even_if_it_is_the_one_shown() {
+    let desk = Desk::new();
+    desk.run("create", json!({"name":"Sea","accent":"#2266aa"}));
+    let natural = desk.open("sea");
+    let muted = desk.edit("sea", json!({"study":"muted"}));
+    let accent = desk.show("sea")["roles"]["accent"]["value"].clone();
+    let back = desk.edit("sea", json!({"study":"natural"}));
+    assert_ne!(back["version"], muted["version"]);
+    let expected = Study::Natural.palette(
+        accent
+            .as_str()
+            .map(|hex| crowbar_theme::parse_hex(hex).unwrap())
+            .unwrap(),
+        Appearance::Dark,
+    );
+    assert_eq!(desk.open("sea").colors(), expected);
+    assert_ne!(desk.open("sea").colors(), natural.colors());
+    let nord = builtin::nord().colors;
+    let store = desk.paths.theme_store();
+    store
+        .save_custom_theme("Fjord", nord.clone(), Appearance::Dark, &[])
+        .unwrap();
+    for (name, change) in [
+        ("Studied", json!({"study":"natural"})),
+        ("Sampled", json!({"accent":Rgb::from_color(nord.accent)})),
+    ] {
+        let mut args = change;
+        args["name"] = json!(name);
+        args["from"] = json!("fjord");
+        let created = desk.run("create", args);
+        let shown = desk.show(created["id"].as_str().unwrap());
+        assert_ne!(
+            shown["roles"]["canvas"]["value"],
+            json!(Rgb::from_color(nord.canvas)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn colors_keep_their_form_when_the_arguments_are_written_again() {
     let args =
         json!({"name":"Dune","colors":[{"role":"canvas","value":"#101820"},{"role":"on-accent","value":"#000000"}]});
@@ -279,6 +383,15 @@ fn the_shipped_guide_designs_a_readable_theme_with_its_own_examples() {
     let desk = Desk::new();
     let created = desk.run("create", create.clone());
     assert_eq!(created["contrast"]["failing"], 0);
+    let recolored = json!({"name":"Orange Harbor","from":created["id"],"colors":rows(&[(Role::Accent, 0xff_88_44)])});
+    let recolored = desk.run("create", recolored);
+    let roles = desk.show(recolored["id"].as_str().unwrap())["roles"].clone();
+    let before = desk.show(created["id"].as_str().unwrap())["roles"].clone();
+    for role in ["focus", "keyword", "selection"] {
+        assert_eq!(before[role]["link"], "linked", "{role}");
+        assert_eq!(roles[role]["link"], "linked", "{role}");
+        assert_ne!(roles[role]["value"], before[role]["value"], "{role}");
+    }
     let mut edit = edit.clone();
     assert_eq!(desk.refuse("edit", edit.clone()).kind, ErrorKind::Conflict);
     edit["expected_version"] = created["version"].clone();

@@ -239,9 +239,11 @@ these until you set them. Terminal cyan, `ansi6` and `ansi14`, follows
 `accent`, so set both when the accent is another hue.
 
 A copy keeps the theme's palette and wallpapers. Passing `accent`,
-`appearance` or `study` replaces that palette with a new one. To adapt it,
-leave them out and set roles in `colors`, including `accent`. A role that
-`theme_show` gives as `custom` does not follow the others.
+`appearance` or `study` replaces that palette with a new one, including
+colors set by hand in the roles above. To adapt it, leave them out and set
+roles in `colors`, including `accent`. A role that `theme_show` gives as
+`custom` was set against its source and does not follow it. Relink it with
+`"color":{"action":"relink","role":"focus"}`.
 
 Each answer gives the theme's new `version` and, in `contrast`, the `pairs`
 below target. Pass that version as `expected_version` with the next edit.

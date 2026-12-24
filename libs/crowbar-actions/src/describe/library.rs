@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionDescriptor, ActionId, theme, theme_id_schema};
+use super::{ActionDescriptor, ActionId, settings, theme, theme_id_schema};
 use crate::appearance::library::PICTURE_LIMIT;
 use crowbar_theme::{
     Appearance,
     artwork::{Composition, Generator, Level},
-    editing::Role,
+    editing::{ColorPlan, Role},
     extract::Study,
 };
 use serde_json::{Value, json};
@@ -69,11 +69,16 @@ fn role_colors() -> Value {
 }
 
 fn color_edit() -> Value {
+    let palette = ColorPlan::default();
+    let linked: Vec<_> = Role::ALL
+        .iter()
+        .filter(|&&role| palette.follows(role).is_some())
+        .collect();
     json!({"oneOf":[
         {"type":"object","additionalProperties":false,"required":["action","role","value"],
          "properties":{"action":{"type":"string","enum":["set"]},"role":role(),"value":accent()}},
         {"type":"object","additionalProperties":false,"required":["action","role"],
-         "properties":{"action":{"type":"string","enum":["relink"]},"role":role()}},
+         "properties":{"action":{"type":"string","enum":["relink"]},"role":{"type":"string","enum":linked}}},
         {"type":"object","additionalProperties":false,"required":["action"],
          "properties":{"action":{"type":"string","enum":["correct"]}}}
     ]})
@@ -172,7 +177,7 @@ pub(super) fn show(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Read one theme with its colors, contrast and version.",
-        "Read any theme, even a deleted one. Each role gives its color, whether it is custom or follows another role, and the color that correct would give it. Contrast lists the pairs below target. Pass version as expected_version to change the theme. No picture is opened.",
+        "Read any theme, even a deleted one. Each role gives its color, whether it is custom, and the color that correct would give it. A linked color follows its source or, for a role without one, belongs to the palette. Contrast lists the pairs below target. Pass version as expected_version to change the theme. No picture is opened.",
         by_id(),
         schema,
     )
@@ -200,7 +205,7 @@ pub(super) fn edit(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Edit any theme in place at a known version.",
-        "Edit a personal, shipped or installed theme. The ID stays, and theme reset brings back a shipped or installed one. Ask before changing a theme the person did not name, or create a copy with from. Keep omitted choices. One picture operation per edit. Image replaces the first wallpaper and samples it for a new accent. Add keeps the palette. Generate adds a local wallpaper after color edits. New studies start on the right with medium contrast and complexity. Replace updates a generated wallpaper, preserving omitted settings and its colors unless recolor is true. Select puts a wallpaper first. Select, remove and replace use zero-based indices into backgrounds. A different appearance, study or accent derives a new palette beneath the custom colors. Pass colors to set any number of roles together, or color for one operation: set a role, relink it to follow the palette, or correct the failing pairs. Contrast in the answer lists the pairs below target. The desktop stays unchanged, even for the applied theme, until theme apply. Each edit returns a new version.",
+        "Edit a personal, shipped or installed theme. The ID stays, and theme reset brings back a shipped or installed one. Ask before changing a theme the person did not name, or create a copy with from. Keep omitted choices. One picture operation per edit. Image replaces the first wallpaper and samples it for a new accent. Add keeps the palette. Generate adds a local wallpaper after color edits. New studies start on the right with medium contrast and complexity. Replace updates a generated wallpaper, preserving omitted settings and its colors unless recolor is true. Select puts a wallpaper first. Select, remove and replace use zero-based indices into backgrounds. A study or accent, even the one it has, or the other appearance derives a new palette and replaces every role that follows no other, such as canvas, text and danger. A custom color stays under a new study or accent. The other appearance drops it. Colors in the same edit apply last. Pass colors to set any number of roles together, or color for one operation: set a role, relink a custom one to its source, or correct the failing pairs. Contrast in the answer lists the pairs below target. The desktop stays unchanged, even for the applied theme, until theme apply. Each edit returns a new version.",
         json!({"type":"object","additionalProperties":false,"required":["id","expected_version"],
             "properties":{"id":theme_id_schema(),"expected_version":expected_version(),"name":name(),"appearance":appearance(),"study":study(),"accent":accent(),
             "image":image(),"add":image(),"select":index,"remove":index,"generate":generate(),"color":color_edit(),"colors":role_colors()}}),
@@ -227,7 +232,8 @@ pub(super) fn delete(id: ActionId) -> ActionDescriptor {
         json!({"type":"object","additionalProperties":false,"required":["id","hidden","desktop_theme"],
             "properties":{"id":theme_id_schema(),
                 "hidden":{"type":"boolean","description":"True for a shipped or installed theme, which theme restore lists again."},
-                "desktop_theme":{"type":["string","null"],"description":"The theme the desktop moved to, or null if it showed another."}}}),
+                "desktop_theme":{"type":["string","null"],"description":"The theme the desktop moved to, or null if it showed another."},
+                "applications":settings::app_report_schema(),"warnings":settings::app_warnings_schema()}}),
     )
 }
 

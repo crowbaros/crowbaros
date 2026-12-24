@@ -156,7 +156,9 @@ fn a_shipped_theme_is_edited_reset_hidden_and_restored_by_its_id() {
 
     desk.run(&["theme", "apply", "nord"]);
     let input = json!({"id":"nord","expected_version":stale}).to_string();
-    let deleted = desk.run(&["theme", "delete", "--input", &input]);
+    let mut deleted = desk.run(&["theme", "delete", "--input", &input]);
+    let applications = deleted.as_object_mut().unwrap().remove("applications").unwrap();
+    assert_eq!(applications["revision"], 2);
     assert_eq!(
         deleted,
         json!({"id":"nord","hidden":true,"desktop_theme":"nullkeel-dark"})
