@@ -39,6 +39,14 @@ impl TaskSummary {
         self.state.is_active() && self.retry.as_ref().is_some_and(|r| r.state == RetryState::Waiting)
     }
 
+    /// Why Lever waits to start this assignment again, and that its prompt is
+    /// still in Lever. None once its group is stopped.
+    pub fn retry_reason(&self) -> Option<String> {
+        let waits = self.waits_to_retry() && !self.group_stopped;
+        let retry = self.retry.as_ref().filter(|_| waits)?;
+        Some(format!("{} No prompt was sent.", retry.reason()))
+    }
+
     /// What the person should know about an assignment that did not start at
     /// once.
     pub fn retry_status(&self) -> Option<String> {

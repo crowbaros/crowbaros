@@ -319,6 +319,12 @@ def reviews(*args):
         capture(11, 'empty')
     with gallery_scene('reviews-interrupted', *args) as (_, capture, _, _):
         capture(12, 'interrupted')
+    with gallery_scene('reviews-retrying', *args) as (_, capture, _, _):
+        capture(13, 'retrying')
+    with gallery_scene('reviews-retry-spent', *args) as (_, capture, _, _):
+        capture(14, 'retry-spent')
+    with gallery_scene('review-child-retrying', *args) as (_, capture, _, _):
+        capture(15, 'child-retrying')
 
 
 def main():
@@ -335,7 +341,7 @@ def main():
     options = parser.parse_args()
     layouts = LAYOUTS
     if options.reviews:
-        prefix, check, steps = 'reviews', reviews, 13
+        prefix, check, steps = 'reviews', reviews, 16
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4

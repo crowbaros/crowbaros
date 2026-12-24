@@ -103,6 +103,11 @@ pub(crate) struct AgentRenderSnapshot {
 }
 
 impl AgentRenderSnapshot {
+    /// The assignment a turn of the thread in front works on.
+    pub(crate) fn assignment(&self, turn: u64) -> Option<&crowbar_protocol::lever::TaskSummary> {
+        review::assignment(self.review_parent.as_deref(), &self.state, turn)
+    }
+
     pub(crate) fn destination_warning(&self) -> Option<&'static str> {
         if self.can_change_destination && self.state.connected() && self.project.received_projects {
             self.project.draft_blocker(&self.state)
