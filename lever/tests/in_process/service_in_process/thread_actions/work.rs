@@ -751,6 +751,46 @@ fn replacing_the_delegate_the_person_named_still_says_the_child_can_change_files
 }
 
 #[test]
+fn replacing_a_chosen_work_target_that_failed_asks_the_person_first() {
+    let pair = parent("full-access");
+    let named = json!({"instance":"fake","name":"Fake","model":MODEL,"effort":"high"});
+    pair.db
+        .execute(
+            "UPDATE turns SET delegate=?1 WHERE thread_id=?2",
+            (named.to_string(), &pair.caller),
+        )
+        .unwrap();
+    let mut working = Working::from_pair(pair, "full-access");
+    let (child, parent) = (working.child.clone(), working.parent.clone());
+    let chosen: Option<bool> = working
+        .pair
+        .db
+        .query_row("SELECT person_chose FROM tasks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(chosen, Some(true));
+    working.pair.harness.push_event(HarnessEvent::PromptFinished {
+        thread_id: child.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Failed("Private failure".into()),
+    });
+    working.pair.service.on_harness_readable(&mut working.pair.log);
+    working.settle(&child);
+    working.end(&parent, 1);
+    assert!(working.prompt_in(&parent, 2).is_some());
+    let mut other = give(&working.pair, "other", None);
+    other["arguments"]["assignments"][0]["effort"] = json!("low");
+    let card = asked(&mut working.pair, &other);
+    assert_eq!(card["title"], "Let a child thread change files?", "{card}");
+    let detail = card["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("Requested: Fake · example · high\nProposed: fake · example · low\n"),
+        "{detail}"
+    );
+    assert_eq!(working.pair.answer(&card, "no")["reply"], "ok");
+    refused(&working.pair.next(), "declined");
+}
+
+#[test]
 fn a_correction_keeps_the_stricter_mode_the_person_chose_and_not_a_limit_that_has_passed() {
     let mut working = Working::new("full-access");
     let (parent, child) = (working.parent.clone(), working.child.clone());

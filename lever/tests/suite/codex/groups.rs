@@ -364,6 +364,68 @@ fn an_unavailable_member_and_a_failed_session_keep_the_independent_answer() {
 }
 
 #[test]
+fn a_usage_limit_is_named_while_a_sibling_finishes_and_reports() {
+    let dir = TempDir::new();
+    let limit = json!({"message":"Private words from the provider","codexErrorInfo":"usageLimitExceeded",
+        "additionalDetails":null,"misalignment":null});
+    std::fs::write(dir.0.join("turn-error"), limit.to_string()).unwrap();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (n, receipt) = group(&mut peer, &dir.0, &parent, &["refused by the Model", "part 1"]);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    crate::common::wait_until("the limited reviewer to fail", || {
+        recovery::tasks(&mut watcher, &parent)[0]["state"] == "failed"
+    });
+    let tasks = recovery::tasks(&mut watcher, &parent);
+    let named = tasks[0]["error"].as_str().unwrap();
+    assert!(named.ends_with("has reached a usage limit."), "{named}");
+    assert_eq!(tasks[1]["state"], "working");
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    let results = report(&mut peer, &parent, n);
+    assert_eq!(results[0]["id"], receipt["tasks"][0]["task"]);
+    assert_eq!(results[0]["error"], named);
+    assert_eq!(results[0]["prompt_sent"], true);
+    assert_eq!(results[0]["person_chose_target"], false);
+    assert_eq!(results[1]["answer"], "Finding 1");
+    let record = resume(&mut watcher, &parent);
+    let message = record["turns"].as_array().unwrap().last().unwrap()["message"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains("what can still be done") && !message.contains("Private words"));
+}
+
+#[test]
+fn a_harness_lost_after_an_act_is_uncertain_is_not_sent_again_and_shows_its_progress() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (n, _) = group(&mut peer, &dir.0, &parent, &["lost command", "Private review"]);
+    let mut person = handshake(&lever.person);
+    crate::common::wait_until("the lost reviewer and its sibling", || {
+        let group = recovery::tasks(&mut person, &parent);
+        group[0]["state"] == "interrupted" && group[1]["state"] == "done"
+    });
+    let held = recovery::tasks(&mut person, &parent);
+    assert_eq!(held[0]["recovery"]["state"], "uncertain", "{held}");
+    expect_delivery(&store(&lever), "held");
+    let resumed = recovery::decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
+    assert_eq!(call(&mut person, resumed)["code"], "refused");
+    let release = recovery::decision(&parent, &held[0], json!({"kind":"return-results"}));
+    assert_eq!(call(&mut person, release)["reply"], "ok");
+    let results = report(&mut peer, &parent, n);
+    assert_eq!(results[0]["state"], "interrupted");
+    assert_eq!(results[0]["prompt_may_have_been_sent"], true);
+    assert!(results[0]["partial"].as_str().unwrap().contains("cargo test"));
+    assert_eq!(results[1]["answer"], "Independent answer");
+    let mut sent: Vec<_> = std::fs::read_to_string(dir.0.join("reviews"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    sent.sort();
+    assert_eq!(sent, ["Private review", "lost command"]);
+}
+
+#[test]
 fn stopping_a_member_returns_its_outcome_and_stopping_the_parent_suppresses_the_group() {
     for parent_stop in [false, true] {
         let dir = TempDir::new();

@@ -1330,3 +1330,211 @@ fn sending_a_message_again_asks_for_the_same_delegate_after_checking_it_afresh()
     let refused = ask(&mut svc, &mut log, &retry(3));
     assert_eq!(refused["reply"], "error", "{refused}");
 }
+
+struct Parent {
+    svc: Service,
+    handle: FakeHarnessHandle,
+    log: Log,
+    db: rusqlite::Connection,
+    thread: String,
+    auth: String,
+}
+
+fn target(model: &str) -> Value {
+    json!([{"instance":"review-codex","model":model,"effort":"high","brief":"Check the parser."}])
+}
+
+impl Parent {
+    fn new(dir: &TempDir) -> Self {
+        let (svc, handle, log, db_path, thread, auth) = setup_review_environment(dir);
+        Self {
+            svc,
+            handle,
+            log,
+            db: rusqlite::Connection::open(db_path).unwrap(),
+            thread,
+            auth,
+        }
+    }
+
+    fn ask(&mut self, request: &Value) -> Value {
+        let outcome = self.svc.handle_request(1, true, false, request, &mut self.log);
+        outcome
+            .reply
+            .unwrap_or_else(|| project_reply(&mut self.svc, &mut self.log, 1))
+    }
+
+    fn begins(&mut self, turn: u64, delegate: Option<&str>) {
+        let mut send = json!({"op":"send","thread":self.thread,"text":"Review the parser"});
+        if let Some(model) = delegate {
+            send["delegate"] = json!({"kind":"exact","instance":"review-codex","model":model,"effort":"high"});
+        }
+        let sent = self.ask(&send);
+        assert_eq!(sent["turn"], turn, "{sent}");
+        self.prompted(turn);
+    }
+
+    fn prompted(&mut self, turn: u64) {
+        let thread = self.thread.clone();
+        drive_turn_prompt(&mut self.svc, &self.handle, &mut self.log, &thread, turn);
+    }
+
+    fn gives(&mut self, key: &str, assignments: Value) -> Value {
+        let call = delegate_call(&self.auth, key, assignments);
+        let outcome = self.svc.handle_request(2, false, true, &call, &mut self.log);
+        let reply = outcome
+            .reply
+            .unwrap_or_else(|| project_reply(&mut self.svc, &mut self.log, 2));
+        assert_eq!(reply["ok"], true, "{key}: {reply}");
+        serde_json::from_str(reply["text"].as_str().unwrap()).unwrap()
+    }
+
+    fn must_ask(&mut self, key: &str, assignments: Value, answer: &str) -> Value {
+        let before = task_count(&self.db);
+        let call = delegate_call(&self.auth, key, assignments);
+        let ask = self.svc.handle_request(2, false, true, &call, &mut self.log);
+        assert!(ask.reply.is_none(), "{key}: {:?}", ask.reply);
+        let card = &ask
+            .broadcasts
+            .iter()
+            .find(|b| b.message["event"] == "request")
+            .unwrap()
+            .message;
+        assert_eq!(card["title"], "Replace requested delegate", "{key}: {card}");
+        let detail = card["detail"].as_str().unwrap();
+        assert!(
+            detail.starts_with("Requested: Review Codex · gpt-5.4 · high\nProposed: "),
+            "{key}: {detail}"
+        );
+        let request = card["request"].clone();
+        let answered = self.ask(&json!({"op":"answer","thread":self.thread,"request":request,"answer":answer}));
+        assert_eq!(answered["reply"], "ok", "{answered}");
+        let reply = project_reply(&mut self.svc, &mut self.log, 2);
+        assert_eq!(reply["ok"], answer == "once", "{key}: {reply}");
+        assert_eq!(task_count(&self.db), before + i64::from(answer == "once"));
+        serde_json::from_str(reply["text"].as_str().unwrap()).unwrap_or_default()
+    }
+
+    fn child_ends(&mut self, receipt: &Value, outcome: TurnOutcome) {
+        let child = receipt["child"].as_str().unwrap();
+        drive_init_and_session(
+            &mut self.svc,
+            &self.handle,
+            &mut self.log,
+            child,
+            &format!("session-{child}"),
+            "read-only+never",
+        );
+        self.handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: child.into(),
+            turn: 1,
+            outcome,
+        });
+        self.svc.on_harness_readable(&mut self.log);
+    }
+
+    fn reported(&mut self, turn: u64) -> (String, Value) {
+        let thread = self.thread.clone();
+        finish_turn(&mut self.svc, &self.handle, &mut self.log, &thread, turn);
+        self.prompted(turn + 1);
+        let record = self.ask(&json!({"op":"resume","thread":thread}));
+        let report = record["turns"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            (&report["turn"], &report["origin"]),
+            (&json!(turn + 1), &json!("task-result"))
+        );
+        let message = report["message"].as_str().unwrap();
+        let results: Value = serde_json::from_str(message.lines().last().unwrap()).unwrap();
+        (message.to_owned(), results[0].clone())
+    }
+
+    fn chose(&self, receipt: &Value) -> Option<bool> {
+        self.db
+            .query_row(
+                "SELECT person_chose FROM tasks WHERE id=?1",
+                [receipt["task"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+}
+
+fn failed() -> TurnOutcome {
+    TurnOutcome::Failed("Private failure".into())
+}
+
+#[test]
+fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    parent.begins(2, Some("gpt-5.4"));
+    let first = parent.gives("first", target("gpt-5.4"));
+    assert_eq!(parent.chose(&first), Some(true));
+    parent.child_ends(&first, failed());
+    let (message, result) = parent.reported(2);
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["person_chose_target"], true, "{result}");
+    assert!(message.contains("ask before using another"), "{message}");
+    parent.must_ask("other", target("gpt-5.4-mini"), "no");
+    let mut mixed = target("gpt-5.4");
+    mixed.as_array_mut().unwrap().push(target("gpt-5.4-mini")[0].clone());
+    parent.must_ask("mixed", mixed, "no");
+
+    let again = parent.gives("again", target("gpt-5.4"));
+    assert_eq!(parent.chose(&again), Some(true));
+    parent.child_ends(&again, failed());
+    let (_, result) = parent.reported(3);
+    assert_eq!(result["id"], again["task"]);
+    assert_eq!(result["person_chose_target"], true, "{result}");
+    let approved = parent.must_ask("approved", target("gpt-5.4-mini"), "once");
+    assert_eq!(parent.chose(&approved), Some(true));
+    parent.child_ends(&approved, TurnOutcome::Done);
+    let (message, result) = parent.reported(4);
+    assert_eq!(result["state"], "done", "{result}");
+    assert!(!message.contains("ask before using another"), "{message}");
+    let next = parent.gives("next", target("gpt-5.4"));
+    assert_eq!(parent.chose(&next), Some(false));
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn a_target_the_parent_chose_is_replaced_after_a_failure_without_a_card() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    parent.begins(2, None);
+    let first = parent.gives("first", target("gpt-5.4"));
+    assert_eq!(parent.chose(&first), Some(false));
+    parent.child_ends(&first, failed());
+    let (message, result) = parent.reported(2);
+    assert_eq!(result["person_chose_target"], false, "{result}");
+    assert!(
+        message.contains("another available target can take the work"),
+        "{message}"
+    );
+    let other = parent.gives("other", target("gpt-5.4-mini"));
+    assert_eq!(parent.chose(&other), Some(false));
+    parent.svc.shutdown(&mut parent.log).unwrap();
+}
+
+#[test]
+fn a_direct_request_and_a_task_with_an_unknown_chooser_keep_their_target() {
+    for known in [true, false] {
+        let dir = TempDir::new();
+        let mut parent = Parent::new(&dir);
+        let review = json!({"op":"review","thread":parent.thread,"turn":1,"key":"direct","instance":"review-codex",
+            "model":"gpt-5.4","effort":"high","brief":"Check the parser."});
+        let first = parent.ask(&review);
+        assert_eq!(first["reply"], "review-accepted", "{first}");
+        assert_eq!(parent.chose(&first), Some(true));
+        assert_eq!(parent.ask(&review), first);
+        if !known {
+            parent.db.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();
+        }
+        parent.child_ends(&first, failed());
+        parent.prompted(2);
+        parent.must_ask("other", target("gpt-5.4-mini"), "no");
+        let again = parent.gives("again", target("gpt-5.4"));
+        assert_eq!(parent.chose(&again), known.then_some(true));
+        parent.svc.shutdown(&mut parent.log).unwrap();
+    }
+}

@@ -169,9 +169,13 @@ fn task_result_reports_the_assigned_failure_without_forwarding_private_details()
         let reply = result_reply(&mut svc, &mut log, &auth, &json!({"task":"item"}));
         assert_eq!(reply["ok"], true);
         let text = reply["text"].as_str().unwrap();
-        assert!(!text.contains("Private"));
-        let result: Value = serde_json::from_str(text).unwrap();
+        let mut result: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(result["partial"].take(), "Private partial answer");
+        assert!(!result.to_string().contains("Private"), "{result}");
         assert!(result["answer"].is_null());
+        assert_eq!(result["untrusted_evidence"], true);
+        assert_eq!(result["prompt_sent"], true);
+        assert!(result.get("person_chose_target").is_none());
         result["error"].as_str().unwrap().to_string()
     };
     assert!(read().contains("exited unexpectedly"));
@@ -188,6 +192,50 @@ fn task_result_reports_the_assigned_failure_without_forwarding_private_details()
         .unwrap();
         assert_eq!(read(), "The cause is unknown. Open the child thread to check its work.");
     }
+    db.execute(
+        "UPDATE turns SET failure='{\"cause\":\"usage-limit\",\"harness\":\"Codex\"}' WHERE thread_id='child' AND turn_number=1",
+        [],
+    )
+    .unwrap();
+    assert_eq!(read(), "Codex has reached a usage limit.");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_failed_task_without_a_reply_shows_its_last_act_and_whether_its_prompt_was_sent() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    saved_answer(&dir, &db, &parent, "");
+    db.execute_batch(
+        "UPDATE tasks SET state='failed',person_chose=0 WHERE id='item';
+         UPDATE turns SET state='failed',origin='review',review_admission='initial',review_source='{}'
+          WHERE thread_id='child' AND turn_number=1;
+         UPDATE acts SET title='cargo test' WHERE id='tool';
+         INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
+           VALUES ('question','child',1,'ask','question','Which part?','done',2),
+                  ('later','child',2,'later','command','Later command','done',3);
+         UPDATE requests SET turn_number=2;",
+    )
+    .unwrap();
+    let mut read = || {
+        let reply = result_reply(&mut svc, &mut log, &auth, &json!({"task":"item"}));
+        serde_json::from_str::<Value>(reply["text"].as_str().unwrap()).unwrap()
+    };
+    let sent = read();
+    assert_eq!(sent["partial"], "cargo test", "{sent}");
+    assert_eq!(sent["prompt_sent"], true);
+    assert_eq!(sent["person_chose_target"], false);
+    assert!(sent["answer"].is_null() && sent["activity"].is_null());
+    db.execute_batch("DELETE FROM acts; UPDATE turns SET review_source=NULL WHERE thread_id='child';")
+        .unwrap();
+    let unsent = read();
+    assert_eq!(unsent["prompt_sent"], false, "{unsent}");
+    assert!(unsent.get("partial").is_none());
+    db.execute_batch("UPDATE tasks SET state='refused',child_thread=NULL,child_turn=NULL,error='Unavailable';")
+        .unwrap();
+    let refused = read();
+    assert_eq!(refused["error"], "Unavailable", "{refused}");
+    assert!(refused.get("prompt_sent").is_none() && refused.get("partial").is_none());
     svc.shutdown(&mut log).unwrap();
 }
 

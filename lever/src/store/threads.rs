@@ -252,7 +252,10 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     t.starts,t.start_failure,t.start_waits,
                     t.state IN ('failed','stopped','interrupted') AND EXISTS (
                         SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                          AND c.review_admission='initial' AND c.review_source IS NULL) AS never_sent";
+                          AND c.review_admission='initial' AND c.review_source IS NULL) AS never_sent,
+                    CASE WHEN t.state='failed' THEN (SELECT ct.failure FROM turns ct
+                        WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
+                    END AS turn_failure";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -320,7 +323,16 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         TaskState::Refused => r.get(13)?,
         TaskState::Failed if child.is_some() => {
             let reason: Option<String> = r.get(13)?;
-            Some(crate::harness::review_failure::explanation(reason.as_deref(), r.get("checked_folder")?).to_owned())
+            let failure = r
+                .get::<_, Option<String>>("turn_failure")?
+                .and_then(|failure| serde_json::from_str(&failure).ok());
+            let explanation = crate::harness::review_failure::explanation(
+                reason.as_deref(),
+                failure.as_ref(),
+                r.get("checked_folder")?,
+                r.get("never_sent")?,
+            );
+            Some(explanation.into_owned())
         }
         TaskState::Interrupted if child.is_some() && recovery.is_some_and(|r| r.state == RecoveryState::Unsent) => {
             Some("The task was interrupted before its prompt was sent. No work had started for this assignment.".into())
