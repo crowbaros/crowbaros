@@ -762,7 +762,10 @@ mod tests {
     fn every_scene_reaches_a_state_from_its_records() {
         for name in SCENES {
             let scene = scene(name);
-            let mut controller = AgentController::new(true);
+            let mut controller = AgentController::restore(
+                crate::gallery::DraftArchive::default(),
+                crate::gallery::folders::FIRST_KEY,
+            );
             for event in scene.events {
                 let _ = controller.handle_event(event);
             }
@@ -1280,6 +1283,22 @@ mod tests {
                 | "action-running"
                 | "action-failed" => {
                     assert!(controller.project_form_open(), "{name}");
+                }
+                "draft-folder" | "draft-writers" | "draft-copying" | "draft-copy-failed" | "draft-copy" => {
+                    use crate::agent::controller::DraftPlace;
+                    let work = controller.render_snapshot().work_place.unwrap();
+                    let reached = match work.workspace.place {
+                        DraftPlace::Folder => ["draft-folder", "draft-writers"][usize::from(work.others.is_some())],
+                        DraftPlace::Copying(_) => "draft-copying",
+                        DraftPlace::Failed { .. } => "draft-copy-failed",
+                        DraftPlace::Copy(_) => "draft-copy",
+                    };
+                    assert_eq!(reached, name);
+                }
+                "folder-picker" | "folder-picker-plain" => {
+                    let picker = controller.render_snapshot().folder_picker.unwrap();
+                    assert!(!picker.busy() && !picker.copies.is_empty(), "{name}");
+                    assert_eq!(picker.folder.unwrap().git.is_some(), name == "folder-picker", "{name}");
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),
                 "closing" | "closing-many" | "closing-list" | "closing-paused" => {
