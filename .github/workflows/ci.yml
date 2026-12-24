@@ -43,6 +43,7 @@ jobs:
       hone: ${{ steps.classify.outputs.hone }}
       rust_packages: ${{ steps.classify.outputs.rust_packages }}
       interface_packages: ${{ steps.classify.outputs.interface_packages }}
+      interface_legs: ${{ steps.classify.outputs.interface_legs }}
       saved_appearance: ${{ steps.classify.outputs.saved_appearance }}
       spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}
       compositor: ${{ steps.classify.outputs.compositor }}
@@ -419,13 +420,13 @@ jobs:
   shell:
     name: Interface
     needs: changes
-    if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true' || needs.changes.outputs.spelling_desktop == 'true'
+    if: needs.changes.outputs.interface_legs != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON((github.event_name != 'pull_request' || contains(format(' {0} ', needs.changes.outputs.interface_packages), ' crowbaros-viewer ')) && '["Apps", "Viewer"]' || '["Apps"]') }}
+        suite: ${{ fromJSON(needs.changes.outputs.interface_legs) }}
     outputs:
       cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
@@ -513,11 +514,11 @@ jobs:
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
       - name: Clear incompatible Interface builds
-        if: matrix.suite == 'Apps' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'
+        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'
         run: cargo clean --workspace --locked
 
       - name: Lint
-        if: matrix.suite == 'Apps' && (needs.changes.outputs.interface_packages != '' || github.event_name != 'pull_request')
+        if: matrix.suite == 'Lint'
         run: |
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           args=()
@@ -527,8 +528,9 @@ jobs:
           cargo clippy --locked "${args[@]}" -- -D warnings
 
       - name: Test Interface
-        if: matrix.suite == 'Apps' && (needs.changes.outputs.interface_packages != '' || github.event_name != 'pull_request')
+        if: matrix.suite == 'Apps' || matrix.suite == 'Shell'
         env:
+          SUITE: ${{ matrix.suite }}
           EVENT: ${{ github.event_name }}
           AFFECTED: ${{ needs.changes.outputs.interface_packages }}
         run: |
@@ -536,18 +538,19 @@ jobs:
           args=()
           for p in "${packages[@]}"; do args+=(-p "$p"); done
           if [[ "$EVENT" == pull_request ]]; then tested=$AFFECTED; else tested=$INTERFACE_PACKAGES_ALL; fi
-          found=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg tested "$tested" '
+          found=$(cargo metadata --locked --no-deps --format-version 1 | jq -r --arg tested "$tested" --arg suite "$SUITE" '
             ($tested | split(" ")) as $tested
-            | [.packages[] | select(.name != "crowbaros-viewer" and IN(.name; $tested[])) | .targets[] | select(.test)
+            | {"crowbaros-shell": "Shell", "crowbaros-viewer": "Viewer"} as $apart
+            | [.packages[] | select(($apart[.name] // "Apps") == $suite and IN(.name; $tested[])) | .targets[] | select(.test)
                | if IN(.kind[0]; "bin", "test", "example") then ["--" + .kind[0], .name] else ["--lib"] end]
             | unique[][]')
           if [ -z "$found" ]; then
-            echo "Only Viewer changed, and its suite runs apart."
-            exit 0
+            echo "$SUITE has no tests to run."
+            exit 1
           fi
           mapfile -t targets <<< "$found"
           set -o pipefail
-          cargo test --locked --all-features "${args[@]}" "${targets[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Interface"
+          cargo test --locked --all-features "${args[@]}" "${targets[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "$SUITE"
 
       - name: Install nextest
         if: matrix.suite == 'Viewer'
@@ -570,7 +573,7 @@ jobs:
 
       # Four apps document a build with no GPUI for testing their logic alone; run it so it cannot rot.
       - name: Test the apps that build without GPUI
-        if: matrix.suite == 'Apps'
+        if: matrix.suite == 'Lint'
         env:
           AFFECTED: ${{ needs.changes.outputs.interface_packages }}
           HEADLESS_PACKAGES: "crowbaros-calc crowbaros-monitor crowbaros-software crowbaros-theme-studio"
@@ -593,26 +596,26 @@ jobs:
           fi
 
       - name: Check saved appearance
-        if: matrix.suite == 'Apps' && needs.changes.outputs.saved_appearance == 'true'
+        if: matrix.suite == 'Desktop' && needs.changes.outputs.saved_appearance == 'true'
         run: |
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           python3 libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py --interface-packages "${packages[@]}"
 
       - name: Check desktop spelling
-        if: matrix.suite == 'Apps' && needs.changes.outputs.spelling_desktop == 'true'
+        if: matrix.suite == 'Desktop' && needs.changes.outputs.spelling_desktop == 'true'
         run: |
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           python3 libs/crowbar-spelling/tests/fixtures/desktop.py --interface-packages "${packages[@]}"
 
       - name: Prepare the Interface cache
-        if: matrix.suite == 'Apps' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         run: |
           python3 .github/workflows/prune_builds.py interface
           git rev-parse HEAD > target/.ci-built-sha
           echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
-        if: matrix.suite == 'Apps' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: matrix.suite == 'Lint' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
