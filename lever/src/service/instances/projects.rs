@@ -260,6 +260,7 @@ pub(in super::super) enum ProjectCheck {
         client: SendClient,
         request: Box<ClientRequest>,
         folders: ReviewFolders,
+        models_read: bool,
     },
     DrainDelegate {
         thread: String,

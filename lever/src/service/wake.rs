@@ -113,6 +113,7 @@ impl Service {
             self.next_start_again(),
             self.next_steer_check(),
             self.next_catalog_search(),
+            self.next_copy_models(),
             self.next_change_wait(),
             self.next_launch_check(),
             self.next_compaction_wait(),
@@ -250,12 +251,13 @@ impl Service {
                     client,
                     request,
                     folders,
+                    models_read,
                 } => {
                     let draft = match request.as_ref() {
                         crowbar_protocol::lever::ClientRequest::Send { draft_key, .. } => draft_key.clone(),
                         _ => None,
                     };
-                    let mut outcome = self.checked_send_delegate(client, *request, &folders, &result, log);
+                    let mut outcome = self.checked_send_delegate(client, *request, &folders, models_read, &result, log);
                     outcome.reply = outcome.reply.map(|reply| reply.for_draft(draft));
                     outcome
                 }
@@ -457,6 +459,7 @@ impl Service {
             effects.push_outcome(peer_id, outcome);
         }
         self.advance_catalog_searches(log, &mut effects.replies);
+        self.advance_copy_models(log, &mut effects.replies);
         self.advance_launches(log, &mut effects.replies);
         effects.extend(self.advance_steers(std::time::Instant::now(), log));
         effects.broadcasts.extend(self.resume_authorized_prompts(log));

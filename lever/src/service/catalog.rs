@@ -2,6 +2,7 @@
 //! steering capability) and the peer requests that query or mutate them.
 
 mod cache;
+mod copies;
 mod launch;
 mod probes;
 mod search;
@@ -30,8 +31,8 @@ use crate::log::Log;
 use crate::project::{Folder, FolderFingerprint, SavedFingerprint};
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, ErrorCode, Event as WireEvent, HarnessInstanceConfig,
-    InstanceState, ProjectStart, Reply as WireReply, starting_mode,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ErrorCode, Event as WireEvent, HarnessInstanceConfig, InstanceState,
+    ProjectStart, Reply as WireReply, starting_mode,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -219,7 +220,7 @@ pub(super) struct CatalogState {
     session_folders: HashMap<String, FolderFingerprint>,
     next_folder_check: u64,
     folder_errors: HashMap<u64, &'static str>,
-    checking: Vec<(SendClient, ClientRequest)>,
+    checking: Vec<copies::WaitingRequest>,
     /// Commands each thread's own session last reported.
     thread_commands: HashMap<String, Vec<HarnessCommand>>,
     pending_set_models: Vec<PendingSetModel>,
@@ -306,7 +307,7 @@ impl CatalogState {
     }
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
-        self.checking.retain(|(client, _)| client.peer_id != peer_id);
+        self.checking.retain(|waiting| waiting.client.peer_id != peer_id);
         for pending in &mut self.pending_set_modes {
             if pending.peer_id == Some(peer_id) {
                 pending.peer_id = None;

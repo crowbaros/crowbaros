@@ -1645,6 +1645,7 @@ impl Service {
                         client,
                         request: Box::new(request),
                         folders: self.review_folders(query_cwd),
+                        models_read: false,
                     },
                 );
             }
@@ -1802,6 +1803,7 @@ impl Service {
         client: SendClient,
         request: ClientRequest,
         folders: &ReviewFolders,
+        models_read: bool,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -1813,6 +1815,13 @@ impl Service {
         let limits = match self.check_first_copy(result) {
             Ok(limits) => limits,
             Err(outcome) => return outcome,
+        };
+        let request = match checked_folders.filter(|_| !models_read && result.checked_copy.is_some()) {
+            Some(copy) => match self.wait_for_copy_models(client, request, &folders.cwd, copy) {
+                Some(request) => request,
+                None => return RequestOutcome::default(),
+            },
+            None => request,
         };
         self.send_or_query_inner(client, request, checked_folders, Some((folders, result)), limits, log)
     }

@@ -1,4 +1,5 @@
 use super::super::SendClient;
+use super::copies::WaitingRequest;
 use super::{
     CatalogSource, CatalogState, DirectoryOffers, Folder, FolderFingerprint, HarnessKey, InstanceCatalog, Log, Offers,
     SavedFingerprint, Service, default_cwd, store_failed,
@@ -387,13 +388,17 @@ impl Service {
     }
 
     pub(in super::super) fn wait_for_saved_catalog(&mut self, client: SendClient, request: ClientRequest) {
-        self.catalog.checking.push((client, request));
+        self.catalog.checking.push(WaitingRequest {
+            client,
+            request,
+            models: None,
+        });
     }
 
     /// Whether a message or recovery in `scope` waits for the saved catalog.
     pub(in super::super) fn waiting_for_saved_catalog(&self, scope: &crate::store::ArchiveScope) -> bool {
         let affected = |id: &str| scope.threads.iter().any(|thread| thread.id == id);
-        self.catalog.checking.iter().any(|(_, request)| match request {
+        self.catalog.checking.iter().any(|waiting| match &waiting.request {
             ClientRequest::RecoverTasks(recovery) => affected(&recovery.thread),
             ClientRequest::Send { thread, project, .. } => {
                 thread.as_deref().is_some_and(affected) || project.as_deref() == Some(scope.project.id.as_str())
@@ -404,8 +409,8 @@ impl Service {
 
     pub(in super::super) fn cancel_saved_starts(&mut self, thread: Option<&str>, group: Option<&str>) {
         let mut stopped = Vec::new();
-        self.catalog.checking.retain_mut(|(client, request)| {
-            let message = match request {
+        self.catalog.checking.retain_mut(|waiting| {
+            let message = match &mut waiting.request {
                 ClientRequest::Send { draft_key, .. } if thread.is_none() => {
                     super::error_reply(ErrorCode::Refused, "The new thread was stopped before it began.")
                         .for_draft(draft_key.take())
@@ -419,16 +424,23 @@ impl Service {
                 _ => return true,
             };
             stopped.push(super::PeerReply {
-                peer_id: client.peer_id,
+                peer_id: waiting.client.peer_id,
                 message,
                 subscribe: None,
             });
             false
         });
+        for reply in &stopped {
+            self.end_model_reads(reply.peer_id);
+        }
         self.reply_later_all(stopped);
     }
 
     pub(in super::super) fn take_saved_queries(&mut self) -> Vec<(SendClient, ClientRequest)> {
-        std::mem::take(&mut self.catalog.checking)
+        self.catalog
+            .checking
+            .extract_if(.., |waiting| waiting.models.is_none())
+            .map(|waiting| (waiting.client, waiting.request))
+            .collect()
     }
 }
