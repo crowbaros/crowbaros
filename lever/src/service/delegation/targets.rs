@@ -249,7 +249,7 @@ impl Service {
                 .collect();
             return reply(Reply::DelegateTargets {
                 thread,
-                parent_mode,
+                parent_mode: giving.map_or(parent_mode, |giving| giving.mode.clone()),
                 delegation,
                 capacity: capacity(targets.iter().any(takes_work)),
                 targets,

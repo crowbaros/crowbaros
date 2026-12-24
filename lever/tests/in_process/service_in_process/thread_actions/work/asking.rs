@@ -177,6 +177,31 @@ fn a_draft_that_will_start_in_a_copy_is_offered_only_delegates_that_read() {
 }
 
 #[test]
+fn the_list_names_the_access_its_parent_has_now() {
+    for (kind, mode, planning) in [
+        (HarnessKind::Codex, "unrestricted", READS),
+        (HarnessKind::Codex, WORKSPACE, "read-only"),
+        (HarnessKind::ClaudeCode, FULL, "plan"),
+    ] {
+        let mut working = parent_on(kind, mode);
+        let query = json!({"op":"delegate-targets","thread":working.parent});
+        for plans in [false, true, false] {
+            working.pair.harness.set_planning(&working.parent, plans);
+            let listed = by_person(&mut working.pair, &query);
+            let now = if plans { planning } else { mode };
+            assert_eq!(listed["parent_mode"], now, "{kind:?} {listed}");
+            let targets = listed["targets"].as_array().unwrap();
+            let own = targets.iter().find(|target| target["instance"] == "fake").unwrap();
+            assert_eq!((&own["access"], &own["mode"]), (&json!("parent"), &json!(now)), "{own}");
+            let other = targets.iter().find(|target| target["instance"] == "opencode").unwrap();
+            let matched = !plans && mode != WORKSPACE;
+            assert_eq!(other["access"] == "parent", matched, "{kind:?} {other}");
+            assert_eq!(other.get("why").is_none(), matched, "{kind:?} {other}");
+        }
+    }
+}
+
+#[test]
 fn the_list_shows_what_a_delegate_on_each_harness_really_gets_and_why_it_is_less() {
     let limits = |id: &str| match id {
         "codex" => json!(["commands"]),
