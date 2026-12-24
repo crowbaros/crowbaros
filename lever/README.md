@@ -4218,10 +4218,10 @@ former parent is deleted. The parent keeps its folder until the last
 report is settled, even when only an independent child still owes a
 result.
 
-Each session confirms its own access. After upgrading an older store,
-send the parent a message so its session can confirm access before you
-give it another assignment. If you cancel a move and the original session
-needs that confirmation, send a message there. Your earlier messages go
+Each session confirms its own access when it takes a message. If the
+parent's session has not confirmed its access yet, send the parent a message
+before you give it another assignment. If you cancel a move and the original
+session needs that confirmation, send a message there. Your earlier messages go
 first. If another thread’s message is first, remove it before confirming
 access. You can still read earlier answers in their child threads. The bridge withholds results from assignments saved
 without a verifiable folder identity.
@@ -5729,8 +5729,9 @@ destination chosen when it was launched. Wait for the action to finish
 or stop it before sending the first message. Lever sends no first
 message until it confirms the action's control group is empty. When
 Lever starts, it ends any action an earlier Lever left running on one
-of its threads. An existing conversation's
-allowances are never borrowed. Include `copy_path` to work in a managed copy of
+of its threads. It does not end one when it [sets that thread's database
+aside](#which-databases-lever-opens) at the same start. An existing
+conversation's allowances are never borrowed. Include `copy_path` to work in a managed copy of
 the action's folder. A missing, replaced or unrelated copy stops the
 request. Lever never retries in the original folder.
 
@@ -5852,10 +5853,10 @@ carry on. A project stored inside the restored subvolume is a different folder
 now, since its contents may have changed. It leaves the list until the person
 chooses **Change folder** and picks it again.
 
-A fingerprint saved before version 56 still matches while each device number is
-unchanged. If one of those folders now has a filesystem ID and the fingerprint
-differs, Lever checks the working folder's identity saved with the same launch,
-fork or copy instead. Lever never checks the project's current folder in its
+A saved fingerprint can hold device numbers where the current form has
+filesystem IDs. It matches while each device number is unchanged. If one of
+those folders now has a filesystem ID and the fingerprint differs, Lever checks
+the working folder's identity saved with the same launch, fork or copy instead. Lever never checks the project's current folder in its
 place, since the project may have changed folder after the fingerprint was
 saved. A queued message has no identity of its own, so it stays queued until
 the person takes it back and sends it again. A cached model catalog has none
@@ -7882,12 +7883,29 @@ taken, `-2`, `-3` and so on go before `.sqlite`. A `store` line in `lever.log`
 says where it is. Lever never opens or removes it.
 
 The folders beside the database and each thread's own files stay too, with any
-work in them that is saved nowhere else. The new database lists none of those
-threads, projects or copies.
+work in them that is saved nowhere else. The new database starts with none of
+those threads, projects or copies.
 
-If Lever cannot set the database aside, as when another program has it open,
-Lever does not start. The database keeps its name and every row, and the next
-start tries again.
+A harness keeps its own sessions, so some conversations come back within
+seconds. Lever adds each session it [finds in a harness](#the-harness) as a new
+thread, with a new ID and the harness's own title:
+
+- OpenCode, Antigravity and any ACP harness with `watch_paths` do not say who
+  started a session. Those Lever started come back too, even one whose thread
+  was deleted, if the harness still lists it.
+- Claude Code and Codex record where a session was used. Only sessions from a
+  terminal come back. A Claude Code session continued in Lever does not.
+
+Such a thread has the access new threads start with, or for Codex none until the
+person chooses it, whatever it had before. It has no project until the person
+opens its folder as one.
+
+Lever sets the database aside only when no other program has it open, even one
+that neither reads nor writes. Such a program would go on to use the new
+database's log with the old file and could overwrite both. Lever waits a few
+seconds for it to close the database. If it does not, or the database cannot be
+set aside for another reason, Lever does not start. The database keeps its name
+and every row, and the next start tries again.
 
 If Lever is stopped while it sets a database aside or makes a new one, the next
 start undoes a write that was cut short and carries on. Every row is then under
