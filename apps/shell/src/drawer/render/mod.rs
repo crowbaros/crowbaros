@@ -98,10 +98,9 @@ use quotes::{
 pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use std::rc::Rc;
-pub(super) use turn::retry_available;
-use turn::{TurnView, title_adds_to_path};
 #[cfg(test)]
-use turn::{can_offer_send_again, failure_summary, offers_send_again};
+use turn::failure_summary;
+use turn::{TurnView, title_adds_to_path};
 
 fn top_fade(p: Palette) -> Div {
     div()
@@ -718,59 +717,83 @@ impl Render for AgentSurface {
                         )),
                 );
         } else if needs_choice {
+            let sign_in = state.no_harness_signed_in();
             let (title, says) = if state.no_harness() {
                 (
                     "No harness is on",
-                    "Switch a harness on in Lever Settings to start a thread.",
+                    "Switch a harness on in Lever Settings to start a thread.".to_owned(),
+                )
+            } else if let Some(harness) = sign_in {
+                (
+                    "No harness is signed in",
+                    format!("Sign in to {} in a terminal to start a thread.", harness.config.name),
                 )
             } else {
                 (
                     "No harness is ready",
-                    "Set up a harness in Lever Settings to start a thread.",
+                    "Set up a harness in Lever Settings to start a thread.".to_owned(),
                 )
             };
-            body = body.child(
-                div().pt(px(16.)).w_full().child(
-                    card()
-                        .p(px(18.))
-                        .rounded(px(style::RADIUS_L))
-                        .bg(rgb(style::block_fill(p)))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(p.interface.px(style::HEADING))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(p.interface.px(style::UI))
-                                .line_height(p.interface.line(20.))
-                                .text_color(rgb(p.muted))
-                                .child(says),
-                        )
-                        .child(
-                            div()
-                                .pt(px(6.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(self.primary_button(
-                                    "agent-open-settings",
-                                    "Open Lever Settings",
-                                    ThreadAction::OpenSettings {
-                                        page: Some("harnesses".into()),
+            let settings = ThreadAction::OpenSettings {
+                page: Some("harnesses".into()),
+            };
+            body =
+                body.child(
+                    div().pt(px(16.)).w_full().child(
+                        card()
+                            .p(px(18.))
+                            .rounded(px(style::RADIUS_L))
+                            .bg(rgb(style::block_fill(p)))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(p.interface.px(style::HEADING))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.interface.px(style::UI))
+                                    .line_height(p.interface.line(20.))
+                                    .text_color(rgb(p.muted))
+                                    .child(says),
+                            )
+                            .child(
+                                div().pt(px(6.)).flex().items_center().flex_wrap().gap(px(8.)).map(
+                                    |row| match sign_in {
+                                        Some(harness) => row
+                                            .child(self.primary_button(
+                                                "agent-sign-in",
+                                                "Sign in",
+                                                ThreadAction::SignIn(Some(harness.config.id.clone())),
+                                                true,
+                                                p,
+                                                cx,
+                                            ))
+                                            .child(self.button(
+                                                "agent-open-settings",
+                                                "Open Lever Settings",
+                                                settings,
+                                                true,
+                                                p,
+                                                cx,
+                                            )),
+                                        None => row.child(self.primary_button(
+                                            "agent-open-settings",
+                                            "Open Lever Settings",
+                                            settings,
+                                            true,
+                                            p,
+                                            cx,
+                                        )),
                                     },
-                                    true,
-                                    p,
-                                    cx,
-                                )),
-                        ),
-                ),
-            );
+                                ),
+                            ),
+                    ),
+                );
             if !split && state.list_view() && !controller.project.saved.is_empty() {
                 body = body.child(self.thread_rows(&controller, None, p, window, cx));
             }
@@ -931,6 +954,14 @@ impl Render for AgentSurface {
                     "No harness is on",
                     "You can keep editing. Turn on a harness in Lever Settings to send.".into(),
                 )
+            } else if let Some(harness) = state.no_harness_signed_in() {
+                (
+                    "No harness is signed in",
+                    format!(
+                        "Sign in to {} below to send. You can write your message now, and it stays here.",
+                        harness.config.name
+                    ),
+                )
             } else if let Some(reason) = state.missing_model().map(str::to_string) {
                 ("No Model available", reason)
             } else {
@@ -939,11 +970,13 @@ impl Render for AgentSurface {
                     "The Agent can ask for window titles and app names. It needs your permission to read the clipboard or see your screen.".into(),
                 )
             };
-            let hints = state.configured() && !state.mode_locked() && state.missing_model().is_none();
+            let signed_out = state.no_harness_signed_in().is_some();
+            let hints = state.configured() && !state.mode_locked() && state.missing_model().is_none() && !signed_out;
 
             let show_model_actions = !state.in_side()
                 && state.connected()
                 && !state.no_harness()
+                && !signed_out
                 && (state.missing_model().is_some() || state.no_models_available());
             let (commands, sharing) = hints
                 .then(|| self.start_actions(&controller, short, p, window, cx))
@@ -1912,6 +1945,9 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.model.read(cx).agent.confirming_repeat() {
                     cx.stop_propagation();
                     this.action(ThreadAction::CancelRepeat, w, cx);
+                } else if key == "escape" && this.model.read(cx).agent.confirming_retry() {
+                    cx.stop_propagation();
+                    this.action(ThreadAction::CancelRetry, w, cx);
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
                     cx.stop_propagation();
                     this.action(ThreadAction::CancelPromotion, w, cx);

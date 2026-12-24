@@ -18,8 +18,8 @@ use agent_client_protocol_schema::v1::{
     Error as AcpError, ErrorCode, Implementation, PermissionOption, ToolCallUpdateFields, ToolKind,
 };
 use crowbar_protocol::lever::{
-    ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
-    HarnessKind, expand_tilde_from, instance_sign_in_hint,
+    ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, FailureCause,
+    HarnessInstanceConfig, HarnessKind, expand_tilde_from, instance_sign_in_hint,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const KIND: HarnessKind = HarnessKind::Antigravity;
+const NETWORK_NOTICE: &str = "⚠ There was a network issue connecting to the server, please try again.";
 
 fn builtin_instance() -> HarnessInstanceConfig {
     HarnessInstanceConfig {
@@ -212,6 +213,10 @@ impl AcpDialect for AntigravityDialect {
             return hint;
         }
         error.message
+    }
+
+    fn failure_notice(&self, text: &str) -> Option<FailureCause> {
+        (text.trim() == NETWORK_NOTICE).then_some(FailureCause::Unreachable)
     }
 
     fn requires_mode_confirmation(&self) -> bool {

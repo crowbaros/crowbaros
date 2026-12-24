@@ -52,7 +52,7 @@ pub(crate) mod testing {
 
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    Departing, EffortSelector, EffortTarget, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities,
+    Departing, EffortSelector, EffortTarget, ExternalSession, Failure, FirstTitleTiming, Harness, HarnessCapabilities,
     HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
 use crate::harness_process::HarnessProcess;
@@ -183,7 +183,8 @@ pub(super) struct PromptCalls {
     stopping: bool,
     worker_statuses: HashMap<String, ToolCallStatus>,
     empty_calls: HashSet<String>,
-    cancel_reason: Option<String>,
+    cancel_reason: Option<Failure>,
+    notice: Option<Failure>,
 }
 
 pub(super) enum PendingRpc {
@@ -568,22 +569,31 @@ impl AcpHarness {
         if value["method"] == "session/update" && u["sessionUpdate"] == "available_commands_update" {
             return false;
         }
-        if checking
-            && value["method"] == "session/update"
+        let root_update = value["method"] == "session/update"
             && self.dialect.extract_child_meta(u).is_none()
-            && self.dialect.extract_child_meta(params).is_none()
+            && self.dialect.extract_child_meta(params).is_none();
+        let session = params["sessionId"].as_str();
+        let own_session = session.is_some_and(|id| self.session_to_thread.contains_key(id))
+            || self.pending.values().any(
+                |rpc| matches!(rpc, PendingRpc::ResumeReview { session_id, .. } if session == Some(session_id.as_str())),
+            );
+        if own_session
+            && root_update
+            && let Some(review) = self.session_modes.review.as_ref()
+            && review.keeps_selections(u)
+        {
+            return false;
+        }
+        if checking
+            && root_update
             && let Some(review) = self.session_modes.review.as_ref()
             && review.check_update(params)
         {
             return false;
         }
         let allowed = !checking
-            && value["method"] == "session/update"
-            && self.dialect.extract_child_meta(u).is_none()
-            && self.dialect.extract_child_meta(params).is_none()
-            && params["sessionId"]
-                .as_str()
-                .is_some_and(|id| self.session_to_thread.contains_key(id))
+            && root_update
+            && session.is_some_and(|id| self.session_to_thread.contains_key(id))
             && match u["sessionUpdate"].as_str() {
                 Some("agent_message_chunk" | "agent_thought_chunk" | "usage_update" | "session_info_update") => true,
                 Some("tool_call" | "tool_call_update") => self

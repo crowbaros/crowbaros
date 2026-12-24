@@ -71,10 +71,6 @@ impl AgentState {
         self.thread_mark = mark;
     }
 
-    pub(crate) fn set_models_chosen_for_test(&mut self, chosen: bool) {
-        self.models_chosen = chosen;
-    }
-
     pub(crate) fn set_no_harness_for_test(&mut self, no_harness: bool) {
         self.no_harness = no_harness;
     }

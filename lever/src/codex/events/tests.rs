@@ -622,7 +622,7 @@ fn on_writable_epipe_during_fork_discard_preserves_verification_error() {
             events.as_slice(),
             [
                 Event::UnknownUpdate { plain_text, .. },
-                Event::SessionFailed { turn: 1, message, .. },
+                Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. },
                 Event::Exited
             ] if plain_text.contains("ended before confirming") && message == "original fork failure"
         ),
@@ -938,7 +938,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
         codex.protocol.events.as_slice(),
         [
             Event::UnknownUpdate { plain_text, .. },
-            Event::SessionFailed { turn: 2, message, .. }
+            Event::SessionFailed { turn: 2, failure: crate::harness::Failure { message, .. }, .. }
         ] if plain_text.contains("did not archive") && message == "second failure"
     ));
 
@@ -971,7 +971,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
                 codex.protocol.events.as_slice(),
                 [
                     Event::UnknownUpdate { plain_text, .. },
-                    Event::SessionFailed { turn: 3, message, .. }
+                    Event::SessionFailed { turn: 3, failure: crate::harness::Failure { message, .. }, .. }
                 ] if plain_text.contains("did not archive") && message == "malformed archive"
             ),
             "{bad_result} {:?}",
@@ -1004,7 +1004,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
         codex.protocol.events.as_slice(),
         [
             Event::AccessChanged { .. },
-            Event::SessionFailed { turn: 4, message, .. },
+            Event::SessionFailed { turn: 4, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message == "owned by sibling"
     ));
@@ -1042,7 +1042,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
             .protocol
             .events
             .iter()
-            .any(|e| matches!(e, Event::SessionFailed { turn: 5, message, .. } if message == "access changed"))
+            .any(|e| matches!(e, Event::SessionFailed { turn: 5, failure: crate::harness::Failure { message, .. }, .. } if message == "access changed"))
     );
 
     codex.protocol.events.clear();
@@ -1150,7 +1150,7 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
     assert!(matches!(
         codex.protocol.events.as_slice(),
         [
-            Event::SessionFailed { turn: 1, message, .. },
+            Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message.contains("changed settings before identifying")
     ));
@@ -1183,7 +1183,7 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
         codex.protocol.events.as_slice(),
         [
             Event::UnknownUpdate { plain_text, .. },
-            Event::SessionFailed { turn: 2, message, .. },
+            Event::SessionFailed { turn: 2, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if plain_text.contains("in time") && message.contains("started a helper")
     ));
@@ -1215,7 +1215,7 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
     assert!(!codex.protocol.discard_timed_out());
     assert!(matches!(
         codex.protocol.events.as_slice(),
-        [Event::SessionFailed { turn: 1, message, .. }] if message == "original fork failure"
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == "original fork failure"
     ));
     codex.protocol.events.clear();
     assert!(!codex.has_pending_events());
@@ -1302,7 +1302,7 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
         codex.protocol.events.as_slice(),
         [
             Event::AccessChanged { .. },
-            Event::SessionFailed { turn: 1, message, .. },
+            Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message == "access violated"
     ));
@@ -1407,7 +1407,8 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
     assert!(codex.protocol.background_archives.is_empty());
     codex.protocol.turn_id = None;
 
-    codex.protocol.child_turns.insert("child-1".into(), "turn-1".into());
+    let helper = crate::codex::HelperTurn::new("turn-1", None);
+    codex.protocol.child_turns.insert("child-1".into(), helper);
     assert!(!codex.archive_orphan_session("orphan-during-child-turn"));
     assert!(codex.protocol.background_archives.is_empty());
     codex.protocol.child_turns.clear();
@@ -1591,7 +1592,7 @@ fn resolve_fork_discard_on_expired_deadline_uses_background_or_deferred_archive(
     ));
     assert!(matches!(
         codex.protocol.events.as_slice(),
-        [Event::SessionFailed { turn: 1, message, .. }] if message == "original fork failure"
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == "original fork failure"
     ));
     finish_departing(Box::new(codex).stop());
     let lines: Vec<Value> = std::fs::read_to_string(&bg_out)
@@ -1625,7 +1626,7 @@ fn resolve_fork_discard_on_expired_deadline_uses_background_or_deferred_archive(
         codex.protocol.events.as_slice(),
         [
             Event::AccessChanged { .. },
-            Event::SessionFailed { turn: 2, message, .. },
+            Event::SessionFailed { turn: 2, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message == "access violated"
     ));
@@ -1672,7 +1673,7 @@ fn timed_out_unflushed_archiving_preserves_archive_without_dropping_or_killing()
     assert!(codex.own_session_ids().contains(&"fork-unflushed-bg".to_string()));
     assert!(matches!(
         codex.protocol.events.as_slice(),
-        [Event::SessionFailed { turn: 1, message, .. }] if message == "original fork failure"
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == "original fork failure"
     ));
     finish_departing(Box::new(codex).stop());
     let lines: Vec<Value> = std::fs::read_to_string(&bg_out)
@@ -1707,7 +1708,7 @@ fn timed_out_unflushed_archiving_preserves_archive_without_dropping_or_killing()
         codex.protocol.events.as_slice(),
         [
             Event::AccessChanged { .. },
-            Event::SessionFailed { turn: 2, message, .. },
+            Event::SessionFailed { turn: 2, failure: crate::harness::Failure { message, .. }, .. },
             Event::Exited
         ] if message == "access violated"
     ));
@@ -2056,7 +2057,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     assert!(codex.has_pending_events());
     assert!(matches!(
         codex.on_readable().as_slice(),
-        [Event::SessionFailed { turn: 1, message, .. }] if message == crate::harness::review_failure::DESKTOP
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::review_failure::DESKTOP
     ));
     assert_eq!(codex.next_timeout(), None);
     finish_departing(Box::new(codex).stop());
@@ -2227,4 +2228,92 @@ fn an_image_codex_generated_is_not_one_it_viewed() {
         true,
     );
     assert!(p.events.is_empty());
+}
+
+#[test]
+fn only_a_helpers_own_turn_says_that_it_works_and_how_it_ended() {
+    let statuses = [
+        (None, None),
+        (Some("pendingInit"), None),
+        (Some("running"), None),
+        (Some("completed"), Some("done")),
+        (Some("errored"), Some("failed")),
+        (Some("notFound"), Some("failed")),
+        (Some("interrupted"), Some("stopped")),
+        (Some("shutdown"), Some("stopped")),
+    ];
+    for (status, ending) in statuses {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(1);
+        codex.protocol.turn_id = Some("turn".into());
+        let states = |codex: &mut Codex| -> Vec<Option<String>> {
+            let updated = |event| match event {
+                Event::SubagentUpdated { state, .. } => Some(state),
+                _ => None,
+            };
+            codex.protocol.events.drain(..).filter_map(updated).collect()
+        };
+        let named = |codex: &mut Codex, id: &str, helper: &str| {
+            let agents = status.map_or(json!({}), |status| json!({helper:{"status":status}}));
+            let item = json!({"type":"collabAgentToolCall","id":id,"receiverThreadIds":[helper],"agentsStates":agents});
+            codex.notification("item/started", &json!({"threadId":"main","turnId":"turn","item":item}));
+        };
+        let ending = ending.map(str::to_owned);
+        let working = Some("working".to_owned());
+
+        named(&mut codex, "1", "unheard");
+        assert_eq!(
+            states(&mut codex),
+            Vec::from_iter(ending.clone().map(Some)),
+            "{status:?}"
+        );
+
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"work"}}));
+        named(&mut codex, "2", "helper");
+        assert_eq!(states(&mut codex), [ending.or(working.clone())], "{status:?}");
+
+        let ended = json!({"threadId":"helper","turn":{"id":"work","status":"failed","error":{"message":"No"}}});
+        codex.notification("turn/completed", &ended);
+        assert_eq!(states(&mut codex), [Some("failed".to_owned())], "{status:?}");
+        named(&mut codex, "3", "helper");
+        let again = json!({"thread":{"id":"helper","parentThreadId":"main"}});
+        codex.notification("thread/started", &again);
+        assert_eq!(states(&mut codex), [None::<String>; 0], "{status:?}");
+
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"more"}}));
+        assert_eq!(states(&mut codex), [working], "{status:?}");
+    }
+}
+
+#[test]
+fn a_helper_that_ends_before_codex_names_it_keeps_that_end() {
+    let ends = [("completed", "done"), ("interrupted", "stopped"), ("failed", "failed")];
+    for ((status, state), named) in ends.into_iter().flat_map(|end| [(end, true), (end, false)]) {
+        let mut codex = test_codex("cat >/dev/null", None);
+        codex.protocol.session = Some("main".into());
+        codex.protocol.turn = Some(1);
+        codex.protocol.turn_id = Some("turn".into());
+        codex.notification("turn/started", &json!({"threadId":"helper","turn":{"id":"work"}}));
+        let ended = json!({"id":"work","status":status,"error":{"message":"No"}});
+        codex.notification("turn/completed", &json!({"threadId":"helper","turn":ended}));
+        assert!(codex.protocol.events.is_empty());
+        if named {
+            codex.notification(
+                "thread/started",
+                &json!({"thread":{"id":"helper","parentThreadId":"main","agentNickname":"Ada"}}),
+            );
+        } else {
+            let item = json!({"type":"collabAgentToolCall","id":"1","receiverThreadIds":["helper"],
+                "agentsStates":{"helper":{"status":"pendingInit"}}});
+            codex.notification("item/started", &json!({"threadId":"main","turnId":"turn","item":item}));
+        }
+        let updated = |event| match event {
+            Event::SubagentUpdated { state, error, .. } => Some((state, error.is_some())),
+            _ => None,
+        };
+        let told: Vec<_> = codex.protocol.events.drain(..).filter_map(updated).collect();
+        assert_eq!(told, [(Some(state.to_owned()), state == "failed")], "{status} {named}");
+        assert!(codex.protocol.child_turns.is_empty());
+    }
 }

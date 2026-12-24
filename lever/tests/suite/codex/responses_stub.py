@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """A scripted Model for the real Codex CLI, on the Responses API.
 
-Usage: responses_stub.py plain|code-mode CALLS
+Usage: responses_stub.py plain|code-mode CALLS [PORT]
 
 Prints its loopback port, then answers each request with the next tool call in
 CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge, or for
-Codex itself with `"native": true`. One with `"side": true` is made only in a
-Side, on the parent its instructions name. A call named `offered` lists the
-tools the Model was given instead. After the last one, its answer is a JSON
-list of what each tool said. Codex lists no
+Codex itself with `"native": true` and the `"namespace"` it has, if any. One
+with `"side": true` is made only in a Side, on the parent its instructions name.
+A call named `offered` lists the tools the Model was given instead. After the
+last one, its answer is a JSON list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
 says so when Codex and the wanted style differ. "Which speed?" is answered with
-the service tier the request asks for.
+the service tier the request asks for. A helper told to `Keep looking` runs one
+short command after another. `HELPER` in an argument is the helper that the
+first call started.
 """
 import http.server
 import json
@@ -53,16 +55,22 @@ def reply(request):
     beside = re.search(r"alongside thread (t-\w+)", json.dumps(request["input"]))
     calls = [call for call in CALLS if beside or not call.get("side")]
     turn = len(outputs)
+    if any(item.get("role") == "user" and "Keep looking" in json.dumps(item) for item in request["input"]):
+        return {"type": "function_call", "id": f"look-{turn}", "call_id": f"look-{turn}", "name": "exec_command",
+                "arguments": json.dumps({"cmd": "sleep 1"})}
     offered = list(names(request.get("tools", [])))
     if turn == len(calls):
         return message(json.dumps([said(item) for item in outputs] + ([] if CODE_MODE else [json.dumps(offered)])))
     call = calls[turn]
     parent = {"thread_id": beside[1]} if call.get("side") and not call.get("native") else {}
     arguments = json.dumps({**call["arguments"], **parent})
+    if '"HELPER"' in arguments:
+        arguments = arguments.replace("HELPER", json.loads(said(outputs[0]))["agent_id"])
     native = call.get("native", False)
     if not CODE_MODE:
         return {"type": "function_call", "id": f"item-{turn}", "call_id": f"call-{turn}",
-                **({} if native else {"namespace": "mcp__crowbar"}), "name": call["name"], "arguments": arguments}
+                "namespace": call.get("namespace") if native else "mcp__crowbar",
+                "name": call["name"], "arguments": arguments}
     tool = call["name"] if native else f"mcp__crowbar__{call['name']}"
     script = f"text(JSON.stringify(await tools.{tool}({arguments})));"
     if call["name"] == "offered":
@@ -90,6 +98,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode())
 
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[3]) if len(sys.argv) > 3 else 0), Handler)
 print(server.server_port, flush=True)
 server.serve_forever()

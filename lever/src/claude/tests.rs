@@ -813,6 +813,19 @@ fn writes_and_cleans_private_0600_mcp_config_and_scrubs_env() {
 }
 
 #[test]
+fn claude_code_keeps_the_chosen_model_unless_the_instance_says_otherwise() {
+    let kept = |env: &[(String, String)]| {
+        let (set, _) = super::transport::prepare_spawn_env(env, Some("t-1"), None, false);
+        set.into_iter()
+            .find(|(name, _)| name == "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK")
+            .map(|(_, value)| value)
+    };
+    assert_eq!(kept(&[]).as_deref(), Some("1"));
+    let own = [("CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK".to_owned(), "0".to_owned())];
+    assert_eq!(kept(&own).as_deref(), Some("0"));
+}
+
+#[test]
 fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
     use super::*;
     use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions};
@@ -931,7 +944,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
     );
     assert!(matches!(
         thr_events.as_slice(),
-        [HarnessEvent::SessionFailed { message, .. }] if message.contains("2.1.200")
+        [HarnessEvent::SessionFailed { failure: crate::harness::Failure { message, .. }, .. }] if message.contains("2.1.200")
     ));
     assert!(thr_h.pending_session.is_none());
     assert!(!thr_h.resuming_existing);
@@ -1466,6 +1479,50 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
 }
 
 #[test]
+fn a_program_that_cannot_be_executed_fails_the_turn_as_missing() {
+    use super::*;
+    use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions};
+    use crowbar_protocol::lever::HarnessKind;
+
+    let cfg = HarnessConfig {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        program: "/dev/null".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::ClaudeCode,
+    };
+    let options = HarnessLaunchOptions {
+        session_continuation_key: None,
+        sensitive_env: Vec::new(),
+        thread_id: Some("t-gone".into()),
+        cgroup_dir: None,
+        mcp_server: None,
+        wayland_display: None,
+        free_hosted_models: false,
+        background_compaction: None,
+        prompt_suggestions: false,
+        desktop_assignment: false,
+        review: None,
+        review_home: None,
+        image_generation: None,
+        unsaved: false,
+    };
+    let mut h = ClaudeHarness::spawn_with_options(&cfg, options).unwrap();
+    h.ensure_session("t-gone", 1, "/", None, &[]);
+    let failure = match h.pending_events.pop_back() {
+        Some(HarnessEvent::SessionFailed { failure, .. }) => failure,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        failure.cause,
+        Some(crowbar_protocol::lever::FailureCause::HarnessMissing)
+    );
+    assert!(failure.message.starts_with("could not start harness"), "{failure:?}");
+}
+
+#[test]
 fn format_exit_plan_mode_normalizes_tracked_plan_path() {
     let tracked = HashMap::from([("/tmp/plans/p.md".to_string(), "Normalized plan body".to_string())]);
     let (_, body) = format_exit_plan_mode(
@@ -1680,7 +1737,7 @@ fn claude_review_refuses_extra_arguments_before_starting_the_cli() {
     harness.ensure_session("review", 1, "/tmp", None, &[]);
     assert!(harness.transport.is_none());
     assert!(
-        matches!(harness.pending_events.back(), Some(HarnessEvent::SessionFailed {message, ..}) if message.contains("extra arguments"))
+        matches!(harness.pending_events.back(), Some(HarnessEvent::SessionFailed {failure: crate::harness::Failure { message, .. }, .. }) if message.contains("extra arguments"))
     );
 }
 

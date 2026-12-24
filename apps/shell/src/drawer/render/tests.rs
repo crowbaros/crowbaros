@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    View, WaitTone, bar_offers_new_thread, failure_summary, instance_trouble, model_matches, offers_send_again,
-    title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line,
+    View, WaitTone, bar_offers_new_thread, failure_summary, instance_trouble, model_matches, title_adds_to_path,
+    wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line,
 };
 use crate::agent;
 use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
@@ -155,6 +155,8 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
@@ -260,67 +262,6 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
         "A wait came: Process 4182 (npm) ends"
     );
     assert_eq!(wait_came_line("something else"), "A wait the Agent set came");
-}
-
-#[test]
-fn a_failed_newest_turn_offers_to_send_its_message_again() {
-    let failed = Turn {
-        tasks: Vec::new(),
-        turn: 3,
-        message: "Find the backup".into(),
-        shares: Vec::new(),
-        images: Vec::new(),
-        documents: Vec::new(),
-        delegate: None,
-        acts: Vec::new(),
-        thoughts: Vec::new(),
-        compactions: Vec::new(),
-        notes: Vec::new(),
-        requests: Vec::new(),
-        share_requests: Vec::new(),
-        subagents: Vec::new(),
-        mode: None,
-        answer: String::new(),
-        state: TurnState::Failed("overloaded".into()),
-        started: None,
-        ended: None,
-        from_harness: false,
-        from_wait: false,
-        from_task: false,
-        assignment: None,
-        changes: None,
-        cut_message: None,
-        cut_answer: None,
-        videos: Vec::new(),
-        steered: Vec::new(),
-        queued: Vec::new(),
-    };
-    assert!(offers_send_again(&failed, true, true, ""));
-    let from_wait = Turn {
-        from_wait: true,
-        ..failed.clone()
-    };
-    assert!(!offers_send_again(&from_wait, true, true, ""));
-    let from_task = Turn {
-        from_task: true,
-        ..failed.clone()
-    };
-    assert!(!offers_send_again(&from_task, true, true, ""));
-    assert!(!offers_send_again(&failed, false, true, ""));
-    assert!(!offers_send_again(&failed, true, false, ""));
-    assert!(!offers_send_again(&failed, true, true, "something else"));
-    let harness = Turn {
-        from_harness: true,
-        from_wait: false,
-        from_task: false,
-        ..failed.clone()
-    };
-    assert!(!offers_send_again(&harness, true, true, ""));
-    let done = Turn {
-        state: TurnState::Done,
-        ..failed.clone()
-    };
-    assert!(!offers_send_again(&done, true, true, ""));
 }
 
 #[test]
@@ -894,6 +835,8 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
@@ -916,81 +859,6 @@ fn docked_ask_hidden_when_picker_or_share_menu_open() {
     assert!(!docked_ask_visible(true, false));
     assert!(!docked_ask_visible(false, true));
     assert!(!docked_ask_visible(true, true));
-}
-
-#[test]
-fn send_again_is_hidden_while_confirming_or_answering() {
-    use super::can_offer_send_again;
-    use crate::agent::PendingQuestionSnapshot;
-    use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
-
-    let mut snap = crate::agent::AgentController::new(true).render_snapshot();
-    snap.state.set_thread_for_test(Some("t-1".into()));
-    snap.state.set_connected_for_test(true);
-    snap.state.set_models_chosen_for_test(true);
-    assert!(can_offer_send_again(&snap));
-
-    snap.pending_question = Some(PendingQuestionSnapshot {
-        thread: "thread".into(),
-        request_id: "req-q".into(),
-        question_index: 0,
-        question_count: 1,
-        active_question: RequestQuestion {
-            id: "q-1".into(),
-            header: Some("Choice".into()),
-            prompt: "Pick one".into(),
-            options: vec![RequestQuestionOption {
-                id: "opt-1".into(),
-                label: "A".into(),
-                description: None,
-                preview: None,
-            }],
-            multi_select: false,
-        },
-        selected_options: Vec::new(),
-        custom_answer: String::new(),
-        input_notice: None,
-        collapsed: false,
-        can_advance: false,
-        is_last_question: true,
-        is_complete: false,
-        sending: false,
-        dismissible: true,
-    });
-    assert!(!can_offer_send_again(&snap));
-
-    snap.pending_question = None;
-    snap.confirm_promotion = true;
-    assert!(!can_offer_send_again(&snap));
-    snap.confirm_promotion = false;
-    assert!(can_offer_send_again(&snap));
-    snap.staged_quotes.push(crate::agent::StagedQuote {
-        id: 1,
-        preview: "excerpt".into(),
-        markdown: "excerpt".into(),
-        is_code: false,
-        code_language: None,
-        comment: "note".into(),
-        source: None,
-        images: Vec::new(),
-    });
-    assert!(!can_offer_send_again(&snap));
-    snap.staged_quotes.clear();
-    assert!(can_offer_send_again(&snap));
-    snap.clipboard_share = agent::ClipboardShareMode::Once;
-    assert!(!can_offer_send_again(&snap));
-    snap.clipboard_share = agent::ClipboardShareMode::Off;
-    snap.visual_share = agent::VisualShareMode::Once(agent::VisualShareTarget::Display("display".into()));
-    assert!(!can_offer_send_again(&snap));
-    snap.visual_share = agent::VisualShareMode::Off;
-    snap.staged_delegate = Some(crowbar_protocol::lever::TurnDelegate {
-        tools: None,
-        instance: "codex".into(),
-        name: "Codex".into(),
-        model: "gpt-5.4".into(),
-        effort: "high".into(),
-    });
-    assert!(!can_offer_send_again(&snap));
 }
 
 #[test]
@@ -5264,10 +5132,7 @@ fn send_waits_for_an_access_choice_after_a_harness_change(cx: &mut gpui::TestApp
             assert_eq!(m.agent.state().shown_mode().as_deref(), Some(mode));
             assert_eq!(m.agent.current_draft(), "Continue");
             assert!(!m.agent.state().sending());
-            assert_eq!(
-                super::can_offer_send_again(&m.agent.render_snapshot()),
-                shortcut.is_some()
-            );
+            assert_eq!(m.agent.render_snapshot().send_blocker().is_none(), shortcut.is_some());
         });
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         let (_, send) = tree
@@ -5920,200 +5785,6 @@ fn inline_review_rows_open_the_selected_child_and_keep_focus(cx: &mut gpui::Test
         assert!(model.read(cx).agent.render_snapshot().place.unwrap().composer);
         assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
     });
-}
-
-#[gpui::test]
-fn failed_turn_keeps_the_whole_diagnostic_and_offers_only_usable_actions(cx: &mut gpui::TestAppContext) {
-    cx.update(crate::ui::bind_keys);
-    use crate::agent::wire::parse_agent_event;
-    use gpui::{px, size};
-    use serde_json::json;
-    let model = review_drawer(cx);
-    let error = "Cannot read /tmp/example";
-    model.update(cx, |m, _| {
-        m.agent.handle_event(
-            parse_agent_event(&json!({
-                "reply":"resumed","thread":"parent","turns":[
-                    {"turn":1,"message":"Read this","state":"failed","error":error}
-                ]
-            }))
-            .unwrap(),
-        );
-    });
-    let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
-    win.simulate_resize(size(px(360.), px(720.)));
-    win.run_until_parked();
-    let has = |win: &mut gpui::VisualTestContext, label: &str| {
-        crowbar_ui::capture_window_tree(win)
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|(_, n)| n.label() == Some(label))
-    };
-    assert!(has(win, "Show technical details"));
-    assert!(has(win, "Send again"));
-    assert!(has(win, "Choose model"));
-    assert!(!has(win, error));
-    click_drawer_control(&view, win, "failure-details:1");
-    assert!(has(win, "Hide technical details"));
-    assert!(has(win, error));
-    click_drawer_control(&view, win, "failure-details:1");
-    assert!(!has(win, error));
-    focus_button(win, "Show technical details");
-    press_and_hold(win, "enter");
-    assert!(has(win, "Hide technical details"));
-    assert!(has(win, error));
-    press_and_hold(win, "space");
-    assert!(!has(win, error));
-    focus_button(win, "Choose model");
-    press_and_hold(win, "space");
-    assert!(view.read_with(win, |v, _| v.picker_open));
-    win.simulate_keystrokes("escape");
-    assert!(!view.read_with(win, |v, _| v.picker_open));
-    click_drawer_control(&view, win, "choose-model:1");
-    assert!(view.read_with(win, |v, _| v.picker_open));
-    win.update(|w, cx| {
-        view.update(cx, |v, cx| {
-            v.close_picker(false, w, cx);
-            v.input.update(cx, |i, cx| i.set_text("A new question", cx));
-        });
-    });
-    win.run_until_parked();
-    assert!(!has(win, "Send again"));
-    assert!(!has(win, "Choose model"));
-    assert!(has(win, "Show technical details"));
-    win.update(|w, cx| {
-        view.update(cx, |v, cx| v.send_again(Some("parent"), 1, w, cx));
-        let controller = &view.read(cx).model.read(cx).agent;
-        assert_eq!(controller.current_draft(), "A new question");
-        assert!(!controller.state().sending());
-    });
-}
-
-#[gpui::test]
-fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mut gpui::TestAppContext) {
-    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
-    use serde_json::json;
-    let model = review_drawer(cx);
-    model.update(cx, |m, _| {
-        m.agent
-            .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
-    });
-    let surface = model.clone();
-    let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
-    let mut turns = Vec::new();
-    for (turn, message, origin) in [
-        (1, "Review the tests", None),
-        (2, "Look at the failure case", None),
-        (3, "Count the passing tests", Some("research")),
-    ] {
-        turns.push(json!({"turn":turn,"message":message,"origin":origin,"state":"failed","error":"Session ended"}));
-        model.update(win, |m, _| {
-            m.agent.handle_event(
-                parse_agent_event(&json!({
-                    "reply":"resumed","thread":"child",
-                    "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
-                    "turns":turns
-                }))
-                .unwrap(),
-            );
-        });
-        win.update(|w, _| w.refresh());
-        win.run_until_parked();
-        let tree = crowbar_ui::capture_window_tree(win).unwrap();
-        assert_eq!(
-            tree.nodes
-                .iter()
-                .any(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some("Send again")),
-            turn == 2
-        );
-        assert!(!tree.nodes.iter().any(|(_, node)| node.label() == Some("Choose model")));
-        assert!(
-            !tree
-                .nodes
-                .iter()
-                .any(|(_, node)| node.label() == Some("Choose a different model"))
-        );
-        view.read_with(win, |v, _| {
-            let frame = v.frame.borrow();
-            assert!(!frame.controls.iter().any(|(id, _, _)| id == "send-again:1"));
-            assert_eq!(frame.controls.iter().any(|(id, _, _)| id == "send-again:2"), turn == 2);
-            assert!(!frame.controls.iter().any(|(id, _, _)| id == "send-again:3"));
-        });
-    }
-}
-
-#[gpui::test]
-fn send_again_preserves_persisted_delegate_on_failed_turn(cx: &mut gpui::TestAppContext) {
-    use crate::agent::wire::parse_agent_event;
-    use crowbar_protocol::lever::TurnDelegate;
-    use gpui::px;
-    use serde_json::json;
-
-    let expected = TurnDelegate {
-        tools: None,
-        instance: "codex".into(),
-        name: "Codex".into(),
-        model: "gpt-5.4".into(),
-        effort: "high".into(),
-    };
-    let model = review_drawer(cx);
-    let surface = model.clone();
-    let (_view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
-    model.update(win, |m, _| {
-        m.agent.handle_event(
-            parse_agent_event(&json!({
-                "reply": "resumed",
-                "thread": "parent",
-                "turns": [{
-                    "turn": 1,
-                    "message": "Check parser edge cases",
-                    "state": "failed",
-                    "error": "Session ended",
-                    "delegate": expected,
-                }]
-            }))
-            .unwrap(),
-        );
-    });
-    win.update(|w, _| w.refresh());
-    win.run_until_parked();
-
-    let scale = win.update(|w, _| f64::from(w.scale_factor()));
-    let tree = crowbar_ui::capture_window_tree(win).unwrap();
-    assert!(!tree.nodes.iter().any(|(_, node)| node.label() == Some("Choose model")));
-    assert!(
-        !tree
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Choose a different model"))
-    );
-    let (_, button) = tree
-        .nodes
-        .iter()
-        .find(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some("Send again"))
-        .expect("Send again button should render on failed turn");
-    let bounds = button.bounds().expect("Send again button bounds");
-    let mid = |a: f64, b: f64| px((a.midpoint(b) / scale) as f32);
-    win.simulate_click(
-        gpui::point(mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1)),
-        Default::default(),
-    );
-    win.run_until_parked();
-
-    let (sending, staged_delegate) = model.read_with(win, |m, _| {
-        let snap = m.agent.render_snapshot();
-        (snap.state.sending(), snap.staged_delegate)
-    });
-    assert!(sending, "clicking Send again must submit the retry");
-    assert_eq!(
-        staged_delegate,
-        Some(expected),
-        "Send again must preserve the failed turn's persisted delegate"
-    );
 }
 
 #[gpui::test]
@@ -11761,6 +11432,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
 }
 
 mod projects;
+mod retry;
 mod spelling;
 
 #[gpui::test]

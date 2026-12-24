@@ -340,7 +340,14 @@ pub(crate) enum ThreadAction {
         thread: String,
         what: CopyWhat,
     },
-    SignIn,
+    SignIn(Option<String>),
+    AskRetry(u64),
+    CancelRetry,
+    RetryTurn {
+        turn: u64,
+        repeat: bool,
+    },
+    ContinueTurn(u64),
     OpenSettings {
         page: Option<String>,
     },

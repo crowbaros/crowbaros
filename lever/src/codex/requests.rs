@@ -236,7 +236,7 @@ impl Codex {
             options,
             questions: prompts,
         };
-        let current = (child && p.child_turns.get(sid).is_some_and(|id| params["turnId"] == *id))
+        let current = (child && p.child_turns.get(sid).is_some_and(|turn| params["turnId"] == turn.id))
             || (p.session.as_deref() == Some(sid)
                 && p.turn_id.is_some()
                 && params["turnId"].as_str() == p.turn_id.as_deref());

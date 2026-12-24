@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crowbar_actions::{ActionError, git::CloneField};
-use crowbar_protocol::lever::{RequestLink, TaskSummary};
+use crowbar_protocol::lever::{CONTINUE_MESSAGE, RequestLink, SendRetry, TaskSummary};
 
 use super::super::types::{AgentCommand, RequestView, ThreadSource, request_view};
 use super::*;
@@ -52,7 +52,8 @@ impl AgentController {
                 | ThreadAction::StopWaitingChild(_)
                 | ThreadAction::StopWaitingTurn
                 | ThreadAction::HeaderMenu
-                | ThreadAction::SignIn
+                | ThreadAction::SignIn(_)
+                | ThreadAction::CancelRetry
                 | ThreadAction::OpenSettings { .. }
                 | ThreadAction::Unqueue(_)
                 | ThreadAction::EndWait(_)
@@ -1202,6 +1203,32 @@ impl AgentController {
                 }
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
+            ThreadAction::AskRetry(turn) => {
+                let asks = self.state.retry_offer(turn).is_some_and(|offer| offer.ask.is_some());
+                if !asks {
+                    return false;
+                }
+                self.unfolded.asking_retry = Some(turn);
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
+            ThreadAction::CancelRetry => {
+                if self.unfolded.asking_retry.take().is_some() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                }
+            }
+            ThreadAction::ContinueTurn(turn) => {
+                if self.state.retry_offer(turn).is_none() || !self.composer.current_draft.trim().is_empty() {
+                    return false;
+                }
+                self.unfolded.asking_retry = None;
+                self.set_composer_text(CONTINUE_MESSAGE, effects);
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::RetryTurn { turn, repeat } => {
+                if !self.retry(turn, repeat, effects) {
+                    return false;
+                }
+            }
             ThreadAction::AskRepeat(request) => {
                 if !matches!(
                     request.action,
@@ -1474,10 +1501,13 @@ impl AgentController {
                     self.shares.close_share_menu();
                 }
             }
-            ThreadAction::SignIn => {
+            ThreadAction::SignIn(chosen) => {
                 if self.state.connected()
                     && !self.state.no_harness()
-                    && let Some(id) = self.state.sign_in_instance().map(str::to_owned)
+                    && let Some(id) = match chosen {
+                        Some(id) => self.state.can_sign_in_to(&id).then_some(id),
+                        None => self.state.sign_in_instance().map(str::to_owned),
+                    }
                 {
                     self.state.begin_sign_in();
                     effects.push(AgentEffect::AgentKeyboard(false));
@@ -1931,6 +1961,33 @@ impl AgentController {
 
     fn open_assignment(&self, thread: &str) -> bool {
         self.state.thread() == Some(thread) && self.state.task_parent().is_some() && !self.state.list_view()
+    }
+
+    fn retry(&mut self, turn: u64, repeat: bool, effects: &mut Vec<AgentEffect>) -> bool {
+        let asks = self.state.retry_offer(turn).is_some_and(|offer| offer.ask.is_some());
+        if asks && !repeat {
+            return self.apply_action(ThreadAction::AskRetry(turn), effects);
+        }
+        let (Some(thread), Some(newest)) = (self.state.thread().map(str::to_owned), self.state.turns().last()) else {
+            return false;
+        };
+        let message = newest.message.clone();
+        self.unfolded.asking_retry = None;
+        self.state.begin_sending(&message);
+        let command = AgentCommand::Retry {
+            thread,
+            retry: SendRetry { turn, repeat },
+        };
+        effects.push(if self.resumes_hands() {
+            AgentEffect::ResumeAndSend {
+                grants: Vec::new(),
+                command,
+            }
+        } else {
+            AgentEffect::SendLeverCommand(command)
+        });
+        effects.push(AgentEffect::Focus(FocusTarget::Composer));
+        true
     }
 
     pub(super) fn sync_stopping(&mut self, effects: &mut Vec<AgentEffect>) {

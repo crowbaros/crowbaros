@@ -6,7 +6,9 @@ use super::viewed_images::ViewedRun;
 use super::*;
 use crate::agent::types::pictures_of_run;
 use crowbar_actions::time_format::TimeFormat;
-use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint, message_link};
+use crowbar_protocol::lever::{
+    CompactionState, ForkMessage, ForkPoint, RESULT_WAITS, RetryOffer, TurnFailure, message_link,
+};
 
 pub(crate) fn format_message_time(at: i64, now: i64, format: TimeFormat) -> Option<String> {
     agent::types::format_local_time(at, now, format)
@@ -21,40 +23,18 @@ pub(crate) fn yolo_amber(p: Palette) -> u32 {
 
 pub(super) use crate::tokens::field_fill;
 
-pub(crate) fn can_offer_send_again(controller: &agent::AgentRenderSnapshot) -> bool {
-    controller.send_blocker().is_none()
-        && !controller.confirm_promotion
-        && controller.pending_question.is_none()
-        && controller.pending_ask.is_none()
-        && controller.clipboard_share != ClipboardShareMode::Once
-        && !matches!(controller.visual_share, VisualShareMode::Once(_))
-        && controller.staged_once_use.is_none()
-        && controller.staged_quotes.is_empty()
-        && controller.staged_images.is_empty()
-        && controller.staged_documents.is_empty()
-        && controller.staged_delegate.is_none()
-}
-
-/// Whether a failed turn offers to send its message again: the thread's
-/// newest turn, begun by the person, while a message can be sent and the
-/// message box holds nothing the send would take the place of.
-pub(crate) fn offers_send_again(turn: &agent::Turn, newest: bool, can_send: bool, draft: &str) -> bool {
-    newest
-        && can_send
-        && matches!(turn.state, agent::TurnState::Failed(_))
-        && !turn.from_harness
-        && !turn.from_wait
-        && !turn.from_task
-        && turn.assignment.is_none()
-        && !turn.message.trim().is_empty()
-        && draft.trim().is_empty()
-}
-
-pub(crate) fn retry_available(controller: &AgentRenderSnapshot, turn: &agent::Turn) -> bool {
-    let state = &controller.state;
-    let newest = state.turns().last().is_some_and(|last| last.turn == turn.turn);
-    (turn.turn != 1 || state.task_parent().is_none())
-        && offers_send_again(turn, newest, can_offer_send_again(controller), &controller.draft)
+fn unanswered_summary(turn: &agent::Turn) -> String {
+    let reason = turn.failure.as_ref().and_then(TurnFailure::reason);
+    let lead = if turn.answer.trim().is_empty() {
+        "Not answered."
+    } else {
+        "Not finished."
+    };
+    match (reason, &turn.state) {
+        (Some(reason), _) => format!("{lead} {reason}"),
+        (None, agent::TurnState::Failed(error)) => failure_summary(error),
+        (None, _) => format!("{lead} It was interrupted."),
+    }
 }
 
 pub(crate) fn failure_summary(text: &str) -> String {
@@ -78,9 +58,6 @@ pub(crate) fn failure_summary(text: &str) -> String {
         }
         if lower.contains("timed out") || lower.contains("timeout") {
             return "The turn timed out before it finished.".into();
-        }
-        if lower.contains("authentication") || lower.contains("sign in") || lower.contains("unauthorized") {
-            return "The selected harness needs attention before it can continue.".into();
         }
         return "The Agent could not complete this turn.".into();
     }
@@ -426,6 +403,17 @@ impl AgentSurface {
 
     fn failure_action(
         &self,
+        action: ThreadAction,
+        label: &'static str,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = controls::control_id(&action);
+        self.failure_button(id, label, move |this, w, cx| this.action(action.clone(), w, cx), p, cx)
+    }
+
+    fn failure_button(
+        &self,
         id: String,
         label: &'static str,
         activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -458,24 +446,32 @@ impl AgentSurface {
             .map(|button| activate_button(button, activate, cx))
     }
 
-    fn failed_turn(
+    fn unanswered_turn(
         &self,
         controller: &AgentRenderSnapshot,
         turn: &agent::Turn,
-        error: &str,
         view: &TurnView<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let (p, sel) = (view.palette, view.sel);
         let number = turn.turn;
+        let error = match &turn.state {
+            agent::TurnState::Failed(error) => error.trim(),
+            _ => "",
+        };
         let scope = format!("turn-err-{number}");
-        let summary = failure_summary(error);
-        let details = !error.trim().is_empty() && summary != error.trim();
-        let again = retry_available(controller, turn);
+        let summary = unanswered_summary(turn);
+        let details = !error.is_empty() && summary != error;
+        let again = controller.can_retry(number);
+        let question = turn
+            .retry
+            .as_ref()
+            .and_then(|offer| offer.ask.clone())
+            .filter(|_| again && controller.asking_retry == Some(number));
         let thread = controller.state.thread().unwrap_or_default();
         let disclosure = window.use_keyed_state(format!("failure:{thread}:{number}"), cx, |_, _| false);
-        let expanded = details && *disclosure.read(cx);
+        let expanded = details && question.is_none() && *disclosure.read(cx);
         let mut content = div().w_full().flex().flex_col().gap(px(8.)).child(
             div()
                 .id(SharedString::from(scope.clone()))
@@ -504,55 +500,110 @@ impl AgentSurface {
                     .child(sel.selectable_plain(&key, error.into(), "")),
             );
         }
-        let actions = (again || details).then(|| {
-            let mut actions = div()
-                .id(SharedString::from(format!("failure-actions:{number}")))
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .gap(px(6.));
-            if again {
-                let thread = controller.state.thread().map(str::to_owned);
-                actions = actions.child(self.failure_action(
-                    format!("send-again:{number}"),
-                    "Send again",
-                    move |this, w, cx| this.send_again(thread.as_deref(), number, w, cx),
+        if again && let Some(says) = turn.retry.as_ref().and_then(RetryOffer::leaves_out) {
+            content = content.child(
+                div()
+                    .id("retry-leaves-out")
+                    .role(Role::Label)
+                    .aria_label(says)
+                    .text_color(rgb(p.muted))
+                    .child(says),
+            );
+        }
+        if controller.state.result_waits_behind(number) {
+            content = content.child(
+                div()
+                    .id("result-waits")
+                    .role(Role::Status)
+                    .aria_label(RESULT_WAITS)
+                    .text_color(rgb(p.muted))
+                    .child(RESULT_WAITS),
+            );
+        }
+        let mut actions = div()
+            .id(SharedString::from(format!("failure-actions:{number}")))
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.));
+        if let Some(question) = question {
+            content = content.child(
+                div()
+                    .id("retry-question")
+                    .role(Role::Status)
+                    .aria_label(question.clone())
+                    .child(question.clone()),
+            );
+            let confirm = ThreadAction::RetryTurn {
+                turn: number,
+                repeat: true,
+            };
+            actions = actions
+                .child(
+                    self.failure_action(confirm, "Retry anyway", p, cx)
+                        .aria_description(question),
+                )
+                .when(controller.draft.trim().is_empty(), |row| {
+                    row.child(self.failure_action(ThreadAction::ContinueTurn(number), "Continue instead", p, cx))
+                })
+                .child(self.failure_action(ThreadAction::CancelRetry, "Cancel", p, cx));
+            return failure_card_body(content.into_any_element(), Some(actions), p);
+        }
+        let sign_in = turn
+            .failure
+            .as_ref()
+            .and_then(TurnFailure::sign_in)
+            .filter(|id| controller.state.connected() && controller.state.can_sign_in_to(id))
+            .map(str::to_owned);
+        let any = sign_in.is_some() || again || details;
+        if let Some(id) = sign_in {
+            let control = format!("sign-in:{number}:{id}");
+            let action = ThreadAction::SignIn(Some(id));
+            actions = actions.child(self.failure_button(
+                control,
+                "Sign in",
+                move |this, w, cx| this.action(action.clone(), w, cx),
+                p,
+                cx,
+            ));
+        }
+        if again {
+            let retry = ThreadAction::RetryTurn {
+                turn: number,
+                repeat: false,
+            };
+            actions = actions.child(self.failure_action(retry, "Retry", p, cx));
+            if turn.delegate.is_none() && !controller.state.mode_locked() {
+                actions = actions.child(self.failure_button(
+                    format!("choose-model:{number}"),
+                    "Choose model",
+                    Self::toggle_picker,
                     p,
                     cx,
                 ));
-                if turn.delegate.is_none() && !controller.state.mode_locked() {
-                    actions = actions.child(self.failure_action(
-                        format!("choose-model:{number}"),
-                        "Choose model",
-                        Self::toggle_picker,
-                        p,
-                        cx,
-                    ));
-                }
             }
-            if details {
-                let label = if expanded {
-                    "Hide technical details"
-                } else {
-                    "Show technical details"
-                };
-                actions = actions.child(
-                    self.failure_action(
-                        format!("failure-details:{number}"),
-                        label,
-                        move |_, _, cx| {
-                            disclosure.update(cx, |open, _| *open = !*open);
-                            cx.notify();
-                        },
-                        p,
-                        cx,
-                    )
-                    .aria_expanded(expanded),
-                );
-            }
-            actions
-        });
-        failure_card_body(content.into_any_element(), actions, p)
+        }
+        if details {
+            let label = if expanded {
+                "Hide technical details"
+            } else {
+                "Show technical details"
+            };
+            actions = actions.child(
+                self.failure_button(
+                    format!("failure-details:{number}"),
+                    label,
+                    move |_, _, cx| {
+                        disclosure.update(cx, |open, _| *open = !*open);
+                        cx.notify();
+                    },
+                    p,
+                    cx,
+                )
+                .aria_expanded(expanded),
+            );
+        }
+        failure_card_body(content.into_any_element(), any.then_some(actions), p)
     }
 
     fn turn_button(
@@ -2234,9 +2285,10 @@ impl AgentSurface {
                 .child(icon("chevron-right", p.muted, 13.));
             turn_col = turn_col.child(div().flex().child(self.reveal_thread_button(button, window, cx)));
         }
+        let explained = turn.failure.is_some() || turn.retry.is_some();
         let ended = match &turn.state {
             agent::TurnState::Stopped if !turn.is_background_compaction() => Some("Stopped."),
-            agent::TurnState::Interrupted if !turn.is_background_compaction() => Some("Interrupted."),
+            agent::TurnState::Interrupted if !turn.is_background_compaction() && !explained => Some("Interrupted."),
             _ => None,
         };
         if let Some(ended) = ended {
@@ -2247,8 +2299,9 @@ impl AgentSurface {
                     .child(ended),
             );
         }
-        if let agent::TurnState::Failed(err) = &turn.state {
-            turn_col = turn_col.child(self.failed_turn(controller, turn, err, view, window, cx));
+        if matches!(turn.state, agent::TurnState::Failed(_)) || turn.state == agent::TurnState::Interrupted && explained
+        {
+            turn_col = turn_col.child(self.unanswered_turn(controller, turn, view, window, cx));
         }
         if let Some(mut footer) = live_footer {
             footer.act = footer
@@ -2292,6 +2345,19 @@ impl AgentSurface {
         for queued in &turn.queued {
             use crowbar_protocol::lever::QueuedState;
             let (status, ink) = match queued.state {
+                QueuedState::Queued if controller.state.queue_waits_for_person() => (
+                    if controller
+                        .state
+                        .turns()
+                        .last()
+                        .is_some_and(|newest| newest.retry.is_some())
+                    {
+                        "Waiting, because the last turn did not finish. Retry it or send another message."
+                    } else {
+                        "Waiting, because the last turn did not finish. Send another message to go on."
+                    },
+                    p.muted,
+                ),
                 QueuedState::Queued => ("Queued for a later turn", p.muted),
                 QueuedState::Steering => ("Sending to this turn…", p.muted),
                 QueuedState::Confirming => ("Waiting for delivery confirmation…", p.muted),

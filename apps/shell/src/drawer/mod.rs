@@ -1718,34 +1718,6 @@ impl AgentSurface {
         }
     }
 
-    /// Sends a failed turn's message again, as the person would: the same
-    /// words, sent as the thread's next message.
-    pub(crate) fn send_again(&mut self, thread: Option<&str>, turn: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let controller = self.model.read(cx).agent.render_snapshot();
-        let Some(last) = controller.state.turns().last() else {
-            return;
-        };
-        if thread != controller.state.thread() || turn != last.turn || !render::retry_available(&controller, last) {
-            return;
-        }
-        let message = last.message.clone();
-        self.question_advance_task = None;
-        if let Some(delegate) = last.delegate.clone() {
-            self.dispatch_intent(
-                AgentIntent::Pick(agent::slash::Run::PickDelegate {
-                    prefix: message,
-                    delegate,
-                }),
-                window,
-                cx,
-            );
-        } else {
-            self.dispatch_intent(AgentIntent::DraftChanged(message), window, cx);
-        }
-        self.dispatch_intent(AgentIntent::Enter, window, cx);
-        window.focus(&self.input.focus_handle(cx), cx);
-    }
-
     /// Takes one of the project popup's ways: a new folder from a name, or
     /// a folder already there.
     pub(crate) fn project_pick(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {

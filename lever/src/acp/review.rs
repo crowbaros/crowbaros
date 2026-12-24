@@ -80,7 +80,7 @@ fn failed_for(thread: &str, turn: u64, reason: &str) -> HarnessEvent {
     HarnessEvent::SessionFailed {
         thread_id: thread.to_owned(),
         turn,
-        message: reason.into(),
+        failure: reason.into(),
         no_models: false,
     }
 }
@@ -303,6 +303,10 @@ impl AcpReview {
                             .is_some_and(|choices| choices.iter().filter(|item| item["value"] == expected).count() == 1)
                 })
             })
+    }
+
+    pub(super) fn keeps_selections(&self, update: &Value) -> bool {
+        update["sessionUpdate"] == "config_option_update" && self.selections(update)
     }
 
     pub(super) fn check_update(&self, params: &Value) -> bool {

@@ -109,6 +109,7 @@ pub(super) struct Unfolded {
     pub(super) collapsed_live_footers: HashSet<u64>,
     pub(super) side_choices: Option<usize>,
     pub(super) waits_folded: bool,
+    pub(super) asking_retry: Option<u64>,
     /// The thread's header shows its menu of further actions.
     pub(super) header_menu: bool,
 }
@@ -129,8 +130,14 @@ impl Unfolded {
             collapsed_live_footers: HashSet::new(),
             side_choices: None,
             waits_folded: true,
+            asking_retry: None,
             header_menu: false,
         }
+    }
+
+    pub(super) fn asking_retry(&self, state: &AgentState) -> Option<u64> {
+        self.asking_retry
+            .filter(|turn| state.retry_offer(*turn).is_some_and(|offer| offer.ask.is_some()))
     }
 
     pub(super) fn fold_all(&mut self) {
@@ -146,6 +153,7 @@ impl Unfolded {
         self.pending_subagent = None;
         self.collapsed_live_footers.clear();
         self.side_choices = None;
+        self.asking_retry = None;
         self.waits_folded = true;
         self.header_menu = false;
     }

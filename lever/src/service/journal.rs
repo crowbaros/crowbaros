@@ -71,6 +71,7 @@ impl PendingStop {
 pub(super) struct WriteBehindJournal {
     /// Ends the database did not take, tried again on each wake.
     unsaved_endings: Vec<Ending>,
+    incomplete_turns: BTreeSet<(String, u64)>,
     /// Ends of subagents the database did not take, tried again on each wake.
     unsaved_subagent_endings: Vec<SubagentEnding>,
     /// Ends of requests the database did not take, tried again on each wake.
@@ -98,6 +99,7 @@ impl WriteBehindJournal {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
             || !self.unsaved_request_ends.is_empty()
+            || !self.incomplete_turns.is_empty()
             || !self.stops.is_empty()
             || !self.withdrawals.is_empty()
             || !self.recorded_recoveries.is_empty()
@@ -240,6 +242,15 @@ impl WriteBehindJournal {
             || self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread_id)
     }
 
+    pub(super) fn mark_incomplete(&mut self, thread_id: &str, turn: u64) {
+        self.incomplete_turns.insert((thread_id.to_string(), turn));
+    }
+
+    pub(super) fn save_incomplete(&mut self, store: &Store) {
+        self.incomplete_turns
+            .retain(|(thread, turn)| store.mark_turn_incomplete(thread, *turn).is_err());
+    }
+
     pub(super) fn push_turn_ending(&mut self, thread_id: &str, turn: u64, state: TurnState, error: Option<&str>) {
         self.unsaved_endings.push(Ending {
             thread_id: thread_id.to_string(),
@@ -297,6 +308,7 @@ impl WriteBehindJournal {
                 )
                 .is_err()
         });
+        self.save_incomplete(store);
         if self.unsaved_endings.is_empty() {
             return;
         }
@@ -348,6 +360,9 @@ impl WriteBehindJournal {
                 turn.state = ending.state.clone();
                 turn.error.clone_from(&ending.error);
             }
+        }
+        for turn in &mut record.turns {
+            turn.incomplete |= self.incomplete_turns.contains(&(thread_id.to_string(), turn.turn));
         }
         for end in self.unsaved_request_ends.iter().filter(|e| e.thread_id == thread_id) {
             for turn in &mut record.turns {

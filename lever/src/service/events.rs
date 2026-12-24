@@ -9,12 +9,13 @@ use super::turns::TurnDispatch;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, PeerReply, SWITCH_OFF_SOURCE, ThreadChange,
     TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, commands_wire, default_cwd, efforts_reply, error_reply,
-    models_reply, store_failed, thread_moved, thread_updated, turn_ended, turn_failed,
+    models_reply, store_failed, thread_moved, thread_updated, turn_ended,
 };
 use super::{HarnessKey, Service};
 use crate::handoff;
 use crate::harness::{
-    CompactionStatus, ContextUsage, EffortOption, EffortTarget, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome,
+    CompactionStatus, ContextUsage, EffortOption, EffortTarget, Failure, HarnessCommand, HarnessEvent, ModelCatalog,
+    TurnOutcome,
 };
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, HandoffKind, SubagentActPatch, ThreadMeta};
@@ -171,9 +172,9 @@ impl Service {
             HarnessEvent::SessionFailed {
                 thread_id,
                 turn,
-                message,
+                failure,
                 no_models,
-            } => self.on_session_failed(&thread_id, turn, message, no_models, log),
+            } => self.on_session_failed(&thread_id, turn, failure, no_models, log),
             HarnessEvent::ModelSet {
                 thread_id,
                 turn,
@@ -444,9 +445,11 @@ impl Service {
                 }
                 if let Err(err) = self.ensure_harness_with_config(key.clone(), &instance_id, config, log) {
                     if let Some(turn) = self.turns.working_turn_number(&tid) {
-                        effects.broadcasts.extend(self.fail_turn(&tid, turn, &err, log));
+                        effects.broadcasts.extend(self.fail_turn(&tid, turn, err.clone(), log));
                     }
-                    effects.replies.extend(self.fail_pending_peer_requests_for(&key, &err));
+                    effects
+                        .replies
+                        .extend(self.fail_pending_peer_requests_for(&key, &err.message));
                     continue;
                 }
             }
@@ -887,7 +890,7 @@ impl Service {
         &mut self,
         thread_id: &str,
         turn: u64,
-        message: String,
+        failure: Failure,
         no_models: bool,
         log: &mut Log,
     ) -> Effects {
@@ -952,7 +955,7 @@ impl Service {
         {
             self.request_kill_for_thread(thread_id, "after review verification failed");
         }
-        let display = if no_models {
+        let failure: Failure = if no_models {
             let empty = ModelCatalog {
                 efforts: Default::default(),
                 switches: Default::default(),
@@ -967,19 +970,19 @@ impl Service {
             {
                 self.apply_model_catalog(id, CatalogSource::Session(thread_id), empty, true, log, &mut effects);
             }
-            self.no_model_message(instance.as_deref())
+            self.no_model_message(instance.as_deref()).into()
         } else {
-            message
+            failure
         };
         let never_began = no_models && self.thread_never_began(thread_id, turn);
         effects
             .broadcasts
-            .extend(self.fail_turn(thread_id, turn, &display, log));
+            .extend(self.fail_turn(thread_id, turn, failure.clone(), log));
         if never_began {
             effects.broadcasts.extend(self.end_title_runs_for(thread_id, log));
             effects
                 .broadcasts
-                .extend(self.delete_record(thread_id, Some(&display), log).broadcasts);
+                .extend(self.delete_record(thread_id, Some(&failure.message), log).broadcasts);
         }
         effects
     }
@@ -1912,7 +1915,7 @@ impl Service {
             .as_ref()
             .is_some_and(|active| active.handoff_pending && active.move_commit.is_some());
         let outcome = match outcome {
-            TurnOutcome::Done if unsaved => TurnOutcome::Failed(UNSAVED_MESSAGE.to_string()),
+            TurnOutcome::Done if unsaved => TurnOutcome::Failed(UNSAVED_MESSAGE.into()),
             other => other,
         };
         let mut broadcasts = handoff_broadcasts;
@@ -1967,7 +1970,8 @@ impl Service {
                     message: turn_ended(TurnEnd::Stopped, thread_id, turn),
                 });
             }
-            TurnOutcome::Failed(msg) => {
+            TurnOutcome::Failed(failure) => {
+                let msg = failure.message;
                 self.drop_thread_capture_sessions(thread_id);
                 if move_handoff_pending {
                     match self.record().mark_thread_move_failed(thread_id, turn, &msg) {
@@ -1976,11 +1980,11 @@ impl Service {
                         Err(err) => store_failed(log, &err),
                     }
                 }
+                if let Some(cause) = failure.cause {
+                    self.note_failure(thread_id, turn, cause, log);
+                }
                 broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(&msg), log));
-                broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: turn_failed(thread_id, turn, &msg),
-                });
+                broadcasts.push(self.recorded().turn_unanswered(thread_id, turn, Some(&msg)));
             }
         }
         Effects {

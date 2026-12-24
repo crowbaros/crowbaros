@@ -1,0 +1,275 @@
+use super::*;
+
+const LOST: &str =
+    "stream disconnected before completion: Transport error: network error: error decoding response body";
+const REFUSED: &str =
+    "unexpected status 401 Unauthorized: Incorrect API key provided., url: http://127.0.0.1:1/v1/responses";
+
+fn retry(peer: &mut UnixStream, thread: &str, turn: u64) -> Value {
+    call(
+        peer,
+        json!({"op":"send","thread":thread,"text":"","retry":{"turn":turn}}),
+    )
+}
+
+#[test]
+fn a_codex_turn_that_waits_for_the_network_ends_and_says_so() {
+    let dir = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![]);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "no network");
+    let events = turn_events(&mut peer, &thread, turn);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["event"], "failed", "{events:?}");
+    assert_eq!(
+        failed["failure"],
+        json!({"cause":"unreachable","instance":"fixture","harness":"Fixture"})
+    );
+    assert_eq!(failed["retry"], json!({}));
+    let again = retry(&mut peer, &thread, turn);
+    assert_eq!(
+        (&again["reply"], &again["turn"]),
+        (&json!("sent"), &json!(2)),
+        "{again}"
+    );
+    assert_eq!(resume(&mut peer, &thread)["turns"][1]["message"], "no network");
+}
+
+#[test]
+fn codex_keeps_the_half_it_said_when_the_network_goes_and_goes_on_when_it_returns() {
+    let dir = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![]);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "network returns");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let (thread, turn) = send(&mut peer, None, "network lost");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["failure"]["cause"], "unreachable", "{events:?}");
+    let record = resume(&mut peer, &thread);
+    assert_eq!(record["turns"][0]["answer"], "Half an answer");
+    let refused = retry(&mut peer, &thread, turn);
+    assert_eq!(refused["code"], "may-repeat", "{refused}");
+}
+
+#[test]
+fn what_a_command_prints_is_not_the_model_answering_and_an_answer_after_the_end_clears_the_cause() {
+    let dir = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![]);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "noisy command");
+    let events = turn_events(&mut peer, &thread, turn);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["failure"]["cause"], "unreachable", "{events:?}");
+    let ask = failed["retry"]["ask"].as_str().unwrap();
+    assert!(ask.contains("“serve”"), "{ask}");
+    let (thread, turn) = send(&mut peer, None, "late answer");
+    let events = turn_events(&mut peer, &thread, turn);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["event"], "failed", "{events:?}");
+    assert!(failed.get("failure").is_none(), "{failed}");
+    assert_eq!(
+        failed["message"],
+        "Lever ended this turn after Codex waited too long for the network."
+    );
+}
+
+fn helped(steps: &[&str]) -> (TempDir, RunningLever, UnixStream, String) {
+    let dir = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![]);
+    let mut peer = handshake(&lever.person);
+    let mut thread = None;
+    for step in steps {
+        let (id, turn) = send(&mut peer, thread.as_deref(), &format!("network: {step}"));
+        turn_events(&mut peer, &id, turn);
+        thread = Some(id);
+    }
+    (dir, lever, peer, thread.unwrap())
+}
+
+fn helper_ends(peer: &mut UnixStream, thread: &str) -> Value {
+    let mut helper = Value::Null;
+    crate::common::wait_within(std::time::Duration::from_secs(5), "the helper to end", || {
+        helper = resume(peer, thread)["turns"][0]["subagents"][0].clone();
+        helper["state"] != "working"
+    });
+    helper
+}
+
+fn interrupts(dir: &TempDir) -> String {
+    std::fs::read_to_string(dir.0.join("interrupts")).unwrap_or_default()
+}
+
+#[test]
+fn a_helper_without_a_network_ends_alone_while_its_parent_answers() {
+    let (dir, _lever, mut peer, thread) =
+        helped(&["helper starts, helper offline, parent offline, helper offline, parent says, parent ends"]);
+    let helper = helper_ends(&mut peer, &thread);
+    assert_eq!(helper["state"], "failed", "{helper}");
+    assert_eq!(
+        helper["error"],
+        "Codex could not reach its Model and was still waiting for the network."
+    );
+    let turn = resume(&mut peer, &thread)["turns"][0].clone();
+    assert_eq!(
+        (&turn["state"], &turn["answer"]),
+        (&json!("done"), &json!("Still here. ")),
+        "{turn}"
+    );
+    assert_eq!(interrupts(&dir), "helper\n");
+}
+
+#[test]
+fn a_helper_that_outlives_its_parent_and_loses_the_network_leaves_the_next_turn_alone() {
+    let (_dir, _lever, mut peer, thread) =
+        helped(&["helper starts, parent ends, helper offline, helper offline, helper offline"]);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "failed");
+    let (_, turn) = send(&mut peer, Some(&thread), "no network");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["failure"]["cause"], "unreachable", "{events:?}");
+}
+
+#[test]
+fn a_helper_that_lost_the_network_stays_failed_when_its_parent_waits_for_it_or_closes_it() {
+    let (_dir, _lever, mut peer, thread) = helped(&["helper starts, parent ends, helper offline, helper offline"]);
+    let failed = helper_ends(&mut peer, &thread);
+    assert_eq!(failed["state"], "failed", "{failed}");
+    let text = "network: helper closed, helper waited, parent offline, parent offline";
+    let (_, turn) = send(&mut peer, Some(&thread), text);
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["failure"]["cause"], "unreachable", "{events:?}");
+    assert_eq!(resume(&mut peer, &thread)["turns"][0]["subagents"][0], failed);
+    let again = json!({"op":"send","thread":thread,"text":"","retry":{"turn":turn,"repeat":true}});
+    let again = call(&mut peer, again);
+    assert_eq!(again["turn"], turn + 1, "{again}");
+}
+
+#[test]
+fn a_failed_helper_that_gets_more_to_do_works_again_until_it_ends() {
+    let (_dir, _lever, mut peer, thread) = helped(&["helper starts, parent ends, helper offline, helper offline"]);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "failed");
+    let (_, turn) = send(&mut peer, Some(&thread), "network: helper continues, parent ends");
+    turn_events(&mut peer, &thread, turn);
+    let helper = resume(&mut peer, &thread)["turns"][0]["subagents"][0].clone();
+    assert_eq!(helper["state"], "working", "{helper}");
+    assert!(helper.get("error").is_none(), "{helper}");
+    let (_, turn) = send(&mut peer, Some(&thread), "network: helper ends, parent ends");
+    turn_events(&mut peer, &thread, turn);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "done");
+}
+
+#[test]
+fn what_a_helper_says_is_not_the_parents_model_answering_and_retry_does_not_wait_for_it() {
+    let (dir, _lever, mut peer, thread) = helped(&["helper starts, parent offline, helper says, parent offline"]);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "stopped");
+    assert_eq!(interrupts(&dir), "helper\nparent\n");
+    let turn = resume(&mut peer, &thread)["turns"][0].clone();
+    assert_eq!(turn["failure"]["cause"], "unreachable", "{turn}");
+    let again = json!({"op":"send","thread":thread,"text":"","retry":{"turn":1,"repeat":true}});
+    assert_eq!(call(&mut peer, again)["turn"], 2);
+}
+
+#[test]
+fn a_helper_that_starts_before_codex_names_it_is_stopped_with_its_parent() {
+    let (dir, _lever, mut peer, thread) = helped(&["helper races, parent offline, parent offline"]);
+    assert_eq!(helper_ends(&mut peer, &thread)["state"], "stopped");
+    assert_eq!(interrupts(&dir), "helper\nparent\n");
+}
+
+#[test]
+fn each_turn_counts_its_own_notices_and_ends_only_the_helpers_it_started() {
+    let (dir, _lever, mut peer, thread) = helped(&[
+        "helper starts, parent offline, parent ends",
+        "parent offline, parent ends",
+        "parent offline, parent offline",
+    ]);
+    let record = resume(&mut peer, &thread);
+    let states: Vec<_> = record["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|turn| &turn["state"])
+        .collect();
+    assert_eq!(states, ["done", "done", "failed"], "{record}");
+    assert_eq!(record["turns"][0]["subagents"][0]["state"], "working", "{record}");
+    assert_eq!(interrupts(&dir), "parent\n");
+}
+
+#[test]
+fn a_helper_the_person_stops_is_stopped_even_without_a_network() {
+    let (dir, _lever, mut peer, thread) = helped(&["helper starts, parent ends, helper offline"]);
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":thread}))["reply"], "ok");
+    let helper = helper_ends(&mut peer, &thread);
+    assert_eq!(helper["state"], "stopped", "{helper}");
+    assert!(helper.get("error").is_none(), "{helper}");
+    assert_eq!(interrupts(&dir), "helper\n");
+}
+
+#[test]
+fn what_codex_reports_about_a_failed_turn_becomes_its_cause_and_its_words_are_kept() {
+    let dir = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![]);
+    let mut peer = handshake(&lever.person);
+    let http = |kind: &str, status: Value| json!({kind: {"httpStatusCode": status}});
+    for (info, message, cause) in [
+        (
+            json!("usageLimitExceeded"),
+            "You’ve hit your usage limit.",
+            json!("usage-limit"),
+        ),
+        (
+            json!("modelNotFound"),
+            "The model `x` does not exist.",
+            json!("model-unavailable"),
+        ),
+        (
+            json!("serverOverloaded"),
+            "Selected model is at capacity.",
+            json!("model-unavailable"),
+        ),
+        (
+            http("httpConnectionFailed", json!(401)),
+            REFUSED,
+            json!("not-signed-in"),
+        ),
+        (json!("other"), LOST, json!("unreachable")),
+        (json!("other"), "The network printer is out of paper.", Value::Null),
+        (
+            json!("internalServerError"),
+            "We’re currently experiencing high demand.",
+            Value::Null,
+        ),
+        (
+            http("httpConnectionFailed", json!(403)),
+            "unexpected status 403",
+            Value::Null,
+        ),
+        (json!({"aLaterKind":{}}), "Something new", Value::Null),
+    ] {
+        let error = json!({"message":message,"codexErrorInfo":info,"additionalDetails":null,"misalignment":null});
+        std::fs::write(dir.0.join("turn-error"), error.to_string()).unwrap();
+        let (thread, turn) = send(&mut peer, None, "refused by the Model");
+        let events = turn_events(&mut peer, &thread, turn);
+        let failed = events.last().unwrap();
+        assert_eq!(failed["message"], message, "{failed}");
+        assert_eq!(failed["failure"]["cause"], cause, "{failed}");
+    }
+}
+
+#[test]
+fn a_failed_assignment_is_not_the_persons_to_send_again_but_a_later_question_is() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = call(&mut peer, review(&parent, "first", "no network"));
+    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed");
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][0]["failure"]["cause"], "unreachable", "{record}");
+    assert!(record["turns"][0].get("retry").is_none(), "{record}");
+    assert_eq!(retry(&mut peer, child, 1)["code"], "refused");
+    let asked = call(&mut peer, json!({"op":"send","thread":child,"text":"network lost"}));
+    assert_eq!(asked["turn"], 2, "{asked}");
+    turn_events(&mut peer, child, 2);
+    let refused = retry(&mut peer, child, 2);
+    assert_eq!(refused["code"], "may-repeat", "{refused}");
+}
