@@ -127,6 +127,10 @@ pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
     }
 }
 
+fn note_answered(request: Option<String>, reply: NoteReply) -> Option<AgentEvent> {
+    request.map(|request| AgentEvent::Notes(NotesEvent::Answered(request, reply)))
+}
+
 /// The one translation of Lever's messages: what each reply or event is to
 /// the Agent's state, or `None` for one the shell has no use for.
 pub(super) fn agent_event(msg: ServerMessage) -> Option<AgentEvent> {
@@ -137,10 +141,6 @@ pub(super) fn agent_event(msg: ServerMessage) -> Option<AgentEvent> {
 }
 
 /// What a reply of Lever's is to the Agent's state.
-fn note_answered(request: Option<String>, reply: NoteReply) -> Option<AgentEvent> {
-    request.map(|request| AgentEvent::Notes(NotesEvent::Answered(request, reply)))
-}
-
 pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
     match reply {
         WireReply::Status(status) => Some(AgentEvent::Status(status_from_wire(status))),

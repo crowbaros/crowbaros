@@ -2,6 +2,7 @@
 use crate::agent::state::AgentState;
 use crate::agent::types::{NoteReply, NotesCommand, RequestView, request_view};
 use crowbar_protocol::lever::{ForgetNote, KeepNote, NoteDraft, ProjectNote, RequestLink};
+use std::path::Path;
 
 pub(super) const LOST: &str = "Lever disconnected before it confirmed the note. Check the notes, then try again.";
 const CHANGED: &str = "That note changed somewhere else, so it was left as it is.";
@@ -181,7 +182,8 @@ impl NoteDrafts {
 
     fn undo_at(&self, project: &str) -> Option<usize> {
         self.unsaved.iter().rposition(|unsaved| {
-            let gone = unsaved.sent.as_ref().is_none_or(|sent| sent.keeps.is_some());
+            let known = |sent: &Sent| sent.keeps.is_some() && !sent.lost;
+            let gone = unsaved.sent.as_ref().is_none_or(known);
             unsaved.project == project
                 && (unsaved.place == Place::Discarded || unsaved.place == Place::Forgotten && gone)
         })
@@ -229,6 +231,8 @@ impl NoteDrafts {
 
     pub(super) fn forget(&mut self, project: &str, note: ProjectNote) -> NotesCommand {
         let (id, expected_revision, gone) = (note.id.clone(), note.revision, note.source_unavailable);
+        self.unsaved
+            .retain(|unsaved| unsaved.place != Place::Forgotten || !unsaved.edit.corrects(&id));
         let mut edit = NoteEdit::of(note);
         edit.draft.source.take_if(|_| gone);
         self.add(project, Place::Forgotten, edit);
@@ -322,7 +326,7 @@ impl NoteDrafts {
             let sent = unsaved.sent.as_ref().filter(|sent| sent.lost && here)?;
             let corrected = unsaved.corrected();
             let found = listed.iter().find(|note| match &sent.keeps {
-                Some(draft) => corrected.is_none_or(|was| was.id == note.id) && *draft == note.draft(),
+                Some(draft) => saved_as(corrected, draft, note),
                 None => unsaved.edit.corrects(&note.id),
             });
             let reply = match (found, &sent.keeps) {
@@ -331,7 +335,7 @@ impl NoteDrafts {
                     existing: corrected.is_none(),
                 },
                 (Some(_), None) => NoteReply::Refused(LOST.into()),
-                (None, None) if whole => NoteReply::Forgotten,
+                (None, _) if whole && unsaved.place == Place::Forgotten => NoteReply::Forgotten,
                 (None, _) => return None,
             };
             Some((sent.request.clone(), reply))
@@ -424,6 +428,17 @@ impl NoteDrafts {
     }
 }
 
+fn saved_as(was: Option<&ProjectNote>, sent: &NoteDraft, note: &ProjectNote) -> bool {
+    let listed = note.draft();
+    let Some(was) = was else { return *sent == listed };
+    let same_file = match (&sent.source, &listed.source) {
+        (Some(path), Some(inside)) => path.starts_with('/') && Path::new(path).ends_with(inside),
+        _ => false,
+    };
+    let same_words = sent.kind == listed.kind && sent.text == listed.text;
+    was.id == note.id && (*sent == listed || same_words && same_file && note.revision > was.revision)
+}
+
 fn suggestion<'a>(state: &'a AgentState, link: &RequestLink) -> Option<(RequestView, Option<&'a NoteDraft>)> {
     let turn = state.turns().iter().find(|turn| turn.turn == link.turn)?;
     let request = turn.requests.iter().find(|request| request.id == link.request)?;
@@ -441,6 +456,7 @@ mod tests {
     use std::collections::VecDeque;
 
     const BOOK: &str = "book";
+    const FOLDER: &str = "/work/Book/";
 
     #[derive(Clone, Copy, Debug)]
     enum Elsewhere {
@@ -460,6 +476,7 @@ mod tests {
         Edit(usize),
         Forget(usize),
         Type(Option<usize>),
+        Source,
         Save,
         Cancel,
         Undo,
@@ -489,6 +506,7 @@ mod tests {
             4 => (0..4_usize).prop_map(Step::Edit),
             3 => (0..4_usize).prop_map(Step::Forget),
             9 => prop::option::weighted(0.4, 0..4_usize).prop_map(Step::Type),
+            3 => Just(Step::Source),
             7 => Just(Step::Save),
             2 => Just(Step::Cancel),
             4 => Just(Step::Undo),
@@ -521,6 +539,14 @@ mod tests {
         On(String),
     }
 
+    fn placed(draft: &NoteDraft) -> NoteDraft {
+        let inside = |source: &String| source.strip_prefix(FOLDER).unwrap_or(source).to_owned();
+        NoteDraft {
+            source: draft.source.as_ref().map(inside),
+            ..draft.clone()
+        }
+    }
+
     #[derive(Default)]
     struct World {
         panel: Option<NotesPanel>,
@@ -530,6 +556,8 @@ mod tests {
         said: Vec<(String, String)>,
         made: Vec<(String, usize)>,
         done: Vec<String>,
+        undone: Vec<(String, String)>,
+        corrected: Vec<(String, String, u64)>,
         sent: VecDeque<Sent>,
         edits: Vec<Opened>,
         words: Vec<(String, usize)>,
@@ -577,11 +605,12 @@ mod tests {
 
         fn note(&mut self, id: String, draft: &NoteDraft, revision: u64) -> ProjectNote {
             self.said.push((id.clone(), draft.text.clone()));
+            let draft = placed(draft);
             ProjectNote {
                 id,
                 kind: draft.kind,
-                text: draft.text.clone(),
-                source: draft.source.clone(),
+                text: draft.text,
+                source: draft.source,
                 source_unavailable: false,
                 from_agent: false,
                 created: 1,
@@ -591,7 +620,7 @@ mod tests {
         }
 
         fn add(&mut self, draft: &NoteDraft) -> (ProjectNote, bool) {
-            if let Some(same) = self.lever.iter().find(|note| note.draft() == *draft) {
+            if let Some(same) = self.lever.iter().find(|note| note.draft() == placed(draft)) {
                 return (same.clone(), true);
             }
             let note = self.note(format!("n-{}", self.said.len()), draft, 1);
@@ -699,6 +728,18 @@ mod tests {
             {
                 let id = &edit.was.as_ref().unwrap().id;
                 assert!(!self.has(id), "{id} is not forgotten");
+                let back = |note: &&ProjectNote| {
+                    note.draft() == edit.draft && self.undone.contains(&(id.clone(), note.id.clone()))
+                };
+                assert!(self.lever.iter().find(back).is_none(), "{id} is back");
+            }
+            let listed = self.panel.as_ref().map_or(&[][..], NotesPanel::notes);
+            for sent in self.drafts.unsaved.iter().filter_map(|unsaved| unsaved.sent.as_ref()) {
+                let seen = |(request, id, revision): &(String, String, u64)| {
+                    let saved = |note: &ProjectNote| note.id == *id && note.revision == *revision;
+                    *request == sent.request && listed.iter().any(saved)
+                };
+                assert!(!self.corrected.iter().any(seen), "{} is still waited for", sent.request);
             }
         }
 
@@ -730,6 +771,14 @@ mod tests {
         fn end_card(&mut self) {
             let ended = format!("r-{}", self.card.take().unwrap());
             self.drafts.end_cards(|link| link.request == ended);
+        }
+
+        fn undoes(&self, request: Option<&String>) -> Option<String> {
+            let undo = |unsaved: &&Unsaved| {
+                unsaved.place == Place::Forgotten && unsaved.sent.as_ref().map(|sent| &sent.request) == request
+            };
+            let forgotten = self.drafts.unsaved.iter().find(undo)?;
+            forgotten.edit.was.as_ref().map(|was| was.id.clone())
         }
 
         fn serve(&mut self, sent: Sent) -> Reply {
@@ -779,14 +828,21 @@ mod tests {
                 Sent::Note(NotesCommand::Keep(_), _) if self.removed => refused(),
                 Sent::Note(NotesCommand::Keep(request), edits) => {
                     let Some(id) = request.note else {
-                        return kept(self.keep_new(&request.draft, edits));
+                        let undone = self.undoes(request.request.as_ref());
+                        let (note, existing) = self.keep_new(&request.draft, edits);
+                        self.undone.extend(undone.map(|id| (id, note.id.clone())));
+                        return kept((note, existing));
                     };
                     let at = self.lever.iter().position(|note| note.id == id);
                     let fresh = at.filter(|&at| Some(self.lever[at].revision) == request.expected_revision);
                     let Some(at) = fresh else {
                         return changed(at.map(|at| self.lever[at].clone()));
                     };
-                    let same = self.lever.iter().find(|note| note.draft() == request.draft).cloned();
+                    let same = self
+                        .lever
+                        .iter()
+                        .find(|note| note.draft() == placed(&request.draft))
+                        .cloned();
                     if same.as_ref().is_some_and(|same| same.id != id) {
                         return refused();
                     }
@@ -794,6 +850,8 @@ mod tests {
                     let note = same.unwrap_or_else(|| {
                         let note = self.note(id, &request.draft, self.lever[at].revision + 1);
                         self.lever[at] = note.clone();
+                        let saved = (request.request.unwrap(), note.id.clone(), note.revision);
+                        self.corrected.push(saved);
                         note
                     });
                     kept((note, false))
@@ -879,6 +937,12 @@ mod tests {
                         let text = self.typed(&draft.text, repeats);
                         self.act(NoteAction::Typed(NoteDraft { text, ..draft.clone() }));
                         self.typed_over(&draft.text);
+                    }
+                }
+                Step::Source => {
+                    if let Some(draft) = self.drafts.form().map(|edit| edit.draft.clone()) {
+                        let source = Some(format!("{FOLDER}plan.md"));
+                        self.act(NoteAction::Typed(NoteDraft { source, ..draft }));
                     }
                 }
                 Step::Save => self.act(NoteAction::Save),
@@ -1033,6 +1097,34 @@ mod tests {
             Reply,
             Save,
         ];
+        let undone_unheard = [
+            Open,
+            Reply,
+            Forget(0),
+            Reply,
+            Reply,
+            Reply,
+            Undo,
+            Disconnect(9),
+            Filter(true),
+            Reply,
+            Reply,
+            Filter(false),
+            Reply,
+        ];
+        let forgotten_twice = [
+            Open,
+            Reply,
+            Disconnect(0),
+            Forget(1),
+            Reply,
+            Reply,
+            Forget(1),
+            Reply,
+            Reply,
+            Undo,
+        ];
+        let moved = [Open, Reply, Edit(0), Source, Save, Disconnect(1), Reply];
         for steps in [
             &same_note[..],
             &refused,
@@ -1040,8 +1132,56 @@ mod tests {
             &hidden,
             &not_forgotten,
             &kept_twice,
+            &undone_unheard,
+            &forgotten_twice,
+            &moved,
         ] {
             World::run(steps.iter().copied());
         }
+    }
+
+    #[test]
+    fn an_undo_that_never_arrived_is_offered_again_once_the_whole_list_shows_the_note_is_gone() {
+        use Step::*;
+        let mut world = World::new();
+        let offers = |world: &mut World, steps: &[Step]| {
+            steps.iter().for_each(|step| world.take(*step));
+            world.drafts.undo_says(BOOK)
+        };
+        let forgotten = Some("Note forgotten.");
+        assert_eq!(offers(&mut world, &[Open, Reply, Forget(0), Reply, Reply]), forgotten);
+        assert_eq!(offers(&mut world, &[Undo, Disconnect(0)]), None);
+        assert_eq!(offers(&mut world, &[Filter(true), Reply, Reply]), None);
+        assert_eq!(offers(&mut world, &[Filter(false), Reply]), forgotten);
+        assert_eq!(offers(&mut world, &[Undo, Reply, Reply]), None);
+        assert_eq!(world.lever.len(), 3);
+    }
+
+    #[test]
+    fn a_lost_correction_is_settled_only_by_its_own_note_with_the_same_file() {
+        let draft = |source: &str| NoteDraft {
+            text: "one".into(),
+            source: Some(source.into()),
+            ..NoteDraft::default()
+        };
+        let mut world = World::new();
+        let was = world.lever[0].clone();
+        let saved = |sent: &str, listed: &str, revision| {
+            let note = ProjectNote {
+                source: Some(listed.into()),
+                text: "one".into(),
+                revision,
+                ..was.clone()
+            };
+            saved_as(Some(&was), &draft(sent), &note)
+        };
+        assert!(saved("/work/Book/plan.md", "plan.md", 2));
+        assert!(saved("plan.md", "plan.md", 1));
+        assert!(!saved("/work/More/plan.md", "plan.md", 1));
+        assert!(!saved("/work/Book/plan.md", "an.md", 2));
+        assert!(!saved("docs/plan.md", "plan.md", 2));
+        let (other, _) = world.add(&draft("plan.md"));
+        assert!(!saved_as(Some(&was), &draft("/work/Book/plan.md"), &other));
+        assert!(!saved_as(None, &draft("/work/More/plan.md"), &other));
     }
 }

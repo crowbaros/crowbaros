@@ -788,7 +788,7 @@ fn a_forgotten_note_can_come_back_until_it_has(cx: &mut TestAppContext) {
     drawer.win.simulate_keystrokes("ctrl-z");
     drawer.commands.try_iter().for_each(drop);
     drawer.disconnect();
-    assert!(drawer.sees(Role::Status, "Note forgotten."));
+    assert!(!drawer.sees(Role::Status, "Note forgotten."));
     drawer.reconnect();
     assert!(drawer.sees(Role::Status, "Note forgotten."));
     drawer.keys("ctrl-z");
