@@ -12,6 +12,7 @@ mod sides;
 mod thread_reads;
 mod videos;
 mod viewed_images;
+mod work;
 
 fn prepared(path: &str) -> crate::project::PreparedProject {
     crate::project::PreparedProject {

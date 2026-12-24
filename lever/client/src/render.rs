@@ -920,6 +920,7 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
         Some(TurnOrigin::Review) => format!("[Review brief] > {}", plain(text)),
         Some(TurnOrigin::Research) => format!("[Research brief] > {}", plain(text)),
         Some(TurnOrigin::Desktop) => format!("[Desktop brief] > {}", plain(text)),
+        Some(TurnOrigin::Work) => format!("[Work brief] > {}", plain(text)),
         Some(TurnOrigin::Launch) => format!("[Agent launch] > {}", plain(text)),
         _ => format!("> {}", plain(text)),
     }
@@ -929,6 +930,22 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
 mod tests {
     use super::{after_way, format_move_line, format_pending_move_line, no_answer, refusal_message};
     use crowbar_protocol::lever::{ErrorCode, FailureCause, HarnessKind, PendingMoveWire, ThreadMoveWire, TurnFailure};
+
+    #[test]
+    fn every_assignment_is_marked_as_a_brief_and_not_as_the_persons_words() {
+        use crowbar_protocol::lever::TurnOrigin;
+        let mut kinds = 0;
+        for origin in TurnOrigin::KNOWN {
+            let line = super::message_line(Some(origin), "Fix the count");
+            let brief = origin
+                .assignment()
+                .map(|kind| format!("[{} brief] > Fix the count", kind.label()));
+            assert_eq!(brief.as_ref() == Some(&line), brief.is_some(), "{origin} {line}");
+            kinds += usize::from(brief.is_some());
+        }
+        assert_eq!(kinds, 4);
+        assert_eq!(super::message_line(None, "Fix the count"), "> Fix the count");
+    }
 
     #[test]
     fn an_unanswered_turn_gives_the_cause_and_the_harness_words_and_a_sign_in_once() {

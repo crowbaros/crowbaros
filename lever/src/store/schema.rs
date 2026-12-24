@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 61;
+pub(super) const SCHEMA_VERSION: u32 = 62;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -546,7 +546,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "promotions", "child_turn", "INTEGER")?;
     ensure_column(&migration, "promotions", "folder_id", "TEXT")?;
     let upgrade_kind =
-        prev_schema_version.is_none_or(|v| v < 52) && table_has_column(&migration, "task_groups", "kind")?;
+        prev_schema_version.is_none_or(|v| v < 62) && table_has_column(&migration, "task_groups", "kind")?;
     if upgrade_kind {
         migration
             .execute_batch("ALTER TABLE task_groups RENAME COLUMN kind TO previous_kind;")
@@ -562,7 +562,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         &migration,
         "task_groups",
         "kind",
-        "TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research','desktop'))",
+        "TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research','desktop','work'))",
     )?;
     if upgrade_kind {
         migration
@@ -588,6 +588,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "tasks", "at", "INTEGER")?;
     ensure_column(&migration, "tasks", "seq", "INTEGER")?;
     ensure_column(&migration, "tasks", "stop_queue_through", "INTEGER")?;
+    ensure_column(&migration, "tasks", "chosen", "TEXT")?;
     ensure_column(&migration, "tasks", "progress_turn", "INTEGER")?;
     ensure_column(
         &migration,
@@ -1006,9 +1007,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE changed_parents (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         INSERT INTO changed_parents SELECT DISTINCT parent_thread FROM main.task_groups WHERE kind='work';
+         CREATE TEMP TRIGGER work_parent AFTER UPDATE OF mode,cwd,planning_session,harness_instance,session_instance,pre_move_mode
+         ON main.threads
+         WHEN EXISTS (SELECT 1 FROM main.task_groups WHERE parent_thread=NEW.id AND kind='work')
+         BEGIN
+             INSERT OR IGNORE INTO changed_parents VALUES (NEW.id);
+         END;
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.origin,c.review_admission,c.state FROM main.turns c
-         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research','desktop')
+         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research','desktop','work')
            AND c.review_admission IS NOT NULL AND c.review_source IS NULL
            AND c.answer='' AND c.continuation_ref IS NULL
            AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
@@ -1062,6 +1071,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          WHEN NEW.mode IS NOT OLD.mode
          BEGIN
              UPDATE thread_sides SET chosen=NULL WHERE child=NEW.id;
+             UPDATE tasks SET chosen=NULL WHERE child_thread=NEW.id AND chosen IS NOT NULL;
          END;
          CREATE TEMP TRIGGER recovery_child_waits AFTER UPDATE OF waits_stopped ON main.threads
          WHEN NEW.waits_stopped IS NOT OLD.waits_stopped

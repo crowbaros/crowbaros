@@ -887,7 +887,8 @@ there for now.
 A running session keeps what it started with. [Side](#ask-side) follows the
 person's instructions as any thread does. A Side that is still read-only
 gets them once the person chooses a mode for it.
-Reviews, research and desktop tasks follow their brief. Titles and image
+A child given [work](#work) gets them too, in its parent's project. Reviews,
+research and desktop tasks follow their brief. Titles and image
 runs get none. If the Agent's home cannot be read, the session starts
 without them and a note in the thread gives the reason. A Codex session
 that continues still has what its history says, and the thread's details go
@@ -3289,7 +3290,7 @@ The parent receives neither the history nor an automatic answer.
 
 Open a child in the drawer and choose **Make independent…**, or run
 `crowbar-agent promote CHILD`. Read what will keep working and confirm.
-Reviews and research keep running. Making a [desktop task](#desktop)
+Reviews, research and [work](#work) keep running. Making a [desktop task](#desktop)
 independent stops its active assignment and withdraws any pending app
 launch. Later messages have read-only access. Stop the new branch from
 that thread or with `crowbar-agent --stop CHILD`. Super+Escape still
@@ -3442,6 +3443,69 @@ headed `Research results for turn 1` for this example. The result is
 evidence for any work still needed under the person's latest instructions.
 The parent can use the fact directly and cite the assigned turn.
 [Tasks](#tasks) shows the work on both clients. No polling is needed.
+
+#### `work`
+
+Give a child work that changes files. Ask the Agent, or use
+[`crowbar-agent work`](client/README.md#using-it). The person socket takes
+one assignment. The folder needs no Git repository or registered project.
+
+```json
+{"op":"work","thread":"t-01a2b3c4d5e6","turn":1,"key":"count","instance":"work","model":"work/one","effort":"high","brief":"Save the retry count with the job and add a test.","done_when":"The recovery test passes."}
+```
+
+```json
+{"reply":"work-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"count","group":"group-d","task":"task-d","child":"t-abcdef012348"}
+```
+
+- **Access.** The child works in the parent's folder with the mode the
+  parent has now. A child of a parent with Full access has Full access,
+  including the network, commits and files elsewhere. A child of a Codex
+  parent in `workspace-write` keeps that sandbox. In Ask first the child asks
+  the person, in its own thread. A parent that is planning or read-only
+  can't give work.
+- **Harnesses.** Any harness that is ready can take work from a parent with
+  Full access, except that Full access in Antigravity covers only Antigravity.
+  From other modes the child must use the same kind of harness, because Lever
+  can't compare one harness's modes with another's. The Model needs an effort
+  setting. `review-targets` with `"work":true` lists the choices, and
+  `required_access` is the access a child would get. A
+  managed copy can't give work yet.
+- **Approval.** With Full access the child starts at once. In any other mode
+  Lever first shows the person the brief, folder, harness, Model, effort and
+  access. A harness can also apply its own permission rules. The person's
+  choice of when the Agent may delegate still applies.
+- **Limits.** The child never has more access than its parent. If the parent
+  tightens, plans or moves, the work stops with a note and the task ends as
+  stopped. The person can lower the parent's mode at any time, also while the
+  child works. A mode chosen for a move counts only once the parent has moved.
+  From the terminal the person can pick a stricter mode in the child. A wider
+  one is refused.
+- **No further delegation.** The child can't give tasks, launch or message
+  threads or change the project. Lever refuses those tools and the same
+  requests from a terminal in the thread. The harness's own helpers run inside
+  the child's session and access. The parent's shares and root allowances
+  stay with the parent. The child asks for its own.
+- **The same folder.** Lever locks nothing and undoes nothing. The brief tells
+  the child to read a file again before editing it and to keep changes it did
+  not make. The parent checks the result before relying on it.
+- **Corrections.** `reuse_child` gives the next step to an idle work child of
+  this parent, with its conversation, in the same folder, harness, Model and
+  effort. It keeps its own mode as far as the parent allows then, so a
+  stricter mode the person picked in it still holds. A reviewer or researcher
+  can't become a work child, or the reverse.
+- **Stop.** Stop on the parent, on the child and Super+Escape end the work.
+  Files already changed stay as they are.
+- **Interrupted work.** Lever can't know which edits were made, so it offers
+  the saved results and never sends the brief again by itself.
+- **Independence.** After [promotion](#promote) the thread keeps the access it
+  has, and the parent's no longer limits it. If Lever couldn't compare the two
+  harnesses any more, it asks first from then on. A thread that began as a child
+  still can't give work to other threads, message them or change its project.
+
+The [work checks](tests/in_process/service_in_process/thread_actions/work.rs)
+use a harness in the test. Two more run the
+[real Codex CLI](tests/suite/codex/real_client.rs) with a scripted Model.
 
 #### `desktop`
 
@@ -3883,7 +3947,18 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    ]}
    ```
 
-   Omit both `research` and `desktop` for independent reviews. To exchange
+   For [work that changes files](#work), include `"work":{}` alongside `key`
+   and a single assignment. The reply is `work-accepted`. To send a correction,
+   include the idle child's ID in `"work":{"reuse_child":"t-abcdef012348"}`.
+
+   ```json
+   {"key":"count","work":{},"assignments":[
+     {"instance":"work","model":"work/one","effort":"high",
+      "brief":"Save the retry count with the job and add a test."}
+   ]}
+   ```
+
+   Omit `research`, `desktop` and `work` for independent reviews. To exchange
    messages, follow [Task messages](#task-messages).
 
    One review gets the [single receipt](#review). A group gets
@@ -4026,7 +4101,8 @@ ran task messages on the real Codex and OpenCode CLIs with a scripted Model.
 #### `review-targets`
 
 Run `crowbar-agent reviewers THREAD [--harness ID]` to check a thread's
-review choices. Both client sockets take the same request. Omit `instance`
+review choices. Add `--work`, or `"work":true` in the request, for the
+harnesses that can take [work](#work) instead. Both client sockets take the same request. Omit `instance`
 to see all configured harnesses. An unknown or removed instance gives
 `no-instance`. When `thread` is given, Lever uses the parent thread's
 recorded folder and mode. A client composing a first message before a thread

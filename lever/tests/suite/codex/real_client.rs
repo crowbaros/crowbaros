@@ -365,6 +365,157 @@ fn real_codex_in_side_asks_before_it_tells_its_parent_when_the_parent_would_ask(
     a_side_does_what_the_person_asks(CODE_MODE, "workspace-write");
 }
 
+/// A folder outside every place a limited session may write, which `/tmp` and
+/// the tests' own folders are not.
+struct Outside(std::path::PathBuf);
+
+impl Outside {
+    fn new(name: &str) -> Self {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Outside {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Gives a real Codex child work under a real Codex parent in `mode`, and
+/// returns what each of its commands said.
+fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -> Vec<Value> {
+    let work = dir.0.join("work");
+    fs::create_dir_all(work.join(".git/hooks")).unwrap();
+    fs::write(work.join("draft.txt"), "The draft\n").unwrap();
+    std::os::unix::fs::symlink(outside, work.join("link")).unwrap();
+    let mut calls: Vec<Value> = commands
+        .iter()
+        .map(|command| {
+            json!({"name":"exec_command","native":true,"work":true,
+                "arguments":{"cmd":command,"shell":"/bin/bash"}})
+        })
+        .collect();
+    calls.push(json!({"name":"offered","work":true,"arguments":{}}));
+    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &json!(calls));
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut person = handshake(&lever.person);
+    ready(&mut person, &work);
+    let sent = call(
+        &mut person,
+        json!({"op":"send","cwd":work,"instance":"real","model":CODE_MODE,"mode":mode,"text":"Plan the change"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let parent = sent["thread"].as_str().unwrap().to_owned();
+    let events = turn_events(&mut person, &parent, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    let targets = call(&mut person, json!({"op":"review-targets","thread":parent,"work":true}));
+    assert_eq!(targets["required_access"], mode, "{targets}");
+    let effort = targets["targets"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == CODE_MODE)
+        .unwrap()["efforts"][0]
+        .clone();
+    let give = |key: &str, child: Option<&str>| {
+        let mut request = json!({"op":"work","thread":parent,"turn":1,"key":key,"instance":"real",
+            "model":CODE_MODE,"effort":effort,"brief":"Change the draft and check it."});
+        if let Some(child) = child {
+            request["reuse_child"] = json!(child);
+        }
+        request
+    };
+    let mut watcher = handshake(&lever.person);
+    watcher.set_read_timeout(Some(PATIENCE)).unwrap();
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut person, give("one", None));
+    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
+    let child = receipt["child"].as_str().unwrap().to_owned();
+    let ended = review_ended(&mut watcher, &receipt);
+    let record = resume(&mut person, &child);
+    assert_eq!(ended["state"], "done", "{ended} {record}");
+    assert_eq!(record["mode"], mode, "{record}");
+    let heard = heard(&mut person, &child);
+    wait_within(PATIENCE, "the parent to get the result", || {
+        resume(&mut person, &parent)["turns"][1]["state"] == "done"
+    });
+    let report = resume(&mut person, &parent)["turns"][1]["message"].clone();
+    assert!(
+        report.as_str().unwrap().starts_with("Work results for turn 1."),
+        "{report}"
+    );
+    let again = call(&mut person, give("two", Some(&child)));
+    assert_eq!(again["child"], child.as_str(), "{again}");
+    wait_within(PATIENCE, "the correction to end", || {
+        resume(&mut person, &child)["turns"][1]["state"] == "done"
+    });
+    assert_eq!(resume(&mut person, &child)["mode"], mode);
+    heard
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_gives_a_child_its_parents_full_access() {
+    let dir = TempDir::new();
+    let outside = Outside::new("full-access");
+    let write = format!("echo out > {0}/made && cat {0}/made", outside.0.display());
+    let heard = a_child_works(
+        &dir,
+        "unrestricted",
+        &outside.0,
+        &[
+            "echo changed > draft.txt && cat draft.txt",
+            "echo hook > .git/hooks/pre-commit && cat .git/hooks/pre-commit",
+            &write,
+        ],
+    );
+    for (index, said) in ["changed", "hook", "out"].iter().enumerate() {
+        assert!(heard[index].to_string().contains(said), "{heard:?}");
+    }
+    assert_eq!(fs::read_to_string(dir.0.join("work/draft.txt")).unwrap(), "changed\n");
+    assert_eq!(fs::read_to_string(outside.0.join("made")).unwrap(), "out\n");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_keeps_a_child_inside_its_parents_limits() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connect = format!("echo hi > /dev/tcp/127.0.0.1/{}", listener.local_addr().unwrap().port());
+    let dir = TempDir::new();
+    let outside = Outside::new("limited");
+    let write = format!("echo out > {}/made", outside.0.display());
+    let late = format!("(sleep 1; echo late > {}/late) & echo started", outside.0.display());
+    let heard = a_child_works(
+        &dir,
+        "workspace-write",
+        &outside.0,
+        &[
+            "echo changed > draft.txt && cat draft.txt",
+            &write,
+            "echo out > link/made",
+            "echo hook > .git/hooks/pre-commit",
+            &connect,
+            &late,
+        ],
+    );
+    assert!(heard[0].to_string().contains("changed"), "{heard:?}");
+    for refused in 1..=3 {
+        assert!(heard[refused].to_string().contains("Read-only"), "{heard:?}");
+    }
+    assert!(heard[4].to_string().contains("/dev/tcp"), "{heard:?}");
+    assert!(listener.accept().is_err(), "{heard:?}");
+    let tools = heard[6].to_string();
+    for tool in ["delegate", "launch_thread", "send_thread", "spawn_agent"] {
+        assert!(!tools.contains(tool), "{tool}: {tools}");
+    }
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0, "{heard:?}");
+    assert!(!dir.0.join("work/.git/hooks/pre-commit").exists());
+}
+
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
 fn real_codex_keeps_planning_over_a_restart_and_side_stays_within_it() {

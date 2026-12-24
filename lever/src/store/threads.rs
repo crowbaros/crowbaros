@@ -215,7 +215,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
                         SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
                         WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                          AND c.state='interrupted' AND c.origin=g.kind AND c.mode=t.access
+                          AND c.state='interrupted' AND c.origin=g.kind AND c.mode=t.access AND g.kind<>'work'
                           AND NOT h.archived AND NOT h.waits_stopped
                           AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
                           AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
@@ -437,14 +437,14 @@ impl Store {
                 &format!("{REVIEW_THREADS}
                  INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,
                                          child_turn,folder_id,discussion_profile)
-                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.instance,r.model,r.effort,r.cwd,r.access,
-                        t.child_turn,g.folder_id,r.discussion_profile
+                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.instance,r.model,r.effort,r.cwd,
+                        CASE WHEN r.kind='work' THEN c.mode ELSE r.access END,t.child_turn,g.folder_id,r.discussion_profile
                  FROM reviews r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
                    AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)
-                   AND c.harness_instance=r.instance AND c.model=r.model AND c.effort=r.effort
-                   AND c.cwd=r.cwd AND c.mode=r.access AND r.access=?3"),
+                   AND c.harness_instance=r.instance AND c.cwd=r.cwd
+                   AND (r.kind='work' OR c.model=r.model AND c.effort=r.effort AND c.mode=r.access AND r.access=?3)"),
                 params![thread,task,crate::harness::REVIEW_ACCESS.id()],
             ).map_err(|e| format!("could not make the thread independent: {e}"))?;
             if changed == 0 {

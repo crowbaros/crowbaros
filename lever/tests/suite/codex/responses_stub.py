@@ -6,9 +6,10 @@ Usage: responses_stub.py plain|code-mode CALLS [PORT]
 Prints its loopback port, then answers each request with the next tool call in
 CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge, or for
 Codex itself with `"native": true` and the `"namespace"` it has, if any. One
-with `"side": true` is made only in a Side, on the parent its instructions name.
-A call named `offered` lists the tools the Model was given instead. After the
-last one, its answer is a JSON list of what each tool said. Codex lists no
+with `"side": true` is made only in a Side, on the parent its instructions name,
+and one with `"work": true` only by a child that was given work. A call named
+`offered` lists the tools the Model was given instead. After the last one, its
+answer is a JSON list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
 says so when Codex and the wanted style differ. "Which speed?" is answered with
 the service tier the request asks for. A helper told to `Keep looking` runs one
@@ -63,7 +64,8 @@ def reply(request):
         return message("Codex did not offer its tools in the wanted style.")
     outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]
     beside = re.search(r"alongside thread (t-\w+)", json.dumps(request["input"]))
-    calls = [call for call in CALLS if beside or not call.get("side")]
+    working = "<work-task>" in json.dumps(request["input"])
+    calls = [call for call in CALLS if (beside or not call.get("side")) and (working or not call.get("work"))]
     turn = len(outputs)
     if any(item.get("role") == "user" and "Keep looking" in json.dumps(item) for item in request["input"]):
         return {"type": "function_call", "id": f"look-{turn}", "call_id": f"look-{turn}", "name": "exec_command",

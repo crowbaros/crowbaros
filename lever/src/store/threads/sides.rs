@@ -34,6 +34,8 @@ fn failed(e: rusqlite::Error) -> String {
     format!("Could not check the Side thread: {e}")
 }
 
+const BEFORE_MOVE: &str = "CASE WHEN p.session_instance IS NOT NULL AND p.harness_instance IS NOT p.session_instance THEN p.pre_move_mode END";
+
 impl Store {
     pub(crate) fn side_origin(&self, child: &str) -> Result<Option<SideOrigin>, String> {
         self.conn
@@ -51,6 +53,72 @@ impl Store {
         self.side_links("s.child=?1", [child]).map(|mut links| links.pop())
     }
 
+    pub(crate) fn work_link(&self, child: &str) -> Result<Option<SideLink>, String> {
+        self.work_links("t.child_thread=?1", [child])
+            .map(|mut links| links.pop())
+    }
+
+    /// Children of the parents whose access, folder or harness changed since
+    /// this was last asked.
+    pub(crate) fn take_work_to_keep(&self) -> Result<Vec<SideLink>, String> {
+        let failed = |e| format!("could not check the parents that changed: {e}");
+        let changed = self
+            .conn
+            .prepare_cached("SELECT 1 FROM changed_parents LIMIT 1")
+            .and_then(|mut q| q.exists([]))
+            .map_err(failed)?;
+        if !changed {
+            return Ok(Vec::new());
+        }
+        let links = self.work_links(
+            "NOT c.archived AND g.parent_thread IN (SELECT id FROM changed_parents)",
+            [],
+        )?;
+        self.conn.execute("DELETE FROM changed_parents", []).map_err(failed)?;
+        Ok(links)
+    }
+
+    fn work_links(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<SideLink>, String> {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT c.id,g.parent_thread,t.instance,coalesce(c.mode,'{STARTING_MODE}'),t.chosen,
+                        CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,
+                        coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE}
+                 FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads c ON c.id=t.child_thread
+                 LEFT JOIN threads p ON p.id=g.parent_thread
+                 WHERE g.kind='work' AND {which}
+                   AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
+                   AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=c.id AND later.child_turn>t.child_turn)"
+            ))
+            .and_then(|mut q| {
+                q.query_map(params, |r| {
+                    let mode: String = r.get(3)?;
+                    Ok(SideLink {
+                        side: r.get(0)?,
+                        parent: r.get(1)?,
+                        instance: r.get(2)?,
+                        independent: false,
+                        read_only: false,
+                        own_mode: r.get::<_, Option<String>>(4)?.unwrap_or_else(|| mode.clone()),
+                        mode,
+                        parent_mode: r.get(5)?,
+                        before_move: r.get(9)?,
+                        parent_archived: r.get(6)?,
+                        same_folder: r.get(7)?,
+                        archived: r.get(8)?,
+                        work: true,
+                    })
+                })?
+                .collect()
+            })
+            .map_err(|e| format!("could not check the children at work: {e}"))
+    }
+
+    pub(crate) fn attached_work(&self) -> Result<Vec<String>, String> {
+        self.work_links("NOT c.archived", [])
+            .map(|links| links.into_iter().map(|link| link.side).collect())
+    }
+
     pub(crate) fn sides_to_keep(&self) -> Result<Vec<SideLink>, String> {
         self.side_links("NOT s.read_only AND (NOT s.independent OR s.chosen IS NOT NULL)", [])
     }
@@ -59,7 +127,7 @@ impl Store {
         self.conn
             .prepare_cached(&format!(
                 "SELECT s.child,s.parent,s.instance,s.independent,s.read_only,coalesce(c.mode,'{STARTING_MODE}'),
-                        s.chosen,CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived
+                        s.chosen,CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE}
                  FROM thread_sides s JOIN threads c ON c.id=s.child LEFT JOIN threads p ON p.id=s.parent WHERE {which}"
             ))
             .and_then(|mut q| {
@@ -77,6 +145,8 @@ impl Store {
                         parent_archived: r.get(8)?,
                         same_folder: r.get(9)?,
                         archived: r.get(10)?,
+                        before_move: r.get(11)?,
+                        work: false,
                     })
                 })?
                 .collect()
@@ -107,16 +177,31 @@ impl Store {
                         params![own, mode, child],
                     )
                 })
+                .and_then(|_| {
+                    self.conn.execute(
+                        "UPDATE tasks SET chosen=nullif(?1,?2) WHERE child_thread=?3
+                         AND child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=?3)",
+                        params![own, mode, child],
+                    )
+                })
                 .map(|_| ())
                 .map_err(failed)
         })
     }
 
+    /// Forgets the wider mode a thread would return to, since the person chose
+    /// the one it has.
     pub(crate) fn forget_side_choice(&self, child: &str) -> Result<(), String> {
-        self.conn
-            .execute("UPDATE thread_sides SET chosen=NULL WHERE child=?1", [child])
-            .map(|_| ())
-            .map_err(failed)
+        for forget in [
+            "UPDATE thread_sides SET chosen=NULL WHERE child=?1",
+            "UPDATE tasks SET chosen=NULL WHERE child_thread=?1 AND chosen IS NOT NULL",
+        ] {
+            self.conn
+                .prepare_cached(forget)
+                .and_then(|mut q| q.execute([child]))
+                .map_err(failed)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn set_planning(&self, thread: &str, session: Option<&str>) -> Result<(), String> {

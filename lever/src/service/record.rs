@@ -1031,6 +1031,9 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
         if let Some((parent, instance)) = self.store.review_thread(thread)? {
+            if parent.kind == crowbar_protocol::lever::TaskKind::Work {
+                return Ok(None);
+            }
             return Ok(Some((
                 ReadOnlyLink {
                     thread: parent.thread,
@@ -1058,6 +1061,35 @@ impl<'a> Recorded<'a> {
         self.store.side_link(thread)
     }
 
+    /// The link that holds a thread to its parent's access: an ordinary
+    /// session beside the parent, or a child doing work for it.
+    pub(super) fn held_link(&self, thread: &str) -> Result<Option<SideLink>, String> {
+        match self.store.side_link(thread)? {
+            Some(link) => Ok(Some(link)),
+            None => self.store.work_link(thread),
+        }
+    }
+
+    pub(super) fn work_link(&self, thread: &str) -> Result<Option<SideLink>, String> {
+        self.store.work_link(thread)
+    }
+
+    pub(super) fn work_session(&self, request: &ReviewGroup, folder: &ReviewFolder) -> Result<Option<String>, String> {
+        self.store.work_session(request, folder)
+    }
+
+    pub(super) fn is_work_group(&self, group: &str) -> Result<bool, String> {
+        self.store.is_work_group(group)
+    }
+
+    pub(super) fn only_work_evidence(
+        &self,
+        thread: &str,
+        evidence: &crate::store::TaskEvidence<'_>,
+    ) -> Result<bool, String> {
+        self.store.only_work_evidence(thread, evidence)
+    }
+
     pub(super) fn side_parent(&self, thread: &str) -> Result<Option<String>, String> {
         Ok(self
             .store
@@ -1072,6 +1104,17 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn sides_to_keep(&self) -> Result<Vec<SideLink>, String> {
         self.store.sides_to_keep()
+    }
+
+    pub(super) fn take_work_to_keep(&self) -> Result<Vec<SideLink>, String> {
+        self.store.take_work_to_keep()
+    }
+
+    pub(super) fn began_as_work(&self, thread: &str) -> Result<bool, String> {
+        Ok(self
+            .store
+            .task_parent(thread)?
+            .is_some_and(|parent| parent.kind == crowbar_protocol::lever::TaskKind::Work))
     }
 
     pub(super) fn side_history_for(&self, side: &str) -> Result<Option<String>, String> {

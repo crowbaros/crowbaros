@@ -222,6 +222,8 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
     }
 }
 
+const CAN_EDIT: &str = "Can change files in the parent’s folder with the parent’s access.";
+
 pub(super) enum ReviewLink<'a> {
     Task(&'a TaskSummary),
     Waiting(&'a str),
@@ -268,16 +270,17 @@ impl AgentSurface {
             .filter(|_| state.task_parent().is_some_and(|parent| !parent.independent) && !controller.confirm_promotion);
         let stop = state.can_stop() && !state.in_side();
         let compact = column < 420.;
-        let description = if state
-            .task_parent()
-            .is_some_and(|parent| parent.kind == TaskKind::Desktop)
-        {
-            "Commands are read-only. Only the assigned turn can use its own app windows."
-        } else {
-            state
-                .task_parent()
+        let description = match state.task_parent() {
+            Some(parent) if parent.kind == TaskKind::Desktop => {
+                "Commands are read-only. Only the assigned turn can use its own app windows."
+            }
+            Some(parent) if parent.kind == TaskKind::Work && parent.independent => {
+                "Can change files. The former parent’s access no longer limits this thread."
+            }
+            Some(parent) if parent.kind == TaskKind::Work => CAN_EDIT,
+            parent => parent
                 .and_then(|parent| parent.tools)
-                .map_or("Access to this folder", |tools| tools.description())
+                .map_or("Access to this folder", |tools| tools.description()),
         };
         let metadata = div()
             .min_w_0()
@@ -790,6 +793,7 @@ impl AgentSurface {
                             "Read partial result · {}",
                             task.purpose.as_deref().unwrap_or(match task.kind {
                                 TaskKind::Desktop => "Completed desktop task",
+                                TaskKind::Work => "Completed work",
                                 _ => "Completed review",
                             })
                         )),
@@ -1063,6 +1067,10 @@ impl AgentSurface {
         if let Some(tools) = task.tools {
             let _ = write!(details, "\n{}", tools.description());
         }
+        let writes = task.kind == TaskKind::Work;
+        if writes {
+            let _ = write!(details, "\n{CAN_EDIT}");
+        }
         let aria_status = match activity {
             Activity::Waiting => "Waiting for you",
             Activity::Working if task.state == TaskState::Done => "Working",
@@ -1088,6 +1096,9 @@ impl AgentSurface {
         }
         if let Some(tools) = task.tools {
             let _ = write!(label, " · {}", tools.description());
+        }
+        if writes {
+            let _ = write!(label, " · {CAN_EDIT}");
         }
         if has_draft {
             label.push_str(" · Draft");
@@ -1135,6 +1146,19 @@ impl AgentSurface {
                     .text_color(rgb(p.text))
                     .child(title),
             )
+            .when(writes && is_active && activity != Activity::Waiting, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(p.interface.px(style::META))
+                        .text_color(rgb(p.muted))
+                        .child(icon("pencil", p.muted, 11.))
+                        .child("Can edit"),
+                )
+            })
             .when(activity == Activity::Waiting, |row| {
                 row.child(
                     div()

@@ -1,4 +1,4 @@
-use super::thread_access::within;
+use super::thread_access::{has_full_access, within};
 use super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, mode_set, thread_updated};
 use super::{HarnessKey, Service};
 use crate::factory;
@@ -6,15 +6,21 @@ use crate::handoff::{self, HandoffReason};
 use crate::harness::Harness;
 use crate::log::Log;
 use crate::store::SideLink;
-use crowbar_protocol::lever::{AccessMode, ErrorCode, canonical_mode_name};
+use crowbar_protocol::lever::{AccessMode, ErrorCode, HarnessKind, WriteScope, canonical_mode_name};
 
 pub(super) const CANNOT_DELEGATE: &str =
     "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread.";
 
+const CHILD_CANNOT_DELEGATE: &str = "A child can’t give work to other threads, message them or change the project. Finish with what remains so the parent can decide.";
+
+const FORMER_CHILD_CANNOT_DELEGATE: &str = "This thread began as a child, so it can’t give work to other threads, message them or change the project. Start a new thread for that.";
+
 const OVER_PARENT: &str =
     "Side can’t have more access than its parent. Change the parent’s access first or make this Side independent.";
+const CHILD_OVER_PARENT: &str = "This child can’t have more access than its parent. Change the parent’s access first or make this thread independent.";
 pub(super) const NOT_DELIVERED: &str = "The message to the parent wasn’t delivered because the parent or its access changed first. Ask again if it’s still needed.";
 const STAYS_WITH_PARENT: &str = "Side stays in its parent’s folder and harness. Make it independent to change them.";
+const CHILD_STAYS: &str = "This child stays in its folder and harness. Make it independent to change them.";
 
 fn storage(err: String) -> RequestOutcome {
     error_outcome(ErrorCode::StorageError, &err)
@@ -48,7 +54,76 @@ fn while_planning(mode: &str) -> String {
 
 impl Service {
     pub(super) fn may_delegate(&self, thread: &str) -> bool {
-        matches!(self.recorded().side_parent(thread), Ok(None))
+        matches!(self.recorded().side_parent(thread), Ok(None)) && !self.began_as_work(thread)
+    }
+
+    pub(super) fn began_as_work(&self, thread: &str) -> bool {
+        !matches!(self.recorded().began_as_work(thread), Ok(false))
+    }
+
+    pub(super) fn cannot_delegate(&self, thread: &str) -> &'static str {
+        if !matches!(self.recorded().work_link(thread), Ok(None)) {
+            CHILD_CANNOT_DELEGATE
+        } else if self.began_as_work(thread) {
+            FORMER_CHILD_CANNOT_DELEGATE
+        } else {
+            CANNOT_DELEGATE
+        }
+    }
+
+    /// Whether `mode` stays within `ceiling`. A child doing work can use
+    /// another harness than its parent, whose modes mean something else. Only
+    /// full access that the parent's own harness provides covers those.
+    fn within_parent(&self, link: &SideLink, mode: &str, ceiling: &str) -> bool {
+        if !link.work {
+            return within(mode, ceiling);
+        }
+        let Some(parent) = self.parent_kind(link) else {
+            return false;
+        };
+        has_full_access(parent, ceiling) && known(mode) || self.same_kind(link, parent) && within(mode, ceiling)
+    }
+
+    fn parent_kind(&self, link: &SideLink) -> Option<HarnessKind> {
+        let parent = self.recorded().meta(&link.parent).ok()??;
+        let instance = self.resolve_session_instance(&parent)?;
+        Some(self.instance_config(&instance)?.kind)
+    }
+
+    /// The mode that limits a child now. A parent waiting to move still has its
+    /// earlier session, so a wider mode chosen for the move does not count yet.
+    fn parent_mode<'a>(&self, link: &'a SideLink) -> Option<&'a String> {
+        let chosen = link.parent_mode.as_ref()?;
+        Some(
+            link.before_move
+                .as_ref()
+                .filter(|live| !within(chosen, live))
+                .unwrap_or(chosen),
+        )
+    }
+
+    /// The mode a child keeps when it becomes independent. One that Lever
+    /// cannot hold to the parent's access asks the person first from then on.
+    pub(super) fn mode_alone(&self, link: &SideLink) -> String {
+        self.side_mode(link).unwrap_or_else(|_| {
+            let comparable = !link.work
+                || self
+                    .parent_kind(link)
+                    .zip(self.parent_mode(link))
+                    .is_some_and(|(kind, ceiling)| self.same_kind(link, kind) || has_full_access(kind, ceiling));
+            match AccessMode::parse(&link.mode) {
+                _ if comparable => link.mode.clone(),
+                Some(mode) if mode.writes == WriteScope::ReadOnly => link.mode.clone(),
+                Some(_) => "read-only".into(),
+                None if link.mode == "plan" => link.mode.clone(),
+                None => "ask-first".into(),
+            }
+        })
+    }
+
+    fn same_kind(&self, link: &SideLink, parent: HarnessKind) -> bool {
+        self.instance_config(&link.instance)
+            .is_some_and(|instance| instance.kind == parent)
     }
 
     pub(super) fn access_now(&self, thread: &str, mode: &str) -> String {
@@ -64,20 +139,26 @@ impl Service {
     }
 
     fn side_ceiling(&self, link: &SideLink) -> Result<String, RequestOutcome> {
-        let Some(mode) = &link.parent_mode else {
-            return Err(refused(
-                "The parent thread is gone. Make this Side independent to keep working.",
-            ));
+        let Some(mode) = self.parent_mode(link) else {
+            return Err(refused(if link.work {
+                "The parent thread is gone. Make this thread independent to keep working."
+            } else {
+                "The parent thread is gone. Make this Side independent to keep working."
+            }));
         };
         if link.parent_archived || self.recorded().being_deleted(&link.parent) {
-            return Err(refused(
-                "Restore the parent thread or make this Side independent to keep working.",
-            ));
+            return Err(refused(if link.work {
+                "Restore the parent thread or make this thread independent to keep working."
+            } else {
+                "Restore the parent thread or make this Side independent to keep working."
+            }));
         }
         if !link.same_folder {
-            return Err(refused(
-                "The parent moved to another folder. Make this Side independent to keep working here.",
-            ));
+            return Err(refused(if link.work {
+                "The parent moved to another folder. Make this thread independent to keep working here."
+            } else {
+                "The parent moved to another folder. Make this Side independent to keep working here."
+            }));
         }
         Ok(self.access_now(&link.parent, mode))
     }
@@ -88,31 +169,37 @@ impl Service {
         instance: Option<&str>,
         mode: Option<&str>,
     ) -> Result<(), (ErrorCode, String)> {
-        let link = self.recorded().side_link(thread);
+        let link = self.recorded().held_link(thread);
         let link = link.map_err(|err| (ErrorCode::StorageError, err))?;
         let Some(link) = link.filter(|link| !link.independent) else {
             return Ok(());
         };
+        let (over, stays) = if link.work {
+            (CHILD_OVER_PARENT, CHILD_STAYS)
+        } else {
+            (OVER_PARENT, STAYS_WITH_PARENT)
+        };
         if instance.is_some_and(|id| link.instance != id) {
-            return Err((ErrorCode::Refused, STAYS_WITH_PARENT.into()));
+            return Err((ErrorCode::Refused, stays.into()));
         }
         let Some(mode) = mode else {
             return Ok(());
         };
         let ceiling = self.side_ceiling(&link).map_err(|outcome| {
             let reason = outcome.reply.as_ref().and_then(|reply| reply.refusal_message());
-            (ErrorCode::Refused, reason.unwrap_or(OVER_PARENT).to_owned())
+            (ErrorCode::Refused, reason.unwrap_or(over).to_owned())
         })?;
-        if within(mode, &ceiling) {
+        if self.within_parent(&link, mode, &ceiling) {
             Ok(())
         } else {
-            Err((ErrorCode::InvalidMode, OVER_PARENT.into()))
+            Err((ErrorCode::InvalidMode, over.into()))
         }
     }
 
     pub(super) fn check_side_folder(&self, thread: &str) -> Result<(), (ErrorCode, String)> {
-        match self.recorded().side_link(thread) {
+        match self.recorded().held_link(thread) {
             Ok(None) => Ok(()),
+            Ok(Some(link)) if link.work => Err((ErrorCode::Refused, CHILD_STAYS.into())),
             Ok(Some(link)) if link.independent => Err((
                 ErrorCode::Refused,
                 "This thread stays in the folder it was given. Start a new thread to work elsewhere.".into(),
@@ -126,10 +213,20 @@ impl Service {
         if !link.works_beside() {
             return Ok(link.own_mode.clone());
         }
-        limited(&link.own_mode, &self.side_ceiling(link)?).ok_or_else(|| {
-            refused(
-                "Lever can’t compare this Side’s access with its parent’s now. Choose the parent’s access again or make this Side independent.",
-            )
+        let ceiling = self.side_ceiling(link)?;
+        if self.within_parent(link, &link.own_mode, &ceiling) {
+            return Ok(link.own_mode.clone());
+        }
+        let comparable = !link.work
+            || self
+                .parent_kind(link)
+                .is_some_and(|parent| self.same_kind(link, parent));
+        comparable.then(|| limited(&link.own_mode, &ceiling)).flatten().ok_or_else(|| {
+            refused(if link.work {
+                "Lever can’t compare this child’s access with its parent’s now. Choose the parent’s access again or make this thread independent."
+            } else {
+                "Lever can’t compare this Side’s access with its parent’s now. Choose the parent’s access again or make this Side independent."
+            })
         })
     }
 
@@ -169,20 +266,27 @@ impl Service {
         if self.keep_side_mode(link).is_err() || !differs || works {
             return Vec::new();
         }
-        self.stop_harness_slot(&key, "to give Side its own access again", log);
+        let why = if link.work {
+            "to keep the child within its parent’s access"
+        } else {
+            "to give Side its own access again"
+        };
+        self.stop_harness_slot(&key, why, log);
         self.recover_recorded_thread(&link.side, log)
     }
 
     pub(super) fn over_parent(&self, link: &SideLink, modes: &[String]) -> bool {
-        let Some(mode) = link.parent_mode.as_ref().filter(|_| link.works_beside()) else {
+        let Some(mode) = self.parent_mode(link).filter(|_| link.works_beside()) else {
             return false;
         };
         let ceiling = self.access_now(&link.parent, mode);
-        modes.iter().any(|mode| !link.same_folder || !within(mode, &ceiling))
+        modes
+            .iter()
+            .any(|mode| !link.same_folder || !self.within_parent(link, mode, &ceiling))
     }
 
     pub(super) fn side_exceeds_parent(&self, thread: &str, mode: &str) -> bool {
-        let link = self.recorded().side_link(thread).ok().flatten();
+        let link = self.recorded().held_link(thread).ok().flatten();
         link.is_some_and(|link| self.over_parent(&link, &[mode.to_owned()]))
     }
 

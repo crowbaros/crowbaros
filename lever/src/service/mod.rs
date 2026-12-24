@@ -892,6 +892,10 @@ impl Service {
         for (side, parent) in service.store.attached_sides().unwrap_or_default() {
             service.turns.remember_side(&side, Some(&parent));
         }
+        for child in service.store.attached_work().unwrap_or_default() {
+            let assignment = service.store.task_for_child(&child).ok().flatten();
+            service.turns.remember_parent(&child, assignment.as_ref());
+        }
         service
     }
 
