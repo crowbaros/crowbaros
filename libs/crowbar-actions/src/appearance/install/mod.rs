@@ -77,18 +77,16 @@ impl InstallReport {
 
 fn taken(store: &ThemeStore) -> impl Fn(&str) -> bool {
     let ids: BTreeSet<_> = store.library().into_iter().map(|entry| entry.theme.id).collect();
-    let roots = [
-        store.user_themes_dir(),
-        store.releases_dir(),
-        store.system_dir().to_owned(),
-    ];
-    move |id| {
-        ids.contains(id)
-            || store.release_source(id).is_some()
-            || roots.iter().any(
-                |dir| !matches!(dir.join(id).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-            )
-    }
+    let own = store.user_themes_dir();
+    move |id| ids.contains(id) || occupied(&own, id) || installed_or_shipped(store, id)
+}
+
+fn occupied(dir: &Path, id: &str) -> bool {
+    !matches!(dir.join(id).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn installed_or_shipped(store: &ThemeStore, id: &str) -> bool {
+    store.release_source(id).is_some() || occupied(&store.releases_dir(), id) || occupied(store.system_dir(), id)
 }
 
 fn check_ids(store: &ThemeStore, release: &Release) -> Result<(), ActionError> {

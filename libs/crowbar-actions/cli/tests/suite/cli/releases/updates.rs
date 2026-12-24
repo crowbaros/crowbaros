@@ -415,6 +415,54 @@ fn a_returning_variant_recovers_its_picture_on_rollback_and_update() {
 }
 
 #[test]
+fn edits_of_a_variant_outlive_a_release_without_it_and_return_over_it_on_rollback() {
+    let home = TempHome::new("edited-variant");
+    let first = release(&home, "1.0.0", "#8edced", &["noon"]);
+    let second = release(&home, "2.0.0", "#ffb454", &[]);
+    let file = first.join("theme.json");
+    let mut family: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    family["variants"]["day"] = family["variants"]["dark"].clone();
+    family["variants"]["day"]["appearance"] = json!("light");
+    fs::write(file, serde_json::to_vec(&family).unwrap()).unwrap();
+    success(&home, &["theme", "install", first.to_str().unwrap(), "--json"]);
+    let store = home.appearance_paths().theme_store();
+    let day = || store.library_theme("harbor-day").unwrap();
+    let original = day();
+    let version = original.theme.version();
+    let edit = [
+        "theme",
+        "edit",
+        "harbor-day",
+        "--expected-version",
+        &version,
+        "--color=accent=#46c992",
+        "--json",
+    ];
+    success(&home, &edit);
+    let edited = day();
+    assert!(edited.modified);
+    let path = second.to_str().unwrap();
+    let dropped = accept(&home, path, &review(&home, path));
+    assert!(dropped["missing"].to_string().contains("Your own edits of it stay"));
+    assert!(!day().modified);
+    assert_eq!(day().theme.colors, edited.theme.colors);
+    let back = review(&home, "--rollback");
+    assert_eq!(back["conflicts"], json!([]));
+    assert!(
+        back["changes"].to_string().contains("harbor-day · Your edits stay."),
+        "{back}"
+    );
+    accept(&home, "--rollback", &back);
+    assert_eq!(day(), edited);
+    let version = edited.theme.version();
+    success(
+        &home,
+        &["theme", "reset", "harbor-day", "--expected-version", &version, "--json"],
+    );
+    assert_eq!(day(), original);
+}
+
+#[test]
 fn a_different_local_author_needs_a_separate_installation() {
     let home = TempHome::new("local-author");
     let mut manifest = harbor();

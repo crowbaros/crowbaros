@@ -684,6 +684,9 @@ missing picture or variant, it can also use the active installed
 design’s wallpaper. The library lists a carried wallpaper first.
 A later explicit choice for that theme takes precedence. The person's edit
 of a variant stays in their own folder over whichever edition is selected.
+If that edition has no such variant, the edit is listed as a personal theme.
+A release that brings the variant back goes beneath the edit again if the
+current or previous edition had it.
 
 A review code binds the comparison, old and proposed selections and
 saved appearance revision. Pinning, unpinning and rollback use the same

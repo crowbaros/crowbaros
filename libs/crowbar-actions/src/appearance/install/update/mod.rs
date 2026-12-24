@@ -5,11 +5,14 @@ mod report;
 
 use super::{
     ActionError, AppearancePaths, Package, Prepared, Publication, Release, Staging, ThemeInstallArgs,
-    ThemePackagesPort, ThemeStore, family, optional, prepare, revision, taken,
+    ThemePackagesPort, ThemeStore, family, installed_or_shipped, optional, prepare, revision, taken,
 };
 use crate::appearance::hex;
 use crowbar_theme::{
-    store::releases::{INDEX, Installation, ReleaseRef, VERSIONS},
+    store::{
+        ThemeOrigin,
+        releases::{INDEX, Installation, ReleaseRef, VERSIONS},
+    },
     validate_slug,
 };
 use inventory::Inventory;
@@ -37,7 +40,15 @@ fn changed() -> ActionError {
     ActionError::conflict("The release or your settings changed. Review again.")
 }
 
-fn collisions(store: &ThemeStore, installed: &Installation, new: &Release) -> Vec<String> {
+fn keeps_edits(store: &ThemeStore, previous: Option<&Release>, id: &str) -> bool {
+    previous.is_some_and(|release| release.variants.values().any(|theme| theme.id == id))
+        && store
+            .library_theme(id)
+            .is_some_and(|entry| entry.origin == ThemeOrigin::Personal)
+        && !installed_or_shipped(store, id)
+}
+
+fn collisions(store: &ThemeStore, installed: &Installation, previous: Option<&Release>, new: &Release) -> Vec<String> {
     let taken = taken(store);
     new.variants
         .values()
@@ -47,7 +58,7 @@ fn collisions(store: &ThemeStore, installed: &Installation, new: &Release) -> Ve
                 let beneath = store.original_theme(id);
                 beneath.is_none_or(|theme| theme.root_dir.as_ref() != Some(&installed.root))
             } else {
-                taken(id)
+                taken(id) && !keeps_edits(store, previous, id)
             }
         })
         .map(|id| format!("The ID {id} is in use by another design. Install separately."))
@@ -148,11 +159,12 @@ pub fn update(
     let selection = &installed.selection;
     let current = &installed.release;
     let previous = selection.previous.as_ref().and_then(|item| item.read(&store, id));
+    let earlier = previous.as_ref().map(|(_, release)| release);
     let mut report = UpdateReport {
         id: id.clone(),
         operation,
         current: current.into(),
-        previous: previous.as_ref().map(|(_, r)| r.into()),
+        previous: earlier.map(Into::into),
         proposed: None,
         pinned: selection.pinned,
         changes: Vec::new(),
@@ -211,9 +223,12 @@ pub fn update(
     };
     if let Some(item) = &candidate {
         report.compare(current, &item.release, &before, &item.files);
-        report.conflicts.extend(collisions(&store, &installed, &item.release));
+        report
+            .conflicts
+            .extend(collisions(&store, &installed, earlier, &item.release));
         for theme in item.release.variants.values() {
-            if store.library_theme(&theme.id).is_some_and(|entry| entry.modified) {
+            let modified = store.library_theme(&theme.id).is_some_and(|entry| entry.modified);
+            if modified || keeps_edits(&store, earlier, &theme.id) {
                 report.changes.push(format!(
                     "{} · Your edits stay. Reset the theme to use the release as it is.",
                     theme.id
@@ -255,7 +270,7 @@ pub fn update(
     }
     Inventory::verified(&installed.root, current, &active)?;
     if let Some(item) = candidate {
-        if !collisions(&store, &installed, &item.release).is_empty() {
+        if !collisions(&store, &installed, earlier, &item.release).is_empty() {
             return Err(changed());
         }
         if let Some(staging) = staging {
