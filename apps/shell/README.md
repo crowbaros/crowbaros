@@ -2386,8 +2386,10 @@ not established yet.
 
 In a project's draft, the line above the message box names the folder the
 new thread will work in. That is the project's primary folder until you
-choose another place. If other threads work there, a second line names one of
-them and the files it is known to have changed, and counts the rest. Lever
+choose another place. If other threads work there or in a folder that
+contains it, a second line names one of them and the files it is known to
+have changed, and counts the rest. A thread that works in your home folder
+is named once it changes a file there. Lever
 can't tell what else they will change, and says so. **Use a separate copy**
 makes one from the current files. Nothing keeps you from sending without it.
 
@@ -2407,9 +2409,9 @@ with Escape.
 
 A copy is made before you send. Keep typing meanwhile, open other threads or
 press **Cancel copy**. When it is ready the line says what it leaves out,
-such as a file with a sensitive name. Then send. Setup actions don't run in
-such a copy. The line names them so that you can run them from the project's
-menu.
+such as a file with a sensitive name, and where the copy is. Then send. Setup
+actions don't run in such a copy. The line names them so that you can run them
+from the project's menu, which starts with this copy.
 
 If a copy can't be made, for example because the disk is full, the line says
 why. The draft and its attachments stay, and Send waits until you try again
@@ -2418,7 +2420,9 @@ or Lever restarts meanwhile. A message never goes to the project's folder in
 place of a copy you asked for. A project that starts work in copies makes
 one when you first press Send, and waits for you to look and send again.
 Discarding the draft or choosing another project stops a copy being made. A
-finished copy stays with the project.
+new attempt starts once the stopped one is gone. If you leave a fork while its
+copy is made, the fork still moves to the copy, or says why it could not when
+you return. A finished copy stays with the project.
 
 ## Ask Agent
 

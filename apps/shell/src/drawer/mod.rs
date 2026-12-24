@@ -1564,6 +1564,10 @@ impl AgentSurface {
             .update(cx, |input, cx| input.set_text(remote, cx));
     }
 
+    fn more_branches(&self) -> &FocusHandle {
+        &self.project_folder_input.branches
+    }
+
     fn project_review_scroll(&self) -> &ScrollHandle {
         &self.project_folder_input.review_scroll
     }
@@ -1689,6 +1693,7 @@ impl AgentSurface {
                         FocusTarget::ProjectParent => {
                             window.focus(&self.project_folder_input.parent.focus_handle(cx), cx);
                         }
+                        FocusTarget::Branches => window.focus(&self.project_folder_input.branches, cx),
                         // Only focus project_name_input where a new folder is named; earlier steps focus the popup search.
                         FocusTarget::ProjectName
                             if matches!(self.project_step, ProjectStep::Name | ProjectStep::Clone) =>

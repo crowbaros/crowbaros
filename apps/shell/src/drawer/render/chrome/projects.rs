@@ -216,6 +216,7 @@ impl ProjectCursor {
 fn project_items(
     proj: &ProjectFormState,
     state: &agent::AgentState,
+    draft: Option<&crowbar_protocol::lever::ProjectCopy>,
     scripts: &crate::model::Scripts,
     reading: Reading,
     query: &str,
@@ -364,7 +365,7 @@ fn project_items(
             if !hidden {
                 items.extend(actions::in_project(
                     project,
-                    state,
+                    actions::working_copy(state, draft),
                     scripts,
                     proj.browse_home.as_deref(),
                 ));
@@ -508,6 +509,7 @@ impl AgentSurface {
         project_items(
             m.agent.project(),
             m.agent.state(),
+            m.agent.draft_copy(),
             &m.scripts,
             actions::reading(self, w, cx),
             query,

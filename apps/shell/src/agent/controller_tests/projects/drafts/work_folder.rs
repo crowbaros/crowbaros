@@ -224,6 +224,48 @@ fn cancelling_or_leaving_a_copy_stops_it_and_a_late_copy_changes_nothing() {
 }
 
 #[test]
+fn a_new_attempt_waits_until_the_cancelled_copy_has_ended() {
+    for (retry, cancelled_copy) in [(true, Ok(())), (true, Err("cancelled")), (false, Err("cancelled"))] {
+        let mut ctrl = draft("Check the ending");
+        let first = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+        assert!(cancelled(&choose(&mut ctrl, FolderAction::Cancel)).is_some());
+        let again = if retry {
+            FolderAction::Retry
+        } else {
+            FolderAction::Create(CopyStart::RemoteDefault)
+        };
+        if !retry {
+            choose(&mut ctrl, FolderAction::Show);
+            ctrl.handle_event(AgentEvent::ProjectCopies {
+                copies: Vec::new(),
+                before: None,
+            });
+        }
+        let creates =
+            |effects: &[AgentEffect]| has_command(effects, |c| matches!(c, AgentCommand::CreateProjectCopy(_)));
+        assert!(!creates(&choose(&mut ctrl, again)));
+        assert!(matches!(place(&ctrl), DraftPlace::Copying(_)));
+        let second = copying(&finish(&mut ctrl, &first, cancelled_copy));
+        assert_eq!(second.key == first.key, retry);
+        assert_eq!(place(&ctrl), DraftPlace::Copying(second.clone()));
+        finish(&mut ctrl, &second, Ok(()));
+        assert!(matches!(place(&ctrl), DraftPlace::Copy(_)));
+    }
+
+    let mut ctrl = draft("Bring this back");
+    let first = copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)));
+    let id = active(&ctrl);
+    act(&mut ctrl, ThreadAction::DiscardDraft(id));
+    act(&mut ctrl, ThreadAction::UndoOrganization);
+    let id = ctrl.render_snapshot().unsent_threads[0].id.clone();
+    act(&mut ctrl, ThreadAction::OpenDraft(id));
+    assert!(matches!(place(&ctrl), DraftPlace::Failed { .. }));
+    choose(&mut ctrl, FolderAction::Retry);
+    let second = copying(&finish(&mut ctrl, &first, Err("cancelled")));
+    assert_eq!(place(&ctrl), DraftPlace::Copying(second));
+}
+
+#[test]
 fn a_restart_keeps_the_choice_and_says_when_a_copy_was_interrupted() {
     for ready in [false, true] {
         let mut ctrl = draft("Check the ending");
@@ -367,6 +409,7 @@ fn the_draft_names_who_else_works_there_and_asks_again_when_that_changes() {
                 title: "Fix the ending".into(),
                 files: vec!["chapters/two.md".into()],
                 count: 1,
+                around: false,
             }],
             ..found("one", "/work/Books")
         },

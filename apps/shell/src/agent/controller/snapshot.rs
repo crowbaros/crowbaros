@@ -194,6 +194,10 @@ impl AgentController {
         self.composer.folder_picker(&self.state).is_some()
     }
 
+    pub(crate) fn draft_copy(&self) -> Option<&crowbar_protocol::lever::ProjectCopy> {
+        self.composer.draft_copy(&self.state)
+    }
+
     pub(super) fn panel_covers_thread(&self) -> bool {
         self.project_form_open() || self.confirm_promotion() || self.folder_picker_open()
     }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::controller::{DraftPlace, FolderAction, FolderPicker, WorkPlace, left_out};
-use crate::drawer::focus::reveal_on_focus;
+use crate::drawer::focus::{reveal_picker_row, track_picker_focus_with};
 use crowbar_protocol::lever::{CopyStart, GitStarts, ProjectCopy, ProjectCopyStatus};
 
 const SHOWN_BRANCHES: usize = 5;
@@ -12,6 +12,7 @@ struct Choice {
     action: FolderAction,
     chosen: bool,
     held: Option<String>,
+    focus: Option<FocusHandle>,
 }
 
 impl Choice {
@@ -23,6 +24,7 @@ impl Choice {
             action,
             chosen: false,
             held: None,
+            focus: None,
         }
     }
 
@@ -48,7 +50,7 @@ fn copy_leaves_out(copy: &ProjectCopy) -> String {
     left_out(&copy.left_out().collect::<Vec<_>>())
 }
 
-fn new_copies(git: Option<&GitStarts>, all: bool) -> Vec<Choice> {
+fn new_copies(git: Option<&GitStarts>, more: Option<&FocusHandle>) -> Vec<Choice> {
     let current = Choice::new(
         "copy-new:current",
         "Current work",
@@ -85,13 +87,15 @@ fn new_copies(git: Option<&GitStarts>, all: bool) -> Vec<Choice> {
         );
     }
     let others = git.branches.iter().filter(|name| Some(*name) != git.branch.as_ref());
-    let most = if all { usize::MAX } else { SHOWN_BRANCHES };
-    choices.extend(others.take(most).map(|name| {
-        Choice::new(
+    let most = if more.is_some() { usize::MAX } else { SHOWN_BRANCHES };
+    choices.extend(others.take(most).enumerate().map(|(index, name)| {
+        let mut choice = Choice::new(
             format!("copy-new:branch:{name}"),
             format!("Branch {name}"),
             FolderAction::Create(CopyStart::Branch(name.clone())),
-        )
+        );
+        choice.focus = more.filter(|_| index == SHOWN_BRANCHES).cloned();
+        choice
     }));
     choices
 }
@@ -132,6 +136,7 @@ impl AgentSurface {
             action,
             chosen,
             held,
+            focus,
         } = choice;
         let enabled = enabled && !chosen && held.is_none();
         details.extend(held);
@@ -141,7 +146,11 @@ impl AgentSurface {
             .collect::<Vec<_>>()
             .join(", ");
         let button = self.button(id, "", ThreadAction::WorkFolder(action), enabled, p, cx);
-        reveal_on_focus(button, &[self.project_review_scroll()], window, cx)
+        let (button, focus) = track_picker_focus_with(button, focus.as_ref(), window, cx);
+        button
+            .when(focus.reveal, |row| {
+                row.child(reveal_picker_row(&[self.project_review_scroll()]))
+            })
             .aria_label(label)
             .w_full()
             .items_start()
@@ -229,7 +238,8 @@ impl AgentSurface {
         }
         let git = picker.folder.as_ref().and_then(|folder| folder.git.as_ref());
         let mut fresh = section("New separate copy", p);
-        for choice in new_copies(git, picker.all_branches) {
+        let shown = picker.all_branches.then(|| self.more_branches());
+        for choice in new_copies(git, shown) {
             fresh = fresh.child(self.choice_row(choice, connected, p, window, cx));
         }
         let more = git.map_or(0, |git| {
@@ -455,7 +465,8 @@ impl AgentSurface {
             }
             DraftPlace::Copy(copy) => {
                 glyph = icon("copy", p.muted, 14.);
-                let mut about = copy_leaves_out(copy);
+                let path = display_folder_path(&copy.working.path, controller.project.browse_home.as_deref());
+                let mut about = format!("{} The copy is in {path}.", copy_leaves_out(copy));
                 if !setup.is_empty() {
                     about = format!(
                         "{about} Setup has not run here. To set it up, run {} from the project’s menu.",

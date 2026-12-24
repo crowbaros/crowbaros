@@ -342,6 +342,80 @@ fn a_restart_keeps_a_selected_fork_and_the_message_its_origin_link_opened() {
 }
 
 #[test]
+fn a_fork_left_while_its_copy_is_made_still_works_in_it_or_says_why_not() {
+    for made in [true, false] {
+        let mut ctrl = with_source();
+        open_fork(&mut ctrl);
+        receive(
+            &mut ctrl,
+            json!({"reply":"projects","projects":[{"id":"one","name":"Site","primary":"/work/site"}]}),
+        );
+        ctrl.handle_intent(AgentIntent::DraftChanged("Edit a copy".into()));
+        act(&mut ctrl, ThreadAction::WorkFolder(FolderAction::Show));
+        receive(&mut ctrl, json!({"reply":"project-copies","copies":[]}));
+        let make = act(
+            &mut ctrl,
+            ThreadAction::WorkFolder(FolderAction::Create(crowbar_protocol::lever::CopyStart::Current)),
+        );
+        let key = make
+            .iter()
+            .find_map(|effect| match effect {
+                AgentEffect::SendLeverCommand(AgentCommand::CreateProjectCopy(request)) => Some(request.key.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let left = act(&mut ctrl, ThreadAction::New);
+        assert!(!has_command(&left, |cmd| matches!(
+            cmd,
+            AgentCommand::CancelProjectCopy(_)
+        )));
+        assert!(!ctrl.folder_picker_open());
+        let copy = json!({
+            "project":"one","id":"copy-a","key":key,"created_at":1,"start":"current","files":3,"bytes":26,
+            "exclusions":[],
+            "source":{"path":"/work/site","identity":"source"},"working":{"path":"/work/copy","identity":"copy"}
+        });
+        let ended = ctrl.handle_event(AgentEvent::CopyFinished {
+            key,
+            made: made
+                .then(|| serde_json::from_value(copy).unwrap())
+                .ok_or_else(|| "There is not enough free space.".into()),
+        });
+        assert_eq!(
+            has_command(
+                &ended,
+                |cmd| matches!(cmd,AgentCommand::ChooseForkCopy(choice) if choice.thread=="child" && choice.copy=="copy-a")
+            ),
+            made
+        );
+        if made {
+            let done = receive(
+                &mut ctrl,
+                json!({"reply":"fork-folder","thread":"child","copy":"copy-a","cwd":"/work/copy"}),
+            );
+            assert!(!done.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+        }
+        act(&mut ctrl, ThreadAction::Open("child".into()));
+        receive(
+            &mut ctrl,
+            json!({"reply":"resumed","thread":"child","cwd":if made { "/work/copy" } else { "/work/site" },"turns":[
+                {"turn":1,"message":"Which day?","state":"done","answer":"Monday"}
+            ]}),
+        );
+        assert_eq!(ctrl.folder_picker_open(), !made);
+        if !made {
+            let picker = ctrl.render_snapshot().folder_picker.unwrap();
+            assert_eq!(picker.error.as_deref(), Some("There is not enough free space."));
+            assert!(!has_command(&ctrl.handle_intent(AgentIntent::Enter), |cmd| matches!(
+                cmd,
+                AgentCommand::Send { .. }
+            )));
+        }
+        assert_eq!(ctrl.current_draft(), "Edit a copy");
+    }
+}
+
+#[test]
 fn a_fork_in_its_own_copy_still_knows_the_folder_it_was_copied_from() {
     let mut ctrl = with_source();
     let fork = request(&mut ctrl, ForkMessage::Reply);

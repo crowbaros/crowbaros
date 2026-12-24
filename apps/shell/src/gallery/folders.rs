@@ -90,6 +90,7 @@ fn folder(git: bool, busy: bool) -> AgentEvent {
                     title: "Check the footnotes and references in the last three chapters".into(),
                     files: vec!["chapters/eleven.md".into(), "chapters/twelve.md".into()],
                     count: 2,
+                    around: false,
                 }]
             } else {
                 Vec::new()

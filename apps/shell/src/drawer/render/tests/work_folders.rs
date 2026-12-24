@@ -3,15 +3,15 @@ use super::{click_drawer_control, drawer_test_model, focus_button, text_size};
 use crate::{
     agent::{
         AgentController, AgentEvent, AgentIntent, CommandSender, ThreadAction,
-        controller::{DraftArchive, DraftPlace},
-        types::{AgentCommand, StatusInfo},
+        controller::{DraftArchive, DraftPlace, FolderAction, ProjectPanel},
+        types::{AgentCommand, SavedAction, StatusInfo},
     },
     drawer::AgentSurface,
 };
-use crowbar_protocol::lever::{CheckWorkFolder, CopyStart, CreateProjectCopy};
+use crowbar_protocol::lever::{CheckWorkFolder, CopyStart, CreateProjectCopy, ProjectCopyLocation};
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
-use std::sync::mpsc::Receiver;
+use std::sync::{Arc, mpsc::Receiver};
 
 const KEY: &str = "00000000000000000000000000000001";
 
@@ -138,7 +138,15 @@ fn a_draft_offers_a_copy_beside_another_writer_and_every_step_works_from_the_key
     assert_eq!((started[0].key.as_str(), &started[0].start), (KEY, &CopyStart::Current));
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     assert!(has(win, Role::Status, "Copying /work/Books…"));
-    win.simulate_input(" at dusk");
+    focus_button(win, "Cancel copy");
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Alert, "You cancelled the copy. Nothing was sent."));
+    win.simulate_input(" at");
+    made(&view, win, false);
+    focus_button(win, "Try again");
+    win.simulate_keystrokes("enter");
+    assert_eq!(copies(&commands), started);
+    win.simulate_input(" dusk");
     made(&view, win, false);
     assert!(has(win, Role::Alert, "There is not enough free space."));
     model.read_with(win, |m, _| {
@@ -152,7 +160,79 @@ fn a_draft_offers_a_copy_beside_another_writer_and_every_step_works_from_the_key
     assert_eq!(copies(&commands), started);
     made(&view, win, true);
     assert!(has(win, Role::Status, "Works in a separate copy of /work/Books"));
-    assert!(has(win, Role::Status, "Left out 1 item with a sensitive name (.env)."));
+    assert!(has(
+        win,
+        Role::Status,
+        "Left out 1 item with a sensitive name (.env). The copy is in /state/copies/c-one."
+    ));
+}
+
+#[gpui::test]
+fn an_action_opened_from_a_draft_starts_in_the_copy_the_draft_chose(cx: &mut TestAppContext) {
+    let (model, _commands) = desk(cx, false);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.action(
+                ThreadAction::WorkFolder(FolderAction::Create(CopyStart::Current)),
+                w,
+                cx,
+            );
+        });
+    });
+    made(&view, win, true);
+    folder(&view, win, &json!({"setup":["Install"]}));
+    assert!(has(
+        win,
+        Role::Status,
+        "Left out 1 item with a sensitive name (.env). The copy is in /state/copies/c-one. Setup has not run here. \
+         To set it up, run Install from the project’s menu."
+    ));
+    let mut action = SavedAction::sample("one", "install", "/work/Books");
+    action.copies.push(ProjectCopyLocation {
+        id: "c-one".into(),
+        path: "/state/copies/c-one".into(),
+        folder: "/work/Books".into(),
+        branch: None,
+    });
+    model.update(win, |m, _| {
+        assert!(m.scripts.receive(Some(vec![Arc::new(action)])));
+    });
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| v.action(ThreadAction::InspectProject("one".into()), w, cx));
+    });
+    win.run_until_parked();
+    click_drawer_control(&view, win, "project-action:one:install:/state/copies/c-one");
+    model.read_with(win, |m, _| {
+        let ProjectPanel::Action { copy, .. } = &m.agent.project().panel else {
+            panic!("the review is not open");
+        };
+        assert_eq!(copy.as_deref(), Some("/state/copies/c-one"));
+    });
+}
+
+#[gpui::test]
+fn showing_every_branch_moves_the_keyboard_to_the_first_new_one(cx: &mut TestAppContext) {
+    let (model, commands) = desk(cx, false);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    focus_button(win, "Choose where to work");
+    win.simulate_keystrokes("enter");
+    deliver(&view, win, json!({"reply":"project-copies","copies":[]}));
+    folder(
+        &view,
+        win,
+        &json!({"git":{"committed":true,"branches":["a","b","c","d","e","f","g"]}}),
+    );
+    focus_button(win, "Show all 7 branches");
+    win.simulate_keystrokes("enter");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert!(!has(win, Role::Button, "Show all 7 branches"));
+    win.simulate_keystrokes("enter");
+    assert_eq!(copies(&commands)[0].start, CopyStart::Branch("f".into()));
 }
 
 #[gpui::test]

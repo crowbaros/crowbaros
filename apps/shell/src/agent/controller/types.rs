@@ -1076,6 +1076,7 @@ pub(crate) enum FocusTarget {
     ProjectRemote,
     ProjectParent,
     ProjectFolder,
+    Branches,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

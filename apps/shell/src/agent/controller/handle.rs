@@ -806,7 +806,7 @@ impl AgentController {
         let previous_targets = self.mark_revision();
         let was_stopping = self.stopping();
         self.in_hand.on_event(&event, &mut effects);
-        self.composer.hear_folders(&event, &mut effects);
+        self.composer.hear_folders(&event, &self.state, &mut effects);
         let (error_code, error_request) = match &event {
             AgentEvent::Error { code, request, .. } => (Some(code.clone()), request.clone()),
             _ => (None, None),

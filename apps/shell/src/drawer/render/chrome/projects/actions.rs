@@ -5,7 +5,7 @@ use crate::agent::{AgentEffect, AgentState, FocusTarget};
 use crate::drawer::review_gate::{Reading, Sheet, View, rested};
 use crate::drawer::run_output::{Place, Shown, at_end};
 use crate::model::{ActionRun, Scripts, run_action, stop_action};
-use crowbar_protocol::lever::ProjectScriptStatus;
+use crowbar_protocol::lever::{ProjectCopy, ProjectScriptStatus};
 use std::sync::Arc;
 
 pub(super) const TIGHT_BELOW: f32 = 360.;
@@ -31,16 +31,38 @@ fn check_row(name: &str, detail: &str) -> ProjectItem {
     }
 }
 
-fn thread_copy<'a>(project: &ProjectSummary, action: &SavedAction, state: &'a AgentState) -> Option<&'a str> {
-    let thread = state
-        .open_thread_summary()
-        .filter(|thread| thread.project.as_ref() == Some(&project.id))?;
+#[derive(Clone, Copy)]
+pub(super) struct WorkingCopy<'a> {
+    project: &'a str,
+    source: &'a str,
+    path: &'a str,
+}
+
+pub(super) fn working_copy<'a>(state: &'a AgentState, draft: Option<&'a ProjectCopy>) -> Option<WorkingCopy<'a>> {
+    if let Some(draft) = draft {
+        return Some(WorkingCopy {
+            project: &draft.project,
+            source: &draft.source.path,
+            path: &draft.working.path,
+        });
+    }
+    let thread = state.open_thread_summary()?;
     let copy = thread.copy.as_deref()?;
-    let elsewhere = copy.copy_source != action.folder
-        && std::iter::once(&project.primary)
-            .chain(&project.folders)
-            .any(|folder| *folder == copy.copy_source);
-    (!elsewhere).then_some(copy.copy_path.as_str())
+    Some(WorkingCopy {
+        project: thread.project.as_deref()?,
+        source: &copy.copy_source,
+        path: &copy.copy_path,
+    })
+}
+
+impl<'a> WorkingCopy<'a> {
+    fn of(self, project: &ProjectSummary, action: &SavedAction) -> Option<&'a str> {
+        let elsewhere = self.source != action.folder
+            && std::iter::once(&project.primary)
+                .chain(&project.folders)
+                .any(|folder| folder == self.source);
+        (self.project == project.id && !elsewhere).then_some(self.path)
+    }
 }
 
 fn latest<'a>(scripts: &'a Scripts, project: &str, script: &str) -> Option<&'a Arc<SavedAction>> {
@@ -52,7 +74,7 @@ fn latest<'a>(scripts: &'a Scripts, project: &str, script: &str) -> Option<&'a A
 
 pub(super) fn in_project(
     project: &ProjectSummary,
-    state: &AgentState,
+    copy: Option<WorkingCopy<'_>>,
     scripts: &Scripts,
     home: Option<&str>,
 ) -> Vec<ProjectItem> {
@@ -71,7 +93,7 @@ pub(super) fn in_project(
                 "play",
                 &saved.name,
                 &saved.command,
-                review(saved, thread_copy(project, saved, state)),
+                review(saved, copy.and_then(|copy| copy.of(project, saved))),
             )
         }))
         .collect();
