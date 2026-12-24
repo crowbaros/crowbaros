@@ -5,9 +5,10 @@ mod desktop;
 mod earlier;
 pub(super) mod files;
 pub(super) mod legacy;
+mod receipts;
 mod writer;
 
-use super::{MAX_JSON_BYTES, ThemeStore, applications::Application, collection};
+use super::{MAX_JSON_BYTES, ThemeStore, collection};
 use crate::{
     ActiveTheme, Appearance, Theme, ThemeColors,
     accessibility::{self, DisplayColors},
@@ -17,6 +18,8 @@ use crate::{
 use desktop::Desktop;
 pub use earlier::EARLIER_DIRECTORY;
 use files::invalid;
+pub use receipts::Application;
+pub(super) use receipts::Receipt;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
 pub use writer::{AppearanceLock, DesktopChange, WallpaperEdit};

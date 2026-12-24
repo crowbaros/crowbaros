@@ -2,7 +2,7 @@
 
 mod terminal;
 
-use super::{AppearanceLock, MAX_JSON_BYTES, SavedAppearance, ThemeStore};
+use super::{AppearanceLock, Application, MAX_JSON_BYTES, SavedAppearance, ThemeStore};
 use crate::generators::{render_gtk_css, render_gtk_settings};
 use crowbar_fs::{ReadError, WriteOptions};
 use serde::{Deserialize, Serialize};
@@ -12,25 +12,6 @@ use std::{
     path::Path,
 };
 use terminal::Terminal;
-
-/// The terminals whose palettes follow the desktop through a file CrowbarOS writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Application {
-    Foot,
-    Ghostty,
-}
-
-impl Application {
-    pub const ALL: [Self; 2] = [Self::Foot, Self::Ghostty];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Foot => "Foot",
-            Self::Ghostty => "Ghostty",
-        }
-    }
-}
 
 const OPTIONS: WriteOptions = WriteOptions::private().with_refuse_symlink_ancestors(true);
 
@@ -107,14 +88,6 @@ impl AppFiles {
             ))
         }
     }
-}
-
-/// Remember that the person asked for these files to stay as they are.
-pub(super) fn leave_alone(store: &ThemeStore, apps: &[Application]) -> io::Result<()> {
-    apps.iter().try_for_each(|app| match app {
-        Application::Foot => Terminal::foot(store).leave_alone(),
-        Application::Ghostty => Terminal::ghostty(store).leave_alone(),
-    })
 }
 
 impl AppearanceLock {

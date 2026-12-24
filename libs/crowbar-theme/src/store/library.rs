@@ -60,7 +60,7 @@ impl Decisions {
 
     pub(super) fn hide(&mut self, id: &str) -> io::Result<bool> {
         if self.hidden.len() >= HIDDEN {
-            return Err(full("Restore a hidden theme before hiding another."));
+            return Err(refused("Restore a hidden theme before hiding another."));
         }
         Ok(self.hidden.insert(id.to_owned()))
     }
@@ -81,7 +81,7 @@ impl Decisions {
     }
 }
 
-fn full(message: &str) -> io::Error {
+fn refused(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
@@ -125,7 +125,7 @@ impl ThemeStore {
     }
 
     pub fn set_favorite(&self, id: &str, favorite: bool) -> io::Result<()> {
-        validate_slug(id).map_err(|message| full(&message))?;
+        validate_slug(id).map_err(|message| refused(&message))?;
         let _lock = files::lock(&self.config_dir().join(APPEARANCE_LOCK))?;
         let mut decisions = self.decisions()?;
         if decisions.favorites.iter().any(|entry| entry == id) == favorite {
@@ -136,9 +136,20 @@ impl ThemeStore {
         } else if decisions.favorites.len() < FAVORITES {
             decisions.favorites.push(id.to_owned());
         } else {
-            return Err(full("Remove a favorite before adding another."));
+            return Err(refused("Remove a favorite before adding another."));
         }
         self.save_decisions(&decisions)
+    }
+
+    /// Bring back a hidden theme as it was.
+    pub fn restore_theme(&self, id: &str) -> io::Result<LibraryTheme> {
+        let _lock = files::lock(&self.config_dir().join(APPEARANCE_LOCK))?;
+        let mut decisions = self.decisions()?;
+        if !self.library_theme(id).is_some_and(|entry| entry.hidden) || !decisions.restore(id) {
+            return Err(refused("This theme is not hidden."));
+        }
+        self.save_decisions(&decisions)?;
+        self.library_theme(id).ok_or_else(|| refused("Theme not found."))
     }
 
     fn installed(&self) -> BTreeMap<String, LibraryTheme> {

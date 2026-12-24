@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Interface, Monospace, Pairing, Typography, Weight};
-use crate::preferences::present;
+use crate::json::present;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

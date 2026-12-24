@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ACTIVE_FILE_NAME, APPEARANCE_LOCK, MAX_JSON_BYTES, SavedAppearance, Source, active_bytes,
+    ACTIVE_FILE_NAME, APPEARANCE_LOCK, MAX_JSON_BYTES, Receipt, SavedAppearance, Source, active_bytes,
     backdrop::{Background, Picture},
     desktop::Desktop,
     earlier, files, invalid, load, parse,
@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Theme,
     preferences::{AppearancePreferences, Wallpaper},
-    store::{ThemeStore, applications},
+    store::ThemeStore,
     wallpaper::{self, Info, Origin},
 };
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -63,7 +63,7 @@ impl AppearanceLock {
         let dir = store.appearance_directory();
         let (current, found) = match load(&dir, |saved| saved.desktop.wallpaper.verify(&dir))? {
             Some(loaded) => {
-                applications::leave_alone(store, &loaded.opted_out)?;
+                Receipt::leave_alone(&dir, &loaded.opted_out)?;
                 (loaded.saved, Found::Saved(loaded.source))
             }
             None => (SavedAppearance::default(), Found::Nothing),
@@ -83,7 +83,7 @@ impl AppearanceLock {
         let dir = store.appearance_directory();
         let (current, found) = match load(&dir, |_| Ok(())) {
             Ok(Some(loaded)) => {
-                applications::leave_alone(store, &loaded.opted_out)?;
+                Receipt::leave_alone(&dir, &loaded.opted_out)?;
                 (loaded.saved, Found::Saved(loaded.source))
             }
             Ok(None) => (SavedAppearance::default(), Found::Nothing),

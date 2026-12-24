@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Border, Corners, Density, Shadow, Size, Style, StyleSettings};
-use crate::preferences::present;
+use crate::json::present;
 use serde::{Deserialize, Serialize};
 
 /// One independent setting that a command or a control names.

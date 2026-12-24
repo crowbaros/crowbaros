@@ -76,25 +76,48 @@ fn manifest(theme: &Theme) -> io::Result<Vec<u8>> {
     files::json_bytes(theme)
 }
 
-impl ThemeStore {
-    fn holding_folder(&self) -> io::Result<TempDir> {
-        crowbar_fs::refuse_symlink_ancestors(self.config_dir())?;
-        crowbar_fs::ensure_dir(self.config_dir(), 0o700)?;
-        tempfile::Builder::new()
-            .prefix(".theme-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(self.config_dir())
-    }
+fn holding_folder(store: &ThemeStore) -> io::Result<TempDir> {
+    crowbar_fs::refuse_symlink_ancestors(store.config_dir())?;
+    crowbar_fs::ensure_dir(store.config_dir(), 0o700)?;
+    tempfile::Builder::new()
+        .prefix(".theme-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(store.config_dir())
+}
 
+fn bundle(store: &ThemeStore, id: &str) -> io::Result<PathBuf> {
+    let folder = store.user_themes_dir().join(id);
+    crowbar_fs::refuse_symlink_ancestors(&folder)?;
+    Ok(folder)
+}
+
+/// Take the folder out of the library in one step, then delete it.
+fn remove_bundle(store: &ThemeStore, id: &str) -> io::Result<()> {
+    let folder = bundle(store, id)?;
+    let holding = holding_folder(store)?;
+    fs::rename(&folder, holding.path().join(id))?;
+    crowbar_fs::sync_parent_dir(&folder)
+}
+
+fn expected_entry(store: &ThemeStore, id: &str, expected: &str) -> io::Result<LibraryTheme> {
+    let entry = store.library_theme(id).ok_or_else(|| refused("Theme not found."))?;
+    if entry.theme.version() == expected {
+        Ok(entry)
+    } else {
+        Err(stale())
+    }
+}
+
+impl StagedTheme {
     /// Write a theme beside the library without taking the lock. `pictures` holds the files to
     /// add to its folder, and the theme lists each of them among its backgrounds.
-    pub fn stage_theme(
-        &self,
+    pub fn write(
+        store: &ThemeStore,
         theme: &Theme,
         pictures: impl IntoIterator<Item = io::Result<(String, Vec<u8>)>>,
-    ) -> io::Result<StagedTheme> {
+    ) -> io::Result<Self> {
         check(theme)?;
-        let root = self.holding_folder()?;
+        let root = holding_folder(store)?;
         let folder = root.path().join(&theme.id);
         let mut added = Vec::new();
         crowbar_fs::ensure_dir(&folder, 0o700)?;
@@ -113,45 +136,11 @@ impl ThemeStore {
             added.push(name);
         }
         files::replace(&folder.join(MANIFEST), &manifest(theme)?)?;
-        Ok(StagedTheme {
+        Ok(Self {
             root,
             theme: theme.clone(),
             pictures: added,
         })
-    }
-
-    /// Bring back a hidden theme as it was.
-    pub fn restore_theme(&self, id: &str) -> io::Result<LibraryTheme> {
-        let _lock = files::lock(&self.config_dir().join(super::APPEARANCE_LOCK))?;
-        let mut decisions = self.decisions()?;
-        if !self.library_theme(id).is_some_and(|entry| entry.hidden) || !decisions.restore(id) {
-            return Err(refused("This theme is not hidden."));
-        }
-        self.save_decisions(&decisions)?;
-        self.library_theme(id).ok_or_else(stale)
-    }
-
-    fn library_entry(&self, id: &str, expected: &str) -> io::Result<LibraryTheme> {
-        let entry = self.library_theme(id).ok_or_else(|| refused("Theme not found."))?;
-        if entry.theme.version() == expected {
-            Ok(entry)
-        } else {
-            Err(stale())
-        }
-    }
-
-    /// Take the folder out of the library in one step, then delete it.
-    fn remove_bundle(&self, id: &str) -> io::Result<()> {
-        let folder = self.bundle(id)?;
-        let holding = self.holding_folder()?;
-        fs::rename(&folder, holding.path().join(id))?;
-        crowbar_fs::sync_parent_dir(&folder)
-    }
-
-    fn bundle(&self, id: &str) -> io::Result<PathBuf> {
-        let folder = self.user_themes_dir().join(id);
-        crowbar_fs::refuse_symlink_ancestors(&folder)?;
-        Ok(folder)
     }
 }
 
@@ -177,7 +166,7 @@ impl AppearanceLock {
         {
             return Err(taken("A theme with this name already exists. Choose another name."));
         }
-        let folder = self.store.bundle(&theme.id)?;
+        let folder = bundle(&self.store, &theme.id)?;
         let placed = Theme {
             root_dir: Some(folder.clone()),
             builtin: false,
@@ -225,17 +214,17 @@ impl AppearanceLock {
 
     /// Remove the person's edits of a shipped or installed theme.
     pub fn reset_theme(&mut self, id: &str, expected: &str) -> io::Result<LibraryTheme> {
-        if !self.store.library_entry(id, expected)?.modified {
+        if !expected_entry(&self.store, id, expected)?.modified {
             return Err(refused("This theme has no changes to reset."));
         }
-        self.store.remove_bundle(id)?;
+        remove_bundle(&self.store, id)?;
         self.store.library_theme(id).ok_or_else(stale)
     }
 
     /// Remove a personal theme, or the edits of another theme and then hide it. If the desktop
     /// shows it, the desktop moves to embedded Nullkeel in the same tone first.
     pub fn delete_theme(&mut self, id: &str, expected: &str) -> io::Result<DeletedTheme> {
-        let entry = self.store.library_entry(id, expected)?;
+        let entry = expected_entry(&self.store, id, expected)?;
         if entry.hidden {
             return Err(refused("This theme is already deleted."));
         }
@@ -271,7 +260,7 @@ impl AppearanceLock {
             self.store.save_decisions(&decisions)?;
         }
         if personal || entry.modified {
-            self.store.remove_bundle(id)?;
+            remove_bundle(&self.store, id)?;
         }
         Ok(DeletedTheme {
             hidden: !personal,

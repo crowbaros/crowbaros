@@ -8,13 +8,11 @@ mod collection;
 mod library;
 pub mod releases;
 mod revisions;
-#[cfg(any(test, feature = "test-support"))]
-mod test_support;
 mod watch;
 
 pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 
-pub use applications::{AppFiles, AppSupport, Application, FileStatus};
+pub use applications::{AppFiles, AppSupport, FileStatus};
 pub use backgrounds::{
     SHELL_ASSETS_DIR, ShellAssetName, background_name, builtin_background_path, read_recipe, shell_asset_path,
 };
@@ -22,8 +20,8 @@ pub use bundles::{DeletedTheme, StagedTheme};
 pub use library::{LIBRARY_FILE_NAME, LibraryTheme, ThemeOrigin};
 pub(crate) use revisions::files::digest;
 pub use revisions::{
-    ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceLock, DesktopChange, EARLIER_DIRECTORY,
-    SavedAppearance, WallpaperEdit,
+    ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceLock, Application, DesktopChange,
+    EARLIER_DIRECTORY, SavedAppearance, WallpaperEdit,
 };
 
 use crate::{ActiveTheme, Theme, preferences::AppearanceIdentity, validate_slug, wallpaper};
@@ -182,39 +180,6 @@ impl ThemeStore {
         releases::Installation::all(self)
             .map(|item| (item.root, item.release))
             .collect()
-    }
-
-    /// The original family eligible for native rendering of this installed artwork.
-    pub fn collection_family<'a>(&self, theme: &'a Theme, file: &str) -> Option<&'a str> {
-        let root = installed_root(theme)?;
-        let own = |folder: &PathBuf| folder.join("backgrounds").join(file).exists();
-        if root.parent()? != self.system_dir.join(collection::DIRECTORY)
-            || !theme.backgrounds.iter().any(|entry| entry == file)
-            || (!theme.builtin && theme.root_dir.as_ref().is_some_and(own))
-        {
-            return None;
-        }
-        root.file_name()?.to_str().filter(|id| collection::is_original(id))
-    }
-
-    /// Match a bundled wallpaper to its installed original, including the published pixels.
-    #[cfg(feature = "images")]
-    pub fn original_family(&self, active: &ActiveTheme, info: &wallpaper::Info, rgba: &[u8]) -> Option<String> {
-        if info.origin != wallpaper::Origin::Bundled || active.background_revision.as_ref() != Some(&info.revision) {
-            return None;
-        }
-        let file = active.background.as_deref()?;
-        let theme = self.get_theme(&active.theme_id)?;
-        let family = self.collection_family(&theme, file)?;
-        let path = self.resolve_background_path(&theme, Some(file))?;
-        if active.background_path.as_ref() != Some(&path) {
-            return None;
-        }
-        let image = crate::images::load(&path).ok()?;
-        if image.dimensions() != (info.width, info.height) || image.as_raw() != rgba {
-            return None;
-        }
-        Some(family.to_owned())
     }
 
     /// Read the active catalog identity without loading wallpaper pixels.

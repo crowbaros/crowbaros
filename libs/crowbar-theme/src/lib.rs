@@ -24,6 +24,8 @@ pub mod procedural;
 pub mod review;
 pub mod store;
 pub mod style;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 pub mod typography;
 #[cfg(feature = "validation")]
 pub mod validation;

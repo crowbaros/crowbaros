@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceLock, DesktopChange, ThemeStore, WallpaperEdit, background_name};
-use crate::{ActiveTheme, Appearance, Theme, ThemeColors, wallpaper::Origin};
+use crate::{
+    ActiveTheme, Appearance, Theme, ThemeColors, ThemeStore,
+    store::{AppearanceLock, DesktopChange, StagedTheme, WallpaperEdit, background_name},
+    wallpaper::Origin,
+};
 use std::{fs, path::PathBuf};
 
 impl ThemeStore {
@@ -39,7 +42,7 @@ impl ThemeStore {
             theme.backgrounds.push(next);
         }
         let files = theme.backgrounds.clone().into_iter().zip(pictures);
-        self.stage_theme(&theme, files.map(|(name, path)| Ok((name, fs::read(path)?))))
+        StagedTheme::write(self, &theme, files.map(|(name, path)| Ok((name, fs::read(path)?))))
             .and_then(|staged| self.lock_appearance()?.save_theme(staged, None))
             .map(|entry| entry.theme)
             .map_err(|error| error.to_string())

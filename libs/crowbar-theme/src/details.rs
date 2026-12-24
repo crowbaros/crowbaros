@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crate::preferences::present;
+use crate::json::present;
 use crate::{ThemeColors, color::Rgb, contrast_ratio, mix};
 use serde::{Deserialize, Serialize};
 

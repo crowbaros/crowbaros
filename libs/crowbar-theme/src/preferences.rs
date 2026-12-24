@@ -5,11 +5,12 @@ use crate::{
     ActiveTheme,
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, IconStyle},
+    json::present,
     style::{StyleEdits, StyleSettings},
     typography::{FontEdits, TextSize, Typography},
     wallpaper,
 };
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
@@ -163,10 +164,6 @@ impl PreferenceEdits {
             to.reduced_motion = reduced;
         }
     }
-}
-
-pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
-    T::deserialize(deserializer).map(Some)
 }
 
 /// The applied theme and its background, even when a different image covers

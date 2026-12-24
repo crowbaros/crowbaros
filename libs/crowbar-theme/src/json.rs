@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
+};
 use serde_json::{Map, Value};
 use std::fmt::{self, Write as _};
 
@@ -79,4 +82,9 @@ pub(crate) fn append_key(path: &mut String, key: &str) {
         path.push('.');
     }
     path.extend(key.chars().take(80));
+}
+
+/// Read a field that may be left out but not be null.
+pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }

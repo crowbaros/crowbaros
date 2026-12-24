@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crate::preferences::present;
+use crate::json::present;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

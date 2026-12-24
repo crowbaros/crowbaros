@@ -3,7 +3,7 @@
 
 use crowbar_theme::{
     Appearance, BUILTIN_THEME_IDS, Theme, ThemeStore, ThemeWatcher, builtin,
-    store::{LIBRARY_FILE_NAME, LibraryTheme, ThemeOrigin},
+    store::{LIBRARY_FILE_NAME, LibraryTheme, StagedTheme, ThemeOrigin},
 };
 use proptest::prelude::*;
 use std::{
@@ -48,7 +48,7 @@ impl Home {
         let pictures = pictures
             .iter()
             .map(|(name, bytes)| Ok(((*name).to_owned(), bytes.to_vec())));
-        let staged = self.store.stage_theme(theme, pictures)?;
+        let staged = StagedTheme::write(&self.store, theme, pictures)?;
         self.store.lock_appearance()?.save_theme(staged, expected)
     }
 
