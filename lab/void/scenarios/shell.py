@@ -327,7 +327,7 @@ def reboot_persistence_and_light_popovers(session, saved):
     session.run(f'chpst -u {person}:{person} sh -c {shlex.quote(f"echo {token} > {kept}")}')
     session.check("the person writes a file in their home",
                   session.run(f"stat -c %U {kept}").strip() == person)
-    followed = session.shell_log().count('SHELL appearance theme=Light')
+    followed = session.shell_log().count('SHELL theme=nullkeel-light')
     # Write non-default JSON files without calling configure_* so only reboot startup restoration can apply them.
     saved_input = {'schema_version': 1, 'layout': 'gb', 'repeat_rate': 40,
                    'repeat_delay': 300, 'pointer_speed': 4, 'natural_scroll': True}
@@ -379,7 +379,7 @@ for name, original in {original_files!r}.items():
     session.wait('the password unlocks after reboot', lambda: not session.snapshot().get('locked'))
     session.check('saved preferences survive clean reboot', session.preferences() == saved)
     session.wait('the shell follows the saved appearance after the reboot',
-                 lambda: session.shell_log().count('SHELL appearance theme=Light') > followed)
+                 lambda: session.shell_log().count('SHELL theme=nullkeel-light') > followed)
     session.check('the shell follows the saved appearance after the reboot', True)
     session.check("the file in the person's home survives the reboot",
                   session.run(f'cat {kept}').strip() == token)
