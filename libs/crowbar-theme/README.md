@@ -7,7 +7,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **Built-in palettes** (`src/builtin.rs`): [Nullkeel](../../docs/appearance/nullkeel.md) Dark, Light, Black, Paper and Mono, Warm Paper, [High Contrast](../../docs/appearance/nullkeel.md#high-contrast) Dark and Light, and community palettes. Every theme has one tone, Dark or Light.
 - **WCAG 2.1 contrast helpers** (`src/color.rs`): RGB/HSL conversion, hex formatting/parsing, `relative_luminance`, `contrast_ratio`, and hue-preserving `ensure_contrast`.
 - **[The Agent's color](src/agent.rs)**: `ThemeColors::agent` derives the [color of a thread's window](../../DESIGN.md#the-agents-color) for each palette, apart from its accent, focus and line.
-- **[Offline color studies](src/extract.rs)** turn an image sample into Natural, Muted, Vivid or Monochrome colors, dark or light. `Study::palette_on` derives the inks for surfaces that are already chosen. [Theme Studio](../../apps/theme-studio/README.md) and the [theme actions](../crowbar-actions/README.md) use the same generator.
+- **[Offline color studies](src/extract.rs)** turn an image sample into Natural, Muted, Vivid or Monochrome colors, dark or light. [Theme Studio](../../apps/theme-studio/README.md) and the [theme actions](../crowbar-actions/README.md) use the same generator.
 - **[Semantic colors](src/editing/)** resolve the colors chosen by hand in a `ColorPlan` against a base palette. The editor measures 80 foreground and background pairs, simulates three color vision deficiencies and previews a correction. `counterpart` gives the same design in the opposite tone. The [optional details](../../docs/appearance/theme-spec.md#optional-color-details) supply control fills, selection and Editor inks.
 - The [OKLCH color plane](src/editing/plane.rs) samples lightness from white to black and chroma from 0 to 0.4 at a fixed hue. `max_srgb_chroma` finds the first sRGB edge from neutral. Near blue, red can cross zero twice. `SrgbGamut` includes both intervals, clamps to the nearest edge and lets arrow keys cross the gap. `ColorPlane` returns RGBA pixels, the selectable gamut and WCAG pass and boundary masks. `ContrastTargets` uses a role’s measured pairs under the chosen Vision simulation or an accent sample’s 4.5:1 requirement on all three surfaces. `ColorPlan::contrast_targets` also follows linked button text, hover and pressed fills, focus, selected rows and terminal colors as the candidate changes. Explicit choices stay in effect.
 - **[Review scenes](../../apps/theme-studio/README.md#review-scenes)** supply synthetic app and shell content and palette measurements for Theme Studio and its automated checks. The [comparison](src/editing/comparison.rs) of two palettes identifies a representative control for each changed role, including linked values, before display adjustments.
@@ -96,8 +96,7 @@ all the variants. Discovery reads no pictures and skips a family if a
 variant would shadow a system choice. An edit of an installed theme lives in
 the person's own folder and leaves the author files intact, so an update or a
 rollback of the release goes on underneath it. An index is identified by the
-SHA-256 of its bytes, because one that an earlier version wrote can encode
-differently today. The catalog watcher follows publication, selection, index
+SHA-256 of its bytes. The catalog watcher follows publication, selection, index
 replacement and changes in the chosen release's artwork folders.
 
 [Review and rollback](../crowbar-actions/README.md#review-theme-updates)
@@ -153,8 +152,7 @@ original can rename or lose its pictures beneath an edit. An edit left with none
 them lists those of its original.
 
 If `library.json` cannot be read, nothing is hidden, favorites are unavailable
-and nothing replaces the file. Until it exists, favorites come from the older
-`theme-favorites.json`.
+and nothing replaces the file.
 
 ## Saved revisions
 
@@ -174,9 +172,7 @@ person with a single link. Paths cannot traverse symbolic links.
 | `active.json` | The whole record: schema version 3, the revision, the desktop, the desktop before it, and the last background and most recent themes |
 | `wallpaper-<sha256>.rgba` | Header and pixels of a picture the record names |
 | `foot.sha256`, `ghostty.sha256` | [Receipts](#application-settings) of the terminal palettes |
-| `active.unreadable.json` | A record that a [recovery](#recovery) replaced, also `-2` and `-3` |
-| `earlier-version/` | What an earlier version saved, and pictures beside a record that could not be read |
-| `wallpaper-<sha256>.rgba.1` and the like | A file that `earlier-version/` could not take |
+| `active.unreadable.json` | The last record that a [recovery](#recovery) replaced because it could not be read |
 
 A desktop is a copy of the theme's ID, name, tone and colors, its wallpaper and the
 person's preferences. Changing or removing a theme's folder leaves it as it is.
@@ -191,24 +187,9 @@ record that names it, and one rename publishes the record. The pictures of the
 record before it stay until the next save, so a reader never has to hurry. A save
 reads only the header of a picture it keeps.
 
-### Files of an earlier version
-
-Version 2 kept a history of records. The [reader](src/store/revisions/legacy.rs)
-converts the last one in memory and changes no file. A choice that was locked across
-themes or made for the applied theme becomes the desktop-wide one, a personal accent
-becomes part of the saved colors, and Studio Mode and the high contrast switch
-become Nullkeel Mono and a High Contrast theme, with the person's own theme one Undo
-away. The colors and the neutral folders that Studio Mode drew stay until a theme is
-applied. They differ from Nullkeel Mono's own, which has no hues for status and
-terminal text.
-
-The first save moves those files to `earlier-version/` before it publishes. Nothing
-reads that folder or removes it. It can be deleted. A save that is interrupted leaves
-the earlier record in use, and the next save finishes the move. Older builds cannot
-read a version 3 record.
-
-A record with a schema version this build does not know is left alone. The desktop
-shows Nullkeel Dark, and only a reset replaces it.
+A record with an older schema version counts as nothing saved, and the next save
+replaces it. One with a newer version is left alone. The desktop shows Nullkeel Dark,
+and only a reset replaces it.
 
 ### Desktop style and density
 
@@ -318,7 +299,7 @@ revision stays the same.
 
 ## Recovery
 
-A record that is missing from an existing folder, damaged or from another
+A record that is missing from an existing folder, damaged or from a newer
 version, whose revision is 2^53 or more, or whose picture is missing, blocks
 ordinary edits. A display that cannot
 read it shows embedded Nullkeel Dark. A strict query such as
@@ -328,9 +309,8 @@ read it shows embedded Nullkeel Dark. A strict query such as
 works whatever state the files are in. It publishes embedded Nullkeel Dark with
 built-in Signal Feather and the default preferences, keeps the person's reduced
 motion choice, and needs no catalog lookup. A record that could be read becomes the
-desktop to Undo to. One that could not is renamed `active.unreadable.json`, up to
-three of them, and the pictures beside it move to `earlier-version/`, or get a
-number added to their names if they cannot. A reset of a desktop that a reset left
+desktop to Undo to. One that could not is renamed `active.unreadable.json`, in
+place of an older one. A reset of a desktop that a reset left
 keeps the Undo of the first one. If no revision
 is left to continue from, the next one is the time in seconds, because running
 programs ignore a revision older than the one they show.
@@ -339,8 +319,8 @@ programs ignore a revision older than the one they show.
 that number and the pause on automation.
 
 The [recovery tests](tests/recovery.rs) reset over arbitrary bytes, future records,
-links and folders. The [revision](tests/revisions.rs), [Undo](tests/undo.rs) and
-[upgrade](tests/upgrade.rs) tests cover fresh starts, interrupted saves, writer
+links and folders. The [revision](tests/revisions.rs) and [Undo](tests/undo.rs)
+tests cover fresh starts, interrupted saves, writer
 races, missing and damaged files and retention.
 
 ## Application settings
@@ -366,15 +346,11 @@ Ghostty can include
 configuration without the include receives no palette update or reload
 request. The same rule protects a personal `foot.ini` without its palette
 include. A private SHA-256 receipt identifies the last generated file.
-The store recognizes palettes from earlier releases by comparing their
-bytes with known generated output. An edit to a managed palette blocks
+Without a receipt the store recognizes a palette by comparing its bytes
+with what it writes for the desktop and the one before it. An edit to a managed palette blocks
 replacement. To resume updates, move the edited palette to a safe
 place, check the include in the entry file and run `crowbar appearance sync`.
 Retry checks the latest files again.
-
-A terminal the person had set to be left unchanged in an earlier version stays
-that way. Its receipt says so instead of holding a digest. To let the palette follow
-the desktop again, delete that receipt.
 
 ## Theme bundles
 

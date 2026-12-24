@@ -146,7 +146,7 @@ impl<'a> Terminal<'a> {
         }
         let previous = files::read(&self.palette, MAX_JSON_BYTES)?;
         match (self.receipt(previous.as_deref())?, &previous) {
-            (Receipt::LeftAlone, _) | (Receipt::Written { these: false }, Some(_)) => personal,
+            (Receipt::Written { these: false }, Some(_)) => personal,
             (Receipt::Missing, Some(bytes)) if !self.recognized(saved, bytes) => personal,
             _ => Ok((support, previous)),
         }

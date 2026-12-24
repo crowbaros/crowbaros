@@ -3,7 +3,10 @@
 
 use crowbar_theme::{
     Appearance, BUILTIN_THEME_IDS, Theme, ThemeStore, ThemeWatcher, builtin,
-    store::{LIBRARY_FILE_NAME, LibraryTheme, StagedTheme, ThemeOrigin},
+    store::{
+        LIBRARY_FILE_NAME, LibraryTheme, StagedTheme, ThemeOrigin,
+        releases::{INDEX, Release, choice_id},
+    },
 };
 use proptest::prelude::*;
 use std::{
@@ -208,58 +211,41 @@ fn an_edited_collection_theme_keeps_the_originals_pictures_and_native_drawing() 
 }
 
 #[test]
-fn a_release_from_before_single_tones_stays_listed_and_can_be_edited_over() {
+fn an_edit_of_an_installed_theme_keeps_the_pictures_of_the_release_beneath_it() {
     let home = Home::new();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/appearance-v2/catalog");
-    fn copy(from: &Path, to: &Path) {
-        fs::create_dir_all(to).unwrap();
-        for entry in fs::read_dir(from).unwrap().map(Result::unwrap) {
-            let target = to.join(entry.file_name());
-            if entry.path().is_dir() {
-                copy(&entry.path(), &target);
-            } else {
-                fs::write(target, fs::read(entry.path()).unwrap()).unwrap();
-            }
-        }
-    }
-    copy(&fixture, home.store.config_dir());
     let store = &home.store;
-    let installed = store.installation("harbor").unwrap();
-    assert_eq!(installed.release.version.as_deref(), Some("2.0.0"));
-    assert_eq!(installed.selection.current.as_ref().unwrap().index, installed.index);
-    assert_ne!(installed.release.index_digest("harbor").unwrap(), installed.index);
-    let previous = installed.selection.previous.as_ref().unwrap();
-    assert_eq!(
-        previous.read(store, "harbor").unwrap().1.version.as_deref(),
-        Some("1.0.0")
-    );
+    let release = Release {
+        family: "harbor".into(),
+        version: Some("1.0.0".into()),
+        sha256: "a".repeat(64),
+        content_sha256: "b".repeat(64),
+        remote: None,
+        parents: Vec::new(),
+        default_variant: "dark".into(),
+        variants: [("dark", Appearance::Dark), ("light", Appearance::Light)]
+            .map(|(key, appearance)| {
+                let theme = Theme {
+                    id: choice_id("harbor", key, "dark"),
+                    backgrounds: vec!["sea.png".into()],
+                    ..Theme::named("Harbor", appearance, builtin::nullkeel(appearance).colors).unwrap()
+                };
+                (key.into(), theme)
+            })
+            .into(),
+    };
+    let folder = store.config_dir().join("theme-releases/harbor");
+    fs::create_dir_all(folder.join("source/wallpapers")).unwrap();
+    fs::write(folder.join(INDEX), release.index("harbor").unwrap()).unwrap();
+    fs::write(folder.join("source/wallpapers/sea.png"), b"sea").unwrap();
 
-    let paper = home.entry("harbor-warm-paper");
-    assert_eq!(paper.theme.appearance, Appearance::Light);
-    assert_eq!((paper.origin, paper.modified), (ThemeOrigin::Installed, false));
-    let read = |theme: &Theme| fs::read(store.resolve_background_path(theme, Some("sea.png")).unwrap()).unwrap();
-    assert_eq!(read(&paper.theme), b"2.0.0");
-    let saved = store.saved_appearance().unwrap().unwrap();
-    assert!(saved.shows_edition(&paper.theme));
-
-    let edited = home.edit("harbor-warm-paper", |theme| theme.colors.accent = 0x123456);
+    let light = home.entry("harbor-light");
+    assert_eq!((light.origin, light.modified), (ThemeOrigin::Installed, false));
+    let edited = home.edit("harbor-light", |theme| theme.colors.accent = 0x123456);
     assert_eq!((edited.origin, edited.modified), (ThemeOrigin::Installed, true));
-    assert_eq!(read(&edited.theme), b"2.0.0");
+    let sea = store.resolve_background_path(&edited.theme, Some("sea.png")).unwrap();
+    assert_eq!(fs::read(sea).unwrap(), b"sea");
     assert_eq!(store.release_id(&edited.theme), Some("harbor"));
-    assert!(saved.is_theme(&edited.theme) && !saved.shows_edition(&edited.theme));
-    assert!(saved.active(store).background_path.is_none());
-
-    let own = home.entry("old-paper");
-    assert_eq!(
-        (own.origin, own.theme.appearance),
-        (ThemeOrigin::Personal, Appearance::Light)
-    );
-    let nord = home.entry("nord");
-    assert!(nord.modified);
-    assert_eq!(store.favorites().unwrap(), ["nord", "old-paper"]);
-    store.set_favorite("harbor", true).unwrap();
-    assert_eq!(store.favorites().unwrap(), ["nord", "old-paper", "harbor"]);
-    assert!(!store.config_dir().join("theme-favorites.json").exists());
+    assert_eq!(home.reset("harbor-light").unwrap(), light);
 }
 
 #[test]
@@ -583,14 +569,6 @@ fn favorites_follow_a_theme_through_edits_and_are_forgotten_with_a_personal_one(
     home.delete("jetty").unwrap();
     assert_eq!(home.store.favorites().unwrap(), ["nord"]);
     assert!(!home.store.appearance_directory().exists());
-
-    let old = Home::new();
-    fs::create_dir_all(old.store.config_dir()).unwrap();
-    let path = old.store.config_dir().join("theme-favorites.json");
-    fs::write(&path, b"broken").unwrap();
-    old.store.set_favorite("nord", true).unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"broken");
-    assert_eq!(old.store.favorites().unwrap(), ["nord"]);
 }
 
 #[test]

@@ -19,7 +19,7 @@ pub use library::{LIBRARY_FILE_NAME, LibraryTheme, ThemeOrigin};
 pub(crate) use revisions::files::digest;
 pub use revisions::{
     ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceLock, Application, DesktopChange,
-    EARLIER_DIRECTORY, SavedAppearance, WallpaperEdit,
+    SavedAppearance, WallpaperEdit,
 };
 
 use crate::{ActiveTheme, Theme, preferences::AppearanceIdentity, validate_slug, wallpaper};

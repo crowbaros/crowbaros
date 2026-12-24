@@ -4,24 +4,19 @@
 use crowbar_theme::{
     ActiveTheme, Theme, ThemeStore, ThemeSubscription, builtin,
     preferences::AppearancePreferences,
-    store::{DesktopChange, EARLIER_DIRECTORY, SavedAppearance, WallpaperEdit},
+    store::{DesktopChange, SavedAppearance, WallpaperEdit},
     wallpaper::Origin,
 };
 use proptest::prelude::*;
 use serde_json::json;
-use std::{collections::BTreeSet, fs, os::unix::fs::symlink, path::Path};
+use std::{fs, os::unix::fs::symlink, path::PathBuf};
 
 fn store(root: &tempfile::TempDir) -> ThemeStore {
     ThemeStore::new(root.path().join("crowbaros"), root.path().join("system"))
 }
 
-fn unreadable(dir: &Path) -> BTreeSet<Vec<u8>> {
-    fs::read_dir(dir)
-        .unwrap()
-        .map(Result::unwrap)
-        .filter(|entry| entry.file_name().to_str().unwrap().starts_with("active.unreadable"))
-        .map(|entry| fs::read(entry.path()).unwrap())
-        .collect()
+fn unreadable(store: &ThemeStore) -> PathBuf {
+    store.appearance_directory().join("active.unreadable.json")
 }
 
 fn personal(byte: u8) -> Vec<u8> {
@@ -50,13 +45,6 @@ fn publish_personal(store: &ThemeStore, theme: &Theme, picture: &[u8]) {
         preferences: None,
     })
     .unwrap();
-}
-
-fn holds(dir: &Path, bytes: &[u8]) -> bool {
-    fs::read_dir(dir).unwrap().map(Result::unwrap).any(|entry| {
-        let kind = entry.file_type().unwrap();
-        (kind.is_dir() && holds(&entry.path(), bytes)) || (kind.is_file() && fs::read(entry.path()).unwrap() == bytes)
-    })
 }
 
 fn with_revision(revision: u64) -> Vec<u8> {
@@ -94,7 +82,6 @@ proptest! {
         let store = store(&root);
         store.apply_theme("nord", None).unwrap();
         let mut watcher = ThemeSubscription::new(store.clone()).unwrap();
-        let mut kept = Vec::new();
         for bytes in files {
             fs::write(store.active_path(), &bytes).unwrap();
             prop_assert!(store.saved_appearance().is_err());
@@ -111,11 +98,7 @@ proptest! {
                 prop_assert_eq!(lock.current().revision(), revision + 1);
             }
             assert_nullkeel(&store);
-            kept.push(bytes);
-            let aside = unreadable(&store.appearance_directory());
-            prop_assert!(aside.len() <= 3);
-            prop_assert!(aside.contains(kept.last().unwrap()));
-            prop_assert!(aside.contains(&kept[0]));
+            prop_assert_eq!(fs::read(unreadable(&store)).unwrap(), bytes);
             lock.save_preferences(|choices| choices.reduced_motion = !choices.reduced_motion).unwrap();
         }
         watcher.drain().unwrap();
@@ -143,14 +126,7 @@ fn a_reset_replaces_a_link_a_folder_or_nothing_without_following_it() {
     for fault in ["symlink", "folder", "missing", "hard link"] {
         let root = tempfile::tempdir().unwrap();
         let store = store(&root);
-        let picture = personal(3);
-        let mut lock = store.lock_appearance().unwrap();
-        lock.publish(DesktopChange {
-            wallpaper: WallpaperEdit::Personal(&picture),
-            ..Default::default()
-        })
-        .unwrap();
-        drop(lock);
+        publish_personal(&store, &builtin::nord(), &personal(3));
         let active = store.active_path();
         let outside = root.path().join("outside");
         fs::write(&outside, b"theirs").unwrap();
@@ -166,48 +142,11 @@ fn a_reset_replaces_a_link_a_folder_or_nothing_without_following_it() {
         assert_nullkeel(&store);
         assert_eq!(fs::read(&outside).unwrap(), b"theirs");
         assert!(active.symlink_metadata().unwrap().is_file());
-        let aside = store.appearance_directory().join("active.unreadable.json");
-        assert_eq!(aside.symlink_metadata().is_ok(), fault != "missing", "{fault}");
-        let folder = store.appearance_directory().join(EARLIER_DIRECTORY);
-        let pictures: Vec<_> = fs::read_dir(folder).unwrap().map(Result::unwrap).collect();
-        assert_eq!(pictures.len(), 1);
-        assert_eq!(fs::read(pictures[0].path()).unwrap(), picture);
-    }
-}
-
-#[test]
-fn a_reset_never_loses_a_picture_even_where_the_earlier_files_have_no_place_to_go() {
-    for obstacle in ["a file in place of the folder", "another file of that name"] {
-        let root = tempfile::tempdir().unwrap();
-        let store = store(&root);
-        let dir = store.appearance_directory();
-        let pictures = [personal(3), personal(4)];
-        for picture in &pictures {
-            publish_personal(&store, &builtin::nord(), picture);
-        }
-        let place = dir.join(EARLIER_DIRECTORY);
-        if obstacle.starts_with("another") {
-            fs::create_dir(&place).unwrap();
-            for entry in fs::read_dir(&dir).unwrap().map(Result::unwrap) {
-                if entry.path().extension().is_some_and(|ext| ext == "rgba") {
-                    fs::write(place.join(entry.file_name()), b"mine").unwrap();
-                }
-            }
-        } else {
-            fs::write(&place, b"mine").unwrap();
-        }
-        for damaged in [b"broken".as_slice(), b"broken again"] {
-            fs::write(store.active_path(), damaged).unwrap();
-            store.reset_appearance(false).unwrap();
-            assert_nullkeel(&store);
-            store.apply_theme("nord", None).unwrap();
-            store.apply_theme("nullkeel-light", None).unwrap();
-            for picture in &pictures {
-                assert!(holds(&dir, picture), "{obstacle}");
-            }
-            assert!(holds(&dir, b"mine"), "{obstacle}");
-            publish_personal(&store, &builtin::nord(), &pictures[0]);
-        }
+        assert_eq!(
+            unreadable(&store).symlink_metadata().is_ok(),
+            fault != "missing",
+            "{fault}"
+        );
     }
 }
 
@@ -252,14 +191,13 @@ fn a_reset_interrupted_before_the_new_record_leaves_a_readable_desktop_and_can_r
     let root = tempfile::tempdir().unwrap();
     let store = store(&root);
     store.apply_theme("nord", None).unwrap();
-    let dir = store.appearance_directory();
     fs::write(store.active_path(), b"broken").unwrap();
-    fs::rename(store.active_path(), dir.join("active.unreadable.json")).unwrap();
+    fs::rename(store.active_path(), unreadable(&store)).unwrap();
     assert_eq!(store.load_active(), ActiveTheme::fallback());
     assert!(store.lock_appearance().is_err());
     store.reset_appearance(false).unwrap();
     assert_nullkeel(&store);
-    assert_eq!(fs::read(dir.join("active.unreadable.json")).unwrap(), b"broken");
+    assert_eq!(fs::read(unreadable(&store)).unwrap(), b"broken");
 }
 
 #[test]
@@ -347,5 +285,32 @@ fn a_reset_leaves_a_damaged_picture_alone_and_undo_brings_back_the_rest() {
         lock.undo().unwrap();
         assert_eq!(lock.current().theme_id(), "nord");
         assert_eq!(lock.current().wallpaper_info(), None);
+    }
+}
+
+#[test]
+fn a_record_older_than_this_version_counts_as_nothing_saved() {
+    let old = br#"{"schema_version":2,"revision":7,"record":"0000"}"#;
+    for reset in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(&root);
+        fs::create_dir_all(store.appearance_directory()).unwrap();
+        fs::write(store.active_path(), old).unwrap();
+        assert_eq!(store.saved_appearance().unwrap(), None);
+        let mut lock = store.lock_appearance().unwrap();
+        assert_eq!(lock.current(), &SavedAppearance::default());
+        assert!(lock.undo().is_err());
+        assert!(!lock.publish(DesktopChange::default()).unwrap());
+        assert_eq!(fs::read(store.active_path()).unwrap(), old);
+        drop(lock);
+        if reset {
+            store.reset_appearance(false).unwrap();
+            assert_nullkeel(&store);
+        } else {
+            publish_personal(&store, &builtin::nord(), &personal(3));
+        }
+        let saved = store.saved_appearance().unwrap().unwrap();
+        assert_eq!((saved.revision(), saved.can_undo()), (1, !reset));
+        assert!(!unreadable(&store).exists());
     }
 }

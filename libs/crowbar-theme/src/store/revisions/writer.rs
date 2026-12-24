@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ACTIVE_FILE_NAME, APPEARANCE_LOCK, MAX_JSON_BYTES, REVISION_LIMIT, Receipt, SavedAppearance, Source, active_bytes,
-    backdrop::{NewPixels, Picture},
+    ACTIVE_FILE_NAME, APPEARANCE_LOCK, MAX_JSON_BYTES, REVISION_LIMIT, Record, SavedAppearance, active_bytes,
+    backdrop::{self, NewPixels, Picture},
     desktop::Desktop,
-    earlier, files, invalid, load, parse,
+    files, invalid, load, parse,
 };
 use crate::{Theme, preferences::AppearancePreferences, store::ThemeStore};
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::{
+    fs::{CWD, RenameFlags, renameat_with},
+    io::Errno,
+};
 use std::{collections::BTreeMap, fs, io, os::unix::fs::PermissionsExt, path::Path, time::SystemTime};
 use tempfile::TempDir;
+
+const UNREADABLE_FILE_NAME: &str = "active.unreadable.json";
 
 /// A single writer for the person's appearance and catalog.
 pub struct AppearanceLock {
@@ -22,8 +27,17 @@ pub struct AppearanceLock {
 
 enum Found {
     Nothing,
-    Saved(Source),
+    Outdated(Vec<u8>),
+    Saved(Vec<u8>),
     Unreadable,
+}
+
+fn opened(record: Option<Record>) -> (SavedAppearance, Found) {
+    match record {
+        None => (SavedAppearance::default(), Found::Nothing),
+        Some((bytes, None)) => (SavedAppearance::default(), Found::Outdated(bytes)),
+        Some((bytes, Some(saved))) => (saved, Found::Saved(bytes)),
+    }
 }
 
 /// One change of the desktop. What it leaves out stays as it is saved.
@@ -52,13 +66,7 @@ impl AppearanceLock {
     pub(in crate::store) fn acquire(store: &ThemeStore) -> io::Result<Self> {
         let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
         let dir = store.appearance_directory();
-        let (current, found) = match load(&dir, |saved| saved.desktop.wallpaper.verify(&dir))? {
-            Some(loaded) => {
-                Receipt::leave_alone(&dir, &loaded.opted_out)?;
-                (loaded.saved, Found::Saved(loaded.source))
-            }
-            None => (SavedAppearance::default(), Found::Nothing),
-        };
+        let (current, found) = opened(load(&dir, |saved| saved.desktop.wallpaper.verify(&dir))?);
         Ok(Self {
             store: store.clone(),
             _lock: lock,
@@ -71,14 +79,7 @@ impl AppearanceLock {
     pub(in crate::store) fn reset(store: &ThemeStore, from_agent: bool) -> io::Result<Self> {
         let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
         let dir = store.appearance_directory();
-        let (current, found) = match load(&dir, |_| Ok(())) {
-            Ok(Some(loaded)) => {
-                Receipt::leave_alone(&dir, &loaded.opted_out)?;
-                (loaded.saved, Found::Saved(loaded.source))
-            }
-            Ok(None) => (SavedAppearance::default(), Found::Nothing),
-            Err(_) => (salvage(store), Found::Unreadable),
-        };
+        let (current, found) = load(&dir, |_| Ok(())).map_or_else(|_| (salvage(store), Found::Unreadable), opened);
         let mut desktop = Desktop::default();
         desktop.preferences.reduced_motion = current.preferences().reduced_motion;
         let replaced = matches!(found, Found::Saved(_)).then_some(&current.desktop);
@@ -185,8 +186,7 @@ impl AppearanceLock {
         let expected = match &self.found {
             Found::Unreadable => return Ok(()),
             Found::Nothing => None,
-            Found::Saved(Source::Current(bytes)) => Some(bytes),
-            Found::Saved(Source::Earlier(record)) => Some(&record.head),
+            Found::Outdated(bytes) | Found::Saved(bytes) => Some(bytes),
         };
         if active_bytes(&self.store.appearance_directory())?.as_ref() == expected {
             Ok(())
@@ -200,7 +200,7 @@ impl AppearanceLock {
     fn save(
         &mut self,
         mut desktop: Desktop,
-        mut previous: Option<Desktop>,
+        previous: Option<Desktop>,
         pixels: Option<NewPixels<'_>>,
         reset: bool,
     ) -> io::Result<()> {
@@ -218,15 +218,8 @@ impl AppearanceLock {
         crowbar_fs::refuse_symlink_ancestors(&dir)?;
         let mut first = None;
         match &self.found {
-            Found::Saved(Source::Current(_)) => (),
-            Found::Saved(Source::Earlier(record)) => match earlier::keep(&dir, record, &self.current) {
-                Err(_) if reset => {
-                    previous = None;
-                    earlier::replace_unreadable(&dir)?;
-                }
-                result => result?,
-            },
-            Found::Unreadable => earlier::replace_unreadable(&dir)?,
+            Found::Outdated(_) | Found::Saved(_) => (),
+            Found::Unreadable => set_aside(&dir)?,
             Found::Nothing => first = Some(first_folder(self.store.config_dir())?),
         }
         let work = first.as_ref().map_or(dir.as_path(), TempDir::path);
@@ -245,7 +238,7 @@ impl AppearanceLock {
         };
         next.note_choice();
         let bytes = files::json_bytes(&next)?;
-        if bytes.len() as u64 > MAX_JSON_BYTES || parse(work, &bytes)?.saved != next {
+        if bytes.len() as u64 > MAX_JSON_BYTES || parse(&bytes)?.as_ref() != Some(&next) {
             return Err(invalid("The new appearance could not be verified."));
         }
         files::replace(&work.join(ACTIVE_FILE_NAME), &bytes)?;
@@ -254,9 +247,9 @@ impl AppearanceLock {
             let _ = folder.keep();
             let _ = crowbar_fs::sync_parent_dir(&dir);
         }
-        let _ = earlier::prune(&dir, [&next, &self.current]);
+        let _ = backdrop::prune(&dir, &[next.pictures(), self.current.pictures()].concat());
         self.current = next;
-        self.found = Found::Saved(Source::Current(bytes));
+        self.found = Found::Saved(bytes);
         Ok(())
     }
 }
@@ -266,6 +259,15 @@ fn first_folder(config: &Path) -> io::Result<TempDir> {
         .prefix(".appearance-")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(config)
+}
+
+fn set_aside(dir: &Path) -> io::Result<()> {
+    let (active, aside) = (dir.join(ACTIVE_FILE_NAME), dir.join(UNREADABLE_FILE_NAME));
+    match renameat_with(CWD, &active, CWD, &aside, RenameFlags::NOREPLACE) {
+        Err(Errno::NOENT) => Ok(()),
+        Err(Errno::EXIST) => Ok(renameat_with(CWD, active, CWD, aside, RenameFlags::EXCHANGE)?),
+        result => Ok(result?),
+    }
 }
 
 fn restarted_revision() -> u64 {

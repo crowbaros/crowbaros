@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Group, Role, retone};
+use super::{Group, Role, formats::retone};
 use crate::{Appearance, ThemeColors, accessibility, color::Rgb, contrast_ratio, ensure_contrast, extract::Study, mix};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

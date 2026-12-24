@@ -40,18 +40,7 @@ impl Study {
 
     /// Resolve a study directly from the original sample, independent of earlier choices.
     pub fn palette(self, accent: u32, appearance: Appearance) -> ThemeColors {
-        let (hue, saturation, _) = rgb_to_hsl(accent);
-        let saturation = self.saturation(saturation.min(0.18)).min(0.28);
-        let lightness = match appearance {
-            Appearance::Dark => [0.045, 0.085, 0.13],
-            Appearance::Light => [0.97, 0.94, 0.90],
-        };
-        self.palette_on(accent, appearance, lightness.map(|l| hsl_to_rgb(hue, saturation, l)))
-    }
-
-    /// Derive the inks for a canvas, a surface and an elevated surface that are already chosen.
-    pub fn palette_on(self, accent: u32, appearance: Appearance, surfaces: [u32; 3]) -> ThemeColors {
-        palette(accent, appearance, surfaces, self)
+        palette(accent, appearance, self)
     }
 }
 
@@ -101,13 +90,14 @@ pub fn palette_from_accent(accent: u32, appearance: Appearance) -> ThemeColors {
     Study::Natural.palette(accent, appearance)
 }
 
-fn palette(
-    accent: u32,
-    appearance: Appearance,
-    [canvas, surface, surface_elevated]: [u32; 3],
-    study: Study,
-) -> ThemeColors {
+fn palette(accent: u32, appearance: Appearance, study: Study) -> ThemeColors {
     let dark = appearance.is_dark();
+    let (hue, saturation, _) = rgb_to_hsl(accent);
+    let ground_saturation = study.saturation(saturation.min(0.18)).min(0.28);
+    let ground = |low, high| hsl_to_rgb(hue, ground_saturation, if dark { low } else { high });
+    let canvas = ground(0.045, 0.97);
+    let surface = ground(0.085, 0.94);
+    let surface_elevated = ground(0.13, 0.90);
     let text = if dark { 0xffffff } else { 0 };
     let tint = |color| {
         let (h, s, _) = rgb_to_hsl(color);

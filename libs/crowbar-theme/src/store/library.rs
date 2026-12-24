@@ -3,7 +3,7 @@
 
 use super::{
     MAX_JSON_BYTES, ThemeStore, collection, contained, read_bounded, releases,
-    revisions::{APPEARANCE_LOCK, files, legacy},
+    revisions::{APPEARANCE_LOCK, files},
 };
 #[cfg(feature = "images")]
 use crate::{ActiveTheme, wallpaper};
@@ -21,7 +21,6 @@ use std::{
 };
 
 pub const LIBRARY_FILE_NAME: &str = "library.json";
-const OLD_FAVORITES: &str = "theme-favorites.json";
 const FAVORITES: usize = 128;
 const HIDDEN: usize = 1024;
 
@@ -91,16 +90,11 @@ impl ThemeStore {
         self.user_themes_dir().join(LIBRARY_FILE_NAME)
     }
 
-    fn old_favorites(&self) -> Option<Vec<String>> {
-        let bytes = files::read(&self.config_dir().join(OLD_FAVORITES), MAX_JSON_BYTES).ok()??;
-        legacy::favorites(&bytes)
-    }
-
     pub(super) fn decisions(&self) -> io::Result<Decisions> {
         let Some(bytes) = files::read(&self.library_path(), MAX_JSON_BYTES)? else {
             return Ok(Decisions {
                 schema_version: SCHEMA_VERSION,
-                favorites: self.old_favorites().unwrap_or_default(),
+                favorites: Vec::new(),
                 hidden: BTreeSet::new(),
             });
         };
@@ -111,12 +105,7 @@ impl ThemeStore {
     }
 
     pub(super) fn save_decisions(&self, decisions: &Decisions) -> io::Result<()> {
-        let old = self.old_favorites();
-        files::replace(&self.library_path(), &files::json_bytes(decisions)?)?;
-        if old.is_some() {
-            let _ = fs::remove_file(self.config_dir().join(OLD_FAVORITES));
-        }
-        Ok(())
+        files::replace(&self.library_path(), &files::json_bytes(decisions)?)
     }
 
     /// Favorite theme IDs, or an error if they cannot be read.

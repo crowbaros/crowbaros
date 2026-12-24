@@ -2,9 +2,7 @@
 
 mod backdrop;
 mod desktop;
-mod earlier;
 pub(super) mod files;
-pub(super) mod legacy;
 mod receipts;
 mod writer;
 
@@ -16,12 +14,11 @@ use crate::{
     validate_filename, validate_slug, wallpaper,
 };
 use desktop::Desktop;
-pub use earlier::EARLIER_DIRECTORY;
 use files::invalid;
 pub use receipts::Application;
 pub(super) use receipts::Receipt;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{cmp::Ordering, collections::BTreeMap, fs, io, path::Path};
 pub use writer::{AppearanceLock, DesktopChange, WallpaperEdit};
 
 const VERSION: u32 = 3;
@@ -241,6 +238,14 @@ impl SavedAppearance {
         self.revision != 0 && self.last_reset == self.revision
     }
 
+    fn pictures(&self) -> Vec<String> {
+        [Some(&self.desktop), self.previous.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|desktop| Some(desktop.wallpaper.picture.as_ref()?.filename()))
+            .collect()
+    }
+
     fn note_choice(&mut self) {
         let id = self.theme_id().to_owned();
         self.recent.retain(|entry| *entry != id);
@@ -276,27 +281,18 @@ impl SavedAppearance {
     }
 }
 
-struct Loaded {
-    saved: SavedAppearance,
-    source: Source,
-    opted_out: Vec<Application>,
-}
-
-enum Source {
-    Current(Vec<u8>),
-    Earlier(earlier::Record),
-}
-
 pub(super) fn read(dir: &Path) -> io::Result<Option<SavedAppearance>> {
-    Ok(load(dir, |saved| saved.desktop.wallpaper.verify(dir))?.map(|loaded| loaded.saved))
+    Ok(load(dir, |saved| saved.desktop.wallpaper.verify(dir))?.and_then(|(_, saved)| saved))
 }
 
-fn load(dir: &Path, check: impl Fn(&SavedAppearance) -> io::Result<()>) -> io::Result<Option<Loaded>> {
+type Record = (Vec<u8>, Option<SavedAppearance>);
+
+fn load(dir: &Path, check: impl Fn(&SavedAppearance) -> io::Result<()>) -> io::Result<Option<Record>> {
     let mut found = active_bytes(dir)?;
     for _ in 0..8 {
         let Some(bytes) = found else { return Ok(None) };
-        match parse(dir, &bytes).and_then(|loaded| check(&loaded.saved).map(|()| loaded)) {
-            Ok(loaded) => return Ok(Some(loaded)),
+        match parse(&bytes).and_then(|saved| saved.as_ref().map_or(Ok(()), &check).map(|()| saved)) {
+            Ok(saved) => return Ok(Some((bytes, saved))),
             Err(error) => {
                 let latest = active_bytes(dir)?;
                 if latest.as_ref() == Some(&bytes) {
@@ -320,7 +316,7 @@ fn active_bytes(dir: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn parse(dir: &Path, bytes: &[u8]) -> io::Result<Loaded> {
+fn parse(bytes: &[u8]) -> io::Result<Option<SavedAppearance>> {
     #[derive(Deserialize)]
     struct Schema {
         schema_version: u32,
@@ -328,19 +324,16 @@ fn parse(dir: &Path, bytes: &[u8]) -> io::Result<Loaded> {
 
     let damaged = |_| invalid("The saved appearance is damaged.");
     let Schema { schema_version } = serde_json::from_slice(bytes).map_err(damaged)?;
-    let loaded = match schema_version {
-        VERSION => Loaded {
-            saved: serde_json::from_slice(bytes).map_err(damaged)?,
-            source: Source::Current(bytes.to_vec()),
-            opted_out: Vec::new(),
-        },
-        legacy::VERSION => legacy::read(bytes, dir)?,
-        _ => {
+    match schema_version.cmp(&VERSION) {
+        Ordering::Less => return Ok(None),
+        Ordering::Equal => (),
+        Ordering::Greater => {
             return Err(invalid(
-                "Another version of CrowbarOS saved this appearance. Its files are unchanged.",
+                "A newer version of CrowbarOS saved this appearance. Its files are unchanged.",
             ));
         }
-    };
-    loaded.saved.validate()?;
-    Ok(loaded)
+    }
+    let saved: SavedAppearance = serde_json::from_slice(bytes).map_err(damaged)?;
+    saved.validate()?;
+    Ok(Some(saved))
 }

@@ -9,12 +9,14 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    ffi::OsStr,
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
 
-pub(super) const PREFIX: &str = "wallpaper-";
-pub(super) const SUFFIX: &str = ".rgba";
+const PREFIX: &str = "wallpaper-";
+const SUFFIX: &str = ".rgba";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SavedWallpaper {
@@ -144,12 +146,29 @@ impl SavedWallpaper {
     }
 }
 
-pub(super) fn saved_header(path: &Path) -> io::Result<Info> {
+fn saved_header(path: &Path) -> io::Result<Info> {
     let (mut file, meta) = files::open(path, wallpaper::MAX_FILE_BYTES as u64)?
         .ok_or_else(|| invalid("The saved wallpaper is missing."))?;
     let mut header = [0; wallpaper::HEADER_LEN];
     file.read_exact(&mut header)?;
     wallpaper::read_header(&header, meta.len()).map_err(invalid)
+}
+
+fn is_picture(name: &OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX))
+        .is_some_and(files::valid_digest)
+}
+
+pub(super) fn prune(dir: &Path, kept: &[String]) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if is_picture(&name) && !kept.iter().any(|kept| name == kept.as_str()) && saved_header(&entry.path()).is_ok() {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 impl Picture {
