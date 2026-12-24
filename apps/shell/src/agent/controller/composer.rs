@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod archive;
+pub(super) mod work_folders;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -51,6 +52,7 @@ pub(super) struct Composer {
     pub(super) checking_receipt: bool,
     pub(super) save_failed: bool,
     archive: Option<archive::Archive>,
+    folders: work_folders::WorkFolders,
     pub(super) said_of: Option<String>,
     pub(super) unsent_threads: Vec<UnsentThreadDraft>,
     pub(super) active_unsent: Option<String>,
@@ -89,6 +91,7 @@ impl Composer {
             checking_receipt: false,
             save_failed: false,
             archive: None,
+            folders: Default::default(),
             said_of: None,
             unsent_threads: Vec::new(),
             active_unsent: None,

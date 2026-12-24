@@ -190,6 +190,10 @@ impl AgentRenderSnapshot {
 }
 
 impl AgentController {
+    pub(crate) fn folder_picker_open(&self) -> bool {
+        self.composer.folder_picker(&self.state).is_some()
+    }
+
     pub(super) fn panel_covers_thread(&self) -> bool {
         self.project_form_open() || self.confirm_promotion() || self.folder_picker_open()
     }
@@ -230,9 +234,9 @@ impl AgentController {
         AgentRenderSnapshot {
             state: self.state.clone(),
             stopping: self.stopping_threads().clone(),
-            folder_picker: self.folder_picker().cloned(),
-            work_place: self.work_place(),
-            fork_left_out: self.fork_left_out(),
+            folder_picker: self.composer.folder_picker(&self.state).cloned(),
+            work_place: self.composer.work_place(&self.state),
+            fork_left_out: self.composer.fork_left_out(&self.state),
             forking: self.forking(),
             launch: self.in_hand.launch.notice(),
             place: self.in_hand.place(&self.state),

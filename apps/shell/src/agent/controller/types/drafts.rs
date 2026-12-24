@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{StagedDocument, StagedImage, StagedQuote, UnsentThreadDraft};
+use crate::agent::types::SendWorkspace;
 use crowbar_protocol::lever::{CreateProjectCopy, LaunchWorkspace, ProjectCopy, TurnDelegate};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -157,15 +158,19 @@ impl DraftWorkspace {
     }
 
     /// The choice as Lever takes it, once there is one to send.
-    pub(crate) fn for_send(&self) -> Option<LaunchWorkspace> {
-        match &self.place {
-            DraftPlace::Folder => Some(LaunchWorkspace::Root { folder: None }),
-            DraftPlace::Copy(copy) => Some(LaunchWorkspace::ExistingCopy {
+    pub(crate) fn for_send(&self) -> Option<SendWorkspace> {
+        let workspace = match &self.place {
+            DraftPlace::Folder => LaunchWorkspace::Root { folder: None },
+            DraftPlace::Copy(copy) => LaunchWorkspace::ExistingCopy {
                 id: Some(copy.id.clone()),
                 path: None,
-            }),
-            DraftPlace::Copying(_) | DraftPlace::Failed { .. } => None,
-        }
+            },
+            DraftPlace::Copying(_) | DraftPlace::Failed { .. } => return None,
+        };
+        Some(SendWorkspace {
+            folder: self.folder.clone(),
+            workspace,
+        })
     }
 
     pub(crate) fn copying(&self) -> Option<&CreateProjectCopy> {

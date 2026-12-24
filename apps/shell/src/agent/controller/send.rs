@@ -400,7 +400,7 @@ impl AgentController {
         if self.state.stopping(self.stopping_threads()) || self.asks.question_prompt(&self.state).is_some() {
             return;
         }
-        if self.folder_picker_open() {
+        if self.composer.folder_picker(&self.state).is_some() {
             self.refuse("Finish choosing the working folder before sending.".into(), effects);
             return;
         }
@@ -533,7 +533,7 @@ impl AgentController {
             self.refuse(problem, effects);
             return;
         }
-        if let Some(place) = self.work_place() {
+        if let Some(place) = self.composer.work_place(&self.state) {
             if let Some(problem) = place.workspace.blocker() {
                 self.refuse(format!("{problem}."), effects);
                 return;
@@ -682,7 +682,11 @@ impl AgentController {
                     project.start = project.start.for_send(self.state.inherited_instance(None));
                     Box::new(project)
                 }),
-                workspace: self.composer.workspace(&self.state).cloned().map(Box::new),
+                workspace: self
+                    .composer
+                    .workspace(&self.state)
+                    .and_then(|place| place.for_send())
+                    .map(Box::new),
                 thread,
                 instance,
                 text,

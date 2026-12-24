@@ -31,12 +31,12 @@ mod snapshot;
 mod threads_in_hand;
 mod types;
 mod unfolded;
-mod work_folders;
 
 use asks::{Asks, PendingQuestionState, QueuedAsk};
 pub(crate) use composer::compose_message_with_quotes;
 #[cfg(test)]
 pub(crate) use composer::reconcile_draft_on_sent;
+pub(crate) use composer::work_folders::{FolderPicker, WorkPlace, left_out};
 use composer::{Composer, collect_send_documents, collect_send_images, draft_key};
 use desktop::Desktop;
 use fetches::CatalogFetches;
@@ -59,8 +59,6 @@ pub(crate) use types::NoteAction;
 pub(crate) use types::*;
 use unfolded::Unfolded;
 pub(crate) use unfolded::{ChangeRead, OpenChanges};
-use work_folders::WorkFolders;
-pub(crate) use work_folders::{FolderPicker, WorkPlace, left_out};
 
 use std::collections::BTreeMap;
 
@@ -87,7 +85,6 @@ pub(crate) struct AgentController {
     in_hand: ThreadsInHand,
     slash_menu: SlashMenu,
     unfolded: Unfolded,
-    work: WorkFolders,
     /// The person stopped the Agent's hands and Fulcrum has not yet reported
     /// `stopped: true`, so an earlier `stopped: false` still in flight must
     /// not clear the stop.
@@ -114,7 +111,6 @@ impl AgentController {
             in_hand: ThreadsInHand::new(),
             slash_menu: SlashMenu::new(),
             unfolded: Unfolded::new(),
-            work: WorkFolders::default(),
             stop_unconfirmed: false,
             was_choosing,
             told_titles: std::collections::HashMap::new(),

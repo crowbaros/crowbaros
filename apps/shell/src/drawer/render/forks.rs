@@ -341,7 +341,7 @@ impl AgentSurface {
             .child(div().text_color(rgb(p.text)).child(label))
             .children(controller.fork_left_out.clone());
         if fresh && row.project.is_some() {
-            let action = ThreadAction::WorkFolder(FolderAction::Show);
+            let action = ThreadAction::WorkFolder(FolderAction::ShowFork);
             note = note.child(div().flex().child(self.button(
                 "work-folder",
                 if fork.copy.is_some() {

@@ -149,7 +149,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             use crate::agent::controller::FolderAction;
             use crowbar_protocol::lever::CopyStart;
             match action {
-                FolderAction::Show => "work-folder".into(),
+                FolderAction::Show | FolderAction::ShowFork => "work-folder".into(),
                 FolderAction::More => "copy-more".into(),
                 FolderAction::Branches => "copy-branches".into(),
                 FolderAction::Root(folder) => format!("work-root:{folder}"),
@@ -870,7 +870,7 @@ impl AgentSurface {
         } = spec;
         let control = control_id(&action);
         let in_thread = !matches!(&action, ThreadAction::WorkFolder(choice)
-            if *choice != crate::agent::controller::FolderAction::Show || self.model.read(cx).agent.state().thread().is_none())
+            if *choice != crate::agent::controller::FolderAction::ShowFork)
             && !matches!(
                 action,
                 ThreadAction::FocusProject(_)

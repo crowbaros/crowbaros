@@ -3,6 +3,7 @@ use crowbar_actions::{ActionError, git::CloneField};
 use crowbar_protocol::lever::{CONTINUE_MESSAGE, RequestLink, SendRetry, TaskSummary};
 
 use super::super::types::{AgentCommand, RequestView, ThreadSource, request_view};
+use super::composer::work_folders::Desk;
 use super::*;
 
 impl AgentController {
@@ -30,6 +31,15 @@ impl AgentController {
 
     /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
     /// drawer notification, or `false` if it returned early without doing so.
+    pub(super) fn folder_action(&mut self, action: FolderAction, effects: &mut Vec<AgentEffect>) -> bool {
+        let mut desk = Desk {
+            movable: self.can_change_destination(),
+            state: &mut self.state,
+            project: &self.project,
+        };
+        self.composer.folder_act(action, &mut desk, effects)
+    }
+
     pub(super) fn apply_action(&mut self, action: ThreadAction, effects: &mut Vec<AgentEffect>) -> bool {
         let was_header_menu = std::mem::take(&mut self.unfolded.header_menu);
         let allowed_while_busy = matches!(

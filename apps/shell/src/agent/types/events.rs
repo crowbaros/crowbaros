@@ -95,6 +95,13 @@ pub(crate) enum LaunchOutcome {
     Unconfirmed,
 }
 
+/// Where a first message works: the project's folder, or a copy of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SendWorkspace {
+    pub(crate) folder: String,
+    pub(crate) workspace: crowbar_protocol::lever::LaunchWorkspace,
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -693,7 +700,7 @@ pub(crate) enum AgentCommand {
     Send {
         draft_key: Option<String>,
         project: Option<Box<ProjectSummary>>,
-        workspace: Option<Box<crate::agent::controller::DraftWorkspace>>,
+        workspace: Option<Box<SendWorkspace>>,
         thread: Option<String>,
         instance: Option<String>,
         text: String,

@@ -95,13 +95,10 @@ fn sent(ctrl: &mut AgentController) -> (String, Option<LaunchWorkspace>) {
     effects
         .iter()
         .find_map(|effect| match effect {
-            AgentEffect::SendLeverCommand(AgentCommand::Send { project, workspace, .. }) => Some((
-                workspace.as_ref().map_or_else(
-                    || project.as_ref().unwrap().primary.clone(),
-                    |place| place.folder.clone(),
-                ),
-                workspace.as_ref().and_then(|place| place.for_send()),
-            )),
+            AgentEffect::SendLeverCommand(AgentCommand::Send { workspace, .. }) => {
+                let place = workspace.clone().unwrap();
+                Some((place.folder, Some(place.workspace)))
+            }
             _ => None,
         })
         .unwrap_or_else(|| panic!("{effects:?}"))

@@ -357,7 +357,7 @@ impl AgentController {
             self.in_hand.organization.dismiss();
         }
         self.mark_visible_thread_seen(&mut effects);
-        self.tend_work_folders(&mut effects);
+        self.composer.tend_folders(&self.state, self.drawer_up, &mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects.append(&mut guidance);
         effects
@@ -806,7 +806,7 @@ impl AgentController {
         let previous_targets = self.mark_revision();
         let was_stopping = self.stopping();
         self.in_hand.on_event(&event, &mut effects);
-        self.hear_work_folders(&event, &mut effects);
+        self.composer.hear_folders(&event, &mut effects);
         let (error_code, error_request) = match &event {
             AgentEvent::Error { code, request, .. } => (Some(code.clone()), request.clone()),
             _ => (None, None),
@@ -1270,7 +1270,7 @@ impl AgentController {
         {
             self.keep_selection();
         }
-        self.tend_work_folders(&mut effects);
+        self.composer.tend_folders(&self.state, self.drawer_up, &mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects
     }

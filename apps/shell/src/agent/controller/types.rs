@@ -181,6 +181,7 @@ pub(crate) enum ReviewTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FolderAction {
     Show,
+    ShowFork,
     More,
     Branches,
     Root(String),

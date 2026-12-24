@@ -752,7 +752,7 @@ pub(super) fn start_with_stream_clone(
                         .as_ref()
                         .map(|place| place.folder.clone())
                         .or_else(|| project.as_ref().map(|p| p.primary.clone())),
-                    workspace: workspace.and_then(|place| place.for_send()),
+                    workspace: workspace.map(|place| place.workspace),
                     project: project.map(|p| p.id),
                     thread,
                     retry: None,

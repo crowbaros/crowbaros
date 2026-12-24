@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-use super::types::{DraftPlace, DraftWorkspace, FolderAction};
-use super::{AgentController, AgentEffect, FocusTarget, ProjectFormState};
+use super::{AgentEffect, AgentState, Composer, DraftPlace, DraftWorkspace};
+use crate::agent::controller::{FocusTarget, FolderAction, ProjectFormState};
 use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
 use crowbar_protocol::lever::{
     CancelProjectCopy, CheckWorkFolder, ChooseForkCopy, CopyStart, CreateProjectCopy, ProjectCopies, ProjectCopy,
@@ -135,8 +135,16 @@ struct Question {
     working: Vec<(String, u64)>,
 }
 
+/// What a choice of folder reads and changes in the drawer.
+pub(in crate::agent::controller) struct Desk<'a> {
+    pub(in crate::agent::controller) state: &'a mut AgentState,
+    pub(in crate::agent::controller) project: &'a ProjectFormState,
+    /// Whether the draft in front can still go elsewhere.
+    pub(in crate::agent::controller) movable: bool,
+}
+
 #[derive(Debug, Default)]
-pub(super) struct WorkFolders {
+pub(in crate::agent::controller) struct WorkFolders {
     picker: Option<FolderPicker>,
     asked: Option<Question>,
     known: Option<Box<WorkFolder>>,
@@ -158,43 +166,39 @@ impl WorkFolders {
     }
 }
 
-impl AgentController {
-    pub(super) fn folder_picker(&self) -> Option<&FolderPicker> {
-        let key = self.composer.active_key(&self.state);
-        self.work.picker.as_ref().filter(|picker| {
-            !self.state.list_view()
+impl Composer {
+    pub(in crate::agent::controller) fn folder_picker(&self, state: &AgentState) -> Option<&FolderPicker> {
+        let key = self.active_key(state);
+        self.folders.picker.as_ref().filter(|picker| {
+            !state.list_view()
                 && match &picker.owner {
-                    Owner::Fork(thread) => self.state.thread() == Some(thread),
-                    Owner::Draft(draft) => self.state.thread().is_none() && *draft == key,
+                    Owner::Fork(thread) => state.thread() == Some(thread),
+                    Owner::Draft(draft) => state.thread().is_none() && *draft == key,
                 }
         })
     }
 
-    pub(crate) fn folder_picker_open(&self) -> bool {
-        self.folder_picker().is_some()
-    }
-
     /// What the copy of the fork in front leaves out, when that is known here.
-    pub(super) fn fork_left_out(&self) -> Option<String> {
-        let copy = self.state.open_thread_summary()?.fork.as_ref()?.copy.as_ref()?;
-        let left = self.work.left_out.get(copy)?;
+    pub(in crate::agent::controller) fn fork_left_out(&self, state: &AgentState) -> Option<String> {
+        let copy = state.open_thread_summary()?.fork.as_ref()?.copy.as_ref()?;
+        let left = self.folders.left_out.get(copy)?;
         Some(left_out(left))
     }
 
     /// Where the draft in front works. A draft outside projects, a Side and a
     /// thread have no such choice.
-    pub(super) fn work_place(&self) -> Option<WorkPlace> {
-        if self.state.thread().is_some() || self.state.list_view() || self.state.in_side() {
+    pub(in crate::agent::controller) fn work_place(&self, state: &AgentState) -> Option<WorkPlace> {
+        if state.thread().is_some() || state.list_view() || state.in_side() {
             return None;
         }
-        let project = self.state.draft_project()?;
-        let chosen = self.composer.workspace(&self.state);
+        let project = state.draft_project()?;
+        let chosen = self.workspace(state);
         let workspace = chosen.cloned().unwrap_or_else(|| DraftWorkspace {
             project: project.id.clone(),
             folder: project.primary.clone(),
             place: DraftPlace::Folder,
         });
-        let known = self.work.known_for(&workspace.project, &workspace.folder);
+        let known = self.folders.known_for(&workspace.project, &workspace.folder);
         Some(WorkPlace {
             undecided: chosen.is_none() && known.is_some_and(|known| known.copy_by_default),
             others: known.and_then(WorkFolder::others),
@@ -203,33 +207,40 @@ impl AgentController {
         })
     }
 
-    pub(super) fn folder_action(&mut self, action: FolderAction, effects: &mut Vec<AgentEffect>) -> bool {
+    pub(in crate::agent::controller) fn folder_act(
+        &mut self,
+        action: FolderAction,
+        desk: &mut Desk<'_>,
+        effects: &mut Vec<AgentEffect>,
+    ) -> bool {
         match action {
             FolderAction::Close => {
-                if self.work.picker.as_ref().is_some_and(FolderPicker::busy) {
+                if self.folders.picker.as_ref().is_some_and(FolderPicker::busy) {
                     return false;
                 }
-                self.work.picker = None;
+                self.folders.picker = None;
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 return true;
             }
-            FolderAction::Cancel => return self.cancel_copy(effects),
-            _ if !self.state.connected() || self.work.picker.as_ref().is_some_and(FolderPicker::busy) => return false,
-            FolderAction::Show => return self.show_folders(effects),
+            FolderAction::Cancel => return self.cancel_copy(desk, effects),
+            _ if !desk.state.connected() || self.folders.picker.as_ref().is_some_and(FolderPicker::busy) => {
+                return false;
+            }
+            FolderAction::Show | FolderAction::ShowFork => return self.show_folders(desk, effects),
             FolderAction::Retry => {
-                let Some(workspace) = self.composer.workspace(&self.state).cloned() else {
+                let Some(workspace) = self.workspace(desk.state).cloned() else {
                     return false;
                 };
                 let DraftPlace::Failed { request, .. } = workspace.place else {
                     return false;
                 };
-                self.start_copy(request, effects);
+                self.start_copy(request, desk, effects);
                 return true;
             }
-            FolderAction::Create(start) => return self.create_copy(start, effects),
+            FolderAction::Create(start) => return self.create_copy(start, desk, effects),
             _ => {}
         }
-        let Some(mut picker) = self.folder_picker().cloned() else {
+        let Some(mut picker) = self.folder_picker(desk.state).cloned() else {
             return false;
         };
         match action {
@@ -245,7 +256,7 @@ impl AgentController {
                 picker.source = Some(folder);
                 picker.folder = None;
                 picker.all_branches = false;
-                let chosen = self.composer.workspace(&self.state);
+                let chosen = self.workspace(desk.state);
                 picker.in_folder = chosen.is_some_and(|chosen| {
                     chosen.place == DraftPlace::Folder && Some(&chosen.folder) == picker.source.as_ref()
                 });
@@ -261,7 +272,8 @@ impl AgentController {
                     let Some(folder) = picker.source.clone() else {
                         return false;
                     };
-                    self.settle_draft(
+                    self.settle_folder(
+                        desk,
                         DraftWorkspace {
                             project: picker.project,
                             folder,
@@ -283,7 +295,8 @@ impl AgentController {
                     picker.request(command, effects);
                 } else {
                     let copy = row.copy.clone();
-                    self.settle_draft(
+                    self.settle_folder(
+                        desk,
                         DraftWorkspace {
                             project: picker.project,
                             folder: copy.source.path.clone(),
@@ -296,21 +309,21 @@ impl AgentController {
             }
             _ => return false,
         }
-        self.work.picker = Some(picker);
+        self.folders.picker = Some(picker);
         true
     }
 
-    fn show_folders(&mut self, effects: &mut Vec<AgentEffect>) -> bool {
-        let picker = if let Some(place) = self.work_place() {
+    fn show_folders(&mut self, desk: &mut Desk<'_>, effects: &mut Vec<AgentEffect>) -> bool {
+        let picker = if let Some(place) = self.work_place(desk.state) {
             let selected = match &place.workspace.place {
                 DraftPlace::Copy(copy) => Some(copy.id.clone()),
                 _ => None,
             };
-            let project = self
+            let project = desk
                 .state
                 .draft_project()
-                .and_then(|draft| self.project.destination(draft));
-            let Some(project) = project.filter(|_| self.can_change_destination()) else {
+                .and_then(|draft| desk.project.destination(draft));
+            let Some(project) = project.filter(|_| desk.movable) else {
                 return false;
             };
             let roots = std::iter::once(&project.primary)
@@ -319,40 +332,40 @@ impl AgentController {
                 .collect();
             let in_folder = place.workspace.place == DraftPlace::Folder && !place.undecided;
             let id = project.id.clone();
-            let key = self.composer.keep_draft_id();
+            let key = self.keep_draft_id();
             let mut picker = FolderPicker::new(Owner::Draft(key), id, Some(place.workspace.folder), selected);
             picker.roots = roots;
             picker.in_folder = in_folder;
             Some(picker)
         } else {
-            self.state
+            desk.state
                 .threads()
                 .iter()
                 .find(|row| {
-                    self.state.thread() == Some(&row.thread)
+                    desk.state.thread() == Some(&row.thread)
                         && row.fork.as_ref().is_some_and(|f| f.inherited_turns() == row.turns)
                 })
-                .and_then(|row| FolderPicker::for_fork(row, &self.project))
+                .and_then(|row| FolderPicker::for_fork(row, &desk.project))
         };
         let Some(mut picker) = picker else { return false };
         let command = picker.list();
         picker.request(command, effects);
-        self.work.picker = Some(picker);
-        self.work.asked = None;
+        self.folders.picker = Some(picker);
+        self.folders.asked = None;
         effects.push(AgentEffect::Focus(FocusTarget::Surface));
         true
     }
 
-    fn settle_draft(&mut self, workspace: DraftWorkspace, effects: &mut Vec<AgentEffect>) {
-        self.composer.set_workspace(&self.state, workspace);
-        self.work.picker = None;
-        self.state.clear_error();
+    fn settle_folder(&mut self, desk: &mut Desk<'_>, workspace: DraftWorkspace, effects: &mut Vec<AgentEffect>) {
+        self.set_workspace(desk.state, workspace);
+        self.folders.picker = None;
+        desk.state.clear_error();
         effects.push(AgentEffect::Focus(FocusTarget::Composer));
     }
 
-    fn create_copy(&mut self, start: CopyStart, effects: &mut Vec<AgentEffect>) -> bool {
-        let picker = self.folder_picker().cloned();
-        let place = self.work_place();
+    fn create_copy(&mut self, start: CopyStart, desk: &mut Desk<'_>, effects: &mut Vec<AgentEffect>) -> bool {
+        let picker = self.folder_picker(desk.state).cloned();
+        let place = self.work_place(desk.state);
         let (project, folder) = match (&picker, &place) {
             (Some(picker), _) => (picker.project.clone(), picker.source.clone()),
             (None, Some(place)) if place.workspace.blocker().is_none() => {
@@ -360,7 +373,7 @@ impl AgentController {
             }
             _ => return false,
         };
-        let (Some(folder), Some(key)) = (folder, self.composer.operation_key()) else {
+        let (Some(folder), Some(key)) = (folder, self.operation_key()) else {
             return false;
         };
         let request = CreateProjectCopy {
@@ -372,22 +385,27 @@ impl AgentController {
             exclude: Vec::new(),
         };
         if let Some(mut picker) = picker.filter(|picker| !picker.for_draft()) {
-            self.work.copying.insert(request.key.clone(), request.project.clone());
+            self.folders
+                .copying
+                .insert(request.key.clone(), request.project.clone());
             picker.request(AgentCommand::CreateProjectCopy(request), effects);
-            self.work.picker = Some(picker);
+            self.folders.picker = Some(picker);
         } else {
-            self.start_copy(request, effects);
+            self.start_copy(request, desk, effects);
         }
         true
     }
 
-    fn start_copy(&mut self, request: CreateProjectCopy, effects: &mut Vec<AgentEffect>) {
+    fn start_copy(&mut self, request: CreateProjectCopy, desk: &mut Desk<'_>, effects: &mut Vec<AgentEffect>) {
         let Some(folder) = request.folder.clone() else { return };
-        self.work.copying.insert(request.key.clone(), request.project.clone());
+        self.folders
+            .copying
+            .insert(request.key.clone(), request.project.clone());
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::CreateProjectCopy(
             request.clone(),
         )));
-        self.settle_draft(
+        self.settle_folder(
+            desk,
             DraftWorkspace {
                 project: request.project.clone(),
                 folder,
@@ -397,43 +415,47 @@ impl AgentController {
         );
     }
 
-    fn cancel_copy(&mut self, effects: &mut Vec<AgentEffect>) -> bool {
-        if let Some(picker) = &self.work.picker
+    fn cancel_copy(&mut self, desk: &mut Desk<'_>, effects: &mut Vec<AgentEffect>) -> bool {
+        if let Some(picker) = &self.folders.picker
             && let Some(AgentCommand::CreateProjectCopy(request)) = &picker.pending
         {
             effects.push(cancel(&request.project, &request.key));
             return true;
         }
-        let Some(mut workspace) = self.composer.workspace(&self.state).cloned() else {
+        let Some(mut workspace) = self.workspace(desk.state).cloned() else {
             return false;
         };
         if workspace.copying().is_none() {
             return false;
         }
         workspace.fail(CANCELLED.into());
-        self.composer.set_workspace(&self.state, workspace);
+        self.set_workspace(desk.state, workspace);
         true
     }
 
     /// Asks Lever about the folder in view when that can have changed, and
     /// cancels a copy that no draft waits for any more.
-    pub(super) fn tend_work_folders(&mut self, effects: &mut Vec<AgentEffect>) {
-        if self.work.picker.is_some() && !self.folder_picker_open() {
-            self.work.picker = None;
+    pub(in crate::agent::controller) fn tend_folders(
+        &mut self,
+        state: &AgentState,
+        showing: bool,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if self.folders.picker.is_some() && !self.folder_picker(state).is_some() {
+            self.folders.picker = None;
         }
         let waiting = |key: &String| {
-            self.composer
-                .workspaces
+            self.workspaces
                 .values()
                 .filter_map(DraftWorkspace::copying)
                 .any(|request| request.key == *key)
                 || matches!(
-                    self.work.picker.as_ref().and_then(|picker| picker.pending.as_ref()),
+                    self.folders.picker.as_ref().and_then(|picker| picker.pending.as_ref()),
                     Some(AgentCommand::CreateProjectCopy(request)) if request.key == *key
                 )
         };
         let abandoned: Vec<_> = self
-            .work
+            .folders
             .copying
             .iter()
             .filter(|(key, _)| !waiting(key))
@@ -441,16 +463,16 @@ impl AgentController {
             .collect();
         for (key, project) in abandoned {
             effects.push(cancel(&project, &key));
-            self.work.copying.remove(&key);
+            self.folders.copying.remove(&key);
         }
-        let place = match self.folder_picker() {
+        let place = match self.folder_picker(state) {
             Some(picker) => picker.source.clone().map(|folder| (picker.project.clone(), folder)),
             None => self
-                .work_place()
+                .work_place(state)
                 .map(|place| (place.workspace.project, place.workspace.folder)),
         };
-        let Some((project, folder)) = place.filter(|_| self.drawer_up && self.state.connected()) else {
-            self.work.asked = None;
+        let Some((project, folder)) = place.filter(|_| showing && state.connected()) else {
+            self.folders.asked = None;
             return;
         };
         let question = Question {
@@ -458,29 +480,33 @@ impl AgentController {
                 project,
                 folder: Some(folder),
             },
-            working: self
-                .state
+            working: state
                 .threads()
                 .iter()
                 .filter(|row| row.working)
                 .map(|row| (row.thread.clone(), row.turns))
                 .collect(),
         };
-        if self.work.asked.as_ref() != Some(&question) {
+        if self.folders.asked.as_ref() != Some(&question) {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::CheckWorkFolder(
                 question.request.clone(),
             )));
-            self.work.asked = Some(question);
+            self.folders.asked = Some(question);
         }
     }
 
-    pub(super) fn hear_work_folders(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) {
+    pub(in crate::agent::controller) fn hear_folders(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) {
         match event {
             AgentEvent::WorkFolder { request, found } => {
-                if self.work.asked.as_ref().is_none_or(|asked| asked.request != *request) {
+                if self
+                    .folders
+                    .asked
+                    .as_ref()
+                    .is_none_or(|asked| asked.request != *request)
+                {
                     return;
                 }
-                if let Some(picker) = &mut self.work.picker
+                if let Some(picker) = &mut self.folders.picker
                     && picker.source == request.folder
                 {
                     match found {
@@ -489,18 +515,18 @@ impl AgentController {
                         Err(_) => {}
                     }
                 }
-                self.work.known = found.as_ref().ok().cloned();
+                self.folders.known = found.as_ref().ok().cloned();
             }
             AgentEvent::CopyFinished { key, made } => {
                 if let Ok(copy) = made {
-                    self.work.remember(copy);
+                    self.folders.remember(copy);
                 }
-                self.work.copying.remove(key);
+                self.folders.copying.remove(key);
                 self.copy_finished(key, made, effects);
             }
             _ => {
                 if let AgentEvent::ProjectCopies { copies, .. } = event {
-                    copies.iter().for_each(|row| self.work.remember(&row.copy));
+                    copies.iter().for_each(|row| self.folders.remember(&row.copy));
                 }
                 if !self.hear_picker(event, effects) {
                     return;
@@ -511,7 +537,7 @@ impl AgentController {
     }
 
     fn copy_finished(&mut self, key: &str, made: &Result<Box<ProjectCopy>, String>, effects: &mut Vec<AgentEffect>) {
-        if let Some(picker) = &mut self.work.picker
+        if let Some(picker) = &mut self.folders.picker
             && matches!(&picker.pending, Some(AgentCommand::CreateProjectCopy(request)) if request.key == key)
         {
             match made {
@@ -523,7 +549,7 @@ impl AgentController {
                 Err(message) => picker.failed(message.clone()),
             }
         }
-        for workspace in self.composer.workspaces.values_mut() {
+        for workspace in self.workspaces.values_mut() {
             if workspace.copying().is_none_or(|request| request.key != key) {
                 continue;
             }
@@ -535,7 +561,7 @@ impl AgentController {
     }
 
     fn hear_picker(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) -> bool {
-        let Some(picker) = self.work.picker.as_mut() else {
+        let Some(picker) = self.folders.picker.as_mut() else {
             return false;
         };
         match (event, &picker.pending) {
@@ -555,7 +581,7 @@ impl AgentController {
             (AgentEvent::ForkFolder { thread, .. }, Some(AgentCommand::ChooseForkCopy(choice)))
                 if thread == &choice.thread =>
             {
-                self.work.picker = None;
+                self.folders.picker = None;
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             (AgentEvent::Error { request: None, .. }, Some(AgentCommand::CreateProjectCopy(_))) => return false,
