@@ -38,7 +38,7 @@ pub(super) enum ItemKind {
         identity: Option<crowbar_protocol::lever::DirectoryIdentity>,
     },
     Command(Command),
-    ProjectAction(std::sync::Arc<crate::agent::transport::SavedAction>),
+    ProjectAction(std::sync::Arc<crate::agent::types::SavedAction>),
     Setting(&'static crowbar_protocol::settings::SettingsPageEntry),
     Themes,
     Tone(crowbar_theme::Appearance),

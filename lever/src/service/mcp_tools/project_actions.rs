@@ -15,6 +15,7 @@ use crowbar_protocol::lever::{ListProjects, ProjectPage, RunProjectScript, Updat
 use serde::Deserialize;
 
 const CHANGED: &str = "The project, folder or access changed. Check the destination and try again.";
+const SETTINGS: &str = "Set up actions, setup trust and starting choices in Lever Settings.";
 const UNAVAILABLE: &str = "Choose this thread’s verified project. Only the person can work across projects.";
 
 fn refused(message: &str) -> RequestOutcome {
@@ -31,6 +32,11 @@ fn project_error(error: ProjectError) -> RequestOutcome {
     } else {
         error_outcome(error.code(), error.message())
     }
+}
+
+fn stale(caller: &Caller, person: &str, agent: &str) -> RequestOutcome {
+    let words = if caller.thread().is_none() { person } else { agent };
+    error_outcome(ErrorCode::ProjectChanged, words)
 }
 
 fn respond(mut outcome: RequestOutcome, bridge: bool) -> RequestOutcome {
@@ -64,6 +70,7 @@ struct Reader {
 
 enum Caller {
     Person,
+    Shell,
     Reader(Reader),
     Main(Source),
 }
@@ -71,7 +78,7 @@ enum Caller {
 impl Caller {
     fn thread(&self) -> Option<(&str, &str)> {
         match self {
-            Self::Person => None,
+            Self::Person | Self::Shell => None,
             Self::Reader(reader) => Some((&reader.thread, &reader.cwd)),
             Self::Main(source) => Some((&source.thread, &source.cwd)),
         }
@@ -79,7 +86,7 @@ impl Caller {
 
     fn needs_approval(&self, service: &Service) -> Result<bool, RequestOutcome> {
         match self {
-            Self::Person => Ok(false),
+            Self::Person | Self::Shell => Ok(false),
             Self::Main(source) => source.needs_approval(service),
             Self::Reader(reader) => {
                 let current = service.history_caller(
@@ -201,17 +208,47 @@ pub(super) struct PendingProjectAction {
     approved: bool,
 }
 
+impl Caller {
+    fn on_socket(is_person: bool) -> Self {
+        if is_person { Self::Person } else { Self::Shell }
+    }
+}
+
 impl Service {
-    pub(in crate::service) fn person_list_projects(&mut self, peer: u64, query: ListProjects) -> RequestOutcome {
-        self.begin_project_action(peer, Caller::Person, Operation::List(query))
+    pub(in crate::service) fn list_projects(
+        &mut self,
+        peer: u64,
+        is_person: bool,
+        query: ListProjects,
+    ) -> RequestOutcome {
+        self.begin_project_action(peer, Caller::on_socket(is_person), Operation::List(query))
     }
 
-    pub(in crate::service) fn person_update_project(&mut self, peer: u64, change: UpdateProject) -> RequestOutcome {
-        self.begin_project_action(peer, Caller::Person, Operation::Update(change))
+    pub(in crate::service) fn update_project(
+        &mut self,
+        peer: u64,
+        is_person: bool,
+        change: UpdateProject,
+    ) -> RequestOutcome {
+        if !is_person && (change.scripts.is_some() || change.trusted_setup.is_some() || change.defaults.is_some()) {
+            return error_outcome(ErrorCode::Unauthorized, SETTINGS);
+        }
+        self.begin_project_action(peer, Caller::on_socket(is_person), Operation::Update(change))
     }
 
-    pub(in crate::service) fn person_run_project_script(&mut self, peer: u64, run: RunProjectScript) -> RequestOutcome {
-        self.begin_project_action(peer, Caller::Person, Operation::Run(run))
+    pub(in crate::service) fn run_project_script(
+        &mut self,
+        peer: u64,
+        is_person: bool,
+        run: RunProjectScript,
+    ) -> RequestOutcome {
+        if !is_person && (run.setup || run.thread_id.is_some()) {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "The drawer runs saved actions apart from any thread and without copy setup.",
+            );
+        }
+        self.begin_project_action(peer, Caller::on_socket(is_person), Operation::Run(run))
     }
 
     pub(super) fn agent_list_projects(
@@ -379,10 +416,11 @@ impl Service {
                 return Err(refused(CHANGED));
             }
             if let Plan::Page { cursor, .. } = action.plan {
-                let page = ProjectPage {
-                    projects: checked.projects,
-                    cursor,
-                };
+                let mut projects = checked.projects;
+                if matches!(action.caller, Caller::Shell) {
+                    projects.iter_mut().for_each(|project| project.trusted_setup = None);
+                }
+                let page = ProjectPage { projects, cursor };
                 return Ok(RequestOutcome {
                     reply: Some(WireReply::ProjectList(page).into()),
                     ..Default::default()

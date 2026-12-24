@@ -2,6 +2,8 @@
 //! Lever Settings: the CrowbarOS app for setting up harness instances,
 //! new-thread defaults, and the Agent's surface.
 
+#[cfg(all(test, feature = "gallery"))]
+mod action_tests;
 mod backend;
 mod drawer_place;
 #[cfg(feature = "gallery")]
@@ -258,7 +260,9 @@ fn gallery_view(
 ) -> LeverSettingsView {
     if view.state.page == PageId::Projects {
         view.projects.replace(Ok(vec![gallery::sample_project()]));
-        view.open_project_images(window, cx);
+        if !view.providers.status.project_capabilities.is_empty() {
+            view.open_project_images(window, cx);
+        }
     }
     view
 }

@@ -371,7 +371,8 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             models_chosen,
         }),
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
-        WireEvent::ProjectScript(_) | WireEvent::CapabilityStatus(_) => None,
+        WireEvent::ProjectScript(run) => Some(AgentEvent::ProjectScript(run)),
+        WireEvent::CapabilityStatus(_) => None,
         WireEvent::Projects { projects, hidden } => Some(AgentEvent::Projects(hidden, projects, None)),
         WireEvent::ThreadChanges {
             threads,

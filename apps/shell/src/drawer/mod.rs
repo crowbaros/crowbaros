@@ -15,6 +15,7 @@ mod previews;
 mod project_folder;
 mod reading;
 mod render;
+mod review_gate;
 pub(crate) mod rows;
 mod secret;
 pub(crate) mod selection;
@@ -34,8 +35,8 @@ pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
     handle_agent_event, open_activity_from_launcher, open_from_launcher, open_to_target, preload_drawer,
-    put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside, spawn_sync_external_drawer_place,
-    summoned, toggle_from_bar, trigger_in_drawer_quote,
+    project_actions_changed, put_agent_surface_away, put_drawer_away, reconcile_drawer_window, room_beside,
+    spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 
 use crowbar_protocol::lever::{
@@ -391,10 +392,16 @@ struct ProjectCursor {
     navigated: bool,
     pointer_moved: bool,
     scroll: ScrollHandle,
+    gate: review_gate::ReviewGate,
+    opened: Option<std::time::Instant>,
+    stops: bool,
 }
 
 impl ProjectCursor {
     fn reset(&mut self) {
+        self.gate = review_gate::ReviewGate::default();
+        self.opened = None;
+        self.stops = false;
         self.index = 0;
         self.action = None;
         self.navigated = false;
@@ -1445,7 +1452,10 @@ impl AgentSurface {
         if typing && !matches!(key, "pageup" | "pagedown") {
             return false;
         }
-        if !self.project_folder_input.scroll_review(key) {
+        if !self
+            .project_folder_input
+            .scroll_review(key, self.palette(cx).mono.line(18.) + review_gate::SNAP_ROOM)
+        {
             return false;
         }
         cx.notify();
@@ -1663,11 +1673,21 @@ impl AgentSurface {
             _ => None,
         };
         let loading_history = matches!(action, ThreadAction::LoadHistory(_));
-        let choosing_parent = matches!(action, ThreadAction::BrowseProjectParent);
+        let opened = action.clone();
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
-        if choosing_parent && self.model.read(cx).agent.project().choosing_parent {
-            self.show_project_step(ProjectStep::Folder, cx);
-            window.focus(&self.project_search.focus_handle(cx), cx);
+        match opened {
+            ThreadAction::InspectProject(_) => {
+                let _ = self.model.read(cx).tx.send(crate::events::Event::CheckProjectActions);
+            }
+            ThreadAction::ViewRun(key) => {
+                self.project_review_scroll().scroll_to_bottom();
+                self.model.update(cx, |m, _| m.scripts.see(key));
+            }
+            ThreadAction::BrowseProjectParent if self.model.read(cx).agent.project().choosing_parent => {
+                self.show_project_step(ProjectStep::Folder, cx);
+                window.focus(&self.project_search.focus_handle(cx), cx);
+            }
+            _ => {}
         }
         if loading_history && self.model.read(cx).agent.state().loading() {
             self.navigation_mut().cancel_return();
@@ -1759,6 +1779,26 @@ impl AgentSurface {
         self.show_project_step(if cloning { ProjectStep::Clone } else { ProjectStep::Name }, cx);
     }
 
+    fn open_project_actions(&mut self, project: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.action(ThreadAction::InspectProject(project.clone()), window, cx);
+        let scripts = &self.model.read(cx).scripts;
+        let first = scripts
+            .saved
+            .iter()
+            .find(|action| action.project == project)
+            .map_or_else(
+                || ThreadAction::project_settings(&project),
+                |action| ThreadAction::ReviewAction {
+                    action: action.clone(),
+                    copy: None,
+                },
+            );
+        cx.defer_in(window, move |this, _, cx| {
+            this.project_row.action = Some(Box::new(first));
+            cx.notify();
+        });
+    }
+
     /// Back a step in the project popup, and out of it from its first.
     pub(crate) fn project_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use agent::controller::{CloneStep, ProjectPanel};
@@ -1775,6 +1815,10 @@ impl AgentSurface {
                 }
                 ProjectPanel::Archived => {
                     self.action(ThreadAction::AddProject, window, cx);
+                    return;
+                }
+                ProjectPanel::Action { action, .. } => {
+                    self.action(ThreadAction::InspectProject(action.project.clone()), window, cx);
                     return;
                 }
                 ProjectPanel::ReviewMove { excerpt, .. } => {

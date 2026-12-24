@@ -224,6 +224,7 @@ impl AgentState {
             | AgentEvent::Attachment { .. }
             | AgentEvent::ViewedImage(_)
             | AgentEvent::ViewedImageLaunch { .. }
+            | AgentEvent::ProjectScript(_)
             | AgentEvent::ReviewParent { .. } => false,
             AgentEvent::History(_)
             | AgentEvent::RequestSource { .. }

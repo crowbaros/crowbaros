@@ -41,7 +41,7 @@ fn the_keyboard_opens_a_review_on_cancel_and_can_undo_only_the_confirmed_archive
         win.simulate_keystrokes("ctrl-l shift-f10");
         assert!(has(win, Role::MenuItem, "Archive project…"));
         assert!(has(win, Role::MenuItem, "Remove project…"));
-        win.simulate_keystrokes("down down down down down down enter");
+        win.simulate_keystrokes("down down down down down down down enter");
         let request = rx
             .try_iter()
             .find_map(|cmd| match cmd {

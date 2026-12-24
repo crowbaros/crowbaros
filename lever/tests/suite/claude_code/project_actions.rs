@@ -602,8 +602,18 @@ fn approving_a_run_after_its_copy_is_replaced_does_not_run_in_any_folder() {
 #[test]
 fn a_stale_revision_an_unknown_action_and_a_missing_control_group_start_nothing() {
     let dir = TempDir::new();
-    let (_lever, mut peer, thread, request) =
-        launch_with_actions(&dir.0, "ask-first", json!([]), "printf run > report");
+    let (lever, mut peer, thread, request) = launch_with_actions(&dir.0, "ask-first", json!([]), "printf run > report");
+    let mut drawer = handshake(&lever.surface);
+    let mut alone = request.clone();
+    alone.as_object_mut().unwrap().remove("thread_id");
+    let accepted = call(&mut drawer, alone.clone());
+    assert_ne!(accepted["code"], "unauthorized", "{accepted}");
+    for (field, value) in [("thread_id", json!(thread)), ("setup", json!(true))] {
+        let mut run = alone.clone();
+        run[field] = value;
+        let refused = call(&mut drawer, run);
+        assert_eq!(refused["code"], "unauthorized", "{field} {refused}");
+    }
     for bad in [
         json!({"expected_revision":"old"}),
         json!({"script_id":"other"}),
@@ -616,6 +626,12 @@ fn a_stale_revision_an_unknown_action_and_a_missing_control_group_start_nothing(
         run.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
         let result = call(&mut peer, run);
         assert_eq!(result["reply"], "error", "{result}");
+        if bad["expected_revision"] == "old" {
+            let message = result["message"].as_str().unwrap();
+            assert_eq!(result["code"], "project-changed", "{result}");
+            assert!(message.contains("Review its command and folder"), "{message}");
+            assert!(!message.contains("list_projects"), "{message}");
+        }
     }
     fs::remove_file(
         dir.0

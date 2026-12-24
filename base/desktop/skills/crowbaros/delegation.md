@@ -58,6 +58,13 @@ person the returned `link` verbatim. It confirms acceptance. Follow the
 thread if the person needs the result. If Lever refuses, explain what
 blocked it. Never use a terminal command to bypass that decision.
 
+## Named project actions
+
+To prepare **Build PDF** or **Run tests**, save its command with
+`update_project` and include the actions to keep. Saving runs nothing.
+The person sees it in the project's menu and Lever Settings. Run one with
+`run_project_script` when the person asks for that work.
+
 ## Giving work
 
 Only an eligible parent session in OpenCode, Codex, Claude Code or

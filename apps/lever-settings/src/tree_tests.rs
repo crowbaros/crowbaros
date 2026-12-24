@@ -158,7 +158,7 @@ fn provider_and_capability_gallery_scenes_expose_accessible_controls(cx: &mut Te
     }
 }
 
-fn tab_to(window: &mut VisualTestContext, label: &str) {
+pub(super) fn tab_to(window: &mut VisualTestContext, label: &str) {
     for _ in 0..30 {
         window.simulate_keystrokes("tab");
         if focus_name(window) == label {
@@ -586,7 +586,7 @@ fn cancelling_setup_with_the_keyboard_discards_the_masked_field(cx: &mut TestApp
     }
 }
 
-fn click(window: &mut VisualTestContext, role: Role, label: &str) {
+pub(super) fn click(window: &mut VisualTestContext, role: Role, label: &str) {
     let tree = assert_window_tree(window);
     let control = tree.find(role, label).unwrap_or_else(|| panic!("missing {label}"));
     assert!(!control.hidden && !control.disabled, "{label}");
@@ -1328,7 +1328,7 @@ fn general_changes_placement_and_width_independently(cx: &mut TestAppContext) {
     });
 }
 
-fn focus_name(window: &mut VisualTestContext) -> String {
+pub(super) fn focus_name(window: &mut VisualTestContext) -> String {
     assert!(window.refresh().is_ok());
     window.run_until_parked();
     window.update(gpui::Window::simulate_next_frame);

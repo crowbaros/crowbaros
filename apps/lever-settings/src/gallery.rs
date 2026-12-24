@@ -11,9 +11,9 @@ use crowbar_protocol::lever::{
     CapabilityResolvedTarget, CapabilityStatus, ClientRequest, DEFAULT_OPENCODE_PROGRAM, DelegationSettings,
     EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, ImageGenerationStatusWire,
     InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer,
-    ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation, ProjectSummary,
-    ProviderKeyStatus, ProviderKind, ProviderStatusWire, Route, RouteCandidate, SecretValue, StatusInfo, SwitchInfo,
-    TitleModel, resolve_image_route,
+    ProjectCapabilityPolicy, ProjectCapabilityRule, ProjectCapabilityStatus, ProjectDelegation, ProjectInfo,
+    ProjectScript, ProjectSetupTrust, ProjectSummary, ProviderKeyStatus, ProviderKind, ProviderStatusWire, Route,
+    RouteCandidate, SecretValue, StatusInfo, SwitchInfo, TitleModel, UpdateProject, resolve_image_route,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -35,6 +35,8 @@ pub(crate) const SCENES: &[&str] = &[
     "threads-titles",
     "threads-switches",
     "project-limits",
+    "project-actions",
+    "project-actions-empty",
     "project-capabilities",
     "project-capabilities-off",
     "project-capabilities-missing",
@@ -72,7 +74,64 @@ pub(crate) fn sample_project() -> ProjectSummary {
     }
 }
 
-pub(crate) struct GalleryBackend(std::sync::Mutex<CapabilityStatus>);
+pub(crate) fn sample_actions(scene: &str) -> ProjectInfo {
+    let project = sample_project();
+    let script = |id: &str, name: &str, command: &str, folder: Option<&str>, run_on_copy_create| ProjectScript {
+        id: id.into(),
+        name: name.into(),
+        command: command.into(),
+        icon: None,
+        folder: folder.map(str::to_owned),
+        run_on_copy_create,
+    };
+    let scripts = if scene == "project-actions" {
+        vec![
+            script(
+                "pdf",
+                "Build PDF",
+                "make pdf && cp build/manual.pdf ~/Documents/",
+                None,
+                true,
+            ),
+            script(
+                "tests",
+                "Run tests",
+                "cargo test --locked",
+                Some("/projects/manual"),
+                false,
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
+    let trusted = scripts.first().map(|script: &ProjectScript| ProjectSetupTrust {
+        script_id: script.id.clone(),
+        command: script.command.clone(),
+        copy_path: "/copies/c-release/release".into(),
+    });
+    ProjectInfo {
+        id: project.id,
+        revision: "one".into(),
+        name: project.name,
+        path: project.primary,
+        folders: project.folders,
+        pinned: false,
+        defaults: Default::default(),
+        default_workspace: String::new(),
+        scripts,
+        trusted_setup: Some(trusted.into_iter().collect()),
+        thread_count: 0,
+        exists_on_disk: true,
+        is_git_repo: true,
+        copies: Vec::new(),
+        copies_before: None,
+    }
+}
+
+pub(crate) struct GalleryBackend {
+    capabilities: std::sync::Mutex<CapabilityStatus>,
+    pub(crate) actions: std::sync::Mutex<ProjectInfo>,
+}
 
 impl GalleryBackend {
     pub(crate) fn for_scene(scene: &str) -> (Self, ProviderSettingsState) {
@@ -150,7 +209,11 @@ impl GalleryBackend {
         {
             draft.name = "OpenAI Images (draft)".into();
         }
-        (Self(std::sync::Mutex::new(providers)), state)
+        let backend = Self {
+            capabilities: std::sync::Mutex::new(providers),
+            actions: std::sync::Mutex::new(sample_actions(scene)),
+        };
+        (backend, state)
     }
 }
 
@@ -293,6 +356,43 @@ impl LeverBackend for GalleryBackend {
         Ok(())
     }
 
+    fn project_info(&self, project: &str) -> Result<ProjectInfo, BackendError> {
+        let info = self.actions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(ProjectInfo {
+            id: project.into(),
+            ..info.clone()
+        })
+    }
+
+    fn update_project(&self, change: UpdateProject) -> Result<String, BackendError> {
+        let mut info = self.actions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if change.expected_revision.as_deref() != Some(&info.revision) {
+            return Err(BackendError::Refused {
+                code: "project-changed".into(),
+                message: "The project changed, so nothing was saved. Check its actions and try again.".into(),
+            });
+        }
+        if let Some(scripts) = change.scripts {
+            let trusted = info.trusted_setup.take().unwrap_or_default();
+            info.trusted_setup = Some(
+                trusted
+                    .into_iter()
+                    .filter(|trust| {
+                        scripts
+                            .iter()
+                            .any(|script| script.id == trust.script_id && info.scripts.contains(script))
+                    })
+                    .collect(),
+            );
+            info.scripts = scripts;
+        }
+        if let Some(trusted) = change.trusted_setup {
+            info.trusted_setup = Some(trusted);
+        }
+        info.revision.push('+');
+        Ok(info.revision.clone())
+    }
+
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError> {
         Ok(new_thread)
     }
@@ -347,7 +447,10 @@ impl LeverBackend for GalleryBackend {
     }
 
     fn project_capability_status(&self, folder: &str) -> Result<ProjectCapabilityStatus, BackendError> {
-        let snapshot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let snapshot = self
+            .capabilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = Path::new(folder);
         let applicable = snapshot
             .project_capabilities
@@ -369,7 +472,10 @@ impl LeverBackend for GalleryBackend {
     }
 
     fn capability_request(&self, request: ClientRequest) -> Result<CapabilityStatus, BackendError> {
-        let mut snapshot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut snapshot = self
+            .capabilities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let ClientRequest::SetProjectCapabilities { expected, projects } = request {
             if expected != snapshot.project_capabilities {
                 return Err(BackendError::Refused {
@@ -850,7 +956,7 @@ fn sample_provider_snapshot() -> CapabilityStatus {
 }
 
 pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
-    let backend = GalleryBackend(std::sync::Mutex::new(sample_provider_snapshot()));
+    let backend = GalleryBackend::for_scene(scene).0;
     match scene {
         "connecting" => Ok(LeverSettingsState::new(PageId::Harnesses)),
         "harnesses" | "unsaved" | "many-models" | "settings-error" => {
@@ -970,7 +1076,11 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
             s.add_wizard = Some(w);
             Ok(s)
         }
-        "project-capabilities" | "project-capabilities-off" | "project-capabilities-missing" => {
+        "project-actions"
+        | "project-actions-empty"
+        | "project-capabilities"
+        | "project-capabilities-off"
+        | "project-capabilities-missing" => {
             let mut s = LeverSettingsState::new(PageId::Projects);
             s.load_initial(&backend);
             Ok(s)

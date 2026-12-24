@@ -1448,6 +1448,7 @@ fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
             "no-wait",
             "not-installed",
             "not-shared",
+            "project-changed",
             "project-error",
             "refused",
             "settings-error",

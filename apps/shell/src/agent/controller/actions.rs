@@ -693,6 +693,8 @@ impl AgentController {
             | ThreadAction::PreviewProjectArchive(_)
             | ThreadAction::CloneProject
             | ThreadAction::InspectProject(_)
+            | ThreadAction::ReviewAction { .. }
+            | ThreadAction::ViewRun(_)
             | ThreadAction::AskMove(_)
             | ThreadAction::AskChooseProject
             | ThreadAction::AskMakeProject => {
@@ -751,6 +753,10 @@ impl AgentController {
                         self.in_hand.history.visit(&id);
                         ProjectPanel::Inspect(id)
                     }
+                    ThreadAction::ReviewAction { action, copy } if self.project.get(&action.project).is_some() => {
+                        ProjectPanel::Action { action, copy }
+                    }
+                    ThreadAction::ViewRun(key) => ProjectPanel::Run(key),
                     ThreadAction::AskMove(excerpt) => {
                         let Some(thread) = self.state.movable_thread() else {
                             return false;

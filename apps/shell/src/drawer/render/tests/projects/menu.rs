@@ -500,7 +500,7 @@ fn removing_a_project_identifies_the_folder_and_starts_on_cancel(cx: &mut TestAp
     assert!(has(win, Role::MenuItem, "Remove from Lever"));
     win.simulate_keystrokes("enter");
     assert!(!has(win, Role::Menu, "Project"));
-    win.simulate_keystrokes("menu down down down down down enter");
+    win.simulate_keystrokes("menu down down down down down down enter");
     assert!(has(win, Role::MenuItem, "Cancel"));
     win.simulate_keystrokes("down enter");
     assert!(!has(win, Role::Menu, "Project"));

@@ -1,4 +1,5 @@
 use super::models::switches_to_show;
+use super::project_actions::ProjectActions;
 use crate::backend::{BackendError, LeverBackend};
 use crowbar_protocol::lever::{
     EffortInfo, HarnessInstanceStatus, InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectStart,
@@ -54,6 +55,7 @@ pub(crate) struct Projects {
     pub(crate) error: Option<String>,
     pub(crate) checking: bool,
     pub(crate) saving: bool,
+    pub(crate) actions: ProjectActions,
     generation: u64,
 }
 
@@ -126,6 +128,7 @@ impl Projects {
     pub(crate) fn select(&mut self, id: String) {
         if self.selected.as_ref() != Some(&id) {
             self.invalidate();
+            self.actions.form = None;
             self.selected = Some(id);
         }
     }

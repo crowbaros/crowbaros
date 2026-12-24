@@ -1302,6 +1302,58 @@ fn a_restored_folder_is_not_missing_when_the_project_already_lists_its_current_i
 }
 
 #[test]
+fn locating_a_moved_folder_keeps_the_actions_that_run_in_it() {
+    let store = store_in_temp("moved-actions");
+    let path = store.path().to_owned();
+    let project = store
+        .open_project(&location("/work/Book", "41:5:9", None), None)
+        .unwrap();
+    let scripts = serde_json::json!([
+        {"id":"scale","name":"Scale maps","command":"make maps","folder":"/work/art"},
+        {"id":"check","name":"Check maps","command":"make check","folder":"/work/art"},
+        {"id":"pdf","name":"Build PDF","command":"make pdf","folder":"/work/Book"},
+        {"id":"tests","name":"Run tests","command":"make tests"},
+    ]);
+    store
+        .conn
+        .execute(
+            "INSERT INTO project_folders(project,path,identity,main) VALUES (?1,'/work/art','41:5:10',0)",
+            [&project],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE projects SET scripts=?2 WHERE id=?1",
+            [&project, &scripts.to_string()],
+        )
+        .unwrap();
+    let before = store.action_project(&project).unwrap();
+    let request: RecoverProjectFolder = serde_json::from_value(serde_json::json!({
+        "project":project,"path":"/work/art","identity":"41:5:10",
+        "action":{"kind":"locate","path":"/work/pictures"},
+    }))
+    .unwrap();
+    let recovered = RecoveredFolder {
+        folder: location("/work/pictures", "41:5:10", None),
+        refreshed: Vec::new(),
+        enclosing: Vec::new(),
+        working: BTreeMap::new(),
+    };
+    store.recover_project_folder(&request, &recovered, &[], 2).unwrap();
+    let after = store.action_project(&project).unwrap();
+    let folders: Vec<_> = after.scripts.iter().map(|script| script.folder.as_deref()).collect();
+    assert_eq!(
+        folders,
+        [Some("/work/pictures"), Some("/work/pictures"), Some("/work/Book"), None]
+    );
+    assert!(after.scripts.iter().all(|script| after.root(script).is_ok()));
+    assert_ne!(before.revision().unwrap(), after.revision().unwrap());
+    store.close().unwrap();
+    fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn a_branch_is_reserved_once_while_its_source_folder_takes_its_current_identity() {
     let store = store_in_temp("branch-reserved");
     let path = store.path().to_owned();

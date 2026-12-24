@@ -767,7 +767,19 @@ that takes no other program's word for who is asking.
   The shell reads named actions with `ListProjects` on the surface
   socket in the background. After review, `RunProjectScript` names the
   project, action and expected revision. Lever checks the caller and
-  owns execution. The shell grants no thread access or setup trust.
+  owns execution. On this socket Lever takes a project's name, pin and
+  icon, and runs actions already saved. It refuses changes to actions,
+  starting choices and setup trust, refuses setup runs and runs in a
+  thread, and leaves the saved trust out of the list. The person changes
+  actions and trust in Lever Settings.
+  The launcher and the drawer share the review's text and one list of
+  runs in [`model/scripts.rs`](../apps/shell/src/model/scripts.rs). Each
+  decides when its review has been read. The launcher starts on the first
+  line and Enter steps through the rest. The drawer offers Run once every
+  line has been in view. The list follows
+  `project-script` events, so a run the Agent starts appears there too
+  and a run outlives the drawer's window. A late or repeated event
+  never moves a run back. The list stays in memory.
   Asking the Agent starts a separate draft with the person's defaults
   and no attachments or shares. Only a send gesture submits the text.
   Neither prompts nor thread visits enter launcher history.

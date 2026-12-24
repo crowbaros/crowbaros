@@ -109,7 +109,7 @@ impl ActionProject {
         if (compare || change.expected_revision.is_some())
             && change.expected_revision.as_deref() != Some(&self.revision()?)
         {
-            return Err(invalid(
+            return Err(ProjectError::Changed(
                 "Read the latest project with list_projects and give its revision as expected_revision.",
             ));
         }
