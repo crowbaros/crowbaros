@@ -13,6 +13,13 @@ enum Saved {
     Version(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Left {
+    Closed,
+    InLog,
+    LeavingLog { written: bool },
+}
+
 #[derive(Debug, PartialEq)]
 enum Outcome {
     Opened,
@@ -50,7 +57,7 @@ impl State {
         self.folder().join("lever.sqlite")
     }
 
-    fn save(&self, saved: &Saved, threads: usize, in_log: bool) {
+    fn save(&self, saved: &Saved, threads: usize, left: Left) -> [Vec<u8>; 2] {
         static EMPTY: OnceLock<Vec<u8>> = OnceLock::new();
         let empty = EMPTY.get_or_init(|| {
             let made = self.0.join("empty.sqlite");
@@ -77,16 +84,38 @@ impl State {
             }
         }
         let log = sidecar(&made, "-wal");
-        if in_log {
+        if left == Left::InLog {
             assert!(fs::metadata(&log).unwrap().len() > 0);
             fs::copy(&log, sidecar(&self.database(), "-wal")).unwrap();
-            fs::copy(&made, self.database()).unwrap();
         } else {
             conn.close().unwrap();
             assert!(!log.exists());
-            fs::copy(&made, self.database()).unwrap();
+        }
+        fs::copy(&made, self.database()).unwrap();
+        let committed = self.contents();
+        if let Left::LeavingLog { written } = left {
+            self.stop_changing_journal(&made, "delete", written);
         }
         fs::set_permissions(self.database(), fs::Permissions::from_mode(0o644)).unwrap();
+        committed
+    }
+
+    fn stop_changing_journal(&self, made: &Path, mode: &str, written: bool) {
+        let kept = sidecar(made, "-kept");
+        fs::write(&kept, "").unwrap();
+        fs::hard_link(&kept, sidecar(made, "-journal")).unwrap();
+        let conn = Connection::open(made).unwrap();
+        let journal: String = conn
+            .query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal, mode);
+        conn.close().unwrap();
+        assert!(!sidecar(made, "-journal").exists());
+        assert!(fs::metadata(&kept).unwrap().len() > 0);
+        fs::copy(&kept, sidecar(&self.database(), "-journal")).unwrap();
+        if written {
+            fs::copy(made, self.database()).unwrap();
+        }
     }
 
     fn databases(&self) -> Vec<String> {
@@ -142,17 +171,24 @@ fn saved() -> impl Strategy<Value = Saved> {
     ]
 }
 
+fn left() -> impl Strategy<Value = Left> {
+    prop_oneof![
+        Just(Left::Closed),
+        Just(Left::InLog),
+        any::<bool>().prop_map(|written| Left::LeavingLog { written }),
+    ]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
     #[test]
     fn a_saved_store_is_opened_set_aside_or_refused_by_its_version_and_keeps_every_row(
-        saved in saved(), threads in 1..12_usize, in_log: bool,
+        saved in saved(), threads in 1..12_usize, left in left(),
     ) {
         let state = State::new();
-        state.save(&saved, threads, in_log);
+        let committed = state.save(&saved, threads, left);
         let database = state.database();
-        let before = state.contents();
         let found = Store::open_or_replace(&database, 2);
         match saved.outcome() {
             Outcome::Opened => {
@@ -181,7 +217,8 @@ proptest! {
             }
             Outcome::Refused => {
                 prop_assert!(found.is_err());
-                prop_assert!(state.contents() == before);
+                prop_assert!(state.contents() == committed);
+                prop_assert!(!sidecar(&database, "-journal").exists());
                 prop_assert_eq!(state.databases(), ["lever.sqlite"]);
                 prop_assert_eq!(fs::metadata(&database).unwrap().permissions().mode() & 0o777, 0o644);
                 prop_assert_eq!(threads_in(&database), threads);
@@ -212,6 +249,20 @@ fn no_store_and_an_empty_file_become_a_new_store_that_opens_again_unaltered() {
 }
 
 #[test]
+fn a_new_store_stopped_before_its_first_write_ended_opens_empty() {
+    let state = State::new();
+    state.stop_changing_journal(&state.0.join("made.sqlite"), "wal", true);
+    assert!(fs::metadata(state.database()).unwrap().len() > 0);
+    let (store, set_aside) = Store::open_or_replace(&state.database(), 1).unwrap();
+    assert_eq!(set_aside, None);
+    assert!(store.list_threads().unwrap().is_empty());
+    begin_thread(&store, "book", "Chapter");
+    store.close().unwrap();
+    assert_eq!(state.databases(), ["lever.sqlite"]);
+    assert_eq!(threads_in(&state.database()), 1);
+}
+
+#[test]
 fn every_store_of_the_same_older_version_gets_a_name_nothing_has() {
     let state = State::new();
     let version = Saved::Version(OLDER.to_string());
@@ -219,7 +270,7 @@ fn every_store_of_the_same_older_version_gets_a_name_nothing_has() {
     fs::write(state.folder().join(name("-2.sqlite")), "something else").unwrap();
     fs::write(state.folder().join(name("-4.sqlite-wal")), "a log left behind").unwrap();
     for (threads, kept) in [(1, ".sqlite"), (2, "-3.sqlite"), (3, "-5.sqlite")] {
-        state.save(&version, threads, true);
+        state.save(&version, threads, Left::InLog);
         let (store, set_aside) = Store::open_or_replace(&state.database(), 2).unwrap();
         assert_eq!(
             set_aside.unwrap().file_name().unwrap().to_str(),
@@ -243,7 +294,7 @@ fn every_store_of_the_same_older_version_gets_a_name_nothing_has() {
 #[test]
 fn an_older_store_that_cannot_be_renamed_stays_where_it_is_with_every_row() {
     let state = State::new();
-    state.save(&Saved::Version(OLDER.to_string()), 4, false);
+    state.save(&Saved::Version(OLDER.to_string()), 4, Left::Closed);
     let conn = Connection::open(state.database()).unwrap();
     let journal: String = conn
         .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
@@ -268,7 +319,7 @@ fn an_older_store_that_cannot_be_renamed_stays_where_it_is_with_every_row() {
 #[test]
 fn an_older_store_whose_log_cannot_be_finished_stays_where_it_is_with_every_row() {
     let state = State::new();
-    state.save(&Saved::Version(OLDER.to_string()), 4, true);
+    state.save(&Saved::Version(OLDER.to_string()), 4, Left::InLog);
     let reader = Connection::open(state.database()).unwrap();
     let read: i64 = reader
         .query_row("SELECT count(*) FROM threads", [], |r| r.get(0))

@@ -7889,6 +7889,10 @@ If Lever cannot set the database aside, as when another program has it open,
 Lever does not start. The database keeps its name and every row, and the next
 start tries again.
 
+If Lever is stopped while it sets a database aside or makes a new one, the next
+start undoes a write that was cut short and carries on. Every row is then under
+the old name or the new one.
+
 ### Pictures the Agent looks at
 
 When an act that opened a picture or got one from a tool is done, Lever keeps

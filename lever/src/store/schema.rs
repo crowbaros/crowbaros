@@ -19,11 +19,32 @@ pub(super) enum Found {
     Older(Option<u32>),
 }
 
+fn open_to_inspect(path: &Path) -> rusqlite::Result<Connection> {
+    let open = |access| {
+        let conn = Connection::open_with_flags(path, access)?;
+        conn.busy_timeout(LOCK_WAIT)?;
+        is_empty(&conn)?;
+        Ok(conn)
+    };
+    match open(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Err(e) if has_unfinished_write(&e) => {
+            open(OpenFlags::SQLITE_OPEN_READ_WRITE)?.close().map_err(|(_, e)| e)?;
+            open(OpenFlags::SQLITE_OPEN_READ_ONLY)
+        }
+        opened => opened,
+    }
+}
+
+fn has_unfinished_write(error: &rusqlite::Error) -> bool {
+    error
+        .sqlite_error()
+        .is_some_and(|e| e.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
+}
+
 pub(super) fn inspect(path: &Path) -> Result<Found, String> {
     let unreadable =
         |e: rusqlite::Error| format!("could not read the schema version of database {}: {e}", path.display());
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(unreadable)?;
-    conn.busy_timeout(LOCK_WAIT).map_err(unreadable)?;
+    let conn = open_to_inspect(path).map_err(unreadable)?;
     if is_empty(&conn).map_err(unreadable)? {
         return Ok(Found::Empty);
     }
