@@ -363,9 +363,11 @@ impl Service {
                 tools.extend(mcp::discussion_tool_definitions());
                 tools.push(mcp::launch_tool_definition());
             }
-            tools.extend(mcp::thread_action_definitions());
-            tools.push(mcp::update_project_tool());
-            tools.push(mcp::run_project_script_tool());
+            if !self.began_as_work(thread) {
+                tools.extend(mcp::thread_action_definitions());
+                tools.push(mcp::update_project_tool());
+                tools.push(mcp::run_project_script_tool());
+            }
         }
         if let Ok(limit) = limit
             && matches!(self.recorded().read_only_thread(thread), Ok(None))
@@ -495,11 +497,11 @@ impl Service {
         if tool.is_empty() {
             return mcp_error("Missing tool name.");
         }
-        if mcp::delegates(tool)
+        if (mcp::delegates(tool) || mcp::reaches_past_the_child(tool) && self.began_as_work(&owner_tid))
             && matches!(self.recorded().read_only_thread(&owner_tid), Ok(None))
             && !self.may_delegate(&owner_tid)
         {
-            return mcp_error(super::sides::CANNOT_DELEGATE);
+            return mcp_error(self.cannot_delegate(&owner_tid));
         }
 
         if mcp::DISCUSSION_TOOLS.contains(&tool) {
@@ -632,6 +634,7 @@ impl Service {
                         "Replace requested delegate",
                         format!("Requested: {}\nProposed: {proposed}\n\n{arguments}", requested.label()),
                     ),
+                    reviews::ReviewAsk::Work(detail) => (mcp::WORK_APPROVAL_TITLE, detail),
                     reviews::ReviewAsk::DelegationPolicy | reviews::ReviewAsk::No => (tool, arguments.to_string()),
                 };
                 if detail.len() > 16 * 1024 {

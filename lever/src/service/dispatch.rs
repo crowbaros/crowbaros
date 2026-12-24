@@ -710,7 +710,12 @@ impl Service {
                 )
             }
             ClientRequest::LaunchThread(request) => self.handle_launch(peer_id, request, None),
-            ClientRequest::Review(_) | ClientRequest::Research(_) | ClientRequest::Desktop(_) if from_thread => {
+            ClientRequest::Review(_)
+            | ClientRequest::Research(_)
+            | ClientRequest::Desktop(_)
+            | ClientRequest::Work(_)
+                if from_thread =>
+            {
                 error_outcome(
                     ErrorCode::Unauthorized,
                     "Only the person can give a task from the terminal.",
@@ -718,6 +723,7 @@ impl Service {
             }
             ClientRequest::Review(review) => self.handle_review(peer_id, review.into(), None),
             ClientRequest::Research(task) => self.handle_review(peer_id, task.into(), None),
+            ClientRequest::Work(task) => self.handle_review(peer_id, task.into(), None),
             ClientRequest::Desktop(task) => self.handle_review(peer_id, crate::store::ReviewGroup::desktop(task), None),
             ClientRequest::ReviewTargets {
                 thread,
@@ -725,10 +731,12 @@ impl Service {
                 parent_instance,
                 parent_mode,
                 instance,
+                work,
             } => self.handle_review_targets(
                 peer_id,
                 super::delegation::ReviewTargetsQuery {
                     desktop: false,
+                    work,
                     thread: thread.as_deref(),
                     cwd: cwd.as_deref(),
                     parent_instance: parent_instance.as_deref(),
@@ -853,6 +861,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         "agent-home"
         | "review"
         | "research"
+        | "work"
         | "desktop"
         | "set-project-delegation"
         | "set-project-start"

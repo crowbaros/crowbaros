@@ -1117,7 +1117,12 @@ pub struct ReviewCapabilities {
 
 impl ReviewCapabilities {
     pub fn description(&self) -> String {
-        let mut description = self.tools.description().to_owned();
+        let mut description = match (self.project_writes, self.command_network) {
+            (false, _) => self.tools.description(),
+            (true, true) => "Can change files and run commands with network access.",
+            (true, false) => "Can change files and run commands offline.",
+        }
+        .to_owned();
         if self.session_in_folder {
             description.push_str(" The harness may save its own session under this folder.");
         }

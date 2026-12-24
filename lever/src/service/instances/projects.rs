@@ -319,6 +319,7 @@ pub(in super::super) enum ProjectCheck {
     },
     Review {
         desktop: bool,
+        work: bool,
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
         parent_instance: Option<String>,

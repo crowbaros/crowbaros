@@ -1556,6 +1556,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let research_receipt = find_reply("research-accepted");
     let desktop_request = blocks.iter().find(|b| b["op"] == "desktop").unwrap().clone();
     let desktop_receipt = find_reply("desktop-accepted");
+    let work_request = blocks.iter().find(|b| b["op"] == "work").unwrap().clone();
+    let work_receipt = find_reply("work-accepted");
     let reply_targets = find_reply("review-targets");
     let reply_free_models = find_reply("free-models");
     let reply_model_set = find_reply("model-set");
@@ -1602,7 +1604,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..40 {
+        for turn_case in 0..41 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1797,6 +1799,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (28, "review-targets") => {
                     assert_eq!(req, json!({"op":"review-targets","thread":"t-01a2b3c4d5e6"}));
                     write_framed(&mut stream, &reply_targets);
+                }
+                (40, "work") => {
+                    assert_eq!(req, work_request);
+                    write_framed(&mut stream, &work_receipt);
                 }
                 (37, "desktop") => {
                     assert_eq!(req, desktop_request);
@@ -2152,6 +2158,31 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         (offered.status, offered.out.as_str()),
         (0, "fast  Fast  Uses more credits.\n"),
         "{offered:?}"
+    );
+    let work = lab.run(
+        &[
+            "work",
+            "t-01a2b3c4d5e6",
+            "1",
+            "--harness",
+            "work",
+            "--model",
+            "work/one",
+            "--effort",
+            "high",
+            "--key",
+            "count",
+            "--done-when",
+            "The recovery test passes.",
+            "Save the retry count with the job and add a test.",
+        ],
+        "",
+    );
+    assert_eq!(work.status, 0, "{work:?}");
+    assert!(
+        work.out
+            .contains("Open the work task with crowbar-agent --resume t-abcdef012348"),
+        "{work:?}"
     );
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);

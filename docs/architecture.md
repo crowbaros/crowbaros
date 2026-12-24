@@ -2483,6 +2483,23 @@ from what [Lever supports today](../lever/README.md#review).
   Sharing context never transfers a protected decision, a credential, a share
   or private reasoning. A parent can replace an automatic choice within the
   same limits. Preserve a person's explicit instance, Model and effort.
+- **Work runs in an ordinary session under the parent's access.** A
+  [work task](../lever/README.md#work) is chosen for each assignment, never
+  inferred. Its child takes the ordinary turn, approval and Stop paths. It
+  shares one rule with Side, held in [one module](../lever/src/service/sides.rs):
+  nothing it runs may exceed the parent's access now, planning included.
+  Lever compares the live sessions after every request and harness event
+  and stops work that exceeds it. Two harnesses compare only when they use
+  the same kind of access, or when the parent has Full access that its own
+  harness provides. Refuse any other pair. Check the parent, folder, project
+  limits, access and Model again right before sending the brief. Refuse the
+  child's calls that would delegate, launch or message another thread or
+  change the project. Leave out the parent's shares and root allowances. The
+  answer returns even if the parent has less access by then, since the work
+  used the parent's own. After an interruption, never offer to send the brief
+  again. The parent checks the folder and gives what remains. Reviews and
+  research keep their restricted sessions, and a child never changes from
+  one kind to the other.
 - **Desktop access belongs to one assigned turn.** A [desktop task](../lever/README.md#desktop)
   needs a fresh attached child, confirmed Full access in the parent
   and a verified restricted session in the child. Keep commands read-only.

@@ -1483,7 +1483,7 @@ fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
 
 #[test]
 fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
-    words_keep_their_wire_form(TaskKind::KNOWN, &["review", "research", "desktop"]);
+    words_keep_their_wire_form(TaskKind::KNOWN, &["review", "research", "desktop", "work"]);
     words_keep_their_wire_form(
         ParentActivity::KNOWN,
         &["working", "waiting-for-research", "waiting-for-person"],
@@ -1498,11 +1498,16 @@ fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
             "review",
             "research",
             "desktop",
+            "work",
         ],
     );
     assert_eq!(
         task_result_heading("Desktop results for turn 37.\nData"),
         "Desktop results for turn 37"
+    );
+    assert_eq!(
+        task_result_heading("Work results for turn 37.\nData"),
+        "Work results for turn 37"
     );
     assert_eq!(
         task_result_heading("Review results for turn 23.\nData"),

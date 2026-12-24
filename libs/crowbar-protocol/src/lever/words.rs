@@ -165,6 +165,7 @@ wire_word! {
         Review => "review",
         Research => "research",
         Desktop => "desktop",
+        Work => "work",
     }
 }
 
@@ -323,6 +324,7 @@ wire_word! {
         Review => "review",
         Research => "research",
         Desktop => "desktop",
+        Work => "work",
     }
 }
 
@@ -361,6 +363,7 @@ impl TurnOrigin {
             Self::Review => Some(TaskKind::Review),
             Self::Research => Some(TaskKind::Research),
             Self::Desktop => Some(TaskKind::Desktop),
+            Self::Work => Some(TaskKind::Work),
             _ => None,
         }
     }
@@ -376,6 +379,7 @@ impl TaskKind {
             Self::Review => "Review",
             Self::Research => "Research",
             Self::Desktop => "Desktop",
+            Self::Work => "Work",
             Self::Other(_) => "Task",
         }
     }

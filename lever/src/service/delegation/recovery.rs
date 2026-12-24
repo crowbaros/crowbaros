@@ -269,14 +269,16 @@ impl Service {
         if !ready {
             return Err(refused("The parent changed. Check the assignments again."));
         }
-        let limits = self.review_limits(
-            &request.thread,
-            &parent,
-            &folder.cwd,
-            ReviewUse::Assignment,
-            folders,
-            result.matches(),
-        )?;
+        let returns = matches!(
+            request.action,
+            crowbar_protocol::lever::RecoveryAction::ReturnResults {}
+        );
+        let usage = if returns && self.recorded().is_work_group(&request.group).map_err(storage)? {
+            ReviewUse::WorkResults
+        } else {
+            ReviewUse::Assignment
+        };
+        let limits = self.review_limits(&request.thread, &parent, &folder.cwd, usage, folders, result.matches())?;
         let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
         let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
             .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;

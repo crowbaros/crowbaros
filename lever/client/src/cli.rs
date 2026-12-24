@@ -60,8 +60,9 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent recover THREAD --return GROUP
                                               report saved work and close the group
        crowbar-agent promote THREAD           make a child and its attached work independent
-       crowbar-agent reviewers THREAD [--harness ID]
-                                              check read-only review and research choices
+       crowbar-agent reviewers THREAD [--harness ID] [--work]
+                                              check read-only review and research choices,
+                                              or with --work those for work that changes files
        crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
                      [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give one read-only review
@@ -72,6 +73,10 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent desktop THREAD TURN --harness ID --model MODEL --effort LEVEL
                      [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give a fresh child its own desktop workspace
+       crowbar-agent work THREAD TURN --harness ID --model MODEL --effort LEVEL
+                     [--key KEY] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF
+                                              give a child work that changes files, with the
+                                              parent's access
        TOOLS is files-only, commands or commands-with-scratch
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent switches [--harness ID] M
@@ -204,6 +209,7 @@ pub(crate) enum Command {
     Reviewers {
         thread: String,
         instance: Option<String>,
+        work: bool,
     },
     SetSwitch {
         thread: String,
@@ -510,6 +516,9 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
         "desktop" => {
             "Use desktop THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF."
         }
+        "work" => {
+            "Use work THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        }
         _ => {
             "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF."
         }
@@ -529,8 +538,10 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
     while let [name, value, tail @ ..] = rest {
         let allowed = match name.as_str() {
             "--harness" | "--model" | "--effort" | "--key" => valid(value),
-            "--tools" if op != "desktop" => crowbar_protocol::lever::ReviewTools::parse(value).is_some(),
-            "--reuse-child" if research => valid(value),
+            "--tools" if !matches!(op, "desktop" | "work") => {
+                crowbar_protocol::lever::ReviewTools::parse(value).is_some()
+            }
+            "--reuse-child" if research || op == "work" => valid(value),
             "--context" if research => !value.trim().is_empty() && value.len() <= MAX_ASSIGNMENT_BYTES,
             "--done-when" | "--stop-when" => !value.trim().is_empty() && value.len() <= MAX_CONDITION_BYTES,
             _ => false,
@@ -546,6 +557,10 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
     let task = if research {
         Assignment::Research {
             context: values.remove("--context"),
+            reuse_child: values.remove("--reuse-child"),
+        }
+    } else if op == "work" {
+        Assignment::Work {
             reuse_child: values.remove("--reuse-child"),
         }
     } else if op == "desktop" {
@@ -819,22 +834,33 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 _ => Err(format!("Use {first} THREAD.")),
             };
         }
-        if matches!(first, "review" | "research" | "desktop") {
+        if matches!(first, "review" | "research" | "desktop" | "work") {
             return parse_assignment(&args[1..], first);
         }
         if first == "reviewers" {
             let valid = |s: &str| !s.trim().is_empty() && !s.starts_with('-');
-            return match &args[1..] {
-                [thread] if valid(thread) => Ok(Command::Reviewers {
-                    thread: thread.clone(),
-                    instance: None,
-                }),
-                [thread, flag, id] if valid(thread) && flag == "--harness" && valid(id) => Ok(Command::Reviewers {
-                    thread: thread.clone(),
-                    instance: Some(id.clone()),
-                }),
-                _ => Err("Use reviewers THREAD [--harness ID].".into()),
+            let usage = "Use reviewers THREAD [--harness ID] [--work].";
+            let [thread, options @ ..] = &args[1..] else {
+                return Err(usage.into());
             };
+            let (flags, rest): (Vec<_>, Vec<_>) = options.iter().partition(|option| *option == "--work");
+            if flags.len() > 1 {
+                return Err(usage.into());
+            }
+            let work = !flags.is_empty();
+            let instance = match rest.as_slice() {
+                [] => None,
+                [flag, id] if *flag == "--harness" && valid(id) => Some((*id).clone()),
+                _ => return Err(usage.into()),
+            };
+            if !valid(thread) {
+                return Err(usage.into());
+            }
+            return Ok(Command::Reviewers {
+                thread: thread.clone(),
+                instance,
+                work,
+            });
         }
         if first == "commands" {
             return match args.len() {
@@ -1380,7 +1406,7 @@ mod tests {
 
     #[test]
     fn tasks_accept_optional_assignment_conditions() {
-        for op in ["review", "research", "desktop"] {
+        for op in ["review", "research", "desktop", "work"] {
             let parse = |flags: &[&str]| {
                 let mut args = vec![
                     op,
@@ -1408,11 +1434,23 @@ mod tests {
                 assert!(parse(&["--reuse-child", "t-child"]).is_err());
                 assert!(parse(&["--context", "anything"]).is_err());
             }
+            if op == "work" {
+                assert!(parse(&["--context", "anything"]).is_err());
+                let Command::Assign(_, kind) = parse(&["--reuse-child", "t-child"]).unwrap() else {
+                    panic!("expected an assignment");
+                };
+                assert_eq!(
+                    kind,
+                    Assignment::Work {
+                        reuse_child: Some("t-child".into())
+                    }
+                );
+            }
             assert_eq!(request.done_when.as_deref(), Some("Give a total"));
             assert_eq!(request.stop_when.as_deref(), Some("No source"));
             assert_eq!(request.tools, None);
             for tools in crowbar_protocol::lever::ReviewTools::ALL {
-                if op == "desktop" {
+                if matches!(op, "desktop" | "work") {
                     assert!(parse(&["--tools", tools.id()]).is_err());
                     continue;
                 }
@@ -2104,6 +2142,8 @@ mod tests {
             &["reviewers", "--harness"][..],
             &["reviewers", "thread", "--harness", " "][..],
             &["reviewers", "thread", "extra"][..],
+            &["reviewers", "--work"][..],
+            &["reviewers", "thread", "--work", "--work"][..],
             &["--harness"][..],
             &["--harness", " "][..],
             &["--harness", "a", "--harness", "b"][..],

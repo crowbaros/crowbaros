@@ -963,6 +963,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "watch",
                 "waits",
                 "end-wait",
+                "work",
                 "notified",
             ]
             .map(str::to_string)
@@ -981,6 +982,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "archived",
                 "deleted",
                 "desktop-accepted",
+                "work-accepted",
                 "draft-resolved",
                 "effort-set",
                 "efforts",
@@ -1464,7 +1466,11 @@ fn lever_speaks_every_message_documented_in_readme() {
     let request = blocks.iter().find(|b| b["op"] == "desktop").unwrap().clone();
     let desktop = crate::codex::desktop::exercise_desktop_example(request);
     record(desktop, &mut seen_replies, &mut seen_events);
-    for (op, reply) in [("review", "review-accepted"), ("research", "research-accepted")] {
+    for (op, reply) in [
+        ("review", "review-accepted"),
+        ("research", "research-accepted"),
+        ("work", "work-accepted"),
+    ] {
         let fixture = TempDir::new();
         let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);
         let mut request = blocks.iter().find(|block| block["op"] == op).unwrap().clone();

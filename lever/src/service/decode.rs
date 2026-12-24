@@ -315,6 +315,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Review(_)
         | ClientRequest::Research(_)
         | ClientRequest::Desktop(_)
+        | ClientRequest::Work(_)
         | ClientRequest::ReviewTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetModel { .. }
@@ -500,6 +501,18 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
         return Err(error_outcome(
             ErrorCode::InvalidRequest,
             "Omit tools for a desktop task. Its commands stay read-only.",
+        ));
+    }
+    if review.is_work() && (review.assignments.len() != 1 || review.assignments.iter().any(|a| a.tools.is_some())) {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Give one work task at a time and omit tools. The child works with the parent’s access.",
+        ));
+    }
+    if review.is_work() && review.reuse_child().is_some_and(|child| !valid(child, 128)) {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Give the child thread ID or omit reuse_child to start fresh.",
         ));
     }
     if let Some(research) = review.research() {
@@ -1117,6 +1130,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             validate_review(&crate::store::ReviewGroup::desktop(task.clone())).map_err(Box::new)?;
             ClientRequest::Desktop(task)
         }
+        "work" => {
+            let Ok(ClientRequest::Work(task)) = serde_json::from_value(value.clone()) else {
+                return refused(
+                    "Specify the parent thread and turn, key, harness, Model, effort, a brief for the work and an optional child to continue.",
+                );
+            };
+            validate_review(&task.clone().into()).map_err(Box::new)?;
+            ClientRequest::Work(task)
+        }
         "review" => {
             let Ok(ClientRequest::Review(review)) = serde_json::from_value(value.clone()) else {
                 return refused("Specify a parent thread and turn, key, harness, Model, effort and review brief.");
@@ -1148,6 +1170,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 parent_instance,
                 parent_mode,
                 instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
+                work: optional_bool(value, "work", "Expected work to be a boolean.")?,
             }
         }
         "models" => {
@@ -2229,12 +2252,25 @@ mod tests {
                 context: Some("Example context".into()),
                 reuse_child: some("t-child"),
             }),
+            ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
+                thread: thread(),
+                turn: 4,
+                key: "work".into(),
+                instance: "work".into(),
+                model: "chosen".into(),
+                effort: "high".into(),
+                brief: "Fix the count.".into(),
+                done_when: some("The test passes."),
+                stop_when: None,
+                reuse_child: some("t-child"),
+            }),
             ClientRequest::ReviewTargets {
                 thread: Some(thread()),
                 cwd: None,
                 parent_instance: None,
                 parent_mode: None,
                 instance: None,
+                work: true,
             },
             ClientRequest::ReviewTargets {
                 thread: Some(thread()),
@@ -2242,6 +2278,7 @@ mod tests {
                 parent_instance: None,
                 parent_mode: None,
                 instance: some("work"),
+                work: false,
             },
             ClientRequest::ReviewTargets {
                 thread: None,
@@ -2249,6 +2286,7 @@ mod tests {
                 parent_instance: some("opencode"),
                 parent_mode: some("full-access"),
                 instance: None,
+                work: false,
             },
             ClientRequest::Models {
                 instance: some("opencode"),
@@ -2554,7 +2592,7 @@ mod tests {
 
     #[test]
     fn assignment_conditions_must_fit_alongside_the_formatted_brief_and_context() {
-        for op in ["review", "research", "desktop"] {
+        for op in ["review", "research", "desktop", "work"] {
             let mut frame = json!({
                 "op":op,"thread":"parent","turn":1,"key":"one","instance":"work","model":"example",
                 "effort":"high","brief":"x".repeat(64 * 1024)
@@ -2571,6 +2609,7 @@ mod tests {
                 ClientRequest::Review(review) => review.into(),
                 ClientRequest::Research(research) => research.into(),
                 ClientRequest::Desktop(task) => crate::store::ReviewGroup::desktop(task),
+                ClientRequest::Work(task) => task.into(),
                 _ => unreachable!(),
             };
             let [assignment] = group.assignments.as_slice() else {

@@ -215,7 +215,7 @@ impl Service {
         let kind = self
             .slot_instance_id(&super::HarnessKey::Thread(thread.to_owned()))
             .and_then(|id| self.instance_config(&id).map(|instance| instance.kind));
-        if kind.is_some_and(|kind| super::delegation::access_covers_desktop(kind, mode)) {
+        if kind.is_some_and(|kind| super::thread_access::has_full_access(kind, mode)) {
             return Vec::new();
         }
         let keep_reviews = kind.is_some_and(|kind| super::delegation::access_covers_review(kind, mode));
@@ -242,9 +242,11 @@ impl Service {
 
     pub(super) fn keep_sides_within_parents(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        for link in self.recorded().sides_to_keep().unwrap_or_default() {
+        let mut links = self.recorded().sides_to_keep().unwrap_or_default();
+        links.extend(self.children_to_keep());
+        for link in links {
             if self.over_parent(&link, &self.modes_in_use(&link.side)) {
-                broadcasts.extend(self.stop_side_over_parent(&link.side, log));
+                broadcasts.extend(self.stop_side_over_parent(&link, log));
             }
             if !link.archived {
                 broadcasts.extend(self.keep_idle_side(&link, log));
@@ -254,7 +256,8 @@ impl Service {
         broadcasts
     }
 
-    fn stop_side_over_parent(&mut self, side: &str, log: &mut Log) -> Vec<Broadcast> {
+    fn stop_side_over_parent(&mut self, link: &crate::store::SideLink, log: &mut Log) -> Vec<Broadcast> {
+        let side = link.side.as_str();
         let mut broadcasts = Vec::new();
         let key = super::HarnessKey::Thread(side.to_owned());
         let turn_works = self.recorded().working_turn_number(side).is_some();
@@ -266,12 +269,20 @@ impl Service {
         }
         let works = self.has_work_to_stop(side);
         if works && !self.recorded().stop_stands(side) {
-            let why = "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access.";
+            let why = if link.work {
+                "Stopped because a child can’t have more access than its parent or work in another folder. Check what it changed. The parent can give the rest again."
+            } else {
+                "Stopped because Side can’t have more access than its parent or work in another folder. Send a message to go on with the parent’s access."
+            };
             broadcasts.extend(self.record_note(side, why, why, !turn_works, log));
             broadcasts.extend(self.handle_stop(side, None, log).broadcasts);
         }
         if !turn_works {
-            let why = "to keep Side within its parent’s access";
+            let why = if link.work {
+                "to keep the child within its parent’s access"
+            } else {
+                "to keep Side within its parent’s access"
+            };
             if works {
                 let ended = self.kill_harness_slot(&key, why, log);
                 self.reply_later_all(ended.replies);

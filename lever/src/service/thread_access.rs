@@ -7,7 +7,7 @@ use crate::project::FolderFingerprint;
 use crate::store::{QueuedFolder, ThreadMeta};
 use crate::wayland::AllowanceCheck;
 use crowbar_protocol::lever::ErrorCode;
-use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig, InstanceState};
+use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, Review, WriteScope};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -115,8 +115,7 @@ pub(super) fn writable_turn(service: &Service, thread: &str, turn: u64) -> Optio
     let writable = matches!(
         meta.mode.as_str(),
         "ask-first" | "accept-edits" | "auto" | "full-access"
-    ) || AccessMode::parse(&meta.mode)
-        .is_some_and(|mode| mode.writes != crowbar_protocol::lever::WriteScope::ReadOnly);
+    ) || AccessMode::parse(&meta.mode).is_some_and(|mode| mode.writes != WriteScope::ReadOnly);
     (writable
         && recorded.read_only_thread(thread).ok()?.is_none()
         && !recorded.being_deleted(thread)
@@ -125,6 +124,15 @@ pub(super) fn writable_turn(service: &Service, thread: &str, turn: u64) -> Optio
         && recorded.working_mode(thread, turn)? == meta.mode
         && live_mode(service, thread, &meta))
     .then_some(meta.mode)
+}
+
+pub(super) fn has_full_access(kind: HarnessKind, mode: &str) -> bool {
+    if kind.configured_access() {
+        AccessMode::parse(mode)
+            .is_some_and(|mode| mode.writes == WriteScope::Unrestricted && mode.review == Review::Never)
+    } else {
+        kind.owns_full_access() && mode == "full-access"
+    }
 }
 
 pub(super) fn within(mode: &str, current: &str) -> bool {
