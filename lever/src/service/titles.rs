@@ -845,10 +845,10 @@ impl Service {
                     }
                 }
                 // Clear run.opening so settle_title_run does not wait for a failed session.
-                HarnessEvent::SessionFailed { message, .. } => {
+                HarnessEvent::SessionFailed { failure, .. } => {
                     run.opening = false;
                     if run.outcome.is_none() {
-                        run.outcome = Some(Err(message));
+                        run.outcome = Some(Err(failure.message));
                     }
                 }
                 HarnessEvent::ModelSetFailed { message, .. } => run.outcome = Some(Err(message)),
@@ -867,7 +867,7 @@ impl Service {
                     run.outcome = Some(match outcome {
                         TurnOutcome::Done => Ok(std::mem::take(&mut run.text)),
                         TurnOutcome::Stopped => Err("The run was stopped.".to_string()),
-                        TurnOutcome::Failed(message) => Err(message),
+                        TurnOutcome::Failed(failure) => Err(failure.message),
                     });
                 }
                 HarnessEvent::SessionDeleted { .. } if matches!(run.phase, Phase::Deleting) => {
@@ -1087,6 +1087,8 @@ mod tests {
             videos: Vec::new(),
             state: "done".into(),
             error: None,
+            failure: None,
+            incomplete: false,
             mode: None,
             origin: None,
             started: 1,

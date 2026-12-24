@@ -1022,6 +1022,11 @@ impl AgentController {
             self.shares.disconnected(&self.state, &mut effects);
         }
 
+        if error_code == Some(ErrorCode::MayRepeat)
+            && let Some(turn) = self.state.turns().last().map(|newest| newest.turn)
+        {
+            self.apply_action(ThreadAction::AskRetry(turn), &mut effects);
+        }
         if is_error {
             self.shares
                 .lever_refused(&self.state, error_request.as_deref(), error_code.as_ref(), &mut effects);
@@ -1509,6 +1514,8 @@ impl AgentController {
                     self.apply_action(ThreadAction::CancelDelete, &mut effects);
                 } else if self.confirming_repeat() {
                     self.apply_action(ThreadAction::CancelRepeat, &mut effects);
+                } else if self.unfolded.asking_retry(&self.state).is_some() {
+                    self.apply_action(ThreadAction::CancelRetry, &mut effects);
                 } else if self.confirm_promotion() {
                     self.apply_action(ThreadAction::CancelPromotion, &mut effects);
                 } else if self.project_form_open() {
@@ -1643,6 +1650,8 @@ impl AgentController {
                     }
                 }
             }
+            AgentIntent::Action(ThreadAction::AskRetry(turn) | ThreadAction::RetryTurn { turn, .. })
+                if !self.render_snapshot().can_retry(turn) => {}
             AgentIntent::Action(ThreadAction::StopWaitingTurn) => {
                 self.unfolded.header_menu = false;
                 if self.state.configured()

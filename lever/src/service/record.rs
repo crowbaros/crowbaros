@@ -35,7 +35,7 @@ use crowbar_protocol::lever::{
 use crowbar_protocol::lever::{
     CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, NoteWire, ParentActivity,
     PendingRequest, QueuedState, RequestLink, RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
-    TaskSummary, TurnOrigin, TurnState,
+    TaskSummary, TurnFailure, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1201,6 +1201,10 @@ impl<'a> Recorded<'a> {
         self.store.turn_state(thread_id, turn)
     }
 
+    pub(super) fn sent_by(&self, thread_id: &str, turn: u64) -> Result<Option<i64>, String> {
+        self.store.sent_by(thread_id, turn)
+    }
+
     pub(super) fn turn_id(&self, thread_id: &str, turn: u64) -> Result<Option<i64>, String> {
         self.store.turn_id(thread_id, turn)
     }
@@ -1460,6 +1464,10 @@ impl<'a> Recorded<'a> {
         self.thread_turns(thread_id, 0, u64::MAX)
     }
 
+    pub(super) fn comparing_turn(&self, thread_id: &str, turn: u64) -> bool {
+        self.turns.comparing_turn(thread_id, turn)
+    }
+
     /// A thread's record with only its turns numbered `first` to `last`.
     pub(super) fn thread_turns(&self, thread_id: &str, first: u64, last: u64) -> Result<Option<ThreadRecord>, String> {
         let mut record = self.store.get_thread_turns(thread_id, first, last)?;
@@ -1527,10 +1535,9 @@ impl<'a> Recorder<'a> {
             thread_id: thread_id.to_string(),
             message: compaction_event(thread_id, turn, &record),
         }));
-        broadcasts.extend(ended.turns.into_iter().map(|turn| Broadcast {
-            thread_id: thread_id.to_string(),
-            message: super::wire::turn_ended(super::wire::TurnEnd::Interrupted, thread_id, turn),
-        }));
+        let record = Recorded::new(self.store, self.journal, self.turns);
+        let unanswered = ended.turns.into_iter();
+        broadcasts.extend(unanswered.map(|turn| record.turn_unanswered(thread_id, turn, None)));
         broadcasts
     }
 
@@ -1668,10 +1675,21 @@ impl<'a> Recorder<'a> {
     /// The store did not take something of a thread. The log says so, and
     /// the turn the thread is working on ends as failed, not as done.
     pub(super) fn could_not_save(&mut self, thread_id: &str, err: &str, log: &mut Log) {
-        store_failed(log, err);
-        if let Some(active) = self.turns.working_turn_mut(thread_id) {
+        let turn = if let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.unsaved = true;
+            Some(active.turn)
+        } else {
+            self.store.latest_turn(thread_id).ok().flatten().map(|(turn, ..)| turn)
+        };
+        match turn {
+            Some(turn) => self.lost_part(thread_id, turn, err, log),
+            None => store_failed(log, err),
         }
+    }
+
+    pub(super) fn lost_part(&mut self, thread_id: &str, turn: u64, err: &str, log: &mut Log) {
+        store_failed(log, err);
+        self.journal.mark_incomplete(thread_id, turn);
     }
 
     /// Tries again to save each end the store did not take.
@@ -2000,6 +2018,12 @@ impl<'a> Recorder<'a> {
             None => self.store.begin_harness_turn(thread_id, now).map_err(|err| {
                 store_failed(log, &err);
             }),
+        }
+    }
+
+    pub(super) fn turn_failure(&mut self, thread_id: &str, turn: u64, failure: &TurnFailure, log: &mut Log) {
+        if let Err(err) = self.store.set_turn_failure(thread_id, turn, failure) {
+            self.lost_part(thread_id, turn, &err, log);
         }
     }
 
@@ -2718,7 +2742,7 @@ impl<'a> Recorder<'a> {
             let tail = redactor.flush(self.turns.secrets(), thread_id);
             if !tail.is_empty() {
                 match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
-                    Err(err) => store_failed(log, &err),
+                    Err(err) => self.lost_part(thread_id, turn, &err, log),
                     Ok(lead) => {
                         self.turns.keep_words_to_read(thread_id, turn, None);
                         broadcasts.push(Broadcast {
@@ -2734,7 +2758,7 @@ impl<'a> Recorder<'a> {
                 .store
                 .append_thought(thread_id, turn, Some(&key), &tail, unix_now())
             {
-                Err(err) => store_failed(log, &err),
+                Err(err) => self.lost_part(thread_id, turn, &err, log),
                 Ok((id, at, seq, _)) => broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
                     message: thought_event(thread_id, turn, &id, tail, at, seq),
@@ -2759,9 +2783,8 @@ impl<'a> Recorder<'a> {
         broadcasts
     }
 
-    /// Records how a turn ended, and has the thread's queued messages sent
-    /// next when it ended done or failed. An end the store does not take is
-    /// kept and tried again on each wake.
+    /// Records how a turn ended. An end the store does not take is kept and
+    /// tried again on each wake.
     pub(super) fn turn_ended(
         &mut self,
         thread_id: &str,
@@ -2770,12 +2793,7 @@ impl<'a> Recorder<'a> {
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
-        if matches!(state, TurnState::Done | TurnState::Failed)
-            && self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
-        {
-            self.turns.want_drain(thread_id.to_string());
-        }
+        self.journal.save_incomplete(self.store);
         if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
             self.journal.push_turn_ending(thread_id, turn, state, error);
@@ -2850,7 +2868,7 @@ impl<'a> Recorder<'a> {
                             });
                         }
                         Ok(None) => {}
-                        Err(err) => store_failed(log, &err),
+                        Err(err) => self.lost_part(thread_id, turn, &err, log),
                     }
                 }
             }
@@ -3354,7 +3372,8 @@ impl<'a> Recorder<'a> {
         }
         let act = self
             .store
-            .record_generated_image(thread, turn, subagent, image, unix_now())?;
+            .record_generated_image(thread, turn, subagent, image, unix_now())
+            .inspect_err(|_| self.journal.mark_incomplete(thread, turn))?;
         let message = match subagent {
             Some(id) => subagent_act_event(thread, turn, id, &act),
             None => act_event(thread, turn, &act),
@@ -3416,7 +3435,8 @@ impl<'a> Recorder<'a> {
                 detail,
                 replace_detail: true,
             };
-            let record = self.store.upsert_subagent_act(&patch, unix_now()).ok()?;
+            let saved = self.store.upsert_subagent_act(&patch, unix_now());
+            let record = saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
             let event = Broadcast {
                 thread_id: thread_id.to_string(),
                 message: subagent_act_event(thread_id, turn, sub_id, &record),
@@ -3434,7 +3454,8 @@ impl<'a> Recorder<'a> {
             detail,
             replace_detail: true,
         };
-        let (actual_turn, record) = self.store.upsert_act(&patch, unix_now()).ok()?;
+        let saved = self.store.upsert_act(&patch, unix_now());
+        let (actual_turn, record) = saved.map_err(|_| self.journal.mark_incomplete(thread_id, turn)).ok()?;
         let event = Broadcast {
             thread_id: thread_id.to_string(),
             message: act_event(thread_id, actual_turn, &record),

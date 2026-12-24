@@ -4,14 +4,21 @@ mod sequences;
 use super::*;
 
 fn collecting(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
-    collecting_with(dir, HarnessKind::Acp)
+    collecting_with(dir, HarnessKind::Acp, false)
 }
 
 fn collecting_with(
     dir: &TempDir,
     kind: HarnessKind,
+    supports_steering: bool,
 ) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
-    let setup = assigned_turn_with(|caps| build_with_config(dir, caps, None, HarnessConfig { kind, ..fake_config() }));
+    let setup = assigned_turn_with(|caps| {
+        let caps = HarnessCapabilities {
+            supports_steering,
+            ..caps
+        };
+        build_with_config(dir, caps, None, HarnessConfig { kind, ..fake_config() })
+    });
     setup
         .3
         .execute_batch(
@@ -1006,5 +1013,129 @@ fn stopping_the_current_turn_withdraws_an_earlier_assignment_still_checking_its_
         .message;
     assert_eq!(reply["code"], "refused", "{reply}");
     assert!(reply["message"].as_str().unwrap().contains("stopped"), "{reply}");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_result_waits_behind_a_turn_the_person_may_retry_and_after_every_queued_message() {
+    use crowbar_lever::harness::Failure;
+    use crowbar_protocol::lever::FailureCause;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Queued {
+        Never,
+        BeforeTheFailure,
+        AfterTheFailure,
+        TakenBack,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Goes {
+        ByRetry,
+        ByAnotherMessage,
+    }
+    let ends = |svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, turn, cause| {
+        handle.push_event(HarnessEvent::PromptFinished {
+            thread_id: "parent".into(),
+            turn,
+            outcome: TurnOutcome::Failed(Failure::new("ECONNREFUSED", Some(cause))),
+        });
+        svc.on_harness_readable(log);
+    };
+    let parent = |svc: &mut Service, log: &mut Log| {
+        svc.handle_request(1, true, false, &json!({"op":"resume","thread":"parent"}), log)
+            .reply
+            .unwrap()
+    };
+    for queued in [
+        Queued::Never,
+        Queued::BeforeTheFailure,
+        Queued::AfterTheFailure,
+        Queued::TakenBack,
+    ] {
+        for goes in [Goes::ByRetry, Goes::ByAnotherMessage] {
+            let case = format!("{queued:?} {goes:?}");
+            let dir = TempDir::new();
+            let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::Acp, true);
+            working_parent(&mut svc, &handle, &mut log);
+            let ask =
+                |svc: &mut Service, log: &mut Log, request| svc.handle_request(1, true, false, &request, log).reply;
+            let then = json!({"op":"send","thread":"parent","text":"Then this"});
+            if queued != Queued::Never {
+                handle.set_decline_steer(queued != Queued::AfterTheFailure);
+                ask(&mut svc, &mut log, then);
+                svc.on_harness_readable(&mut log);
+            }
+            ends(&mut svc, &handle, &mut log, 2, FailureCause::Unreachable);
+            finish_turn(&mut svc, &handle, &mut log, &child, 1);
+            if queued == Queued::AfterTheFailure {
+                let steer = handle.calls().iter().find_map(|call| match call {
+                    RecordedCall::Steer { steer, .. } => Some(*steer),
+                    _ => None,
+                });
+                handle.push_event(HarnessEvent::SteerAnswered {
+                    steer: steer.unwrap(),
+                    taken: Err("The turn is over.".into()),
+                });
+                svc.on_harness_readable(&mut log);
+            }
+            let held = |svc: &mut Service, log: &mut Log| {
+                for _ in 0..3 {
+                    assert!(returns(svc, log).is_empty(), "{case}");
+                }
+                assert_eq!(task_delivery(&db), "ready", "{case}");
+                assert_ne!(svc.poll_timeout_ms(), 0, "{case}");
+                let record = parent(svc, log);
+                assert_eq!(record["turns"].as_array().unwrap().len(), 2, "{case}");
+                assert_eq!(record["turns"][0]["tasks"][0]["return_pending"], true, "{case}");
+                record["turns"][1].clone()
+            };
+            let failed = held(&mut svc, &mut log);
+            assert_eq!(failed["retry"], json!({}), "{case}");
+            if queued == Queued::TakenBack {
+                let id = &failed["queued"][0]["queued"];
+                let back = ask(
+                    &mut svc,
+                    &mut log,
+                    json!({"op":"unqueue","thread":"parent","queued":id}),
+                );
+                assert_eq!(back.unwrap()["reply"], "ok");
+                held(&mut svc, &mut log);
+            }
+            let next = match goes {
+                Goes::ByRetry => json!({"op":"send","thread":"parent","text":"","retry":{"turn":2}}),
+                Goes::ByAnotherMessage => json!({"op":"send","thread":"parent","text":"Another"}),
+            };
+            ask(&mut svc, &mut log, next);
+            let waited = matches!(queued, Queued::BeforeTheFailure | Queued::AfterTheFailure);
+            for turn in 3..=(3 + u64::from(waited)) {
+                assert_eq!(saved_returns(&db), 0, "{case}");
+                finish_turn(&mut svc, &handle, &mut log, "parent", turn);
+                svc.on_wake(&mut log);
+            }
+            let record = parent(&mut svc, &mut log);
+            let said: Vec<_> = record["turns"].as_array().unwrap()[2..]
+                .iter()
+                .map(|turn| match turn["origin"].as_str() {
+                    Some(origin) => origin,
+                    None => turn["message"].as_str().unwrap(),
+                })
+                .collect();
+            let wanted: &[&str] = match (goes, waited) {
+                (Goes::ByRetry, true) => &["My next question", "Then this", "task-result"],
+                (Goes::ByRetry, false) => &["My next question", "task-result"],
+                (Goes::ByAnotherMessage, true) => &["Then this", "Another", "task-result"],
+                (Goes::ByAnotherMessage, false) => &["Another", "task-result"],
+            };
+            assert_eq!(said, wanted, "{case}");
+            svc.shutdown(&mut log).unwrap();
+        }
+    }
+
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    ends(&mut svc, &handle, &mut log, 2, FailureCause::ModelUnavailable);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert_eq!(returns(&mut svc, &mut log).len(), 1, "no other failure holds a result");
     svc.shutdown(&mut log).unwrap();
 }

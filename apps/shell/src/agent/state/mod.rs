@@ -2,7 +2,7 @@
 //! Core Agent state machine updated by Lever surface events.
 
 use crowbar_protocol::lever::{
-    HarnessInstanceStatus, InstanceState, ProjectSummary, Switches, TaskParent, TaskSummary,
+    HarnessInstanceStatus, InstanceState, ProjectSummary, RetryOffer, Switches, TaskParent, TaskSummary, TurnFailure,
 };
 use serde::Serialize;
 mod events;
@@ -62,7 +62,7 @@ impl InstanceUnusable {
         match self {
             Self::Removed { .. } => "This harness was removed. Start a new thread",
             Self::NoInstanceOn | Self::Off { .. } => "Turn on this harness in Lever Settings",
-            Self::NotSignedIn { .. } => "Sign in to this harness in Lever Settings",
+            Self::NotSignedIn { .. } => "Sign in to this harness",
             Self::NotInstalled { .. } | Self::Locked { .. } | Self::UnsupportedVersion { .. } => {
                 "Check this harness in Lever Settings"
             }
@@ -106,9 +106,9 @@ impl InstanceUnusable {
             }
             Self::NotInstalled { name } => format!("{name} is not installed — open Lever Settings"),
             Self::NotSignedIn { name } if has_other_enabled => {
-                format!("{name} is not signed in — pick another harness or open Lever Settings")
+                format!("{name} is not signed in — sign in below or pick another harness")
             }
-            Self::NotSignedIn { name } => format!("{name} is not signed in — open Lever Settings"),
+            Self::NotSignedIn { name } => format!("{name} is not signed in — sign in below to send"),
             Self::Locked { name } if has_other_enabled => {
                 format!("{name} is locked — unlock keyring or pick another harness")
             }
@@ -618,12 +618,15 @@ impl AgentState {
             || self.subagent_working()
     }
 
-    pub(crate) fn active_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
+    fn tasks(&self) -> impl Iterator<Item = &TaskSummary> {
         self.thread_instance
             .earlier_tasks
             .iter()
             .chain(self.turns.iter().flat_map(|turn| &turn.tasks))
-            .filter(|task| task.state.is_active())
+    }
+
+    pub(crate) fn active_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
+        self.tasks().filter(|task| task.state.is_active())
     }
 
     fn has_active_attached_task(&self) -> bool {
@@ -771,6 +774,74 @@ impl AgentState {
     /// Enabled harness instances in Lever's configured order.
     pub(crate) fn enabled_instances(&self) -> Vec<&HarnessInstanceStatus> {
         self.instances.iter().filter(|i| i.config.enabled).collect()
+    }
+
+    pub(crate) fn retry_offer(&self, turn: u64) -> Option<&RetryOffer> {
+        self.turns.last().filter(|newest| newest.turn == turn)?.retry.as_ref()
+    }
+
+    pub(crate) fn queue_waits_for_person(&self) -> bool {
+        self.waits_for_retry()
+            || self
+                .turns
+                .last()
+                .is_some_and(|newest| newest.state == TurnState::Interrupted)
+    }
+
+    fn waits_for_retry(&self) -> bool {
+        self.turns.last().is_some_and(|newest| {
+            newest.retry.is_some() && newest.failure.as_ref().is_some_and(TurnFailure::stops_queue)
+        })
+    }
+
+    pub(crate) fn result_waits_behind(&self, turn: u64) -> bool {
+        self.retry_offer(turn).is_some() && self.waits_for_retry() && self.tasks().any(TaskSummary::result_waits)
+    }
+
+    fn unusable(&self, instance: &HarnessInstanceStatus) -> Option<InstanceUnusable> {
+        InstanceUnusable::for_harness(instance, || {
+            self.offer_models(&instance.config.id)
+                .is_some_and(|models| !models.is_empty())
+        })
+    }
+
+    fn signs_in(&self, instance: &HarnessInstanceStatus) -> bool {
+        matches!(self.unusable(instance), Some(InstanceUnusable::NotSignedIn { .. }))
+            && instance.config.kind.offers_signin()
+    }
+
+    pub(crate) fn active_needs_sign_in(&self) -> Option<&HarnessInstanceStatus> {
+        let active = self.active_instance()?;
+        self.instances
+            .iter()
+            .find(|instance| instance.config.id == active && self.signs_in(instance))
+            .filter(|_| matches!(self.instance_unusable(), Some(InstanceUnusable::NotSignedIn { .. })))
+    }
+
+    pub(crate) fn offered_sign_in(&self) -> Option<&HarnessInstanceStatus> {
+        self.active_needs_sign_in().or_else(|| {
+            self.no_harness_signed_in()
+                .filter(|_| self.connected && self.thread.is_none())
+        })
+    }
+
+    pub(crate) fn no_harness_signed_in(&self) -> Option<&HarnessInstanceStatus> {
+        let enabled = self.enabled_instances();
+        if enabled.iter().any(|instance| self.unusable(instance).is_none()) {
+            return None;
+        }
+        let signed_out = || enabled.iter().filter(|instance| self.signs_in(instance));
+        let active = self.active_instance();
+        signed_out()
+            .find(|instance| Some(instance.config.id.as_str()) == active)
+            .or(signed_out().next())
+            .copied()
+    }
+
+    pub(crate) fn can_sign_in_to(&self, id: &str) -> bool {
+        self.instances
+            .iter()
+            .any(|i| i.config.id == id && i.config.enabled && i.config.kind.offers_signin())
     }
 
     pub(crate) fn sign_in_instance(&self) -> Option<&str> {

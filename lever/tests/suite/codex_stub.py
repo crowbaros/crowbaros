@@ -28,6 +28,9 @@ archive_attempted_file = home / "archive-attempted"
 history = home / (sid + ".json")
 turns = json.loads(history.read_text()) if forks and history.exists() else []
 turn = len(turns)
+helper_turn = None
+offline = {"message": "Reconnecting... waiting for network", "additionalDetails": "Connection failed: error sending request",
+           "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "misalignment": None}
 ready = False
 review = "agents.enabled=false" in sys.argv
 desktop = review and (home / "desktop-calls").exists()
@@ -856,6 +859,63 @@ for line in sys.stdin:
                 emit("item/started", turnId=str(turn), item={**item, "result": None})
                 emit("item/completed", turnId=str(turn), item=item)
             done("reported")
+        elif text.endswith("answer the second time"):
+            tried = home / "tried"
+            if tried.exists():
+                done("Here again")
+            else:
+                tried.touch()
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
+        elif text.startswith("network: "):
+            for step in text.removeprefix("network: ").split(", "):
+                who, what = step.split()
+                where = {"threadId": "worker", "turnId": helper_turn} if who == "helper" else {"turnId": str(turn)}
+                if step == "helper starts":
+                    helper_turn = f"work-{turn}"
+                    emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
+                    emit("turn/started", threadId="worker", turn={"id": helper_turn})
+                elif step == "helper races":
+                    helper_turn = f"work-{turn}"
+                    emit("turn/started", threadId="worker", turn={"id": helper_turn})
+                    emit("item/completed", turnId=str(turn), item={
+                        "type": "collabAgentToolCall", "id": "spawn", "receiverThreadIds": ["worker"],
+                        "agentsStates": {"worker": {"status": "pendingInit"}}})
+                elif step == "helper continues":
+                    helper_turn = f"more-{turn}"
+                    emit("turn/started", threadId="worker", turn={"id": helper_turn})
+                elif what in ("waited", "closed"):
+                    act = {"type": "collabAgentToolCall", "id": f"{what}-{turn}", "receiverThreadIds": ["worker"], "agentsStates": {}}
+                    emit("item/started", turnId=str(turn), item=act)
+                    if what == "closed":
+                        act["agentsStates"] = {"worker": {"status": "interrupted", "message": None}}
+                    emit("item/completed", turnId=str(turn), item=act)
+                elif what == "offline":
+                    emit("error", **where, willRetry=True, error=offline)
+                elif what == "says":
+                    emit("item/agentMessage/delta", **where, itemId=who, delta="Still here. ")
+                elif who == "helper":
+                    emit("turn/completed", threadId="worker", turn={"id": helper_turn, "status": "completed"})
+                else:
+                    done("")
+        elif text in ("no network", "network lost", "network returns"):
+            if text != "no network":
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="Half an answer")
+            emit("error", turnId=str(turn), error=offline, willRetry=True)
+            if text == "network returns":
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta=" and the rest")
+            emit("error", turnId=str(turn), error=offline, willRetry=True)
+            if text == "network returns":
+                done("")
+        elif text in ("noisy command", "late answer"):
+            emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "server", "command": "serve"})
+            for line in range(2):
+                emit("item/commandExecution/outputDelta", turnId=str(turn), itemId="server", delta=f"tick {line}\n")
+                emit("error", turnId=str(turn), error=offline, willRetry=True)
+            emit("item/commandExecution/outputDelta", turnId=str(turn), itemId="server", delta="tick\n")
+            if text == "late answer":
+                emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="Here again")
+        elif text == "refused by the Model":
+            emit("turn/completed", turn={"id": str(turn), "status": "failed", "error": json.loads((home / "turn-error").read_text())})
         elif text == "broken":
             print("invalid JSON",flush=True)
         elif text == "malformed":
@@ -884,12 +944,17 @@ for line in sys.stdin:
                 samples.write("cancelled\n")
             send(id=slow_sample, result={"sourceTurnId": str(turn), "text": "Stale suggestion"})
     elif method == "turn/interrupt":
-        assert params["turnId"] == str(turn)
-        if command:
-            command.kill()
-            command.wait()
-            command = None
-        done("", "interrupted")
+        with (home / "interrupts").open("a") as interrupts:
+            print("helper" if params["threadId"] == "worker" else "parent", file=interrupts)
+        if params["threadId"] == "worker":
+            emit("turn/completed", threadId="worker", turn={"id": params["turnId"], "status": "interrupted"})
+        else:
+            assert params["turnId"] == str(turn)
+            if command:
+                command.kill()
+                command.wait()
+                command = None
+            done("", "interrupted")
     elif method == "turn/steer":
         assert params["expectedTurnId"] == str(turn)
         if review:
@@ -900,6 +965,11 @@ for line in sys.stdin:
             sys.exit()
         if steer == "hold":
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="received")
+            continue
+        if steer == "lose the network":
+            send(id=i, error={"code": -32600, "message": "turn ended"})
+            for _ in range(2):
+                emit("error", turnId=str(turn), willRetry=True, error=offline)
             continue
         if steer == "refuse":
             send(id=i, error={"code": -32600, "message": "turn ended"})

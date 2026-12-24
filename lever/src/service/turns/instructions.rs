@@ -96,7 +96,7 @@ impl Service {
         self.note_starting_session_folder(thread, folder);
         match self.ensure_harness(key, instance, log) {
             Ok(()) => Vec::new(),
-            Err(error) => self.fail_turn(thread, turn, &error, log),
+            Err(error) => self.fail_turn(thread, turn, error, log),
         }
     }
 

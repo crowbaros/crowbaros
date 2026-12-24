@@ -235,6 +235,18 @@ impl Store {
             .map_err(|e| format!("could not record that the message was sent: {e}"))
     }
 
+    pub(crate) fn sent_by(&self, thread: &str, turn: u64) -> Result<Option<i64>, String> {
+        self.conn
+            .query_row(
+                "SELECT sent_by FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(|e| format!("could not find who sent the message: {e}"))
+    }
+
     pub(crate) fn turn_id(&self, thread: &str, turn: u64) -> Result<Option<i64>, String> {
         self.conn
             .query_row(

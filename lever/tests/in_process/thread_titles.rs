@@ -536,7 +536,7 @@ fn a_title_that_cannot_be_written_leaves_the_title_and_says_why() {
     rig.harness.push_event(HarnessEvent::SessionFailed {
         thread_id: run,
         turn: 1,
-        message: "The harness is out of sessions.".into(),
+        failure: "The harness is out of sessions.".into(),
         no_models: false,
     });
     let said = rig.read();
@@ -920,7 +920,7 @@ fn a_run_that_is_no_longer_wanted_still_answers_its_harness_and_ends_when_it_can
     rig.harness.push_event(HarnessEvent::SessionFailed {
         thread_id: run,
         turn: 1,
-        message: "The harness is out of sessions.".into(),
+        failure: "The harness is out of sessions.".into(),
         no_models: false,
     });
     let said = rig.read();
@@ -1014,7 +1014,7 @@ fn a_thread_that_never_began_ends_the_run_writing_its_title() {
     rig.harness.push_event(HarnessEvent::SessionFailed {
         thread_id: thread.clone(),
         turn: 1,
-        message: "No models are available".into(),
+        failure: "No models are available".into(),
         no_models: true,
     });
     let said = rig.read();

@@ -5,7 +5,7 @@ use super::wire::PeerReply;
 use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
 use crate::harness::{
-    Departing, Harness, HarnessCommand, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError,
+    Departing, Failure, Harness, HarnessCommand, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError,
     OffProtocol, OffProtocolTail, ReviewSession,
 };
 use crate::log::{Event, Log};
@@ -1581,7 +1581,7 @@ impl Service {
         self.harnesses.next_timeout()
     }
 
-    pub(super) fn ensure_harness(&mut self, key: HarnessKey, instance_id: &str, log: &mut Log) -> Result<(), String> {
+    pub(super) fn ensure_harness(&mut self, key: HarnessKey, instance_id: &str, log: &mut Log) -> Result<(), Failure> {
         self.ensure_harness_with_config(key, instance_id, None, log)
     }
 
@@ -1591,7 +1591,7 @@ impl Service {
         instance_id: &str,
         pre_resolved: Option<HarnessConfig>,
         log: &mut Log,
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         if self.harnesses.holds(&key) {
             if self.harnesses.instance_of(&key) != Some(instance_id) {
                 self.stop_harness_slot(&key, "to switch harness instance", log);
@@ -1806,16 +1806,16 @@ impl Service {
                     Ok(harness) => (harness, false),
                     Err(err) => {
                         self.mcp.remove_harness(&key);
-                        return Err(err.to_string());
+                        return Err(err.into());
                     }
                 }
             }
-            Err(HarnessSpawnError::Harness(msg)) => {
+            Err(err) => {
                 self.mcp.remove_harness(&key);
                 if let Some(tid) = thread_id.as_deref() {
                     self.cgroups.remove_if_empty(tid);
                 }
-                return Err(msg);
+                return Err(err.into());
             }
         };
 

@@ -335,6 +335,11 @@ impl TaskSummary {
         !self.independent && self.state.is_active()
     }
 
+    /// Whether the task has ended and its result has yet to reach the parent.
+    pub fn result_waits(&self) -> bool {
+        self.return_pending && !self.state.is_active()
+    }
+
     pub fn can_stop_group(&self) -> bool {
         !self.group_stopped
             && (self.active_and_attached() || self.return_pending || self.recovery.is_some_and(|r| r.state.held()))
@@ -1270,6 +1275,11 @@ pub struct TurnWire {
     pub state: TurnState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<super::TurnFailure>,
+    /// On a thread's newest turn alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<super::RetryOffer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

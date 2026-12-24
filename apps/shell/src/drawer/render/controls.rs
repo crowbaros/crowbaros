@@ -241,7 +241,12 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             agent::CopyWhat::Thread => "thread-menu:copy-thread".into(),
             agent::CopyWhat::Id => "thread-menu:copy-id".into(),
         },
-        ThreadAction::SignIn => "sign-in".into(),
+        ThreadAction::SignIn(None) => "sign-in".into(),
+        ThreadAction::SignIn(Some(id)) => format!("sign-in:{id}"),
+        ThreadAction::AskRetry(turn) | ThreadAction::RetryTurn { turn, repeat: false } => format!("retry:{turn}"),
+        ThreadAction::RetryTurn { turn, repeat: true } => format!("confirm-retry:{turn}"),
+        ThreadAction::CancelRetry => "cancel-retry".into(),
+        ThreadAction::ContinueTurn(turn) => format!("continue-turn:{turn}"),
         ThreadAction::OpenSettings { .. } => "open-lever-settings".into(),
         ThreadAction::OpenGeneratedImage(request) => match request.target {
             crowbar_protocol::lever::GeneratedImageTarget::Viewer => format!("image-viewer:{}", request.id),
@@ -677,15 +682,16 @@ impl AgentSurface {
         &self,
         id: &'static str,
         glyph: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         action: ThreadAction,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let label = label.into();
         div()
             .id(id)
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
             .relative()
             .tab_index(0)
             .h(p.grow(24.))
@@ -702,8 +708,8 @@ impl AgentSurface {
             .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
             .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
-            .child(icon(glyph, p.muted, 12.))
-            .child(label)
+            .child(div().flex_none().child(icon(glyph, p.muted, 12.)))
+            .child(div().min_w_0().text_ellipsis().child(label))
             .child(tracked(&self.frame, id.into(), false))
             .map(|button| {
                 activate_button(

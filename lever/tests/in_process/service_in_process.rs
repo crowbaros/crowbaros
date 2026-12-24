@@ -12,6 +12,7 @@ mod forks;
 mod history;
 mod idle_windows;
 mod recordings;
+mod retry;
 mod review_returns;
 mod secrets;
 mod thread_actions;
@@ -14462,7 +14463,7 @@ fn a_no_model_answer_after_the_first_turn_was_stopped_leaves_the_thread() {
     handle.push_event(HarnessEvent::SessionFailed {
         thread_id: tid.clone(),
         turn: 1,
-        message: "No models are available".into(),
+        failure: "No models are available".into(),
         no_models: true,
     });
     let effects = svc.on_harness_readable(&mut log);
@@ -14967,7 +14968,7 @@ fn a_set_model_while_a_new_threads_session_opens_is_answered_and_holds_nothing()
     handle.push_event(HarnessEvent::SessionFailed {
         thread_id: tid.clone(),
         turn: 1,
-        message: "No models are available".into(),
+        failure: "No models are available".into(),
         no_models: true,
     });
     let effects = svc.on_harness_readable(&mut log);

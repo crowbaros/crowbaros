@@ -48,7 +48,7 @@ fn only_sibling_returns(
 #[test]
 fn the_parent_stops_a_continuation_when_the_first_helper_arrives_after_group_stop() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode, false);
     working_parent(&mut svc, &handle, &mut log);
     handle.take_calls();
     cancel_from_parent(&mut svc, &handle, &mut log);
@@ -117,7 +117,7 @@ fn finish_stopped_continuation(
 fn a_queued_follow_up_does_not_release_the_first_helper_reported_after_group_stop() {
     for stop_group in [cancel_from_parent, stop_from_person] {
         let dir = TempDir::new();
-        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode, false);
         working_parent(&mut svc, &handle, &mut log);
         handle.take_calls();
         stop_group(&mut svc, &handle, &mut log);
@@ -144,7 +144,7 @@ fn a_queued_follow_up_does_not_release_the_first_helper_reported_after_group_sto
 fn the_parent_stops_a_buffered_continuation_before_it_can_resume_the_assignment() {
     for stop_group in [cancel_from_parent, stop_from_person] {
         let dir = TempDir::new();
-        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode, false);
         working_parent(&mut svc, &handle, &mut log);
         buffer_continuation(&mut svc, &handle, &mut log, &child);
         handle.take_calls();
@@ -187,7 +187,7 @@ fn check_restarted_queue(dir: &TempDir, db: &rusqlite::Connection, child: &str, 
 fn a_message_queued_after_group_stop_survives_a_restart_before_the_assignment_settles() {
     for (by_person, previous) in [(false, Some("queued")), (true, Some("dropped")), (true, None)] {
         let dir = TempDir::new();
-        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode, false);
         working_parent(&mut svc, &handle, &mut log);
         buffer_continuation(&mut svc, &handle, &mut log, &child);
         let mut expected = Vec::new();
@@ -272,7 +272,7 @@ fn check_personal_follow_up(svc: &mut Service, handle: &FakeHarnessHandle, log: 
 #[test]
 fn a_queued_follow_up_can_start_its_own_helper_after_the_stopped_assignment_reports_done() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode, false);
     working_parent(&mut svc, &handle, &mut log);
     queue_follow_up(&mut svc, &mut log, &child);
     handle.take_calls();
@@ -288,7 +288,7 @@ fn a_queued_follow_up_can_start_its_own_helper_after_the_stopped_assignment_repo
 #[test]
 fn the_parent_stops_a_harness_continuation_and_keeps_the_persons_queued_follow_up() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+    let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode, false);
     let other = sibling(&mut svc, &handle, &mut log, &db);
     working_parent(&mut svc, &handle, &mut log);
     queued_behind_continuation(&mut svc, &handle, &mut log, &child);
@@ -367,7 +367,7 @@ enum PromotedGroup {
 fn stop_promoted_report(group: PromotedGroup) {
     for stop_group in [cancel_from_parent, stop_from_person] {
         let dir = TempDir::new();
-        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode);
+        let (mut svc, handle, mut log, db, child) = collecting_with(&dir, HarnessKind::OpenCode, false);
         let other = sibling(&mut svc, &handle, &mut log, &db);
         working_parent(&mut svc, &handle, &mut log);
         promote_check(&db);

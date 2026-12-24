@@ -240,14 +240,12 @@ pub(super) fn thread_moved(thread_id: &str, moved: ThreadMoveWire) -> Broadcast 
     }
 }
 
-/// The event that ends a turn with nothing more to say: `done`, `stopped`,
-/// or `interrupted`.
+/// The event that ends a turn with nothing more to say: `done` or `stopped`.
 pub(super) fn turn_ended(state: TurnEnd, thread_id: &str, turn: u64) -> EventFrame {
     let thread = thread_id.to_string();
     (match state {
         TurnEnd::Done => wire::Event::Done { thread, turn },
         TurnEnd::Stopped => wire::Event::Stopped { thread, turn },
-        TurnEnd::Interrupted => wire::Event::Interrupted { thread, turn },
     })
     .into()
 }
@@ -256,16 +254,6 @@ pub(super) fn turn_ended(state: TurnEnd, thread_id: &str, turn: u64) -> EventFra
 pub(super) enum TurnEnd {
     Done,
     Stopped,
-    Interrupted,
-}
-
-pub(super) fn turn_failed(thread_id: &str, turn: u64, message: &str) -> EventFrame {
-    wire::Event::Failed {
-        thread: thread_id.to_string(),
-        turn,
-        message: message.to_string(),
-    }
-    .into()
 }
 
 pub(super) fn text_event(thread_id: &str, turn: u64, text: String) -> EventFrame {
@@ -634,6 +622,8 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         videos: t.videos.clone(),
         state: t.state.clone(),
         error: t.error.clone(),
+        failure: t.failure.clone(),
+        retry: None,
         started: Some(t.started),
         ended: t.ended,
         mode: t.mode.clone(),

@@ -3,7 +3,7 @@
 
 use crate::cgroup;
 use crate::harness::{Departing, HarnessSpawnError};
-use crate::harness_process::HarnessProcess;
+use crate::harness_process::{HarnessProcess, start_failure};
 use crate::mcp::{self, McpServerSpec};
 use crate::runtime_dir;
 use crate::sys::{self, SpawnHarnessError};
@@ -152,6 +152,8 @@ pub(crate) fn sweep_stale_mcp_configs_in(xdg_runtime: Option<&OsStr>) {
     });
 }
 
+const KEEP_CHOSEN_MODEL_ENV: &str = "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK";
+
 /// Builds `(env_set, env_remove)` for spawning Claude Code cleanly.
 pub(crate) fn prepare_spawn_env(
     config_env: &[(String, String)],
@@ -183,6 +185,7 @@ pub(crate) fn prepare_spawn_env(
         set_var(&mut env_set, &mut env_remove, "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1");
     } else {
         set_var(&mut env_set, &mut env_remove, "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1");
+        set_var(&mut env_set, &mut env_remove, KEEP_CHOSEN_MODEL_ENV, "1");
     }
 
     for (k, v) in config_env {
@@ -323,9 +326,7 @@ impl ClaudeTransport {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(SpawnHarnessError::Spawn(err)) => {
-                    return Err(HarnessSpawnError::Harness(format!(
-                        "could not start harness {name}: {err}"
-                    )));
+                    return Err(start_failure(name, &err, cwd));
                 }
             }
         };

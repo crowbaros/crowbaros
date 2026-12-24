@@ -563,3 +563,27 @@ fn failed_ownership_lookup_skips_native_fork_and_falls_back_to_handoff() {
         "{calls:?}"
     );
 }
+
+#[test]
+fn a_fork_whose_history_cannot_be_read_says_that_and_blames_no_program() {
+    let dir = TempDir::new();
+    let (mut svc, _handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = Connection::open(path).unwrap();
+    seed(&db, &dir.0);
+    let forked = call(&mut svc, &mut log, fork_request("unreadable"));
+    let thread = forked["thread"].as_str().unwrap();
+    db.execute(
+        "UPDATE turns SET created_at='unreadable' WHERE thread_id=?1 AND turn_number=1",
+        [thread],
+    )
+    .unwrap();
+    let send = json!({"op":"send","thread":thread,"text":"Go on"});
+    let outcome = svc.handle_request(1, false, false, &send, &mut log);
+    let mut said = outcome.broadcasts.iter().map(|sent| &sent.message);
+    let failed = said.find(|event| event["event"] == "failed").unwrap();
+    assert_eq!(
+        failed["message"],
+        "Lever could not read the saved fork history. No message was sent."
+    );
+    assert!(failed.get("failure").is_none(), "{failed}");
+}

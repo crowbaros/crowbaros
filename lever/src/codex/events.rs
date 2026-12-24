@@ -496,6 +496,27 @@ impl Codex {
         }
     }
 
+    pub(super) fn interrupt_helper(&mut self, sid: &str) {
+        if let Some(helper) = self.protocol.child_turns.get(sid) {
+            let params = json!({"threadId":sid,"turnId":helper.id});
+            self.call("turn/interrupt", params, Pending::Interrupt);
+        }
+    }
+
+    fn give_up(&mut self, helper: Option<&str>) {
+        if let Some(sid) = helper {
+            self.interrupt_helper(sid);
+            return;
+        }
+        let p = &self.protocol;
+        let helpers = p.child_turns.iter().filter(|(_, helper)| helper.parent_turn == p.turn);
+        let helpers: Vec<String> = helpers.map(|(sid, _)| sid.clone()).collect();
+        for sid in helpers {
+            self.interrupt_helper(&sid);
+        }
+        self.interrupt();
+    }
+
     fn notification(&mut self, method: &str, params: &Value) {
         let p = &mut self.protocol;
         if method == "account/rateLimits/updated" {
@@ -537,7 +558,8 @@ impl Codex {
             if let (Some(parent), Some(id)) = (parent, t["id"].as_str())
                 && (p.session.as_deref() == Some(parent) || p.children.contains_key(parent))
             {
-                p.child(id, parent, t["agentNickname"].as_str(), Some("working"));
+                let state = p.helper_state(id, None);
+                p.child(id, parent, t["agentNickname"].as_str(), state, None);
             }
             return;
         }
@@ -550,6 +572,30 @@ impl Codex {
         }
         let Some(sid) = params["threadId"].as_str() else { return };
         let child = p.children.contains_key(sid);
+        if method == "turn/started"
+            && p.session.as_deref() != Some(sid)
+            && let Some(id) = params["turn"]["id"].as_str()
+        {
+            let turn = super::HelperTurn::new(id, p.turn);
+            if child {
+                p.child_turns.insert(sid.into(), turn);
+                p.ended_helpers.remove(sid);
+                p.child(sid, "", None, Some("working"), None);
+            } else {
+                p.unclaimed_turns.insert(sid.into(), turn);
+            }
+            return;
+        }
+        if !child
+            && method == "turn/completed"
+            && let Some(helper) = p.unclaimed_turns.get_mut(sid)
+            && params["turn"]["id"] == helper.id.as_str()
+        {
+            helper.ended = Some(super::helper_end(
+                helper.offline.outcome(&params["turn"], helper.stopping),
+            ));
+            return;
+        }
         if !child && p.session.as_deref() != Some(sid) && !(checking_review && method == "thread/settings/updated") {
             return;
         }
@@ -588,13 +634,7 @@ impl Codex {
             self.observe(method, params);
             return;
         }
-        if method == "turn/started" && child {
-            if let Some(id) = params["turn"]["id"].as_str() {
-                p.child_turns.insert(sid.into(), id.into());
-            }
-            return;
-        }
-        if method == "turn/started" && !child {
+        if method == "turn/started" {
             if let Some(id) = params["turn"]["id"].as_str() {
                 if p.turn.is_some() {
                     self.bind_turn(id);
@@ -620,33 +660,28 @@ impl Codex {
             }
             return;
         }
-        if child && (turn_id.is_none() || p.child_turns.get(sid).map(String::as_str) != turn_id) {
+        let (offline, stopping) = if child {
+            match p.child_turns.get_mut(sid) {
+                Some(helper) if turn_id == Some(helper.id.as_str()) => (&mut helper.offline, helper.stopping),
+                _ => return,
+            }
+        } else if p.turn.is_some() && turn_id.is_some() && p.turn_id.as_deref() == turn_id {
+            (&mut p.offline, p.stopping)
+        } else {
             return;
-        }
-        if !child && (p.turn.is_none() || p.turn_id.is_none() || p.turn_id.as_deref() != turn_id) {
-            return;
-        }
+        };
+        offline.heard(method, params);
         match method {
+            "error" if offline.gives_up_on(params) => self.give_up(child.then_some(sid)),
             "turn/completed" => {
-                let turn = &params["turn"];
-                let status = turn["status"].as_str();
+                let outcome = offline.outcome(&params["turn"], stopping);
                 if child {
-                    let state = match status {
-                        Some("completed") => "done",
-                        Some("interrupted") => "stopped",
-                        _ => "failed",
-                    };
+                    let (state, error) = super::helper_end(outcome);
                     p.child_turns.remove(sid);
+                    p.ended_helpers.insert(sid.into());
                     p.withdraw_child(sid);
-                    p.child(sid, "", None, Some(state));
+                    p.child(sid, "", None, Some(state), error);
                 } else {
-                    let outcome = match status {
-                        Some("completed") => TurnOutcome::Done,
-                        Some("interrupted") => TurnOutcome::Stopped,
-                        _ => TurnOutcome::Failed(
-                            "Codex could not complete the turn. Check sign-in, usage limits and connectivity.".into(),
-                        ),
-                    };
                     p.finish(outcome);
                 }
             }
@@ -763,17 +798,43 @@ impl Protocol {
         });
     }
 
-    fn child(&mut self, sid: &str, parent: &str, title: Option<&str>, state: Option<&str>) {
+    fn helper_state(&self, sid: &str, status: Option<&str>) -> Option<&'static str> {
+        if self.ended_helpers.contains(sid) {
+            return None;
+        }
+        match status {
+            Some("completed") => Some("done"),
+            Some("errored" | "notFound") => Some("failed"),
+            Some("interrupted" | "shutdown") => Some("stopped"),
+            _ => self.unclaimed_turns.contains_key(sid).then_some("working"),
+        }
+    }
+
+    fn child(&mut self, sid: &str, parent: &str, title: Option<&str>, state: Option<&str>, error: Option<String>) {
         if sid.is_empty() || self.session.as_deref() == Some(sid) {
             return;
         }
-        self.children.entry(sid.into()).or_insert_with(|| parent.to_string());
+        let (mut state, mut error) = (state, error);
+        if !self.children.contains_key(sid) {
+            self.children.insert(sid.into(), parent.to_string());
+            if let Some(mut turn) = self.unclaimed_turns.remove(sid) {
+                if let Some((end, reason)) = turn.ended.take() {
+                    (state, error) = (Some(end), reason);
+                    self.ended_helpers.insert(sid.into());
+                } else {
+                    self.child_turns.insert(sid.into(), turn);
+                }
+            }
+        }
+        if title.is_none() && state.is_none() && error.is_none() {
+            return;
+        }
         self.events.push(Event::SubagentUpdated {
             thread_id: self.thread.clone(),
             harness_subagent_id: sid.into(),
             title: title.map(str::to_owned),
             state: state.map(str::to_owned),
-            error: None,
+            error,
             from_launcher: false,
         });
     }
@@ -836,14 +897,8 @@ impl Protocol {
                     .flatten()
                     .filter_map(Value::as_str)
                 {
-                    let agent = &item["agentsStates"][receiver];
-                    let state = match agent["status"].as_str() {
-                        Some("completed") => "done",
-                        Some("errored" | "notFound") => "failed",
-                        Some("interrupted" | "shutdown") => "stopped",
-                        _ => "working",
-                    };
-                    self.child(receiver, sid, None, Some(state));
+                    let state = self.helper_state(receiver, item["agentsStates"][receiver]["status"].as_str());
+                    self.child(receiver, sid, None, state, None);
                 }
                 ("other", "Work with subagents".into(), None)
             }

@@ -11,7 +11,7 @@ use super::{
     AcpHarness, Covered, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom, QuestionCall,
 };
 use crate::format::redact_ids;
-use crate::harness::HarnessEvent;
+use crate::harness::{Failure, HarnessEvent};
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelRequestNotification, CreateElicitationRequest,
@@ -19,6 +19,7 @@ use agent_client_protocol_schema::v1::{
     PermissionOptionKind, RequestId, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SessionId, SessionUpdate, StateUpdate, ToolCall, ToolCallStatus, ToolCallUpdate,
 };
+use crowbar_protocol::lever::FailureCause;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -28,6 +29,7 @@ impl super::PromptCalls {
     }
 
     fn progress(&mut self, id: Option<&str>) {
+        self.notice = None;
         if !self.cancelling() {
             self.empty_calls.clear();
         } else if let Some(id) = id {
@@ -88,11 +90,11 @@ impl AcpHarness {
         let _ = self.transport.process.on_writable();
     }
 
-    fn cancel_failed_prompt(&mut self, thread: &str, session: &str, message: String) {
+    fn cancel_failed_prompt(&mut self, thread: &str, session: &str, failure: Failure) {
         if let Some(calls) = self.prompt_calls(thread)
             && !calls.cancelling()
         {
-            calls.cancel_reason = Some(message);
+            calls.cancel_reason = Some(failure);
             self.notify_cancel(session);
         }
     }
@@ -116,7 +118,7 @@ impl AcpHarness {
             return false;
         }
         if calls.empty_calls.len() >= limit && !calls.empty_calls.contains(call.tool_call_id.0.as_ref()) {
-            self.cancel_failed_prompt(thread, session, message.to_owned());
+            self.cancel_failed_prompt(thread, session, message.into());
             return false;
         }
         calls.empty_calls.insert(call.tool_call_id.0.to_string());
@@ -1144,6 +1146,12 @@ impl AcpHarness {
         match update {
             Ok(SessionUpdate::AgentMessageChunk(chunk)) => {
                 if let Some(text) = content_block_text(&chunk.content) {
+                    if let Some(cause) = self.dialect.failure_notice(&text)
+                        && let Some(calls) = self.prompt_calls(&thread_id)
+                    {
+                        calls.notice = Some(Failure::new(text.trim(), Some(cause)));
+                        return;
+                    }
                     if !text.trim().is_empty() {
                         self.prompt_progress(&thread_id);
                     }
@@ -1352,7 +1360,8 @@ impl AcpHarness {
                 }
                 if let Some(raw_msg) = self.dialect.extract_transport_retry_failure(raw_update) {
                     let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
-                    self.cancel_failed_prompt(&thread_id, session_id, message);
+                    let failure = Failure::new(message, Some(FailureCause::Unreachable));
+                    self.cancel_failed_prompt(&thread_id, session_id, failure);
                 }
             }
             Ok(SessionUpdate::AvailableCommandsUpdate(update)) => {

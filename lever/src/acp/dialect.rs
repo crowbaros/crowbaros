@@ -9,10 +9,10 @@
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
 use crate::mcp::McpServerSpec;
 use agent_client_protocol_schema::v1::{
-    ElicitationAction, ElicitationSchema, Error as AcpError, Implementation, PermissionOption, ToolCall,
+    ElicitationAction, ElicitationSchema, Error as AcpError, ErrorCode, Implementation, PermissionOption, ToolCall,
     ToolCallUpdateFields, ToolKind,
 };
-use crowbar_protocol::lever::RequestQuestion;
+use crowbar_protocol::lever::{FailureCause, RequestQuestion};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -254,6 +254,14 @@ pub(crate) trait AcpDialect: Send + Sync {
 
     /// Detects an endless provider transport retry loop from a raw update payload.
     fn extract_transport_retry_failure(&self, _raw_update: &Value) -> Option<String> {
+        None
+    }
+
+    fn failure_cause(&self, error: &Value) -> Option<FailureCause> {
+        (error["code"] == i32::from(ErrorCode::AuthRequired)).then_some(FailureCause::NotSignedIn)
+    }
+
+    fn failure_notice(&self, _text: &str) -> Option<FailureCause> {
         None
     }
 

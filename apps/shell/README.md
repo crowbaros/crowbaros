@@ -41,8 +41,8 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--text large] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `delete`, `long`,
+Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
 `review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
@@ -659,7 +659,7 @@ exercise the choices and verify which prompts reach the harness.
   message is already waiting. The message can otherwise join the current
   turn or wait for the next one. The Send button explains what needs
   attention when it cannot send. A required access choice also holds back
-  **Send again** until a mode is selected.
+  **Retry** until a mode is selected.
   A transient history-read failure preserves the selected thread. If the next
   send finds that turn still working, the client reads its history again and
   rejoins its events; it never sends the message a second time. A delayed
@@ -874,8 +874,8 @@ exercise the choices and verify which prompts reach the harness.
   Model. On an enabled OpenCode instance, `/free-models` switches its free
   hosted Models on or off. When the active harness offers sign-in,
   `/sign-in` opens that instance's sign-in command in a terminal.
-  If Antigravity asks for sign-in, the failed turn keeps the command for
-  that instance, even after the thread moves to another harness.
+  A failed turn that needs a sign-in has its own **Sign in** for the
+  instance it ran on, even after the thread moves to another harness.
   The list starts on the choice the thread is at. A command typed whole, as
   `/mode plan`, needs no list. What a list needs is asked of Lever when the
   list opens, with `models` and `efforts`, since that starts the harness.
@@ -1058,7 +1058,14 @@ exercise the choices and verify which prompts reach the harness.
   states the short reason, and the controls row either keeps a muted clickable
   harness chip (`Claude Work (Off)`, `Gemini CLI (Removed)`) with a subtle
   **Lever Settings** link when fixable there, or replaces the picker with a
-  compact **Open Lever Settings** button when no harness is on. The picker
+  compact **Open Lever Settings** button when no harness is on. Beside
+  `Codex (Not signed in)` the link is **Sign in**, which opens that harness's
+  own sign-in in a terminal. When no harness that is on can answer and one of
+  them can be signed in to, a new thread says **No harness is signed in**. If
+  the chip names a different harness, the link says which one, as in
+  **Sign in to Codex**. The person can write the message
+  first. The draft stays through the sign-in, and `crowbar-agent login` has
+  Lever check again as it ends. The picker
   includes the effort levels of the thread's Model, its switches, the modes
   and **Lever Settings**. A switch, such as **Fast** or **Ultracode**, is a
   row with what it costs, and shows only when the harness reports it for this
@@ -1474,7 +1481,7 @@ exercise the choices and verify which prompts reach the harness.
   the turn that asked.
 - **Review results** introduces the parent's answer and names the
   originating turn. Neither the return prompt nor the assignment brief
-  has a personal message bubble or **Send again**. **Stop all** in the
+  has a personal message bubble or **Retry**. **Stop all** in the
   parent, including alongside a review, stops that parent and its
   attached work, even between parent turns. **Stop review** (**Stop** in
   a narrow pane) stops just that child. While a child works, the parent’s Send arrow stays beside
@@ -1585,7 +1592,8 @@ exercise the choices and verify which prompts reach the harness.
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
-  `send-again:<turn>`, `filter`, the list's filter field, `copy:<block>` and
+  `retry:<turn>`, `confirm-retry:<turn>`, `continue-turn:<turn>`, `cancel-retry`, `sign-in`, `sign-in:<turn>:<instance>`,
+  `filter`, the list's filter field, `copy:<block>` and
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
   `picker-model:<id>` (in a search, `picker-model:<instance>:<id>` for a
@@ -1986,13 +1994,26 @@ exercise the choices and verify which prompts reach the harness.
   durable waits it has and how many are held. The shell asks Lever for every
   wait when it connects, and follows each change. A turn a wait started shows
   what came, with a clock, where the person's message would be, and offers no
-  **Send again**.
-- A failed turn gives a short explanation. **Show technical details**
-  reveals the original diagnostic when the drawer summarized it. If the
-  latest turn was your message, **Send again** sends it as the next turn
-  with the same delegate. This requires an idle thread ready to send with
-  no draft, attachments, pending answers or staged choices. **Choose model**
-  opens the picker when the choice is available and applies to the retry.
+  **Retry**.
+- A failed or interrupted turn says **Not answered**, or **Not finished**
+  under a partial reply, and why when [Lever knows the
+  cause](../../lever/README.md#the-harness). Otherwise it shows what the
+  harness said. **Show technical details** reveals the harness's own words
+  when the drawer says something shorter. **Retry** is on the thread's newest
+  turn where [Lever offers it](../../lever/README.md#sending-a-message-again),
+  while the thread and its subagents are idle and it can send. It sends the
+  same message with its attachments and delegate as a new turn, and says when
+  the message had Shares that it leaves out. What is in the composer stays
+  there, staged shares included. If the turn did something, Retry first names it and
+  asks. **Retry anyway** goes on, **Continue instead** puts a message to edit
+  in an empty composer, and **Cancel** or Escape takes the question back. The
+  question takes no Enter until you move to a button, so a second press sends
+  nothing. If Lever learned of more work since, the press brings up its
+  question. A message that waits for
+  [Retry or another message](../../lever/README.md#sending-a-message-again)
+  says so in place of **Queued for a later turn**. The failed turn also says
+  when the result of an assignment waits behind it. **Choose model** opens the picker when the choice is available and
+  applies to the retry.
   While Lever cannot be reached, work pauses on screen and a waiting
   request's answers cannot be picked.
 - **Add project** or `Ctrl+P` opens the list of saved projects even

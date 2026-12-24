@@ -10,7 +10,7 @@ use crowbar_protocol::lever::{
     ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
     MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES,
     NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
-    SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendShare, Switches, TitleModel,
+    SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendRetry, SendShare, Switches, TitleModel,
     TurnDelegate, TurnText,
 };
 use serde::Deserialize;
@@ -83,6 +83,8 @@ pub(super) struct SendRequest {
     pub(super) expected_start: Option<Box<crowbar_protocol::lever::ProjectStart>>,
     pub(super) project: Option<crate::store::ThreadProject>,
     pub(super) thread: Option<String>,
+    pub(super) retry: Option<SendRetry>,
+    pub(super) origin: Option<crowbar_protocol::lever::TurnOrigin>,
     pub(super) recheck: Option<String>,
     pub(super) text: String,
     pub(super) cwd: Option<String>,
@@ -109,6 +111,7 @@ impl SendRequest {
         let frame = to_wire(&ClientRequest::Send {
             draft_key: None,
             thread: None,
+            retry: None,
             expected_start: None,
             project: launch.project_id.clone(),
             text: message.to_string(),
@@ -136,6 +139,7 @@ impl SendRequest {
             expected_start: None,
             project: None,
             thread: Some(thread.to_string()),
+            retry: None,
             text: text.to_string(),
             cwd: None,
             instance: None,
@@ -173,6 +177,8 @@ impl SendRequest {
             recheck: None,
             project: None,
             thread: Some(thread.to_string()),
+            retry: None,
+            origin: None,
             text: text.to_string(),
             cwd: None,
             instance: None,
@@ -201,6 +207,7 @@ impl From<SendRequest> for ClientRequest {
                 _ => None,
             },
             thread: request.thread,
+            retry: request.retry,
             text: request.text,
             cwd: request.cwd,
             instance: request.instance,
@@ -1458,11 +1465,39 @@ pub(super) fn draft_key(value: &Value) -> Decoded<String> {
     }
 }
 
+fn send_retry(value: &Value) -> Decoded<Option<SendRetry>> {
+    let Some(raw) = value.get("retry").filter(|raw| !raw.is_null()) else {
+        return Ok(None);
+    };
+    let Ok(retry) = serde_json::from_value(raw.clone()) else {
+        return refused("Name the turn whose message to send again.");
+    };
+    let says_nothing = |field: &Value| match field {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(list) => list.is_empty(),
+        _ => false,
+    };
+    let changed = value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(name, field)| !matches!(name.as_str(), "op" | "thread" | "retry") && !says_nothing(field));
+    if let Some((name, _)) = changed {
+        return refused(&format!(
+            "Retry sends the message as it was, so it cannot carry `{name}`."
+        ));
+    }
+    Ok(Some(retry))
+}
+
 fn send(value: &Value) -> Decoded<SendRequest> {
+    let retry = send_retry(value)?;
     let images = send_images(value)?;
     let documents = send_documents(value)?;
     let delegate = send_delegate(value)?;
     let text = match value.get("text").and_then(Value::as_str) {
+        text if retry.is_some() => text.unwrap_or_default(),
         Some(s) if !s.trim().is_empty() || (delegate.is_none() && (!images.is_empty() || !documents.is_empty())) => s,
         Some(_) if delegate.is_some() => {
             return refused("Write a message describing what to delegate.");
@@ -1523,6 +1558,8 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         recheck: None,
         project: project.map(crate::store::ThreadProject::Chosen),
         thread,
+        retry,
+        origin: None,
         text: text.to_string(),
         cwd,
         instance,
@@ -1832,6 +1869,7 @@ mod tests {
                 expected_start: None,
                 project: None,
                 thread: some("t-1"),
+                retry: None,
                 text: "hello".into(),
                 cwd: some("/tmp"),
                 instance: some("opencode"),
@@ -1892,6 +1930,7 @@ mod tests {
                 expected_start: None,
                 project: some("p-book"),
                 thread: None,
+                retry: None,
                 text: "hello".into(),
                 cwd: some("/work/Book"),
                 instance: None,

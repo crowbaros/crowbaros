@@ -363,14 +363,18 @@ fn parses_every_lever_surface_message() {
         Some(AgentEvent::Failed {
             thread: "t-1".into(),
             turn: 1,
-            message: "provider failed".into()
+            message: "provider failed".into(),
+            failure: None,
+            retry: None,
         })
     );
     assert_eq!(
         parse_agent_event(&serde_json::json!({ "event": "interrupted", "thread": "t-1", "turn": 1 })),
         Some(AgentEvent::Interrupted {
             thread: "t-1".into(),
-            turn: 1
+            turn: 1,
+            failure: None,
+            retry: None
         })
     );
 }
@@ -619,12 +623,14 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             thread: "t-1".into(),
             turn: 1,
             message: "TypeError: fetch failed (ECONNREFUSED)".into(),
+            failure: None,
+            retry: None,
         },
         false,
     );
     assert_eq!(state.mark(), Mark::Done);
     match &state.turns()[0].state {
-        TurnState::Failed(msg) => assert!(msg.contains("Could not reach the Model"), "{msg}"),
+        TurnState::Failed(msg) => assert_eq!(msg, "TypeError: fetch failed (ECONNREFUSED)"),
         other => panic!("expected Failed, got {other:?}"),
     }
 
@@ -697,6 +703,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
@@ -728,6 +736,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
@@ -772,6 +782,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         AgentEvent::Interrupted {
             thread: "t-1".into(),
             turn: 3,
+            failure: None,
+            retry: None,
         },
         false,
     );
@@ -800,16 +812,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     );
     assert!(!calm_turn_error("Lever is restarting the harness after settings changed").contains("Lever"));
     assert!(!calm_turn_error("Lever is still saving how this thread's last turn ended.").contains("Lever"));
-    for auth_err in [
-        "HTTP 401 Unauthorized",
-        "Authentication required",
-        r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
-        "API key not valid. Please pass a valid API key.",
-    ] {
-        assert!(
-            calm_turn_error(auth_err).contains("crowbar-agent login"),
-            "expected auth copy for {auth_err}"
-        );
+    for words in ["HTTP 401 Unauthorized", "ECONNREFUSED", "Page 403 was not found"] {
+        assert_eq!(calm_turn_error(words), words, "the shell guesses no cause");
     }
 
     state.apply(
@@ -865,25 +869,6 @@ fn a_failed_turn_keeps_its_own_sign_in_command_live_and_after_a_move() {
     let mut reopened = AgentState::new(true);
     reopened.apply(parse_agent_event(&resumed).unwrap(), true);
     assert_eq!(reopened.turns()[0].state, TurnState::Failed(message.into()));
-}
-
-#[test]
-fn a_sign_in_command_cannot_carry_other_diagnostics_into_the_drawer() {
-    let auth = calm_turn_error("Authentication required");
-    for id in ["", "-work", "work extra", "work\nextra", "work`", "work;extra"] {
-        let text =
-            format!("Authentication required. Sign in with `crowbar-agent login --harness {id}`, then try again.");
-        assert_eq!(calm_turn_error(&text), auth);
-    }
-    let text = "Authentication required. Sign in with `crowbar-agent login --harness work`, then try again.";
-    assert_eq!(calm_turn_error(&format!("{text} Private detail.")), auth);
-    assert_eq!(calm_turn_error(&format!("Internal error: {text}")), text);
-    let named = text.replace("work", "ECONNREFUSED");
-    assert_eq!(calm_turn_error(&named), named);
-    assert_eq!(
-        calm_turn_error(&format!("Connection refused. {text}")),
-        calm_turn_error("Connection refused")
-    );
 }
 
 #[test]
@@ -1731,6 +1716,8 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     changes: None,
                     cut_message: None,
                     cut_answer: None,
+                    failure: None,
+                    retry: None,
                     videos: Vec::new(),
                     steered: Vec::new(),
                     queued: Vec::new(),
@@ -1943,6 +1930,8 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     changes: None,
                     cut_message: None,
                     cut_answer: None,
+                    failure: None,
+                    retry: None,
                     videos: Vec::new(),
                     steered: Vec::new(),
                     queued: Vec::new(),
@@ -2496,6 +2485,8 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     changes: None,
                     cut_message: None,
                     cut_answer: None,
+                    failure: None,
+                    retry: None,
                     videos: Vec::new(),
                     steered: Vec::new(),
                     queued: Vec::new(),
@@ -3756,6 +3747,8 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         steered: Vec::new(),
         queued: Vec::new(),
@@ -5245,11 +5238,6 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     state.apply(second_offer, true);
     assert_eq!(state.models().len(), 2);
     assert_eq!(state.models()[1].id, "other/tiny");
-
-    assert_eq!(
-        calm_turn_error("Unable to connect. Is the computer able to access the url?"),
-        "Could not reach the Model right now. Check your connection and try again."
-    );
 
     let unsupported = parse_agent_event(&serde_json::json!({
         "event": "models",
@@ -8638,6 +8626,8 @@ fn turn_timeline_interleaves_compactions_thoughts_bursts_prose_and_steers() {
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         state: TurnState::Done,
         started: Some(10),
@@ -9015,6 +9005,8 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
         changes: None,
         cut_message: None,
         cut_answer: None,
+        failure: None,
+        retry: None,
         videos: Vec::new(),
         state: TurnState::Done,
         started: Some(10),
@@ -9274,6 +9266,8 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             changes: None,
                             cut_message: None,
                             cut_answer: None,
+                            failure: None,
+                            retry: None,
                             videos: Vec::new(),
                             state: TurnState::Done,
                             started: Some(1),

@@ -116,54 +116,6 @@ pub(crate) fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn contains_word(haystack: &str, needle: &str) -> bool {
-    let bytes = haystack.as_bytes();
-    let mut start = 0;
-    while let Some(pos) = haystack[start..].find(needle) {
-        let abs = start + pos;
-        let end = abs + needle.len();
-        let before_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
-        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
-        if before_ok && after_ok {
-            return true;
-        }
-        start = abs + needle.len();
-    }
-    false
-}
-
-fn is_network_error(lower: &str) -> bool {
-    lower.contains("econnrefused")
-        || lower.contains("enotfound")
-        || lower.contains("eai_again")
-        || lower.contains("enetunreach")
-        || lower.contains("ehostunreach")
-        || lower.contains("ehostdown")
-        || lower.contains("etimedout")
-        || lower.contains("econnreset")
-        || lower.contains("fetch failed")
-        || lower.contains("connection error")
-        || lower.contains("connect timeout")
-        || lower.contains("socket hang up")
-        || lower.contains("network error")
-        || lower.contains("network unreachable")
-        || lower.contains("host unreachable")
-        || lower.contains("connection refused")
-        || lower.contains("could not connect")
-        || lower.contains("unable to connect")
-}
-
-fn is_auth_error(lower: &str) -> bool {
-    contains_word(lower, "401")
-        || contains_word(lower, "403")
-        || contains_word(lower, "unauthorized")
-        || lower.contains("authentication_error")
-        || lower.contains("api key not valid")
-        || lower.contains("invalid api key")
-        || lower.contains("authentication failed")
-        || lower.contains("authentication required")
-}
-
 /// Computes the composer contents after `Sent` acknowledges `submitted`.
 pub(crate) fn draft_after_send(current: &str, submitted: &str) -> Option<String> {
     if current == submitted {
@@ -175,7 +127,7 @@ pub(crate) fn draft_after_send(current: &str, submitted: &str) -> Option<String>
     }
 }
 
-/// Maps raw network or provider failure diagnostics into calm, person-facing copy.
+/// The harness's own message, without the protocol's prefix and without the names of Lever's parts.
 pub(crate) fn calm_turn_error(raw: &str) -> String {
     let trimmed = raw.trim();
     let stripped = if trimmed
@@ -186,17 +138,7 @@ pub(crate) fn calm_turn_error(raw: &str) -> String {
     } else {
         trimmed
     };
-    if crowbar_protocol::lever::is_instance_sign_in_hint(stripped) {
-        return stripped.to_string();
-    }
     let lower = stripped.to_ascii_lowercase();
-    if is_network_error(&lower) {
-        return "Could not reach the Model right now. Check your connection and try again.".into();
-    }
-    if is_auth_error(&lower) {
-        return "The Model refused the current sign-in. Use /sign-in here or run `crowbar-agent login --harness ID` with this instance’s ID."
-            .into();
-    }
     if lower.contains("lever is restarting") {
         return "The Agent is restarting after a settings change; try again once active turns finish.".into();
     }

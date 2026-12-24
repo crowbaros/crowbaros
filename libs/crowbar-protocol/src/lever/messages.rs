@@ -279,6 +279,8 @@ pub enum ClientRequest {
         expected_start: Option<Box<ProjectStart>>,
         thread: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry: Option<super::SendRetry>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1302,10 +1304,18 @@ pub enum Event {
         turn: u64,
         #[serde(default = "default_failed_message")]
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure: Option<super::TurnFailure>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry: Option<super::RetryOffer>,
     },
     Interrupted {
         thread: String,
         turn: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure: Option<super::TurnFailure>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry: Option<super::RetryOffer>,
     },
     /// A wait was set, came, was held or lifted, or ended. `state` is
     /// `waiting`, `held`, or `ended`; an ended wait says `why`: `came`,

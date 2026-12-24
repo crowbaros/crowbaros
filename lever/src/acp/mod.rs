@@ -52,7 +52,7 @@ pub(crate) mod testing {
 
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    Departing, EffortSelector, EffortTarget, ExternalSession, FirstTitleTiming, GuidanceFiles, Harness,
+    Departing, EffortSelector, EffortTarget, ExternalSession, Failure, FirstTitleTiming, GuidanceFiles, Harness,
     HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
     InstructionChannel,
 };
@@ -187,7 +187,8 @@ pub(super) struct PromptCalls {
     stopping: bool,
     worker_statuses: HashMap<String, ToolCallStatus>,
     empty_calls: HashSet<String>,
-    cancel_reason: Option<String>,
+    cancel_reason: Option<Failure>,
+    notice: Option<Failure>,
 }
 
 pub(super) enum PendingRpc {

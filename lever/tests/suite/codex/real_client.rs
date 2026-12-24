@@ -24,17 +24,12 @@ impl Drop for Model {
     }
 }
 
-/// An instance named `real` whose Model makes `calls`. It has a home of
-/// its own and no account. Its proxy points at a closed port, which keeps
-/// what Codex fetches over HTTP on this machine.
-fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
-    let program = std::env::var("CROWBAR_CODEX").expect("set CROWBAR_CODEX to the program");
-    let style = if model == CODE_MODE { "code-mode" } else { "plain" };
+fn start_model(args: &[&str]) -> (Model, String) {
     let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/codex/responses_stub.py");
     let mut server = Model(
         Command::new("/usr/bin/python3")
             .arg(stub)
-            .args([style, &calls.to_string()])
+            .args(args)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -43,6 +38,16 @@ fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
     BufReader::new(server.0.stdout.take().unwrap())
         .read_line(&mut port)
         .unwrap();
+    (server, port.trim().to_owned())
+}
+
+/// An instance named `real` whose Model makes `calls`. It has a home of
+/// its own and no account. Its proxy points at a closed port, which keeps
+/// what Codex fetches over HTTP on this machine.
+fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
+    let program = std::env::var("CROWBAR_CODEX").expect("set CROWBAR_CODEX to the program");
+    let style = if model == CODE_MODE { "code-mode" } else { "plain" };
+    let (server, port) = start_model(&[style, &calls.to_string()]);
     let home = dir.join("real");
     fs::create_dir(&home).unwrap();
     fs::write(
@@ -57,11 +62,10 @@ enabled = false
 
 [model_providers.scripted]
 name = "Scripted"
-base_url = "http://127.0.0.1:{}/v1"
+base_url = "http://127.0.0.1:{port}/v1"
 wire_api = "responses"
 requires_openai_auth = false
-"#,
-            port.trim()
+"#
         ),
     )
     .unwrap();
@@ -478,6 +482,132 @@ fn real_codex_tells_its_model_the_persons_instructions_and_each_change_on_resume
         ["The person's earlier instructions for this thread no longer apply."],
         "{third:?}"
     );
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_that_cannot_reach_its_model_ends_the_turn_with_the_cause() {
+    let dir = TempDir::new();
+    let (model, instance) = real_codex(&dir.0, PLAIN_CALLS, &json!([]));
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    drop(model);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"Look around"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, sent["thread"].as_str().unwrap(), 1);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["event"], "failed", "{events:?}");
+    assert_eq!(failed["failure"]["cause"], "unreachable", "{failed}");
+    assert_eq!(failed["retry"], json!({}), "{failed}");
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_that_loses_its_model_ends_the_turn_though_a_command_keeps_printing() {
+    let dir = TempDir::new();
+    let command = "for i in $(seq 60); do echo tick $i; sleep 1; done";
+    let calls = json!([{"native":true,"name":"exec_command","arguments":{"cmd":command,"yield_time_ms":1000}}]);
+    let (model, instance) = real_codex(&dir.0, PLAIN_CALLS, &calls);
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"Serve it"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    read_until(&mut peer, |event| event["event"] == "act-output");
+    drop(model);
+    let events = turn_events(&mut peer, sent["thread"].as_str().unwrap(), 1);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["event"], "failed", "{events:?}");
+    assert_eq!(failed["failure"]["cause"], "unreachable", "{failed}");
+    assert!(failed["retry"]["ask"].as_str().unwrap().contains("tick $i"), "{failed}");
+}
+
+fn with_helpers(name: &str, arguments: &Value) -> Value {
+    json!({"native":true,"namespace":"multi_agent_v1","name":name,"arguments":arguments})
+}
+
+fn real_codex_with_a_helper(then: &[Value], comes_back: bool) {
+    let mut calls = vec![with_helpers("spawn_agent", &json!({"message":"Keep looking"}))];
+    calls.extend_from_slice(then);
+    let calls = json!(calls);
+    let dir = TempDir::new();
+    let (model, instance) = real_codex(&dir.0, PLAIN_CALLS, &calls);
+    let config = fs::read_to_string(dir.0.join("real/config.toml")).unwrap();
+    let port = config.split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap();
+    let lever = start_with_instances(&dir.0, vec![instance]);
+    let mut peer = handshake(&lever.person);
+    ready(&mut peer, &dir.0);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":dir.0,"instance":"real","model":PLAIN_CALLS,"text":"Ask a helper"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let mut watcher = handshake(&lever.person);
+    wait_within(PATIENCE, "the helper and the next act to start", || {
+        let turn = resume(&mut watcher, thread)["turns"][0].clone();
+        turn["subagents"][0]["state"] == "working" && turn["acts"].as_array().is_some_and(|acts| acts.len() > 1)
+    });
+    drop(model);
+    let mut helper = Value::Null;
+    wait_within(PATIENCE, "the helper to end", || {
+        helper = resume(&mut watcher, thread)["turns"][0]["subagents"][0].clone();
+        helper["state"] != "working"
+    });
+    let model = comes_back.then(|| start_model(&["plain", &calls.to_string(), port]));
+    peer.set_read_timeout(Some(PATIENCE)).unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    let ended = events.last().unwrap();
+    drop(model);
+    if comes_back {
+        assert_eq!(ended["event"], "done", "{events:?}");
+        assert_eq!(helper["state"], "failed", "{helper}");
+        assert!(
+            helper["error"].as_str().unwrap().contains("waiting for the network"),
+            "{helper}"
+        );
+        assert_eq!(resume(&mut watcher, thread)["turns"][0]["subagents"][0], helper);
+    } else {
+        assert_eq!(ended["failure"]["cause"], "unreachable", "{events:?}");
+        let again = json!({"op":"send","thread":thread,"text":"","retry":{"turn":1,"repeat":true}});
+        assert_eq!(call(&mut peer, again)["turn"], 2);
+    }
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_that_loses_its_model_ends_its_helper_too_and_can_try_again() {
+    let command = json!({"cmd":"sleep 60","yield_time_ms":3000});
+    real_codex_with_a_helper(
+        &[json!({"native":true,"name":"exec_command","arguments":command})],
+        false,
+    );
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_answers_though_its_helper_lost_the_network_meanwhile() {
+    let command = json!({"cmd":"sleep 28","yield_time_ms":30000});
+    real_codex_with_a_helper(
+        &[json!({"native":true,"name":"exec_command","arguments":command})],
+        true,
+    );
+}
+
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_that_waits_again_for_a_helper_that_lost_the_network_leaves_it_failed() {
+    let wait = |time: u64| with_helpers("wait_agent", &json!({"targets":["HELPER"],"timeout_ms":time}));
+    let close = with_helpers("close_agent", &json!({"target":"HELPER"}));
+    real_codex_with_a_helper(&[wait(20000), wait(10000)], true);
+    real_codex_with_a_helper(&[wait(20000), close], true);
 }
 
 #[test]
