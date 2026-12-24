@@ -3728,8 +3728,15 @@ the code still gives.
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 `Workflow`, `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
-do. `Rust` shares Lever's tests between runners of their own, and `Interface` tests
-Viewer on one. The other leg of each job lints every crate and saves the build cache.
+do. `Rust` shares Lever's tests between runners of their own, and `Crates` lints
+every crate and saves the build cache. `Interface` starts only the legs a change needs:
+
+| Leg | What it runs |
+| --- | --- |
+| `Lint` | Clippy on every app, the apps that build without GPUI, and on `main` the build cache |
+| `Apps` | The tests of every app but the shell and Viewer |
+| `Shell`, `Viewer` | The tests of that one app |
+| `Desktop` | The saved appearance and spelling checks |
 
 [`Harness releases`](../.github/workflows/harnesses.yml) runs every day, apart
 from CI. It tests Lever on the latest release of each harness and reports what

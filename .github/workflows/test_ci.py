@@ -127,7 +127,9 @@ class Changes(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()) as log:
                 classify.main()
             self.log = log.getvalue()
-        return dict(line.split('=', 1) for line in self.output.read_text().splitlines())
+        outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
+        self.interface_legs = json.loads(outputs.pop('interface_legs'))
+        return outputs
 
     def test_docs_alone_need_no_job(self):
         head = self.commit({
@@ -163,8 +165,8 @@ class Changes(unittest.TestCase):
                 self.assertEqual(self.needs(base=before, head=head)['saved_appearance'], 'false')
                 before = head
         workflow = WORKFLOW.read_text()
-        self.assertIn("if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true'", workflow)
-        self.assertIn("if: matrix.suite == 'Apps' && needs.changes.outputs.saved_appearance == 'true'", workflow)
+        self.assertIn("if: needs.changes.outputs.interface_legs != '[]'", workflow)
+        self.assertIn("if: matrix.suite == 'Desktop' && needs.changes.outputs.saved_appearance == 'true'", workflow)
         self.assertIn(f'python3 {driver} --interface-packages', step_script('Check saved appearance'))
 
     def test_desktop_spelling_runs_for_its_participants_and_inputs(self):
@@ -185,8 +187,7 @@ class Changes(unittest.TestCase):
                 before = head
         workflow = WORKFLOW.read_text()
         self.assertIn("spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}", workflow)
-        self.assertIn("|| needs.changes.outputs.spelling_desktop == 'true'", workflow)
-        self.assertIn("if: matrix.suite == 'Apps' && needs.changes.outputs.spelling_desktop == 'true'", workflow)
+        self.assertIn("if: matrix.suite == 'Desktop' && needs.changes.outputs.spelling_desktop == 'true'", workflow)
         self.assertIn(f'python3 {driver} --interface-packages', step_script('Check desktop spelling'))
 
     def test_the_root_license_runs_the_theme_notice_checks_and_their_dependents(self):
@@ -783,9 +784,8 @@ class Changes(unittest.TestCase):
 
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        self.assertIn("(github.event_name != 'pull_request' || contains(format(' {0} ', "
-                      "needs.changes.outputs.interface_packages), ' crowbaros-viewer ')) "
-                      """&& '["Apps", "Viewer"]' || '["Apps"]'""", job)
+        self.assertIn('suite: ${{ fromJSON(needs.changes.outputs.interface_legs) }}', job)
+        self.assertIn("- name: Test Interface\n        if: matrix.suite == 'Apps' || matrix.suite == 'Shell'\n", job)
         self.assertIn('fail-fast: false', job)
         self.assertIn("- name: Test Viewer\n        if: matrix.suite == 'Viewer'\n", job)
         packages = ['crowbar-ui', 'crowbaros-shell', 'crowbaros-viewer']
@@ -805,30 +805,74 @@ class Changes(unittest.TestCase):
         }
         """
 
-        def ran(step, affected, event='pull_request'):
+        def ran(step, affected, event='pull_request', suite=''):
             env = dict(os.environ, EVENT=event, AFFECTED=affected, INTERFACE_PACKAGES_ALL=' '.join(packages),
-                       METADATA=json.dumps({'packages': targets}))
+                       SUITE=suite, METADATA=json.dumps({'packages': targets}))
             return subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + step_script(step)], cwd=REPO_ROOT,
                                   env=env, text=True, check=True, capture_output=True).stdout.splitlines()
 
-        def selected(affected, event='pull_request'):
-            argv = ran('Test Interface', affected, event)
+        def selected(suite, affected, event='pull_request'):
+            argv = ran('Test Interface', affected, event, suite)
             prefix = ['test', '--locked', '--all-features', *all_packages]
             self.assertEqual(argv[:len(prefix)], prefix)
             return argv[len(prefix):]
 
-        only_shell = ['--bin', shell, '--lib', '--test', 'masks']
-        every = ['--bin', shell, '--example', 'drawn', '--lib', '--test', 'masks']
-        self.assertEqual(selected(shell), only_shell)
-        self.assertEqual(selected(f'{shell} {viewer}'), only_shell)
-        self.assertEqual(selected(' '.join(packages)), every)
+        shells = ['--bin', shell, '--lib', '--test', 'masks']
+        apps = ['--example', 'drawn', '--lib', '--test', 'masks']
+        for affected in (shell, f'{shell} {viewer}', ' '.join(packages)):
+            self.assertEqual(selected('Shell', affected), shells)
+        self.assertEqual(selected('Apps', ' '.join(packages)), apps)
         for event in ('push', 'schedule'):
-            self.assertEqual(selected(shell, event), every)
-            self.assertEqual(selected('', event), every)
-        self.assertEqual(ran('Test Interface', viewer), ['Only Viewer changed, and its suite runs apart.'])
+            for affected in (shell, ''):
+                self.assertEqual(selected('Shell', affected, event), shells)
+                self.assertEqual(selected('Apps', affected, event), apps)
+        with self.assertRaises(subprocess.CalledProcessError):
+            ran('Test Interface', viewer, suite='Apps')
         argv = ran('Test Viewer', viewer)
         self.assertEqual(argv[:4 + len(all_packages)], ['nextest', 'run', '--locked', '--all-features', *all_packages])
         self.assertEqual(argv[4 + len(all_packages):][:3], ['--bin', viewer, '--no-fail-fast'])
+
+    def test_the_classifier_starts_only_the_interface_legs_with_something_to_do(self):
+        gpui = classify.load_workspace_graph(REPO_ROOT)[2]
+        apart = {'Shell': {'crowbaros-shell'}, 'Viewer': {'crowbaros-viewer'}}
+        apart['Apps'] = gpui - apart['Shell'] - apart['Viewer']
+        pick = random.Random(20261224)
+        for _ in range(300):
+            packages = set(pick.sample(sorted(gpui), pick.randrange(len(gpui) + 1)))
+            appearance, spelling = pick.random() < 0.5, pick.random() < 0.5
+            outputs = {'interface_packages': ' '.join(sorted(packages)),
+                       'saved_appearance': str(appearance).lower(), 'spelling_desktop': str(spelling).lower()}
+            legs = classify.interface_legs(outputs, 'pull_request')
+            self.assertEqual({leg for leg in legs if leg in apart}, {leg for leg, tests in apart.items() if tests & packages})
+            self.assertEqual('Lint' in legs, bool(packages))
+            self.assertEqual('Desktop' in legs, appearance or spelling)
+            for event in ('push', 'schedule'):
+                whole = ['Lint', 'Apps', 'Shell', 'Viewer', *(['Desktop'] if appearance or spelling else [])]
+                self.assertEqual(classify.interface_legs(outputs, event),
+                                 whole if packages or appearance or spelling else [])
+        self.needs(base=self.first, head=self.commit({'README.md': 'x'}))
+        self.assertEqual(self.interface_legs, [])
+        self.needs(base=self.first, head=self.commit({'apps/files/src/main.rs': 'a change'}))
+        self.assertEqual(self.interface_legs, ['Lint', 'Apps'])
+
+    def test_main_caches_every_interface_build_the_legs_restore(self):
+        job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
+        guard = ("if: matrix.suite == 'Lint' && github.event_name != 'pull_request' "
+                 "&& steps.cache.outputs.cache-hit != 'true'\n")
+        steps = ['Build what the desktop checks run', 'Prepare the Interface cache', 'Save Cargo cache']
+        for name in steps:
+            self.assertIn(f'- name: {name}\n        {guard}', job)
+        self.assertEqual(sorted(steps, key=job.index), steps)
+        self.assertIn('cargo test --locked --all-features "${args[@]}" --no-run\n', step_script(steps[1]))
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / 'cargo').write_text(f'#!/bin/sh\necho "$*" >> {temp}/asked\n')
+            (Path(temp) / 'cargo').chmod(0o755)
+            env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}", INTERFACE_PACKAGES_ALL='crowbar-ui crowbaros-shell')
+            subprocess.run(['bash', '-e', '-c', step_script(steps[0])], cwd=REPO_ROOT, env=env, check=True)
+            asked = (Path(temp) / 'asked').read_text().splitlines()
+        self.assertEqual([line.split()[0] for line in asked], ['test', 'build', 'test'])
+        for line in asked:
+            self.assertIn('-p crowbar-ui', line)
 
     def test_transfer_engine_changes_run_the_service_without_the_desktop_apps(self):
         head = self.commit({'libs/crowbar-transfer/src/writer.rs': 'pub fn ok() {}\n'})
@@ -1022,7 +1066,7 @@ class Changes(unittest.TestCase):
 
     def test_only_main_clears_incompatible_workspace_builds_before_rebuilding_interface(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        guard = ("if: matrix.suite == 'Apps' && github.event_name != 'pull_request' "
+        guard = ("if: matrix.suite == 'Lint' && github.event_name != 'pull_request' "
                  "&& steps.cache.outputs.cache-hit != 'true' "
                  "&& steps.cache.outputs.cache-matched-key != '' && steps.align.outputs.reuse != 'true'")
         clean = 'run: cargo clean --workspace --locked'
