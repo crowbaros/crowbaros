@@ -3612,9 +3612,10 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 
 ### The CI classifier
 
-Every `What changed` job runs the [workflow tests](../.github/workflows/test_ci.py)
-before [`classify.py`](../.github/workflows/classify.py) reads the root
-workspace's manifests and selects jobs. A missing entry for a file read by
+Every run checks the [workflow tests](../.github/workflows/test_ci.py) in
+`Workflow`. Beside it, `What changed` runs
+[`classify.py`](../.github/workflows/classify.py), which reads the root
+workspace's manifests and selects the other jobs. A missing entry for a file read by
 another crate can therefore fail the run that introduces the reader.
 
 - **Fixtures run both ends.** CI's classifier names the crates that read each
@@ -3658,7 +3659,7 @@ another crate can therefore fail the run that introduces the reader.
   selects `verify_packages` when one of those crates, any dependency it builds
   on, or `verify.py` changes, and on weekly or full runs. See the
   [formal verification guide](development/formal-verification.md).
-- **Documentation changes** run only `What changed` and `CI passed` unless
+- **Documentation changes** run only `What changed`, `Workflow` and `CI passed` unless
   the files are inputs to code or tests. For example, `LICENSE` runs the
   theme checks and their dependents. Shipped skills run `Lab scripts` and
   select the boot check on `main`.
@@ -3733,7 +3734,7 @@ python3 -m unittest discover -s .github/workflows -p "test_*.py"
 the code still gives.
 
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
-`Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
+`Workflow`, `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, `Verify`, and,
 on `main` alone, `Base boots`. `CI passed` passes when the jobs a change needs
 do. `Rust` tests Lever on a runner of its own, and `Interface` does the same for
 Viewer. The other leg of each job lints every crate and saves the build cache.
