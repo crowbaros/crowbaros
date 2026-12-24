@@ -331,7 +331,9 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             let explanation = crate::harness::review_failure::explanation(
                 reason.as_deref(),
                 failure.as_ref(),
-                retry.as_ref().filter(|_| last_start_failed),
+                retry
+                    .as_ref()
+                    .filter(|retry| last_start_failed && retry.attempt >= retry.limit),
                 r.get("checked_folder")?,
                 r.get("never_sent")?,
             );

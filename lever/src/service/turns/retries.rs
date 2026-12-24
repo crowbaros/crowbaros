@@ -104,6 +104,10 @@ impl Service {
             "after its assignment could not start",
             log,
         );
+        self.cancel_prompt_check(thread, turn);
+        self.forget_changes(thread, turn, log);
+        self.catalog.forget_pending_effort(thread);
+        self.catalog.mode_settled(thread);
         let NextStart::Waits(start) = next else {
             return AfterFailure::Spent(broadcasts);
         };
@@ -114,10 +118,6 @@ impl Service {
             active.heard_before_prompt = false;
             active.instructions = SessionStart::default();
         }
-        self.cancel_prompt_check(thread, turn);
-        self.forget_changes(thread, turn, log);
-        self.catalog.forget_pending_effort(thread);
-        self.catalog.mode_settled(thread);
         broadcasts.extend(self.record().task_changed(thread, turn, log));
         AfterFailure::StartsAgain(broadcasts)
     }

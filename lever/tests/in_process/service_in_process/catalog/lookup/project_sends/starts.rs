@@ -303,23 +303,6 @@ fn a_harness_that_lever_gave_up_on_does_not_start_again() {
 }
 
 #[test]
-fn a_harness_turned_off_while_an_assignment_waits_does_not_start_again() {
-    let mut run = Started::new(PAUSE);
-    run.exit();
-    let mut instance = run.person(&json!({"op":"instances"}))["instances"][0].clone();
-    instance["enabled"] = json!(false);
-    let changed = run.person(&json!({"op":"update-instance","instance":instance}));
-    assert_eq!(changed["reply"], "instance", "{changed}");
-    let spawned = run.handle.spawns();
-    run.wait_out();
-    let task = run.task();
-    assert_eq!(task["state"], "failed", "{task}");
-    assert!(task["error"].as_str().unwrap().contains("became unavailable"), "{task}");
-    assert_eq!(run.handle.spawns(), spawned);
-    run.stays_closed("turned off");
-}
-
-#[test]
 fn a_start_that_is_refused_ends_the_task_with_its_own_cause() {
     let mut run = Started::new(PAUSE);
     run.exit();
@@ -336,18 +319,31 @@ fn a_start_that_is_refused_ends_the_task_with_its_own_cause() {
 }
 
 #[test]
-fn a_harness_that_may_no_longer_take_tasks_does_not_start_again() {
-    let mut run = Started::new(PAUSE);
-    run.exit();
-    let changed = run.person(&json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fake"]}}));
-    assert_eq!(changed["reply"], "ok", "{changed}");
-    let spawned = run.handle.spawns();
-    run.wait_out();
-    let task = run.task();
-    assert_eq!(task["state"], "failed", "{task}");
-    assert!(
-        task["error"].as_str().unwrap().contains("Delegation is disabled"),
-        "{task}"
-    );
-    assert_eq!(run.handle.spawns(), spawned);
+fn a_harness_the_person_turns_off_during_the_wait_does_not_start_and_the_task_says_so() {
+    for reason in StartFailure::KNOWN {
+        for delegation in [false, true] {
+            let mut run = Started::new(PAUSE);
+            run.fail_session(Failure::passing("The start failed.", reason.clone()));
+            let mut instance = run.person(&json!({"op":"instances"}))["instances"][0].clone();
+            instance["enabled"] = json!(false);
+            let (request, expected) = if delegation {
+                let off = json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fake"]}});
+                (off, "Delegation is disabled")
+            } else {
+                (
+                    json!({"op":"update-instance","instance":instance}),
+                    "became unavailable",
+                )
+            };
+            let changed = run.person(&request);
+            assert_ne!(changed["reply"], "error", "{changed}");
+            let spawned = run.handle.spawns();
+            run.wait_out();
+            let task = run.task();
+            assert_eq!(task["state"], "failed", "{task}");
+            assert!(task["error"].as_str().unwrap().contains(expected), "{reason} {task}");
+            assert_eq!(run.handle.spawns(), spawned);
+            run.stays_closed("turned off");
+        }
+    }
 }

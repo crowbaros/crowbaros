@@ -1391,10 +1391,10 @@ impl Parent {
 
     fn must_ask(&mut self, key: &str, assignments: Value, answer: &str) -> Value {
         let call = delegate_call(&self.auth, key, assignments);
-        self.asks_for(key, &call, answer)
+        self.asks_for(key, &call, answer).1
     }
 
-    fn asks_for(&mut self, key: &str, call: &Value, answer: &str) -> Value {
+    fn asks_for(&mut self, key: &str, call: &Value, answer: &str) -> (String, Value) {
         let before = task_count(&self.db);
         let ask = self.svc.handle_request(2, false, true, call, &mut self.log);
         assert!(ask.reply.is_none(), "{key}: {:?}", ask.reply);
@@ -1405,7 +1405,7 @@ impl Parent {
             .unwrap()
             .message;
         assert_eq!(card["title"], "Replace requested delegate", "{key}: {card}");
-        let detail = card["detail"].as_str().unwrap();
+        let detail = card["detail"].as_str().unwrap().to_owned();
         assert!(
             detail.starts_with("Requested: Review Codex · gpt-5.4 · high\nProposed: "),
             "{key}: {detail}"
@@ -1416,7 +1416,8 @@ impl Parent {
         let reply = project_reply(&mut self.svc, &mut self.log, 2);
         assert_eq!(reply["ok"], answer == "once", "{key}: {reply}");
         assert_eq!(task_count(&self.db), before + i64::from(answer == "once"));
-        serde_json::from_str(reply["text"].as_str().unwrap()).unwrap_or_default()
+        let receipt = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap_or_default();
+        (detail, receipt)
     }
 
     fn child_ends(&mut self, receipt: &Value, outcome: TurnOutcome) {
@@ -1483,9 +1484,14 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     let mut mixed = target("gpt-5.4");
     mixed.as_array_mut().unwrap().push(target("gpt-5.4-mini")[0].clone());
     parent.must_ask("mixed", mixed, "no");
-    let mut desktop = delegate_call(&parent.auth, "desktop", target("gpt-5.4"));
-    desktop["arguments"]["desktop"] = json!({});
-    parent.asks_for("desktop", &desktop, "no");
+    for model in ["gpt-5.4", "gpt-5.4-mini"] {
+        let mut desktop = delegate_call(&parent.auth, model, target(model));
+        desktop["arguments"]["desktop"] = json!({});
+        let detail = parent.asks_for(model, &desktop, "no").0;
+        let proposed =
+            format!("Proposed: A desktop task with its own windows and input (review-codex · {model} · high)");
+        assert!(detail.contains(&proposed), "{detail}");
+    }
 
     let again = parent.gives("again", target("gpt-5.4"));
     assert_eq!(parent.chose(&again), Some(true));

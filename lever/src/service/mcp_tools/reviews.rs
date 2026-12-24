@@ -440,7 +440,7 @@ impl Service {
                                 .collect::<Vec<_>>()
                                 .join(", "),
                             proposed: if desktop {
-                                DESKTOP_WORK.into()
+                                format!("{DESKTOP_WORK} ({})", proposed_targets(&request.assignments))
                             } else {
                                 proposed_targets(&request.assignments)
                             },

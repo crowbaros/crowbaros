@@ -3138,8 +3138,8 @@ thread where the adapter can read it. A [Stop](#stop), a
 [group Stop](#stop-group), `cancel_task` and archiving end the task without
 another start. Turning off the harness or its delegation fails the task. So
 does making a work or desktop child independent, since it needs its parent. A
-restart holds the task as `unsent`. If the person resumes it, its starts
-count afresh and `retry` goes away.
+restart holds the task as `unsent`. If the person resumes it, `retry` goes
+away and Lever doesn't start it again by itself.
 
 From the first failed start on, the task carries `retry`:
 
