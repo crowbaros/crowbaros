@@ -174,7 +174,7 @@ fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
 fn discuss_the_draft([draft, examples]: [&str; 2]) {
     let dir = TempDir::new();
     let assignment = |brief: &str, purpose: &str, access: &str| json!({"instance":"fixture","model":"fixture","effort":"high","brief":brief,"purpose":purpose,"access":access});
-    let request = json!({"key":"draft","purpose":"Review the draft","messages":true,"assignments":[
+    let request = json!({"key":"draft","purpose":"Review the draft","report":"group","messages":true,"assignments":[
         assignment("Check the draft.", "Draft", draft),
         assignment("Count the examples.", "Examples", examples)
     ]});
