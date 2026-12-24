@@ -630,10 +630,13 @@ deleted.
 One Lever runs for each state directory. Before it opens its log, its
 `running` marker, its database, or its sockets, Lever takes an exclusive
 `flock(2)` on `<state>/lock` and holds it until it exits. A second Lever started
-on the same state directory finds the lock held, says so on standard error, and
-exits with status `1`, leaving the first one's sockets and state alone. The
-kernel drops the lock when Lever dies, so a Lever started after a kill takes it,
-clears the surface and person sockets left behind, and logs the restart.
+on the same state directory finds the lock held, waits up to a second for it,
+says so on standard error, and exits with status `1`, leaving the first one's
+sockets and state alone. The wait is there because a child that a killed Lever
+was just starting can hold the lock for a moment longer. The kernel drops the
+lock once Lever and any such child let go of it, so a Lever started after a kill
+takes it, clears the surface and person sockets left behind, and logs the
+restart.
 
 Told to stop (`SIGTERM` or `SIGINT`), Lever closes its peer connections, stops
 any running harness child and waits for it to be gone, marks any turn still
