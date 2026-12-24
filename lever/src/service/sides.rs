@@ -50,9 +50,11 @@ pub(super) fn limited(mode: &str, ceiling: &str) -> Option<String> {
     }
 }
 
-/// The mode `held` when it is within the thread's own as well as its parent's.
-fn within_both(own: &str, held: String) -> Option<String> {
-    within(&held, own).then_some(held)
+/// The mode `held` when it keeps to the thread's own as well as its parent's.
+/// A Side that never asked may start to. No thread stops asking.
+fn keeps_to_both(own: &str, held: String, work: bool) -> Option<String> {
+    let never_asked = || AccessMode::parse(own).is_some_and(|own| own.review == Review::Never);
+    (within(&held, own) || !work && never_asked()).then_some(held)
 }
 
 /// What a thread gets when no mode is within both its own and its parent's. It
@@ -143,7 +145,9 @@ impl Service {
     /// the person first from then on.
     pub(super) fn mode_alone(&self, link: &SideLink) -> String {
         match self.held_mode(link) {
-            Ok(held) => return within_both(&link.own_mode, held).unwrap_or_else(|| reads_and_asks(&link.own_mode)),
+            Ok(held) => {
+                return keeps_to_both(&link.own_mode, held, link.work).unwrap_or_else(|| reads_and_asks(&link.own_mode));
+            }
             Err(_) if !link.work => return link.mode.clone(),
             Err(_) => {}
         }
@@ -156,7 +160,7 @@ impl Service {
         self.parent_instance(link)
             .filter(|parent| self.matches_parent(link, parent))
             .and_then(|_| limited(&link.mode, &ceiling))
-            .and_then(|held| within_both(&link.mode, held))
+            .and_then(|held| keeps_to_both(&link.mode, held, link.work))
             .unwrap_or_else(|| reads_and_asks(&link.mode))
     }
 
@@ -252,7 +256,7 @@ impl Service {
         if !link.works_beside() {
             return Ok(link.own_mode.clone());
         }
-        within_both(&link.own_mode, self.held_mode(link)?).ok_or_else(|| {
+        keeps_to_both(&link.own_mode, self.held_mode(link)?, link.work).ok_or_else(|| {
             refused(if link.work {
                 CHILD_ASKS_OTHERWISE
             } else {
@@ -397,7 +401,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::super::thread_access::within;
-    use super::{known, limited, reads_and_asks, while_planning, within_both};
+    use super::{keeps_to_both, known, limited, reads_and_asks, while_planning};
     use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, Review, WriteScope};
 
     fn modes() -> Vec<String> {
@@ -428,20 +432,21 @@ mod tests {
     fn a_thread_never_stops_asking_because_its_parent_changed() {
         let modes = modes();
         for own in &modes {
+            let never_asked = AccessMode::parse(own).is_some_and(|mode| mode.review == Review::Never);
             let same_words = |other: &&String| AccessMode::parse(other).is_some() == AccessMode::parse(own).is_some();
             for ceiling in modes.iter().filter(same_words) {
                 let held = limited(own, ceiling).unwrap();
                 let common = modes.iter().any(|mode| within(mode, own) && within(mode, ceiling));
-                let kept = within_both(own, held);
-                assert_eq!(kept.is_some(), common, "{own} {ceiling} {kept:?}");
-                if let Some(kept) = &kept {
-                    assert!(within(kept, own) && within(kept, ceiling), "{own} {ceiling} {kept}");
-                }
+                let child = keeps_to_both(own, held.clone(), true);
+                assert_eq!(child.is_some(), common, "{own} {ceiling} {child:?}");
+                assert!(child.is_none_or(|mode| within(&mode, own) && within(&mode, ceiling)));
+                let side = keeps_to_both(own, held, false);
+                assert_eq!(side.is_some(), common || never_asked, "{own} {ceiling} {side:?}");
+                assert!(side.is_none_or(|mode| within(&mode, ceiling)), "{own} {ceiling}");
             }
             let alone = reads_and_asks(own);
             let reads = AccessMode::parse(&alone).is_none_or(|mode| mode.writes == WriteScope::ReadOnly);
             assert!(known(&alone) && reads, "{own} {alone}");
-            let never_asked = AccessMode::parse(own).is_some_and(|mode| mode.review == Review::Never);
             assert!(never_asked || within(&alone, own), "{own} {alone}");
         }
     }

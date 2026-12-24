@@ -7289,10 +7289,11 @@ the move.
 A mode the person picks in an attached child or Side holds when its parent's
 mode changes. Lever lowers the thread as far as the parent allows then, and
 raises it again when the parent can do more. Two Codex modes can differ in when
-they ask the person, so that no mode keeps to both. The thread then stays as it
-is, and Lever refuses its next message and says why, so it never stops asking
-because its parent changed. Made independent then, it only reads and still
-asks. The parent gets a [`task` event](#tasks) with the child's new mode.
+they ask the person, so that no mode keeps to both. A child then stays as it is,
+and Lever refuses its next message and says why. So does a Side that would
+stop asking. No thread stops asking because its parent changed. Made
+independent then, the thread only reads and still asks. The parent gets a
+[`task` event](#tasks) with a child's new mode.
 
 Request:
 

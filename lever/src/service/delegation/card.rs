@@ -2,7 +2,7 @@ use super::super::proposed::{Given, Proposed};
 use super::super::thread_access::acts_freely;
 use super::{ReviewRequester, Service, ThreadMeta};
 use crate::store::ReviewGroup;
-use crowbar_protocol::lever::{Assignment, DelegationWhen, TurnDelegate, full_mode_name, mode_description};
+use crowbar_protocol::lever::{AccessMode, Assignment, DelegationWhen, TurnDelegate, mode_description, mode_name};
 use std::fmt::Write as _;
 
 pub(in crate::service) struct Proposal {
@@ -59,12 +59,6 @@ impl Service {
         })
     }
 
-    pub(super) fn asks_before_delegating(&self) -> bool {
-        !self
-            .delegation_settings()
-            .is_some_and(|settings| settings.when == DelegationWhen::WheneverUseful)
-    }
-
     pub(super) fn parent_acts_freely(&self, thread: &str, parent: &ThreadMeta) -> bool {
         acts_freely(&self.access_now(thread, &parent.mode))
     }
@@ -100,7 +94,11 @@ impl Service {
                 Proposed::Start { given, chosen } => (given, chosen),
             };
             let (access, allows, why) = match given {
-                Given::Parent(mode) => (full_mode_name(mode), mode_description(mode), None),
+                Given::Parent(mode) => (
+                    AccessMode::parse(mode).map_or_else(|| mode_name(mode, &[]), AccessMode::display_name),
+                    mode_description(mode),
+                    None,
+                ),
                 Given::Limited(access, why) => (access.label().to_owned(), access.description().to_owned(), *why),
             };
             let _ = write!(text, "{}\nAccess: {access}\n{allows}", parent.cwd);
@@ -133,7 +131,9 @@ impl Service {
     pub(in crate::service) fn assignment_card(&self, proposal: &Proposal) -> Option<Card> {
         let request = &proposal.request;
         let replaced = self.replaced_choice(request);
-        let asks_first = self.asks_before_delegating();
+        let asks_first = !self
+            .delegation_settings()
+            .is_some_and(|settings| settings.when == DelegationWhen::WheneverUseful);
         let access_asks = proposal
             .members
             .iter()

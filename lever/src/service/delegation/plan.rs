@@ -289,9 +289,7 @@ impl Service {
             return Err(refused(CHANGED));
         }
         let freely = self.parent_acts_freely(&request.thread, parent);
-        if !check.allowed
-            && (self.asks_before_delegating() || proposed.iter().any(|member| member.needs_the_person(freely)))
-        {
+        if !check.allowed && proposed.iter().any(|member| member.needs_the_person(freely)) {
             return Err(refused(CHANGED));
         }
         let planning = Planning {
