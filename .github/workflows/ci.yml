@@ -365,40 +365,28 @@ jobs:
           python3 -u .github/workflows/lever_tests.py
 
       - name: Test Lever on real Codex
-        if: matrix.suite == 'Codex'
+        if: startsWith(matrix.suite, 'Codex')
         env:
+          SUITE: ${{ matrix.suite }}
           OLDEST_CODEX: 0.177.0 7bf8e24fce34ac461b4b4feb99030831ed083ee39c3a326faadf57b75eefae14
         run: |
           set -o pipefail
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           asset=$(sed -n 's/^x86_64 = "\(.*\)"$/\1/p' libs/crowbar-actions/recipes/codex.toml)
-          newest_codex=$(python3 -I .github/workflows/harnesses.py tested codex)
-          while read -r version sha; do
-            codex="$RUNNER_TEMP/codex-$version"
-            mkdir -p "$codex"
-            curl -fsSL --retry 3 "https://github.com/openai/codex/releases/download/rust-v$version/$asset" -o "$codex.tar.gz"
-            echo "$sha  $codex.tar.gz" | sha256sum -c -
-            tar -xzf "$codex.tar.gz" -C "$codex"
-            versions+=("$version")
-          done <<< "$OLDEST_CODEX"$'\n'"$newest_codex"
+          case "$SUITE" in
+            "Codex oldest") release=$OLDEST_CODEX ;;
+            "Codex newest") release=$(python3 -I .github/workflows/harnesses.py tested codex) ;;
+            *) exit 1 ;;
+          esac
+          read -r version sha <<< "$release"
+          codex="$RUNNER_TEMP/codex-$version"
+          mkdir -p "$codex"
+          curl -fsSL --retry 3 "https://github.com/openai/codex/releases/download/rust-v$version/$asset" -o "$codex.tar.gz"
+          echo "$sha  $codex.tar.gz" | sha256sum -c -
+          tar -xzf "$codex.tar.gz" -C "$codex"
           sync
-          for version in "${versions[@]}"; do
-            (
-              export CROWBAR_CODEX="$RUNNER_TEMP/codex-$version/bin/codex"
-              cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 | python3 -u .github/workflows/suite_times.py "Codex $version"
-            ) > "$RUNNER_TEMP/codex-$version.log" &
-            running+=("$!")
-          done
-          failed=()
-          for i in "${!versions[@]}"; do
-            wait "${running[i]}" || failed+=("${versions[i]}")
-            echo "Codex ${versions[i]}"
-            cat "$RUNNER_TEMP/codex-${versions[i]}.log"
-          done
-          if (( ${#failed[@]} )); then
-            echo "Failed on Codex ${failed[*]}"
-            exit 1
-          fi
+          export CROWBAR_CODEX="$codex/bin/codex"
+          cargo test --locked --all-features -p crowbar-lever --test suite -- --ignored --test-threads=1 real_codex < /dev/null 2>&1 | python3 -u .github/workflows/suite_times.py "Codex $version"
 
       - name: Prepare the Rust cache
         if: matrix.suite == 'Crates' && github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
