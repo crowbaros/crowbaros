@@ -1122,7 +1122,7 @@ and run `python3 -m unittest discover -s base`.
 
 ## Offline appearance
 
-The top-bar palette button and Theme Studio offer [44 choices in 16 families](../docs/appearance/collection.md#offline-installation).
+The top-bar palette button and Theme Studio offer [46 choices in 17 families](../docs/appearance/collection.md#offline-installation).
 Base installs the palettes, wallpaper files and notices alongside the
 local fonts and shell assets. The default is Nullkeel Dark with Signal Feather.
 

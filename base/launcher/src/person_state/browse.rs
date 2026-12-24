@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Account, appearance_paths, read_appearance};
+use super::{Account, appearance_paths, read_appearance, theme_error};
 use base64::Engine;
-use crowbar_actions::appearance::{self, ThemeFavoriteArgs, ThemeHints, catalog_fingerprint};
-use crowbar_protocol::launcher::{AccentHint, MAX_APPEARANCE_REPLY_BYTES, Reply, ThemeGuide, ThemeHint, ThemePicture};
+use crowbar_actions::appearance::{self, ThemeFavoriteArgs, ThemeMarks, catalog_fingerprint};
+use crowbar_protocol::launcher::{MAX_APPEARANCE_REPLY_BYTES, Reply, ThemeGuide, ThemeHint, ThemePicture};
 use crowbar_theme::{validate_filename, validate_slug};
 use serde_json::Value;
 
@@ -18,23 +18,13 @@ pub(crate) fn browse_themes(person: &Account) -> Result<Value, String> {
     let paths = appearance_paths(person);
     let store = paths.theme_store();
     let saved = read_appearance(&store, person.uid)?;
-    let hints = ThemeHints::read(&paths);
+    let marks = ThemeMarks::read(&store, &saved);
     let mut choices = Vec::new();
     for theme in store.list_themes().into_iter().take(128) {
-        let accents = saved.personalization().accents(&theme);
-        let accent = accents.locked.or(accents.adjustment).map(|color| {
-            let (r, g, b) = crowbar_theme::rgb_components(color.rgb());
-            AccentHint {
-                rgb: [r, g, b],
-                locked: accents.locked.is_some(),
-            }
-        });
         choices.push(ThemeHint {
-            accent,
             design: catalog_fingerprint(&theme).map_err(|error| error.message)?,
-            personal_theme: !theme.builtin,
-            favorite: hints.favorite(&theme),
-            recent_rank: hints.recent_rank(&theme),
+            favorite: marks.favorite(&theme.id),
+            recent_rank: marks.recent_rank(&theme.id),
             background: saved
                 .background_for(&theme)
                 .map(str::to_owned)
@@ -74,12 +64,8 @@ pub(crate) fn theme_thumbnail(person: &Account, id: &str, design: [u8; 32], back
     )
 }
 
-pub(crate) fn favorite_theme(person: &Account, id: String, design: [u8; 32], favorite: bool) -> Result<Value, String> {
-    let saved = appearance::favorite_theme(
-        &appearance_paths(person),
-        &ThemeFavoriteArgs { id, remove: !favorite },
-        Some(design),
-    )
-    .map_err(|_| "Cannot change favorites. Check the catalog and try again.")?;
+pub(crate) fn favorite_theme(person: &Account, id: String, favorite: bool) -> Result<Value, String> {
+    let saved = appearance::favorite_theme(&appearance_paths(person), &ThemeFavoriteArgs { id, remove: !favorite })
+        .map_err(theme_error)?;
     Ok(Reply::Accepted(saved).to_value())
 }

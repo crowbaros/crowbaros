@@ -1235,7 +1235,7 @@ class Desktop(BuildFixture):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
         opening = ' '.join(guide.read_text().split('\n## ', 1)[0].split())
-        for phrase in ('Use the Crowbar tool, not the command', '`theme_drafts`', 'Antigravity', 'hides those settings',
+        for phrase in ('Use the Crowbar tool, not the command', '`theme_list`', 'Antigravity', 'hides those settings',
                        '`unavailable`', 'names the tool to call', 'do not report them as empty'):
             self.assertIn(phrase, opening)
 
@@ -1247,16 +1247,17 @@ class Desktop(BuildFixture):
         self.assertEqual(commands, [
             ['crowbar', 'theme', 'artwork', '--json'],
             ['crowbar', 'theme', 'artwork', '--offer', '$offer', '--image', '$absolute_path', '--json'],
-            ['crowbar', 'theme', 'artwork', '--cancel', '$id'],
         ])
+        self.assertIn('`crowbar theme delete "$id" --expected-version "$version" --json`', wallpaper)
         text = ' '.join(wallpaper.split())
         for phrase in ('`generate_image`', 'native generator', 'same Harness instance', '16:9',
-                       'Lever Settings', 'ignore late results', 'private draft', 'separate choice'):
+                       'Lever Settings', 'ignore late results', 'new theme in the library', 'the desktop is unchanged',
+                       'separate choice'):
             self.assertIn(phrase, text)
         for stale in ('--harness', 'imagegen', '--prompt'):
             self.assertNotIn(stale, text)
 
-    def test_installed_guide_imports_local_and_github_colors_as_a_private_draft(self):
+    def test_installed_guide_imports_local_and_github_colors_as_a_theme_to_review(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
         section = guide.read_text().split('## Importing colors\n', 1)[1].split('\n## ', 1)[0]
@@ -1267,18 +1268,17 @@ class Desktop(BuildFixture):
             ['crowbar', 'theme', 'create', '$name', '--import', 'ghostty', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$path', '--json'],
             ['crowbar', 'theme', 'create', '$name', '--import', 'omarchy', '$repository', '--json'],
-            ['crowbar', 'theme', 'drafts', '--colors', '$id', '--json'],
-            ['crowbar', 'theme', 'preview', '--draft', '$id', '--expected-revision', '$revision', '--json'],
+            ['crowbar', 'theme', 'show', '$id', '--json'],
+            ['crowbar', 'theme', 'preview', '$id', '--json'],
             ['crowbar', 'theme', 'cancel', '$trial', '--json'],
-            ['crowbar', 'theme', 'apply', '--draft', '$id', '--expected-revision', '$revision',
-             '--expected-appearance', '$appearance', '--json'],
+            ['crowbar', 'theme', 'apply', '$id', '--json'],
         ])
-        for text in ('private draft', 'Never run', 'credits', 'Apply separately only after the person confirms',
+        for text in ('The desktop stays as it is', 'Never run', 'credits', 'Apply separately only after the person confirms',
                      '`omarchy.org/themes/`', '`themes.omarchy.org/themes/`', '`import.path`',
-                     'use that draft instead of importing again', 'even if they asked to set or install it',
+                     'use that theme instead of importing again', 'even if they asked to set or install it',
                      'Never rebuild the theme by hand',
                      'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
-                     'crowbar appearance get --json',
+                     'crowbar appearance undo --expected-revision "$revision" --json',
                      'Show the desktop roles and bright ANSI order from `import.mapping`',
                      'Never launch Ghostty or change its configuration to import colors.'):
             self.assertIn(text, ' '.join(section.split()))
@@ -3468,7 +3468,7 @@ class PortalChecks(unittest.TestCase):
                       'string:color-scheme', command)
         self.assertIn("member='SettingChanged'", command)
         # Create ~/.config/crowbaros before starting dbus-monitor when no appearance file exists yet.
-        self.assertLess(command.index('mkdir -p "$d"; dbus-monitor'), command.index('save dark'))
+        self.assertLess(command.index('mkdir -p "$d"; dbus-monitor'), command.index('save nullkeel-dark'))
 
     def test_the_schemes_apps_are_told_of(self):
         self.assertEqual(boot_checks.changes(['1', '1', '2', '1']), ['2', '1'])
@@ -3538,11 +3538,11 @@ class PortalChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             output = subprocess.check_output(
                 ['env', '-i', 'PATH=/usr/bin:/bin', f'HOME={home}', 'sh', '-ec',
-                 boot_checks.PORTAL_IN_GUEST + 'crowbar() { echo "$@" > "$HOME/args"; }; save light'])
+                 boot_checks.PORTAL_IN_GUEST + 'crowbar() { echo "$@" > "$HOME/args"; }; save nullkeel-light'])
             self.assertEqual(output, b'')
             self.assertEqual((Path(home) / 'args').read_text().split(),
-                             ['appearance', 'set', '--theme', 'light', '--wallpaper', 'signal-feather',
-                              '--studio', 'false', '--reduced-motion', 'true'])
+                             ['appearance', 'set', '--theme', 'nullkeel-light', '--wallpaper',
+                              'signal-feather.png', '--reduced-motion', 'true'])
 
     def test_the_portal_check_restores_the_revision_and_generated_files_on_exit(self):
         for initial in [False, True]:

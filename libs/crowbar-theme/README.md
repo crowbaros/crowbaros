@@ -63,7 +63,7 @@ its MIT notices. Each family guide in the [inventory](../../docs/appearance/coll
 gives the installed IDs and default pictures. For example, `nord` opens
 on Long Night and `nord-light` opens on Short Day. One Dark and One Light
 use `one-dark` and `one-light`. Combined with Nullkeel and the originals
-there are 44 choices.
+there are 46 choices.
 
 Installed variants take the place of their embedded fallbacks by ID.
 If the family is absent, the embedded Catppuccin Mocha, Tokyo Night,

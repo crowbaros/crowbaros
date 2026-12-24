@@ -298,16 +298,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
         actions: &[
             "AppearanceGet",
             "AppearanceSet",
+            "AppearanceUndo",
             "AppearanceSync",
-            "AppearanceHistory",
-            "AppearancePin",
-            "AppearanceRemove",
-            "AppearanceRestore",
-            "ProfileList",
-            "ProfileSave",
-            "ProfileCompare",
-            "ProfileApply",
-            "ThemeUndo",
             "ThemeList",
             "ThemeApply",
             "WallpaperSet",
@@ -317,28 +309,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "apps/studio-settings/src/pages/appearance.rs",
                 &[
                     "crowbar_actions::appearance::load_for_edit",
-                    "crowbar_actions::appearance::save_checked",
-                    "crowbar_actions::appearance::theme_catalog",
-                    "crowbar_actions::appearance::save_catalog_checked",
-                ],
-            ),
-            (
-                "apps/studio-settings/src/pages/appearance/profiles.rs",
-                &[
-                    "crowbar_actions::appearance::profiles::list",
-                    "crowbar_actions::appearance::profiles::save",
-                    "crowbar_actions::appearance::profiles::compare",
-                    "crowbar_actions::appearance::profiles::apply",
-                ],
-            ),
-            (
-                "apps/studio-settings/src/pages/appearance/history/records.rs",
-                &[
-                    "crowbar_actions::appearance::history",
-                    "crowbar_actions::appearance::history_scene",
-                    "crowbar_actions::appearance::pin",
-                    "crowbar_actions::appearance::remove_history",
-                    "crowbar_actions::appearance::restore",
+                    "crowbar_actions::appearance::apply",
                     "crowbar_actions::appearance::undo",
                 ],
             ),
@@ -357,17 +328,13 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "ThemeStore::appearance_directory",
                     "lock_appearance(",
                     "ThemeStore::lock_appearance",
-                    "stage_personalization(",
-                    "AppearanceLock::stage_personalization",
                     "ACTIVE_FILE_NAME",
                     "APPEARANCE_DIRECTORY",
                     "APPEARANCE_LOCK",
                     "active.json",
                     "appearance.lock",
-                    "appearance-profiles.json",
-                    "save_profile(",
-                    "apply_profile(",
-                    "ThemeStore::appearance_profiles",
+                    "LIBRARY_FILE_NAME",
+                    "library.json",
                 ],
             ),
             (
@@ -1040,7 +1007,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "crowbar_actions::appearance::install::review_local",
                 "crowbar_actions::appearance::install::install_reviewed",
                 "crowbar_actions::appearance::install::update",
-                "crowbar_actions::appearance::apply_listed_theme",
             ],
         )],
         forbidden_writes: &[(
@@ -1063,7 +1029,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 &[
                     "crowbar_actions::appearance::load_wallpaper_for_edit",
                     "crowbar_actions::appearance::PersonalPicture::read",
-                    "crowbar_actions::appearance::PhotoEdit::follow",
                 ],
             ),
             (
@@ -1088,88 +1053,59 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
-        surface: "Theme Studio catalog",
-        actions: &["ThemeList", "ThemeApply"],
+        surface: "Theme Studio",
+        actions: &[
+            "ThemeList",
+            "ThemeShow",
+            "ThemeCreate",
+            "ThemeEdit",
+            "ThemeReset",
+            "ThemeDelete",
+            "ThemeRestore",
+            "ThemeExport",
+            "ThemeArtwork",
+            "ThemePreview",
+            "ThemeCancel",
+            "ThemeApply",
+        ],
         required_calls: &[
             (
                 "apps/theme-studio/src/lib.rs",
                 &[
-                    "crowbar_actions::appearance::apply_theme",
-                    "crowbar_actions::appearance::cycle_background",
-                    "crowbar_actions::appearance::save_custom_theme",
+                    "crowbar_actions::appearance::apply",
+                    "crowbar_actions::appearance::cycle_background_result",
                 ],
+            ),
+            (
+                "apps/theme-studio/src/ui/generation.rs",
+                &["crowbar_actions::appearance::library::generate_picture"],
+            ),
+            (
+                "apps/theme-studio/src/ui/export/mod.rs",
+                &["crowbar_actions::appearance::export::export"],
+            ),
+            (
+                "apps/theme-studio/src/ui/wallpapers/render.rs",
+                &["crowbar_actions::appearance::library::WallpaperStudy::render"],
             ),
             (
                 "apps/theme-studio/src/ui/work.rs",
                 &[
-                    "crowbar_actions::appearance::review_theme_removal",
-                    "crowbar_actions::appearance::delete_reviewed_theme",
+                    "crowbar_actions::appearance::library::open_theme",
+                    "crowbar_actions::appearance::library::import_palette",
+                    "crowbar_actions::appearance::library::artwork_offer",
+                    "crowbar_actions::appearance::library::save_theme",
+                    "crowbar_actions::appearance::library::save_and_apply",
+                    "crowbar_actions::appearance::library::reset_theme",
+                    "crowbar_actions::appearance::library::delete_theme",
+                    "crowbar_actions::appearance::library::restore_theme",
                 ],
             ),
         ],
         forbidden_writes: &[(
             Scan::Only(&["apps/theme-studio/src"]),
-            &[
-                ".save_custom_theme(",
-                ".delete_custom_theme(",
-                ".apply_theme(",
-                ".apply_with_wallpaper(",
-            ],
+            &["StagedTheme", ".save_custom_theme(", ".apply_theme("],
         )],
-        forbidden_files: &[],
-        only_options: &[],
-    },
-    ParityRule {
-        surface: "Theme Studio drafts",
-        actions: &[
-            "ThemeDrafts",
-            "ThemeCreate",
-            "ThemeEdit",
-            "ThemeSave",
-            "ThemeExport",
-            "ThemeSuggest",
-            "ThemeArtwork",
-            "ThemePreview",
-            "ThemeCancel",
-        ],
-        required_calls: &[
-            (
-                "apps/theme-studio/src/ui/generation.rs",
-                &["crowbar_actions::appearance::drafts::generate_artwork"],
-            ),
-            (
-                "apps/theme-studio/src/ui/export/mod.rs",
-                &["crowbar_actions::appearance::export::export_saved"],
-            ),
-            (
-                "apps/theme-studio/src/ui/wallpapers/render.rs",
-                &["crowbar_actions::appearance::drafts::WallpaperStudy::render"],
-            ),
-            (
-                "apps/theme-studio/src/ui/compare/trial.rs",
-                &["crowbar_actions::appearance::connect_draft_trial"],
-            ),
-            (
-                "apps/theme-studio/src/ui.rs",
-                &["crowbar_actions::appearance::drafts::summaries"],
-            ),
-            (
-                "apps/theme-studio/src/ui/work.rs",
-                &[
-                    "crowbar_actions::appearance::drafts::open_draft",
-                    "crowbar_actions::appearance::drafts::import_palette",
-                    "crowbar_actions::appearance::drafts::suggest",
-                    "crowbar_actions::appearance::drafts::cancel_suggestions",
-                    "crowbar_actions::appearance::drafts::artwork_offer",
-                    "crowbar_actions::appearance::drafts::keep_artwork",
-                    "crowbar_actions::appearance::drafts::discard_artwork",
-                    "crowbar_actions::appearance::apply_saved_draft",
-                    "crowbar_actions::appearance::drafts::save_draft",
-                    "crowbar_actions::appearance::drafts::save_as_theme",
-                ],
-            ),
-        ],
-        forbidden_writes: &[(Scan::EveryDesktopSurface, &["theme-drafts", "draft.json"])],
         forbidden_files: &[],
         only_options: &[],
     },
@@ -1179,9 +1115,9 @@ const COVERED_SURFACES: &[ParityRule] = &[
         required_calls: &[(
             "base/launcher/src/person_state.rs",
             &[
-                "crowbar_actions::appearance::apply_theme_result",
+                "crowbar_actions::appearance::ThemeTrial::apply_fresh",
+                "crowbar_actions::appearance::ThemeTrial::stage_background",
                 "crowbar_actions::appearance::cycle_background_result",
-                "crowbar_actions::appearance::set_background_for",
             ],
         )],
         forbidden_writes: &[],
@@ -1213,10 +1149,6 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 "apps/shell/src/launcher_client/switcher.rs",
                 &["crowbar_actions::appearance::ConnectedTrial::browse_on"],
             ),
-            (
-                "apps/studio-settings/src/pages/appearance/catalog.rs",
-                &["crowbar_actions::appearance::accept_trial"],
-            ),
         ],
         forbidden_writes: &[],
         forbidden_files: &[],
@@ -1237,7 +1169,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "base/launcher/src/trials/service.rs",
             &[
                 "crowbar_actions::appearance::ThemeTrial::stage",
-                "crowbar_actions::appearance::ThemeTrial::stage_draft",
+                "crowbar_actions::appearance::ThemeTrial::stage_edit",
                 "crowbar_actions::appearance::ThemeTrial::apply_fresh",
             ],
         )],
@@ -2030,26 +1962,11 @@ mod tests {
         let mut fake = FakeRepo::new();
         let page = "apps/studio-settings/src/pages/appearance.rs";
         let delegating = concat!(
-            "use crowbar_actions::appearance::{self, AppearancePaths, NoAnimations};\n",
+            "use crowbar_actions::appearance::{self, AppearanceChange, AppearancePaths};\n",
             "fn load(paths: &AppearancePaths) { let _ = appearance::load_for_edit(paths); }\n",
-            "fn save(paths: &AppearancePaths) { let _ = appearance::save_checked(paths, &NoAnimations); }\n",
-            "fn list(paths: &AppearancePaths) { let _ = appearance::theme_catalog(paths); }\n",
-            "fn apply(paths: &AppearancePaths) { let _ = appearance::save_catalog_checked(paths, &NoAnimations); }\n",
+            "fn save(paths: &AppearancePaths, change: &AppearanceChange) { let _ = appearance::apply(paths, change); }\n",
+            "fn undo(paths: &AppearancePaths) { let _ = appearance::undo(paths, None); }\n",
         );
-        let history = "apps/studio-settings/src/pages/appearance/history/records.rs";
-        let history_calls = concat!(
-            "use crowbar_actions::appearance;\n",
-            "fn browse() { appearance::history(); appearance::history_scene(); }\n",
-            "fn edit() { appearance::pin(); appearance::remove_history(); appearance::restore(); appearance::undo(); }\n",
-        );
-        let profiles = "apps/studio-settings/src/pages/appearance/profiles.rs";
-        let profile_calls = concat!(
-            "use crowbar_actions::appearance::profiles;\n",
-            "fn browse() { profiles::list(); profiles::compare(); }\n",
-            "fn edit() { profiles::save(); profiles::apply(); }\n",
-        );
-        fake.write(profiles, profile_calls);
-        fake.write(history, history_calls);
         fake.write(page, delegating);
         fake.write(
             "apps/studio-settings/src/main.rs",
@@ -2061,31 +1978,14 @@ mod tests {
         fake.write(&format!("{LAUNCHER_SOURCE}/app.rs"), "pub fn run() {}\n");
         let rule = rule_for("AppearanceSet");
         assert_eq!(fake.check(rule), Vec::<String>::new());
-        for call in ["list", "compare", "save", "apply"] {
-            let token = format!("profiles::{call}()");
-            fake.write(profiles, &profile_calls.replace(&token, "local_change()"));
-            let violations = fake.check(rule);
-            assert_eq!(violations.len(), 1, "{call}: {violations:?}");
-            assert!(violations[0].contains(&format!("crowbar_actions::appearance::profiles::{call}")));
-        }
-        fake.write(profiles, profile_calls);
-        for call in ["history", "history_scene", "pin", "remove_history", "restore", "undo"] {
-            let token = format!("appearance::{call}()");
-            fake.write(history, &history_calls.replace(&token, "local_change()"));
-            let violations = fake.check(rule);
-            assert_eq!(violations.len(), 1, "{call}: {violations:?}");
-            assert!(violations[0].contains(&format!("crowbar_actions::appearance::{call}")));
-        }
-        fake.write(history, history_calls);
-
         fake.write(
             page,
-            &delegating.replace("appearance::save_checked(paths, &NoAnimations)", "write_it_here(paths)"),
+            &delegating.replace("appearance::apply(paths, change)", "write_it_here(paths)"),
         );
         assert_eq!(
             fake.check(rule),
             [
-                "[Studio Settings — Appearance] apps/studio-settings/src/pages/appearance.rs must delegate through crowbar-actions (missing 'crowbar_actions::appearance::save_checked')"
+                "[Studio Settings — Appearance] apps/studio-settings/src/pages/appearance.rs must delegate through crowbar-actions (missing 'crowbar_actions::appearance::apply')"
             ]
         );
 
@@ -2357,27 +2257,24 @@ mod tests {
     fn parity_checker_fails_when_the_launcher_stops_applying_a_theme_through_crowbar_actions() {
         let mut fake = FakeRepo::new();
         let person_state = format!("{LAUNCHER_SOURCE}/person_state.rs");
-        let delegating = "pub fn apply(p: &P) { let _ = crowbar_actions::appearance::apply_theme_result(p, \"nord\", None); }\n\
+        let delegating = "pub fn apply(p: &P) { let _ = crowbar_actions::appearance::ThemeTrial::apply_fresh(p, \"nord\", None, false); }\n\
                           pub fn cycle(p: &P) { let _ = crowbar_actions::appearance::cycle_background_result(p); }\n\
-                          pub fn set(p: &P) { let _ = crowbar_actions::appearance::set_background_for(p, \"nord\", \"quiet-signal.png\"); }\n";
+                          pub fn set(p: &P) { let _ = crowbar_actions::appearance::ThemeTrial::stage_background(p, \"nord\", \"quiet-signal.png\"); }\n";
         fake.write(&person_state, delegating);
         let rule = rule_named("The shell's theme switcher");
         assert_eq!(fake.check(rule), Vec::<String>::new());
 
-        fake.write(
-            &person_state,
-            &delegating.replace("set_background_for", "apply_theme_result"),
-        );
+        fake.write(&person_state, &delegating.replace("stage_background", "apply_fresh"));
         let violations = fake.check(rule);
         assert_eq!(violations.len(), 1, "{violations:?}");
-        assert!(violations[0].contains("crowbar_actions::appearance::set_background_for"));
+        assert!(violations[0].contains("crowbar_actions::appearance::ThemeTrial::stage_background"));
 
         fake.write(&person_state, "pub fn apply() {}\n");
         let violations = fake.check(rule);
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("crowbar_actions::appearance::apply_theme_result")),
+                .any(|v| v.contains("crowbar_actions::appearance::ThemeTrial::apply_fresh")),
             "the theme rule must fail when the launcher stops calling crowbar-actions: {violations:?}"
         );
 
@@ -3139,8 +3036,8 @@ pub fn real_code(given: &str) -> &str {
                 "lock_appearance(",
             ),
             (
-                "pub fn rogue(writer: &mut AppearanceLock) { let _ = writer.stage_personalization(base, draft); }\n",
-                "stage_personalization(",
+                "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(\"themes/library.json\"), []); }\n",
+                "library.json",
             ),
             (
                 "pub fn rogue(store: &ThemeStore) { let _ = std::fs::remove_dir_all(store.appearance_directory()); }\n",
