@@ -11,7 +11,7 @@ const UNAVAILABLE: &str = "Choose an available managed copy of this project.";
 
 /// Where new work goes once the person's or the Agent's choice is checked.
 pub(super) enum Workspace {
-    Root,
+    Root(String),
     Create(Box<CreateProjectCopy>),
     Managed(Box<ProjectCopy>),
 }
@@ -86,7 +86,9 @@ impl Service {
             .launch_project(Some(project), Some(folder))
             .map_err(|error| project_refusal(&error))?;
         match choice {
-            Some(LaunchWorkspace::Root {}) => Ok(Workspace::Root),
+            Some(LaunchWorkspace::Root { folder: chosen }) => {
+                Ok(Workspace::Root(chosen.as_deref().unwrap_or(folder).to_owned()))
+            }
             Some(LaunchWorkspace::Copy(options)) => new_copy(project, folder, options),
             Some(LaunchWorkspace::ExistingCopy { id, path }) => {
                 let id = copy_id(id.as_deref(), path.as_deref())?;
@@ -102,7 +104,7 @@ impl Service {
                 Ok(Workspace::Managed(copy))
             }
             None if found.workspace == "copy" => new_copy(project, folder, &LaunchCopy::default()),
-            None => Ok(Workspace::Root),
+            None => Ok(Workspace::Root(folder.to_owned())),
         }
     }
 

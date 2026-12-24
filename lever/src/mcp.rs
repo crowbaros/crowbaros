@@ -360,7 +360,10 @@ pub(crate) fn launch_request_detail(input: &Value) -> String {
             (Some(value), None) | (None, Some(value)) => lines.push(format!("Existing copy    {value}")),
             _ => return invalid.into(),
         },
-        Some(LaunchWorkspace::Root {}) => lines.push("Workspace    Project folder".into()),
+        Some(LaunchWorkspace::Root { folder }) => {
+            let folder = folder.as_deref().unwrap_or("Project folder");
+            lines.push(format!("Workspace    {folder}"));
+        }
         None => {}
     }
     for (label, value) in [

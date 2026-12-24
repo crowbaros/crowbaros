@@ -154,7 +154,7 @@ impl Store {
                 path: None,
             }))
         } else if thread.is_some() {
-            Ok(Some(LaunchWorkspace::Root {}))
+            Ok(Some(LaunchWorkspace::Root { folder: None }))
         } else {
             Err(ProjectError::Invalid(
                 "That launch is no longer available here. No new thread was started.".into(),

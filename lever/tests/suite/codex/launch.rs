@@ -867,7 +867,7 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
     assert_eq!(refused["code"], "invalid-mode", "{refused}");
     let refused = call(
         &mut peer,
-        json!({"op":"send","project":project,"cwd":book,"text":"Check access"}),
+        json!({"op":"send","project":project,"cwd":book,"workspace":{"type":"root"},"text":"Check access"}),
     );
     assert_eq!(refused["code"], "invalid-mode", "{refused}");
     let chosen = call(

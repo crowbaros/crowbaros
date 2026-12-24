@@ -144,7 +144,7 @@ impl Service {
             return Ok(());
         }
         match self.resolve_workspace(project, cwd, workspace.as_ref())? {
-            Workspace::Root => {}
+            Workspace::Root(folder) => *cwd = folder,
             Workspace::Create(_) => {
                 return Err(error_outcome(
                     ErrorCode::ProjectError,

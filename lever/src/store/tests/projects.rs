@@ -1030,7 +1030,7 @@ fn removed_projects_reject_new_members_stale_choices_and_additional_folders() {
     store.open_project(&folder(&extra), None).unwrap();
     let folders = Folder::ancestors(book.to_str().unwrap());
     assert!(
-        matches!(store.project_for_new_thread(None, &folders).unwrap(), ThreadProject::Matched(ids) if ids.is_empty())
+        matches!(store.project_for_new_thread(None, None, &folders).unwrap(), ThreadProject::Matched(ids) if ids.is_empty())
     );
     assert!(
         store

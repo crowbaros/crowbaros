@@ -5968,6 +5968,41 @@ blobs. Each Git blob must fit in 64 MiB. If preparation fails, reduce
 the scope or choose another starting point. No operation falls back to
 working in the original.
 
+#### `check-work-folder`
+
+Ask what a new thread finds in a project's folder before it starts there.
+The person and surface sockets take it. It starts no harness and changes
+nothing.
+
+```json
+{"op":"check-work-folder","project":"p-book"}
+```
+
+```json
+{
+  "reply":"work-folder","project":"p-book","folder":"/work/Book",
+  "git":{"branch":"main","committed":true,"branches":["edition","main"],"remote_default":"origin/main"},
+  "writers":[{"thread":"t-01a2b3c4d5e6","title":"Fix the ending","files":["chapters/two.md"],"count":1}]
+}
+```
+
+`project` takes an ID or a unique name. Set `folder` to look at another of
+its folders. A folder that is missing or was replaced gives `project-error`.
+
+- `git` is there only for the root of a Git repository. It lists what a
+  [copy](#create-project-copy-project-copies-cancel-project-copy) can start
+  from, with up to 256 local branches. Lever doesn't fetch.
+- `writers` lists the threads at work there now, in the folder or a subfolder,
+  that can change files. Threads in Plan or read-only access are left out.
+  A thread elsewhere is listed once it changed a file here. `files` names up
+  to eight of `count` files that its harness
+  [said it changed](#overlapping-edits) in this turn or that it was given.
+  No harness reports what a command changes, so Lever can't tell whether the
+  new work will meet the old. The list warns and stops nothing.
+- `copy_by_default` is `true` when the project starts work in copies.
+- `setup` names the project's actions that a [launch](#setup-during-launch)
+  runs in a new copy.
+
 #### `launch-thread`
 
 The person and surface sockets take `ClientRequest::LaunchThread`.

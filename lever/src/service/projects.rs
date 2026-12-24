@@ -111,12 +111,14 @@ impl Service {
         let visit = record
             .launch_project(Some(&request.project), request.folder.as_deref())
             .and_then(|project| {
+                let folder = CopyFolder {
+                    path: project.folder.path,
+                    identity: project.folder.identity,
+                };
                 Ok(FolderVisit {
+                    setup: record.action_project(&project.id)?.setup_in(&folder),
                     project: project.id,
-                    folder: CopyFolder {
-                        path: project.folder.path,
-                        identity: project.folder.identity,
-                    },
+                    folder,
                     copy_by_default: project.workspace == "copy",
                     at_work: record.threads_writing().map_err(ProjectError::Storage)?,
                 })

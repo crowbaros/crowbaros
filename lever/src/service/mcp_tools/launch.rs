@@ -164,7 +164,7 @@ impl PendingLaunch {
             let Some(project) = &self.destination.project else {
                 return Ok(());
             };
-            if !matches!(self.workspace, Workspace::Root)
+            if !matches!(self.workspace, Workspace::Root(_))
                 && (result.source_matches.len() != folders.rules.len()
                     || folders.launch_instances(&result.source_matches).is_some_and(|allowed| {
                         service
@@ -273,7 +273,7 @@ impl Service {
                 ));
             }
             if let Workspace::Create(request) = &other.workspace
-                && matches!(launch.workspace, Workspace::Root)
+                && matches!(launch.workspace, Workspace::Root(_))
             {
                 let mut fresh = (**request).clone();
                 fresh.key = format!("launch-{}", crate::sys::random_hex(12));
@@ -1154,7 +1154,7 @@ mod tests {
         let root_peer = fx.pending_launch(
             args.clone(),
             Some(fx.fake_source("t-caller")),
-            Workspace::Root,
+            Workspace::Root(fx.root.to_string_lossy().into_owned()),
             Stage::Selecting(Instant::now() + Duration::from_secs(30)),
         );
         fx.service.mcp.launches.insert(19, root_peer);
@@ -1162,7 +1162,7 @@ mod tests {
         let mut arriving = fx.pending_launch(
             args.clone(),
             Some(fx.fake_source("t-caller")),
-            Workspace::Root,
+            Workspace::Root(fx.root.to_string_lossy().into_owned()),
             Stage::Opening,
         );
         assert!(fx.service.sync_pending_copy(&mut arriving).is_ok());
@@ -1171,7 +1171,7 @@ mod tests {
         let mut conflicting = fx.pending_launch(
             mismatched,
             Some(fx.fake_source("t-caller")),
-            Workspace::Root,
+            Workspace::Root(fx.root.to_string_lossy().into_owned()),
             Stage::Opening,
         );
         let Err(conflict_err) = fx.service.sync_pending_copy(&mut conflicting) else {
@@ -1288,8 +1288,12 @@ mod tests {
         );
         fx.service.mcp.launches.insert(30, peer_copy);
 
-        let mut root_launch =
-            fx.pending_launch(args, Some(fx.fake_source("t-caller")), Workspace::Root, Stage::Opening);
+        let mut root_launch = fx.pending_launch(
+            args,
+            Some(fx.fake_source("t-caller")),
+            Workspace::Root(fx.root.to_string_lossy().into_owned()),
+            Stage::Opening,
+        );
         let folders = fx.service.review_folders(fx.root.to_string_lossy().into_owned());
         let check = ProjectCheck::Launch {
             source: Some(LaunchCallerFolder {

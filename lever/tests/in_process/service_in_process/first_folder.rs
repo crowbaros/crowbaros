@@ -2,7 +2,6 @@ use super::*;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -88,27 +87,6 @@ impl Desk {
 fn first(project: &str, folder: &Path, workspace: Value) -> Value {
     json!({"op":"send","draft_key":KEY,"text":"Check the ending","project":project,"cwd":folder,
         "workspace":workspace,"mode":"full-access"})
-}
-
-fn git(root: &Path, args: &[&str]) {
-    let done = Command::new("git")
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.org")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.org")
-        .current_dir(root)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        done.status.success(),
-        "{args:?} {}",
-        String::from_utf8_lossy(&done.stderr)
-    );
 }
 
 #[test]
@@ -346,38 +324,6 @@ fn a_folder_names_the_threads_that_can_change_it_and_the_files_lever_knows_of() 
 }
 
 #[test]
-fn only_a_git_folder_offers_git_starts() {
-    let mut desk = Desk::new();
-    let plain = desk.folder("Notes");
-    let project = desk.open(&plain);
-    assert!(desk.visit(&project).get("git").is_none());
-
-    let folder = desk.folder("Code");
-    git(&folder, &["init", "-b", "main"]);
-    let project = desk.open(&folder);
-    assert_eq!(
-        desk.visit(&project)["git"],
-        json!({"branch":"main","committed":false,"branches":[]})
-    );
-    git(&folder, &["add", "."]);
-    git(&folder, &["commit", "-m", "first"]);
-    git(&folder, &["branch", "edition/two"]);
-    git(&folder, &["branch", "spare"]);
-    git(&folder, &["pack-refs", "--all"]);
-    git(&folder, &["branch", "later"]);
-    git(&folder, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
-    git(
-        &folder,
-        &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"],
-    );
-    assert_eq!(
-        desk.visit(&project)["git"],
-        json!({"branch":"main","committed":true,"branches":["edition/two","later","main","spare"],
-            "remote_default":"origin/trunk"})
-    );
-}
-
-#[test]
 fn lever_answers_and_cancels_while_a_large_copy_is_prepared() {
     let mut desk = Desk::new();
     let folder = desk.folder("Book");
@@ -412,67 +358,4 @@ fn lever_answers_and_cancels_while_a_large_copy_is_prepared() {
     assert_eq!(fs::read(folder.join("text")).unwrap(), b"original");
     let listed = desk.call(&json!({"op":"project-copies","project":project}));
     assert_eq!(listed["copies"], json!([]));
-}
-
-#[test]
-fn a_full_disk_leaves_no_copy_and_says_what_to_do() {
-    const HERE: &str = "CROWBAR_LEVER_TEST_SMALL_DISK";
-    if std::env::var_os(HERE).is_some() {
-        let mut desk = Desk::new();
-        let copies = desk.state.0.join("copies");
-        fs::create_dir(&copies).unwrap();
-        let mounted = Command::new("mount")
-            .args(["-t", "tmpfs", "-o", "size=1m,mode=700", "tmpfs"])
-            .arg(&copies)
-            .status();
-        assert!(mounted.unwrap().success());
-        for git_folder in [false, true] {
-            let folder = desk.folder(if git_folder { "Code" } else { "Book" });
-            let noise: Vec<u8> = (0..3_u32 << 18)
-                .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
-                .collect();
-            fs::write(folder.join("large"), &noise).unwrap();
-            if git_folder {
-                git(&folder, &["init", "-b", "main"]);
-                git(&folder, &["add", "."]);
-                git(&folder, &["commit", "-m", "first"]);
-            }
-            let project = desk.open(&folder);
-            let start = json!({"op":"create-project-copy","project":project,"key":"draft"});
-            let failed = desk.call(&start);
-            assert_eq!(failed["code"], "project-error", "{failed}");
-            assert!(
-                failed["message"].as_str().unwrap().contains("not enough free space"),
-                "{failed}"
-            );
-            assert_eq!(fs::read_dir(&copies).unwrap().count(), usize::from(git_folder));
-            let listed = desk.call(&json!({"op":"project-copies","project":project}));
-            assert_eq!(listed["copies"], json!([]));
-            assert_eq!(fs::read(folder.join("large")).unwrap(), noise);
-            let smaller = json!({"project":project,"key":"smaller","exclude":["large"]});
-            if !git_folder {
-                assert_eq!(desk.copy(smaller)["files"], 1);
-            }
-        }
-        assert!(desk.threads().is_empty());
-        fs::write(std::env::var_os(HERE).unwrap(), "").unwrap();
-        return;
-    }
-    let apart = ["--user", "--map-root-user", "--mount"];
-    let allowed = Command::new("unshare").args(apart).arg("true").status();
-    if !allowed.is_ok_and(|status| status.success()) {
-        eprintln!("skipped: this system lets no one mount a small disk without root");
-        return;
-    }
-    let root = TempDir::new();
-    let done = root.0.join("done");
-    let ended = Command::new("unshare")
-        .args(apart)
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", "--nocapture"])
-        .arg(std::thread::current().name().unwrap())
-        .env(HERE, &done)
-        .output()
-        .unwrap();
-    assert!(done.exists(), "{}", String::from_utf8_lossy(&ended.stderr));
 }

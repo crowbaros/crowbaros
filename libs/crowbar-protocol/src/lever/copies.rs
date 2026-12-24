@@ -1,5 +1,5 @@
 use super::serde_helpers::is_false;
-use super::thread::on_one_line;
+use super::words::on_one_line;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +176,10 @@ pub struct WorkFolder {
     /// a Git repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitStarts>,
+    /// The project's actions that a launch runs in a new copy. A copy made on
+    /// its own leaves them to the person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<String>,
     /// Threads at work here now that can change files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writers: Vec<FolderWriter>,

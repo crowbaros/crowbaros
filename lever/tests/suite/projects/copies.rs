@@ -1267,3 +1267,123 @@ fn fork_and_branch_preserve_project_files_and_can_run_in_a_checked_copy() {
     assert!(next["fork"].get("copy").is_none());
     assert_eq!(state(), after_copy);
 }
+
+#[test]
+fn only_a_git_folder_offers_git_starts_and_each_one_copies_that_commit() {
+    let dir = TempDir::new();
+    let plain = dir.0.join("Notes");
+    fs::create_dir(&plain).unwrap();
+    let code = dir.0.join("Code");
+    fs::create_dir(&code).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    let project = open(&mut drawer, &plain);
+    let visit = |peer: &mut UnixStream, project: &Value| {
+        let reply = ask_lever(peer, json!({"op":"check-work-folder","project":project}));
+        assert_eq!(reply["reply"], "work-folder", "{reply}");
+        reply
+    };
+    assert!(visit(&mut drawer, &project).get("git").is_none());
+
+    git(&code, &["init", "-b", "main"]);
+    let project = open(&mut drawer, &code);
+    assert_eq!(
+        visit(&mut drawer, &project)["git"],
+        json!({"branch":"main","committed":false,"branches":[]})
+    );
+    repo(&code);
+    git(&code, &["branch", "edition/two"]);
+    git(&code, &["pack-refs", "--all"]);
+    git(&code, &["branch", "later"]);
+    git(&code, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+    git(
+        &code,
+        &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"],
+    );
+    fs::write(code.join("text"), "edited").unwrap();
+    assert_eq!(
+        visit(&mut drawer, &project)["git"],
+        json!({"branch":"main","committed":true,"branches":["edition/two","later","main"],
+            "remote_default":"origin/trunk"})
+    );
+    for (key, start, text) in [
+        ("now", json!("current"), "edited"),
+        ("commit", json!({"revision":"HEAD"}), "original"),
+        ("branch", json!({"branch":"edition/two"}), "original"),
+        ("remote", json!("remote-default"), "original"),
+    ] {
+        let copy = create(
+            &mut drawer,
+            &json!({"op":"create-project-copy","project":project,"key":key,"start":start}),
+        );
+        assert_eq!(
+            fs::read(working(&copy).join("text")).unwrap(),
+            text.as_bytes(),
+            "{copy}"
+        );
+    }
+    assert_eq!(fs::read(code.join("text")).unwrap(), b"edited");
+}
+
+#[test]
+fn a_full_disk_leaves_no_copy_and_says_what_to_do() {
+    const HERE: &str = "CROWBAR_LEVER_TEST_SMALL_DISK";
+    let Some(done) = std::env::var_os(HERE) else {
+        let apart = ["--user", "--map-root-user", "--mount"];
+        let allowed = Command::new("unshare").args(apart).arg("true").status();
+        if !allowed.is_ok_and(|status| status.success()) {
+            eprintln!("skipped: this system lets no one mount a small disk without root");
+            return;
+        }
+        let root = TempDir::new();
+        let done = root.0.join("done");
+        let ended = Command::new("unshare")
+            .args(apart)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg(std::thread::current().name().unwrap())
+            .env(HERE, &done)
+            .output()
+            .unwrap();
+        assert!(done.exists(), "{}", String::from_utf8_lossy(&ended.stderr));
+        return;
+    };
+    let dir = TempDir::new();
+    let noise: Vec<u8> = (0..3_u32 << 18)
+        .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+        .collect();
+    let [book, code] = ["Book", "Code"].map(|name| {
+        let folder = dir.0.join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("large"), &noise).unwrap();
+        folder
+    });
+    fs::write(book.join("text"), "original").unwrap();
+    repo(&code);
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let copies = lever.state.join("copies");
+    fs::create_dir_all(&copies).unwrap();
+    let mounted = Command::new("mount")
+        .args(["-t", "tmpfs", "-o", "size=1m,mode=700", "tmpfs"])
+        .arg(&copies)
+        .status();
+    assert!(mounted.unwrap().success());
+    let mut peer = handshake(&lever.surface);
+    for folder in [&code, &book] {
+        let project = open(&mut peer, folder);
+        let start = json!({"op":"create-project-copy","project":project,"key":"draft"});
+        let failed = ask_lever(&mut peer, start);
+        assert_eq!(failed["code"], "project-error", "{failed}");
+        assert!(
+            failed["message"].as_str().unwrap().contains("not enough free space"),
+            "{failed}"
+        );
+        assert_eq!(fs::read_dir(&copies).unwrap().count(), 0);
+        assert!(listed(&mut peer, &project).is_empty());
+        assert_eq!(fs::read(folder.join("large")).unwrap(), noise);
+    }
+    let project = open(&mut peer, &book);
+    let smaller = json!({"op":"create-project-copy","project":project,"key":"smaller","exclude":["large"]});
+    assert_eq!(create(&mut peer, &smaller)["files"], 1);
+    fs::write(done, "").unwrap();
+}

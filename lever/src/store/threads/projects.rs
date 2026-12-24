@@ -342,7 +342,7 @@ impl Store {
             return self.project_for_copy(project, id, folders);
         }
         self.check_direct_folder(folders)?;
-        if let (Some(project), Some(LaunchWorkspace::Root {})) = (requested, workspace) {
+        if let (Some(project), Some(LaunchWorkspace::Root { .. })) = (requested, workspace) {
             return self.chosen_project(project, folders.first(), false);
         }
         self.starting_project(requested, folders)

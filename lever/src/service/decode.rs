@@ -2022,7 +2022,10 @@ mod tests {
                 retry: None,
                 text: "hello".into(),
                 cwd: some("/work/Book"),
-                workspace: None,
+                workspace: Some(crowbar_protocol::lever::LaunchWorkspace::ExistingCopy {
+                    id: some("c-edits"),
+                    path: None,
+                }),
                 instance: None,
                 mode: None,
                 model: None,
@@ -2223,6 +2226,10 @@ mod tests {
                 branch: some("draft"),
                 exclude: vec!["notes".into()],
             }),
+            ClientRequest::CheckWorkFolder(crowbar_protocol::lever::CheckWorkFolder {
+                project: "p-book".into(),
+                folder: Some("/work/art".into()),
+            }),
             ClientRequest::ProjectCopies(crowbar_protocol::lever::ProjectCopies {
                 project: "p-book".into(),
                 before: some("c-one"),
@@ -2309,7 +2316,7 @@ mod tests {
                 model: Some("writer".into()),
                 effort: Some("high".into()),
                 mode: Some("ask-first".into()),
-                workspace: Some(crowbar_protocol::lever::LaunchWorkspace::Root {}),
+                workspace: Some(crowbar_protocol::lever::LaunchWorkspace::Root { folder: None }),
                 request_id: Some("ending".into()),
                 ..Default::default()
             }),

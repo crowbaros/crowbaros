@@ -3,6 +3,14 @@ use super::{CHANGED, Destination, LaunchThread, RequestOutcome, Service, invalid
 pub(super) use crate::service::workspace::Workspace;
 use crowbar_protocol::lever::{CopyStart, LaunchWorkspace, ProjectCopy, same_folder};
 
+fn chosen_folder(workspace: Option<&LaunchWorkspace>) -> Option<&String> {
+    match workspace? {
+        LaunchWorkspace::Root { folder } => folder.as_ref(),
+        LaunchWorkspace::Copy(options) => options.folder.as_ref(),
+        LaunchWorkspace::ExistingCopy { .. } => None,
+    }
+}
+
 impl Workspace {
     pub(super) fn choose(
         service: &Service,
@@ -12,7 +20,7 @@ impl Workspace {
     ) -> Result<Self, RequestOutcome> {
         let Some(project) = destination.project_id() else {
             return match args.workspace {
-                None | Some(LaunchWorkspace::Root {}) => Ok(Self::Root),
+                None | Some(LaunchWorkspace::Root { folder: None }) => Ok(Self::Root(destination.cwd.clone())),
                 _ => Err(invalid("Choose a registered project folder for a separate copy.")),
             };
         };
@@ -23,8 +31,11 @@ impl Workspace {
                 .map(Self::Managed)
                 .map_err(project_error);
         }
-        let selected = saved.or(args.workspace.as_ref());
-        if args.cwd.is_some() && matches!(selected, Some(LaunchWorkspace::Copy(options)) if options.folder.is_some()) {
+        let selected = match (saved, &args.workspace) {
+            (Some(_), Some(root @ LaunchWorkspace::Root { .. })) => Some(root),
+            _ => saved.or(args.workspace.as_ref()),
+        };
+        if args.cwd.is_some() && chosen_folder(selected).is_some() {
             return Err(invalid(
                 "Choose the source folder with cwd or project and workspace.folder.",
             ));
@@ -50,7 +61,7 @@ impl Workspace {
         mut destination: Destination,
     ) -> Result<Destination, RequestOutcome> {
         let folder = match self {
-            Self::Root => return Ok(destination),
+            Self::Root(folder) => folder,
             Self::Create(request) => request.folder.as_deref().ok_or_else(|| refused(CHANGED))?,
             Self::Managed(copy) => &copy.source.path,
         };

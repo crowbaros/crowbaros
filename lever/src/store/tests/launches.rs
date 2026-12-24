@@ -606,7 +606,7 @@ fn upgrade_launch_schema(version: u32) {
         assert_eq!(copy, "chapter");
         assert_eq!(
             store.saved_workspace(None, &request).unwrap(),
-            Some(crowbar_protocol::lever::LaunchWorkspace::Root {})
+            Some(crowbar_protocol::lever::LaunchWorkspace::Root { folder: None })
         );
         let mut catalogs = Vec::new();
         store

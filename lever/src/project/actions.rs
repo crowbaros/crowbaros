@@ -77,6 +77,15 @@ impl ActionProject {
         self.root(script).is_ok_and(|root| root.same_folder(folder))
     }
 
+    /// The names of the actions a launch runs in a new copy of this folder.
+    pub(crate) fn setup_in(&self, folder: &CopyFolder) -> Vec<String> {
+        self.scripts
+            .iter()
+            .filter(|script| script.run_on_copy_create && self.runs_in(script, folder))
+            .map(|script| script.name.clone())
+            .collect()
+    }
+
     pub(crate) fn script(&self, id: &str) -> Result<&ProjectScript, ProjectError> {
         self.scripts
             .iter()

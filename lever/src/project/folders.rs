@@ -619,6 +619,7 @@ pub(crate) struct FolderVisit {
     pub(crate) project: String,
     pub(crate) folder: CopyFolder,
     pub(crate) copy_by_default: bool,
+    pub(crate) setup: Vec<String>,
     pub(crate) at_work: Vec<ThreadAtWork>,
 }
 
@@ -635,6 +636,7 @@ impl FolderVisit {
                 .collect(),
             project: self.project,
             copy_by_default: self.copy_by_default,
+            setup: self.setup,
             folder: self.folder.path,
         })
     }
