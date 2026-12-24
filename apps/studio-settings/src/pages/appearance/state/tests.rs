@@ -372,6 +372,7 @@ fn a_refused_choice_goes_back_and_says_what_was_not_applied() {
     assert_eq!(account.settle(&mut state), 1);
     assert_eq!(state.saved().theme_id(), "nullkeel-dark");
     assert!(!state.saved().preferences().reduced_motion);
+    assert_eq!(state.error, Some(message), "the next change does not hide the reason");
 
     fs::write(file, bytes).unwrap();
     assert!(choose(&mut state, "harbor"));

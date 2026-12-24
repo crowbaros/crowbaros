@@ -59,6 +59,7 @@ impl AppearanceState {
         if self.sending() || !self.unreadable.as_ref().is_some_and(|problem| problem.resets) {
             return None;
         }
+        self.error = None;
         self.sending = Some(Step::Reset);
         self.sending.clone()
     }
@@ -86,7 +87,7 @@ impl AppearanceState {
             Ok(Written { saved, picture }) => {
                 self.waiting.undo &= saved.changed;
                 self.reopen_apps |= saved.applications.restart_notice().is_some();
-                self.error = saved.theme_sync_warning;
+                self.error = saved.theme_sync_warning.or(self.error.take());
                 self.unreadable = None;
                 let desktop = Desktop {
                     revision: saved.revision,
