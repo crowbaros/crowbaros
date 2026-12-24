@@ -28,7 +28,7 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
 }
 
 #[test]
-fn a_store_from_the_version_before_keeps_its_tasks_and_takes_work() {
+fn a_v61_store_keeps_its_tasks_and_takes_work() {
     let store = store_in_temp("work-upgrade");
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check");
@@ -48,10 +48,7 @@ fn a_store_from_the_version_before_keeps_its_tasks_and_takes_work() {
         )
         .unwrap();
     earlier
-        .execute(
-            "UPDATE meta SET value=?1 WHERE key='schema_version'",
-            [(super::super::schema::SCHEMA_VERSION - 1).to_string()],
-        )
+        .execute("UPDATE meta SET value=?1 WHERE key='schema_version'", ["61"])
         .unwrap();
     drop(earlier);
     let store = Store::open(&path, 20).unwrap();
