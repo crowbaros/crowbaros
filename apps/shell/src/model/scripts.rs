@@ -52,9 +52,14 @@ pub(crate) struct ActionRun {
     pub(crate) seen: bool,
     ours: bool,
     awaited: bool,
+    merged: Option<u64>,
 }
 
 impl ActionRun {
+    fn has_key(&self, key: u64) -> bool {
+        self.key == key || self.merged == Some(key)
+    }
+
     pub(crate) fn active(&self) -> bool {
         self.failure.is_none() && !self.run.status.finished()
     }
@@ -151,7 +156,7 @@ impl Scripts {
     }
 
     pub(crate) fn run(&self, key: u64) -> Option<&ActionRun> {
-        self.runs.iter().find(|entry| entry.key == key)
+        self.runs.iter().find(|entry| entry.has_key(key))
     }
 
     pub(crate) fn newer(&self, key: u64) -> Option<&ActionRun> {
@@ -246,6 +251,7 @@ impl Scripts {
             seen: false,
             ours,
             awaited: ours,
+            merged: None,
         };
         self.runs.insert(at, entry);
         self.keys
@@ -255,7 +261,7 @@ impl Scripts {
         let mut kept = 0;
         for at in (0..self.runs.len()).rev() {
             let entry = &self.runs[at];
-            if entry.active() || entry.awaited || open == Some(entry.key) {
+            if entry.active() || entry.awaited || open.is_some_and(|open| entry.has_key(open)) {
                 continue;
             }
             let replaced = self.runs[at + 1..].iter().any(|later| later.same_place(&entry.run));
@@ -322,7 +328,9 @@ impl Scripts {
                 entry.fail(RunFailure::Lost(UNKNOWN.into()));
             }
             if !entry.ours {
-                self.runs.remove(other);
+                let key = self.runs.remove(other).key;
+                let at = at - usize::from(other < at);
+                self.runs[at].merged = Some(key);
             }
         }
         if !taken.run_id.is_empty() {
@@ -344,7 +352,7 @@ impl Scripts {
     }
 
     pub(crate) fn see(&mut self, key: u64) {
-        if let Some(entry) = self.runs.iter_mut().find(|entry| entry.key == key && !entry.active()) {
+        if let Some(entry) = self.runs.iter_mut().find(|entry| entry.has_key(key) && !entry.active()) {
             entry.seen = true;
         }
     }
@@ -505,6 +513,25 @@ mod tests {
             scripts.tidy(None);
             assert_eq!(scripts.runs.len(), 1, "announced: {announced}");
             assert_eq!(scripts.run(key).unwrap().state(), "Succeeded");
+        }
+    }
+
+    #[test]
+    fn a_run_being_read_stays_open_when_its_result_joins_the_entry_that_started_it() {
+        let mut scripts = Scripts::default();
+        let ours = scripts.begin(&action("make"), None);
+        scripts.observe(run("earlier", None, ProjectScriptStatus::Running));
+        scripts.observe(run("ours", None, ProjectScriptStatus::Running));
+        let read = scripts.runs[1].key;
+        scripts.disconnected();
+        scripts.begin(&action("make"), None);
+        scripts.finish(ours, Ok(run("ours", None, ProjectScriptStatus::Succeeded)));
+        scripts.see(read);
+        scripts.tidy(Some(read));
+        for key in [read, ours] {
+            let entry = scripts.run(key).unwrap();
+            assert_eq!((entry.run.run_id.as_str(), entry.state()), ("ours", "Succeeded"));
+            assert!(entry.seen);
         }
     }
 
@@ -682,11 +709,14 @@ mod tests {
                 for key in &unanswered {
                     prop_assert!(scripts.run(*key).is_some(), "a run waiting for its reply was dropped");
                 }
-                if open.is_some_and(|key| scripts.run(key).is_none()) {
-                    prop_assert!(scripts.runs.iter().any(|entry| Some(&entry.run.run_id) == read.as_ref()));
-                    open = None;
+                if let Some(key) = open {
+                    let entry = scripts.run(key);
+                    prop_assert!(entry.is_some(), "the run being read was dropped");
+                    prop_assert!(entry.unwrap().key == key || Some(&entry.unwrap().run.run_id) == read.as_ref());
                 }
-                let ended = |entry: &&ActionRun| !entry.active() && !entry.awaited && Some(entry.key) != open;
+                let ended = |entry: &&ActionRun| {
+                    !entry.active() && !entry.awaited && !open.is_some_and(|key| entry.has_key(key))
+                };
                 prop_assert!(scripts.runs.iter().filter(ended).count() <= FINISHED_KEPT);
             }
         }
