@@ -18,6 +18,7 @@ mod reading;
 mod render;
 mod review_gate;
 pub(crate) mod rows;
+mod run_output;
 mod secret;
 pub(crate) mod selection;
 mod style;
@@ -399,6 +400,7 @@ struct ProjectCursor {
     gate: review_gate::ReviewGate,
     opened: Option<std::time::Instant>,
     stops: bool,
+    output: run_output::RunOutput,
 }
 
 impl ProjectCursor {
@@ -1575,10 +1577,15 @@ impl AgentSurface {
         if typing && !matches!(key, "pageup" | "pagedown") {
             return false;
         }
-        if !self
-            .project_folder_input
-            .scroll_review(key, self.palette(cx).mono.line(18.) + review_gate::SNAP_ROOM)
-        {
+        let line = self.palette(cx).mono.line(18.) + review_gate::SNAP_ROOM;
+        let scrolled = if matches!(self.model.read(cx).agent.project().panel, ProjectPanel::Run(_)) {
+            self.project_row
+                .output
+                .scroll_by_key(self.project_review_scroll(), key, line)
+        } else {
+            self.project_folder_input.scroll_review(key, line)
+        };
+        if !scrolled {
             return false;
         }
         cx.notify();
@@ -1811,6 +1818,7 @@ impl AgentSurface {
             }
             ThreadAction::ViewRun(key) => {
                 self.project_review_scroll().scroll_to_bottom();
+                self.project_row.output = run_output::RunOutput::default();
                 self.model.update(cx, |m, _| m.scripts.see(key));
             }
             ThreadAction::BrowseProjectParent if self.model.read(cx).agent.project().choosing_parent => {

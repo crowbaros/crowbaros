@@ -4,6 +4,8 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
+const LIMIT: usize = 32 * 1024;
+
 struct Fixture(PathBuf);
 
 impl Drop for Fixture {
@@ -52,6 +54,8 @@ impl Fixture {
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stdout_omitted_bytes: 0,
+                stderr_omitted_bytes: 0,
                 exit_code: None,
                 signal: None,
                 diagnostic: None,
@@ -108,17 +112,60 @@ fn missing_replaced_or_redirected_destinations_and_group_failures_never_fall_bac
 }
 
 #[test]
-fn draining_long_output_preserves_the_beginning_of_both_streams_and_reports_the_exit_code() {
+fn a_long_run_that_fails_keeps_how_it_began_and_the_error_it_ended_with_in_both_streams() {
     let fixture = Fixture::new();
     let run = fixture
-        .script("printf first; printf second >&2; head -c 200000 /dev/zero; head -c 300000 /dev/zero >&2")
-        .run(&AtomicBool::new(false), |_| {});
-    assert_eq!(run.status, Status::Succeeded);
-    assert_eq!(run.exit_code, Some(0));
-    assert_eq!(run.stdout.len(), OUTPUT_LIMIT);
-    assert_eq!(run.stderr.len(), OUTPUT_LIMIT);
-    assert!(run.stdout.starts_with("first") && run.stderr.starts_with("second"));
-    assert!(run.stdout_truncated && run.stderr_truncated);
+        .script(
+            "printf first; printf second >&2; head -c 200000 /dev/zero; head -c 300000 /dev/zero >&2; \
+             printf 'last page'; printf 'missing map' >&2; exit 3",
+        )
+        .run(&AtomicBool::new(false), |progress| {
+            assert!(progress.stdout.len() <= LIMIT && progress.stderr.len() <= LIMIT);
+        });
+    assert_eq!(run.status, Status::Failed);
+    assert_eq!(run.exit_code, Some(3));
+    for (text, start, end, truncated, left_out, printed) in [
+        (
+            &run.stdout,
+            "first",
+            "last page",
+            run.stdout_truncated,
+            run.stdout_omitted_bytes,
+            200_014,
+        ),
+        (
+            &run.stderr,
+            "second",
+            "missing map",
+            run.stderr_truncated,
+            run.stderr_omitted_bytes,
+            300_017,
+        ),
+    ] {
+        assert!(text.len() <= LIMIT);
+        assert!(text.starts_with(start) && text.ends_with(end));
+        let marker = text.lines().find(|line| line.starts_with('[')).unwrap();
+        assert_eq!(marker.replace(',', ""), format!("[{left_out} bytes left out here]"));
+        assert_eq!(left_out as usize, printed - (text.len() - marker.len() - 2));
+        assert!(truncated);
+    }
+}
+
+#[test]
+fn an_action_that_never_ends_its_line_stays_bounded_and_shows_what_it_printed_last() {
+    let fixture = Fixture::new();
+    let cancelled = AtomicBool::new(false);
+    let run = fixture
+        .script("yes chapter | tr -d '\\n' | head -c 3000000; printf ready; exec sleep 20")
+        .run(&cancelled, |progress| {
+            assert!(progress.stdout.len() <= LIMIT);
+            if progress.stdout.ends_with("ready") {
+                cancelled.store(true, Ordering::Release);
+            }
+        });
+    assert_eq!(run.status, Status::Stopped);
+    assert!(run.stdout.starts_with("chapterchapter") && run.stdout.ends_with("ready"));
+    assert!(run.stdout_omitted_bytes > 2_900_000);
 }
 
 #[test]
@@ -147,23 +194,6 @@ fn time_limit_stop_and_signal_end_the_whole_process_group_without_waiting_for_pi
     assert_eq!(run.status, Status::Failed);
     assert_eq!(run.exit_code, None);
     assert_eq!(run.signal, Some(libc::SIGTERM));
-}
-
-#[test]
-fn a_partial_utf8_character_or_invalid_bytes_never_expand_the_report_over_budget() {
-    let mut output = Output {
-        bytes: vec![b'a'; OUTPUT_LIMIT],
-        ..Default::default()
-    };
-    output.bytes[OUTPUT_LIMIT - 1] = 0xe2;
-    let (text, cut) = output.snapshot();
-    assert!(cut);
-    assert_eq!(text.len(), OUTPUT_LIMIT - 1);
-    output.bytes.fill(0xff);
-    let (text, cut) = output.snapshot();
-    assert!(cut);
-    assert!(text.len() <= OUTPUT_LIMIT);
-    assert!(text.chars().all(|c| c == char::REPLACEMENT_CHARACTER));
 }
 
 #[test]

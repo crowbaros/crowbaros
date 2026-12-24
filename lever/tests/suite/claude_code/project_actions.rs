@@ -272,6 +272,75 @@ fn the_person_and_authorized_agent_run_the_same_saved_command_in_its_folder() {
     assert_eq!(fs::read(work.join("runs")).unwrap(), b"xx");
 }
 
+const LONG_FAILURE: &str = "seq 1 20000; echo 'Chapter nine stopped'; \
+     seq 1 30000 >&2; echo 'Missing map.png' >&2; exit 2";
+
+fn shows_the_end_of_both_streams(run: &Value) {
+    for (stream, lines, last) in [
+        ("stdout", 20_000, "Chapter nine stopped\n"),
+        ("stderr", 30_000, "Missing map.png\n"),
+    ] {
+        let text = run[stream].as_str().unwrap();
+        assert!(text.len() <= 32 * 1024, "{stream}: {}", text.len());
+        assert!(text.starts_with("1\n2\n3\n"), "{stream}: {text}");
+        assert!(text.ends_with(&format!("\n{lines}\n{last}")), "{stream}: {text}");
+        let left_out = run[format!("{stream}_omitted_bytes")].as_u64().unwrap() as usize;
+        let marker = text.lines().find(|line| line.starts_with('[')).unwrap();
+        assert_eq!(marker.replace(',', ""), format!("[{left_out} bytes left out here]"));
+        let printed = (1..=lines).map(|n| n.to_string().len() + 1).sum::<usize>() + last.len();
+        let added = text.len() + left_out - printed;
+        assert!(
+            (marker.len() + 1..=marker.len() + 2).contains(&added),
+            "{stream}: {added}"
+        );
+        assert_eq!(run[format!("{stream}_truncated")], true);
+    }
+}
+
+fn terminal(dir: &Path, lever: &RunningLever, args: &[&str]) -> std::process::Output {
+    let runtime = dir.join("terminal");
+    fs::create_dir_all(runtime.join("crowbar-lever")).unwrap();
+    std::os::unix::fs::symlink(&lever.person, runtime.join("crowbar-lever/person")).unwrap();
+    std::process::Command::new(common::built_example("terminal-client"))
+        .args(args)
+        .env("XDG_RUNTIME_DIR", runtime)
+        .current_dir(dir.join("work"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_end_of_a_long_failed_action_reaches_the_person_the_drawer_the_agent_and_the_terminal() {
+    let dir = TempDir::new();
+    let run = |id| action(id, "run_project_script", json!({"project":"work","script_id":"tests"}));
+    let steps = json!([run("main"), {"step":"text","text":"Finished"}]);
+    let (lever, mut peer, thread, request) = launch_with_actions(&dir.0, "full-access", steps, LONG_FAILURE);
+    let mut drawer = watch(&lever);
+    let reply = call(&mut peer, request);
+    assert_eq!(reply["status"], "failed", "{reply}");
+    shows_the_end_of_both_streams(&reply);
+    let event = script_event(&mut drawer, "failed");
+    shows_the_end_of_both_streams(&event);
+
+    resume(&mut peer, &thread);
+    let ran = terminal(&dir.0, &lever, &["--resume", &thread, "Run the action"]);
+    let said = String::from_utf8(ran.stderr).unwrap();
+    let (act, shown) = said
+        .lines()
+        .find_map(|line| line.split_once(" (failed): "))
+        .unwrap_or_else(|| panic!("{said}"));
+    assert_eq!(act, "[act] crowbar_run_project_script");
+    shows_the_end_of_both_streams(&serde_json::from_str(shown).unwrap());
+    assert_eq!(calls(&dir.0), json!([["main", false]]));
+    let events = turn_events(&mut peer, &thread, 1);
+    let act = events
+        .iter()
+        .find(|event| event["event"] == "act" && event["state"] == "failed")
+        .unwrap();
+    shows_the_end_of_both_streams(&serde_json::from_str(act["detail"].as_str().unwrap()).unwrap());
+}
+
 #[test]
 fn a_long_action_reports_output_keeps_stop_responsive_and_dies_when_the_caller_goes_away() {
     for cancellation in ["cancel", "all", "thread", "disconnect"] {

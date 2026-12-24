@@ -3,7 +3,7 @@ use crate::cgroup::ProjectActionGroup;
 use crate::project::copies;
 use crate::sys;
 use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectScriptRun, ProjectScriptStatus as Status};
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -11,7 +11,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const OUTPUT_LIMIT: usize = 32 * 1024;
+mod output;
+
+use output::Output;
+
 const GROUP_FAILED: &str = "Could not start in the action’s control group. Check the thread and its permissions.";
 const FOLDER_FAILED: &str =
     "The project folder or copy is missing or was replaced. Check the destination and try again.";
@@ -25,51 +28,6 @@ pub(crate) struct Script {
     pub(crate) wayland_display: Option<PathBuf>,
 }
 
-#[derive(Default)]
-struct Output {
-    bytes: Vec<u8>,
-    truncated: bool,
-    closed: bool,
-}
-
-impl Output {
-    fn read(&mut self, pipe: &mut impl Read) -> io::Result<()> {
-        let mut buf = [0; 8192];
-        for _ in 0..8 {
-            match pipe.read(&mut buf) {
-                Ok(0) => {
-                    self.closed = true;
-                    break;
-                }
-                Ok(n) => {
-                    let take = n.min(OUTPUT_LIMIT - self.bytes.len());
-                    self.bytes.extend_from_slice(&buf[..take]);
-                    self.truncated |= take < n;
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(())
-    }
-
-    fn poll(&self, pipe: &impl AsRawFd) -> libc::pollfd {
-        libc::pollfd {
-            fd: if self.closed { -1 } else { pipe.as_raw_fd() },
-            events: libc::POLLIN,
-            revents: 0,
-        }
-    }
-
-    fn snapshot(&self) -> (String, bool) {
-        let mut text = String::from_utf8_lossy(&self.bytes).into_owned();
-        let truncated = self.truncated || text.len() > OUTPUT_LIMIT;
-        text.truncate(text.floor_char_boundary(OUTPUT_LIMIT));
-        (text, truncated)
-    }
-}
-
 fn elapsed(start: Instant) -> u64 {
     start.elapsed().as_millis() as u64
 }
@@ -77,6 +35,13 @@ fn elapsed(start: Instant) -> u64 {
 fn failed(run: &mut ProjectScriptRun, status: Status, diagnostic: impl Into<String>) {
     run.status = status;
     run.diagnostic = Some(diagnostic.into());
+}
+
+fn show(run: &mut ProjectScriptRun, out: &Output, err: &Output) {
+    (run.stdout, run.stdout_omitted_bytes) = out.snapshot();
+    (run.stderr, run.stderr_omitted_bytes) = err.snapshot();
+    run.stdout_truncated = run.stdout_omitted_bytes > 0;
+    run.stderr_truncated = run.stderr_omitted_bytes > 0;
 }
 
 fn collect(
@@ -131,18 +96,16 @@ fn collect(
         }
         if Instant::now() >= next {
             run.elapsed_ms = elapsed(start);
-            (run.stdout, run.stdout_truncated) = out.snapshot();
-            (run.stderr, run.stderr_truncated) = err.snapshot();
+            show(run, &out, &err);
             report(run);
             next = Instant::now() + Duration::from_millis(250);
         }
         sys::poll(&mut [out.poll(&stdout), err.poll(&stderr)], 25)?;
     }
     worker.finish(Duration::ZERO);
-    out.read(&mut stdout)?;
-    err.read(&mut stderr)?;
-    (run.stdout, run.stdout_truncated) = out.snapshot();
-    (run.stderr, run.stderr_truncated) = err.snapshot();
+    out.drain(&mut stdout)?;
+    err.drain(&mut stderr)?;
+    show(run, &out, &err);
     Ok(())
 }
 

@@ -521,7 +521,7 @@ pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is
     } else {
         trimmed.to_string()
     };
-    Some(crate::format::truncate_detail_lines(&bounded))
+    Some(crate::format::truncate_output_lines(&bounded))
 }
 
 pub(crate) fn opened_file(path: &str, home: &Path) -> PathBuf {
