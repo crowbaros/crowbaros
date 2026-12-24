@@ -714,13 +714,16 @@ class Changes(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp, OLDEST_CODEX='1.0.0 old'):
             cargo += 'sudo() { :; }\ncurl() { printf "%s\\n" "$4"; }\nsha256sum() { cat; }\n'
             cargo += 'tar() { echo unpacked; }\nsync() { echo flushed; }\n'
+            versions = [('1.0.0', 'old'), newest]
+            command = ('test --locked --all-features -p crowbar-lever --test suite -- '
+                       '--ignored --test-threads=1 real_codex')
             self.assertEqual(ran('Test Lever on real Codex', ''), [
-                line for version, sha in [('1.0.0', 'old'), newest] for line in (
+                *(line for version, sha in versions for line in (
                     f'https://github.com/openai/codex/releases/download/rust-v{version}/{asset}',
                     f'{sha}  {temp}/codex-{version}.tar.gz',
-                    'unpacked', 'flushed',
-                    'test --locked --all-features -p crowbar-lever --test suite -- '
-                    '--ignored --test-threads=1 real_codex')])
+                    'unpacked')),
+                'flushed',
+                *(line for version, _ in versions for line in (f'Codex {version}', command))])
         real = (REPO_ROOT / 'lever/tests/suite/codex/real_client.rs').read_text()
         names = re.findall(r'#\[test\]\n#\[ignore[^\n]*\]\nfn (\w+)', real)
         self.assertEqual(len(names), real.count('#[test]'))
@@ -738,6 +741,22 @@ class Changes(unittest.TestCase):
             with self.subTest(affected=affected):
                 args = ''.join(f' -p {package}' for package in tested)
                 self.assertEqual(ran('Test', affected), [f'test --locked --all-features{args}'] if tested else [])
+
+    def test_a_codex_release_that_fails_fails_the_job_and_shows_both_logs(self):
+        newest = json.loads((REPO_ROOT / '.github/workflows/harness_releases.json').read_text())['codex']['version']
+        for broken in ([], ['1.0.0'], [newest], ['1.0.0', newest]):
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as temp:
+                stubs = ('sudo() { :; }\ncurl() { :; }\nsha256sum() { cat > /dev/null; }\ntar() { :; }\nsync() { :; }\n'
+                         'cargo() { echo "ran $CROWBAR_CODEX"; case " $BROKEN " in *" $CROWBAR_CODEX "*) return 101 ;; esac; }\n')
+                programs = {version: f'{temp}/codex-{version}/bin/codex' for version in ('1.0.0', newest)}
+                env = dict(os.environ, RUNNER_TEMP=temp, OLDEST_CODEX='1.0.0 old',
+                           BROKEN=' '.join(programs[version] for version in broken))
+                result = subprocess.run(['bash', '-e', '-c', stubs + step_script('Test Lever on real Codex')],
+                                        cwd=REPO_ROOT, env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1 if broken else 0, result.stdout + result.stderr)
+                for program in programs.values():
+                    self.assertIn(f'ran {program}\n', result.stdout)
+                self.assertEqual(f"Failed on Codex {' '.join(broken)}\n" in result.stdout, bool(broken))
 
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
