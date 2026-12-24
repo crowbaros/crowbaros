@@ -330,7 +330,7 @@ impl Render for OsdOverlay {
             return div().size_full();
         };
         let wanted = osd_height(p);
-        if (viewport.height - wanted).abs() >= px(1.) {
+        if viewport.width > px(0.) && (viewport.height - wanted).abs() >= px(1.) {
             cx.defer_in(window, move |_, window, _| {
                 let width = window.viewport_size().width;
                 window.resize(size(width, wanted));
