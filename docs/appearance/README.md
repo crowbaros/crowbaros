@@ -2,14 +2,13 @@
 
 **Design and implementation plan.** The [vision](../VISION.md#appearance)
 sets the product direction. The [architecture guide](../architecture.md#appearance)
-sets the boundaries. The nine milestones here belong to Appearance and leave
-the [OS milestones](../VISION.md#what-we-build-first) in their existing order.
+sets the boundaries. The [redesign](redesign.md) says what comes next.
 
 A person opens the theme switcher over Files and the Editor. They try Nord,
 then Afterglow. Their photograph stays in place. Escape brings back their
-desktop. A week later they ask the Agent to make a warmer version of Nord.
-The result opens in Theme Studio, where they can change one color, keep it
-under a new name and switch back to the original at any time.
+desktop. A week later they open Nord in Theme Studio and warm its accent.
+They apply it, see it on the desktop and can reset Nord to the original at
+any time.
 
 That trip through the desktop should require one choice at a time. Someone
 who only wants a new wallpaper can stop there.
@@ -31,20 +30,16 @@ who only wants a new wallpaper can stop there.
 
 The [theme library](../../libs/crowbar-theme/README.md) and
 [shipped catalog](../../base/desktop/themes/) include the full [Nullkeel family](nullkeel.md) and Warm Paper.
-The top-bar palette button offers [44 choices in 16 families](collection.md#offline-installation)
-without a network, including seven other originals and eight community families.
+The top-bar palette button offers [46 choices in 17 families](collection.md#offline-installation)
+without a network, including seven other originals, eight community families
+and the High Contrast pair.
 On a new account, choose **Ember** for its dark palette and Open Vein.
-[Theme Studio](../../apps/theme-studio/README.md) starts from a blank design,
-an installed theme or a picture. [Edit linked colors](../../apps/theme-studio/README.md#edit-colors),
-generate a companion and review the contrast in your design.
-[Try three warmer versions](../../apps/theme-studio/README.md#compare-warmer-versions)
-of a theme with your fonts. The same [suggestions](../../libs/crowbar-actions/README.md#warmer-suggestions)
-are available through the action catalog.
-[Compare two drafts](../../apps/theme-studio/README.md#compare-drafts)
-in the same scenes or try a saved draft on the desktop for up to two
-minutes. Save a private draft, reopen it and add a copy to the library
-without changing the desktop. [Apply a draft](../../apps/theme-studio/README.md#apply-a-draft)
-to add it to the library and select it in one reversible desktop change.
+Every theme is dark or light, and all of them sit in one library. In
+[Theme Studio](../../apps/theme-studio/README.md) a person opens any of them,
+or starts from a blank theme or a picture. Edits to a shipped theme are kept
+apart from the [original](../../GLOSSARY.md#appearance), so a reset brings it
+back. Saving changes the library. Only applying a theme changes the desktop.
+The Agent has the same [theme actions](../../libs/crowbar-actions/README.md#make-and-edit-themes).
 [Install a local folder](../../apps/theme-studio/README.md#install-a-theme)
 in Theme Studio or use the [command](../../libs/crowbar-actions/README.md#install-a-theme)
 for a tar, tar.gz or a release pinned to a GitHub commit and digest.
@@ -53,23 +48,21 @@ The [shell](../../apps/shell/README.md) and
 [appearance actions](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
 can switch installed themes and cycle backgrounds. Use `crowbar theme list`
 to find a theme and its pictures. `crowbar appearance get` shows the saved
-choice and revision, even in Studio Mode.
+choice and revision.
 
 [Studio Settings](../../apps/studio-settings/README.md#appearance) lets you
-search the gallery, try any installed or personal design and choose its
-wallpaper by keyboard or pointer. Inspect the variant and picture source,
-reset the theme or open Theme Studio with your draft still in Settings.
-The desktop preview stays local until you save. Studio Mode keeps the
-underlying choice visible by name. A new account starts with
-Nullkeel Dark and Signal Feather. From the first save, every reader uses the
-[same published revision](architecture.md#storage-and-first-save).
+search the gallery, try any theme and choose its wallpaper by keyboard or
+pointer. Style, density, fonts, text size, icons, cursor and reduced motion
+hold for every theme. The desktop preview stays local until you save. A new
+account starts with Nullkeel Dark and Signal Feather. From the first save,
+every reader uses the [same published revision](architecture.md#storage-and-first-save).
 The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
 They wait for an event while the desktop is still.
 
-[High contrast and reduced motion](../../apps/studio-settings/README.md#high-contrast-and-reduced-motion)
-apply across themes and previews. Either switch skips wallpaper fades.
-**Contrast adjusted** means the desktop repaired an unreadable palette.
-Theme Studio keeps the original colors.
+For the strongest contrast, apply **High Contrast Dark** or **High Contrast
+Light**. **Reduced motion** skips wallpaper fades. **Contrast adjusted**
+means the desktop repaired an unreadable palette. The theme keeps its own
+colors.
 
 Use **Ctrl+Shift+W** in [Viewer](../../apps/viewer/README.md),
 [Files](../../apps/files/README.md) or Studio Settings to pin a personal
@@ -77,25 +70,21 @@ picture across themes. **Follow theme wallpaper** (**Ctrl+Alt+W**)
 returns to that design's last background. The [wallpaper commands](../../libs/crowbar-actions/README.md#personal-pictures)
 work from a terminal too.
 
-Press **Ctrl+H** on Appearance to [compare two saved choices](../../apps/studio-settings/README.md#appearance-history)
-on sample desktops. Pin a choice, remove an old entry or restore a
-revision and undo the restore. You can also find a change with
-[`crowbar appearance history`](../../libs/crowbar-actions/README.md#history-and-undo).
-`crowbar theme undo` reverses the latest edit.
-Give it a revision number to undo an earlier edit and keep unrelated work.
-History stays on this account. Pin a choice to keep it past the last 30 changes.
+[`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo)
+returns to the desktop before the last change: theme, wallpaper and
+preferences together. A second Undo brings the change back.
 
 To try a theme across the desktop, run [`crowbar theme preview nord`](../../libs/crowbar-actions/README.md#desktop-previews).
 The command prints how to keep or cancel that choice. The trial expires
-after 30 seconds. It leaves history, the portal and app files alone.
+after 30 seconds. It leaves the saved desktop, the portal and app files alone.
 The shell, frames and participating native apps follow the preview.
 `crowbar appearance get` shows your trial separately from the saved choice.
 
 If you cannot read the desktop, press **Super+Ctrl+Shift+R** while
 unlocked, or run [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 in a terminal. You get Nullkeel Dark with Signal Feather. Recovery keeps
-high contrast, reduced motion, personal designs and history. It pauses
-automatic appearance changes.
+reduced motion and every theme in the library, and Undo takes it back. It
+pauses automatic appearance changes.
 
 The [headless foundation check](../../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md#one-account-through-the-desktop)
 follows the [first acceptance journey](roadmap.md#1-foundation) from
@@ -111,8 +100,8 @@ Proposed commands, manifest fields and shortcuts need implementation before use.
   or the Agent. They can choose and create themes offline without a Model.
 - Trusted asks and the confirm gesture stay under Fulcrum's control.
   Recovery must work even with an unreadable theme.
-- A theme can carry artwork the person chooses to share. History and
-  machine-specific preferences stay local.
+- A theme can carry artwork the person chooses to share. Preferences stay
+  local.
 - New code follows the [repository rules](../../AGENTS.md). The plan leaves
   existing validation records intact. An implementation that changes a
   durable boundary amends the plan of record in the same pull request.
