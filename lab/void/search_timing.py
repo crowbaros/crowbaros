@@ -69,11 +69,11 @@ def measure(lever, shell, size, root):
            'XDG_STATE_HOME': str(root / 'user-state'), 'PATH': os.defpath,
            'CROWBAR_LEVER_SOCKET': str(surface), 'CROWBAR_BIN': ''}
     with service(lever, root, env):
-        pass
+        database = subprocess.check_output([sys.executable, '-c', guest.OPEN_LEVER_STORE, root / 'state'],
+                                           env=env, text=True).removesuffix('\n')
     history = size == 'history'
     folders, rows = project_timing.fixture('large' if history else size, root)
-    database = root / 'state' / guest.newest_lever_store(os.listdir(root / 'state'))
-    script = project_search.seed_script(str(database), folders, rows, history=history)
+    script = project_search.seed_script(database, folders, rows, history=history)
     subprocess.run([sys.executable, '-c', script], env=env, check=True)
     with closing(sqlite3.connect(database)) as db:
         text_bytes = db.execute("""SELECT sum(length(CAST(message AS BLOB)) + length(CAST(answer AS BLOB)))

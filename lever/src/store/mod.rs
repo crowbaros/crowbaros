@@ -38,10 +38,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Where the state folder `state` keeps the database this Lever opens. The
-/// name holds the version of its schema, so a database of any other version
-/// is another file, which Lever never opens.
+/// name holds the version of its schema and a fingerprint of the schema's
+/// text, so a database with any other is another file, which Lever never opens.
 pub fn database_in(state: &Path) -> PathBuf {
-    state.join(format!("lever-v{}.sqlite", schema::SCHEMA_VERSION))
+    state.join(schema::file_name(schema::SCHEMA_VERSION, schema::SCHEMA))
 }
 
 fn generated_image(

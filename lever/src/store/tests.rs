@@ -2454,26 +2454,34 @@ fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact(
 }
 
 #[test]
-fn a_changed_schema_has_a_version_of_its_own() {
-    use sha2::{Digest, Sha256};
-    let words: Vec<_> = schema::SCHEMA.split_whitespace().collect();
-    let digest: String = Sha256::digest(words.join(" "))
-        .iter()
-        .take(8)
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(
-        (schema::SCHEMA_VERSION, digest.as_str()),
-        (68, "6ff437fd1c952137"),
-        "the schema changed: raise SCHEMA_VERSION and write the new pair here"
-    );
+fn another_version_or_any_change_to_the_schema_names_another_file() {
+    let (version, whole) = (schema::SCHEMA_VERSION, schema::SCHEMA);
+    let current = schema::file_name(version, whole);
+    assert_eq!(database_in(Path::new("/state")), Path::new("/state").join(&current));
+    assert_eq!(database_in(Path::new("/state")), database_in(Path::new("/state")));
+    let fingerprint = current
+        .strip_prefix(&format!("lever-v{version}-"))
+        .and_then(|rest| rest.strip_suffix(".sqlite"))
+        .unwrap();
+    assert!(fingerprint.len() == 8 && fingerprint.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    for other in [version - 1, version + 1] {
+        assert_eq!(
+            schema::file_name(other, whole),
+            format!("lever-v{other}-{fingerprint}.sqlite")
+        );
+    }
+    for (at, _) in whole.match_indices('\n').step_by(20) {
+        let (before, after) = whole.split_at(at);
+        for changed in [format!("{before} {after}"), format!("{before}{}", &after[1..])] {
+            assert_ne!(schema::file_name(version, &changed), current, "at {at}");
+        }
+    }
 }
 
 #[test]
-fn a_missing_or_empty_file_becomes_a_store_and_a_store_opens_with_its_schema_unaltered() {
-    let schema = |store: &Store| -> Vec<(String, Option<String>)> {
-        let mut all = store
-            .conn
+fn a_store_holds_the_schema_and_nothing_else_when_it_is_made_and_when_it_is_opened_again() {
+    let schema = |conn: &Connection| -> Vec<(String, Option<String>)> {
+        let mut all = conn
             .prepare("SELECT name,sql FROM main.sqlite_master ORDER BY name")
             .unwrap();
         all.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -2481,13 +2489,16 @@ fn a_missing_or_empty_file_becomes_a_store_and_a_store_opens_with_its_schema_una
             .collect::<Result<_, _>>()
             .unwrap()
     };
+    let written = Connection::open_in_memory().unwrap();
+    written.execute_batch(schema::SCHEMA).unwrap();
+    let whole = schema(&written);
     let made = store_in_temp("made");
+    assert_eq!(schema(&made.conn), whole);
     begin_thread(&made, "book", "Chapter");
-    let whole = schema(&made);
     let path = made.path().to_owned();
     made.close().unwrap();
     let store = Store::open(&path, 2).unwrap();
-    assert_eq!(schema(&store), whole);
+    assert_eq!(schema(&store.conn), whole);
     assert_eq!(store.list_threads().unwrap().len(), 1);
 
     let empty = path.with_file_name("empty.sqlite");
@@ -2499,7 +2510,12 @@ fn a_missing_or_empty_file_becomes_a_store_and_a_store_opens_with_its_schema_una
         .unwrap();
     assert!(std::fs::metadata(&without_tables).unwrap().len() > 0);
     for path in [empty, without_tables] {
-        assert_eq!(schema(&Store::open(&path, 1).unwrap()), whole, "{}", path.display());
+        assert_eq!(
+            schema(&Store::open(&path, 1).unwrap().conn),
+            whole,
+            "{}",
+            path.display()
+        );
     }
 }
 

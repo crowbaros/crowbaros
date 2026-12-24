@@ -45,9 +45,10 @@ def seed(stub):
         return request({'op': 'status'}).get('reply') == 'status'
 
     session.wait('Lever is ready', ready)
+    database = stub.lever_store()
     session.run('sv stop /var/service/crowbar-lever')
     try:
-        session.python(project_timing.seed_script(stub.lever_store(), [], rows, answers={BOOK: SOURCE}), stub.person)
+        session.python(project_timing.seed_script(database, [], rows, answers={BOOK: SOURCE}), stub.person)
     finally:
         session.run('sv start /var/service/crowbar-lever')
     session.wait('Lever reopened the saved questions', ready)

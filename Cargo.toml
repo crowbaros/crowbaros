@@ -109,10 +109,16 @@ opt-level = 1
 [profile.test.package.image]
 opt-level = 1
 
+[profile.test.package.libsqlite3-sys]
+opt-level = 1
+
 [profile.test.package.png]
 opt-level = 1
 
 [profile.test.package.resvg]
+opt-level = 1
+
+[profile.test.package.rusqlite]
 opt-level = 1
 
 [profile.test.package.simd-adler32]
