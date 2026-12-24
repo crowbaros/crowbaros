@@ -106,7 +106,7 @@ Antigravity runs separately.
 7. Trigger a slow generation and press Stop (and separately `Super+Escape`):
    confirm the in-flight worker aborts immediately and a late response writes
    no file.
-8. Open a read-only review thread and a `plan`-mode thread and attempt
+8. Open a delegate limited to reading and a `plan`-mode thread and attempt
    `generate_image`: confirm Lever refuses both before reading any reference
    file or opening any HTTP connection.
 9. Open Theme Studio, enter a wallpaper prompt, verify the UI discloses the

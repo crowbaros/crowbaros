@@ -144,23 +144,17 @@ One thread handing part of its work to another through Lever. The thread giving 
 **Task**:
 One assignment from a parent to a child. It names the turn that gave the work and the work the child did for it. A later assignment to the same child is another task.
 
-**Research task**:
-A read-only task in which a child investigates a question and returns an answer to its parent. The parent chooses which text to send with the question.
-
-**Work task**:
-A task in which a child changes files and runs commands for its parent, with the parent's access and never more. The parent chooses it for each assignment. The child stays attached, can't give work to other threads and reports what it changed.
+**Delegate**:
+A child thread at work on a task from its parent. The brief says what the work is. It has the parent's access and never more. When the parent asks for less, or Lever can't match the two harnesses, it can only read.
 
 **Overlap**:
-A file that a work child and another thread changed, or may change, while both worked. A warning names the file, the other thread and how Lever knows. It stops nothing.
-
-**Desktop task**:
-An assignment in which a child can open apps in its own Agent's workspace, use its own windows and wait for its own work. Desktop access ends with the assigned turn.
+A file that a child and another thread changed, or may change, while both worked. A warning names the file, the other thread and how Lever knows. It stops nothing.
 
 **Result**:
 How a task ended, with the child's answer or the reason it could not finish, and links to the work behind it.
 
 **Task group**:
-Tasks a parent gives out together for one purpose, such as several independent reviews of the same change.
+Tasks a parent gives out together for one purpose, such as three delegates checking the same change.
 
 **Notice**:
 What Lever tells a parent in the middle of its turn when a task it gave has ended. It names the task and its outcome, and carries no answer. It comes from Lever, not the person.

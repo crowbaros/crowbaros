@@ -32,16 +32,17 @@ on nothing in it.
 | Harness | Tests through Lever | Compared with the last tested release |
 | --- | --- | --- |
 | Codex | Every `real_codex` test | Features that are on by default or cannot be turned off, and each message, field and value Lever uses in the app server's schema |
-| OpenCode | A review, a research group's message, a child with its parent's access, a forced tool call and a resumed session. A scripted `opencode.ai` answers | Tool servers, experimental features and plugins of a loaded session, except plugins for a provider, a prompt or a search service |
-| Claude Code | A review with and without commands, a child with its parent's access, a resumed session, fast mode, Ultracode and subagents | Tools offered to each review, and the control protocol's replies that Lever reads |
+| OpenCode | A delegate limited to reading, a message in its group, a child with its parent's access, a forced tool call and a resumed session. A scripted `opencode.ai` answers | Tool servers, experimental features and plugins of a loaded session, except plugins for a provider, a prompt or a search service |
+| Claude Code | A delegate limited to reading with and without commands, a child with its parent's access, a resumed session, fast mode, Ultracode and subagents | Tools offered to each delegate limited to reading, and the control protocol's replies that Lever reads |
 | Antigravity | None. It does nothing without an account | The name, type and values of every field the [record check](../../lever/src/antigravity/review/record.rs) reads, and each field of the messages that may hold only the ones it knows, from the definitions inside the program |
 
-The tests of Codex and OpenCode fix the tools a review may have. The first
-comparison that fails for a harmless reason would make people ignore the rest,
-so only these count:
+The tests of Codex and OpenCode fix the tools a delegate limited to reading
+may have. The first comparison that fails for a harmless reason would make
+people ignore the rest, so only these count:
 
 - anything new in a list, such as a feature that is on by default, a tool
-  offered to a review or a field in Antigravity's permissions
+  offered to a delegate limited to reading or a field in Antigravity's
+  permissions
 - a message, field or value Lever uses that is gone or has another type
 - something new that Codex requires in a message Lever sends
 
@@ -94,8 +95,6 @@ accepting an Antigravity release, and for the others when a change touches
 sign-in or a delegate. Use a throwaway home and a disposable project, as in
 the [isolation used before](antigravity-authenticated-2026-12-12.md). Keep
 each to a few short turns. Never record an account name or a token.
-
-Today a delegate limited to reading is a review or a research task.
 
 **Antigravity**
 

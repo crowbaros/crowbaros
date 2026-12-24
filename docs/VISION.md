@@ -424,32 +424,32 @@ require a question first or limit delegation to work they ask for. A child
 gets no more access than its parent. A thread's shares and root allowance
 stay with that thread.
 
-A parent can hand over a review, a question or work that changes files. For
-work, the child gets the parent's own access in the same folder, so it can
-edit, test and report without asking again. The parent chooses this for each
-task, and nothing the child reads can choose it. If the parent gets less
-access, the work stops. A child can't pass work on or message other threads.
-When it and another thread change the same file, or are expected to, the
-person and the parent are told which file and which thread. Lever says so when
-it can't tell who made a change. It never holds back, reverts or overwrites an
-edit, least of all the person's.
+A parent can hand any part of its work to a child. The brief says what the
+work is. The child gets the parent's own access in the same folder, so it
+can read, edit, build, test and open windows of its own without the parent
+doing it for the child. Nothing the child reads can change that access. If
+the parent gets less access, the child loses it too. Some harnesses can't be
+held to another's access. A child there can only read. The parent can also
+ask for a child that only reads. The person and the parent can see what each
+child can do before the work is given, and why when it is less. For now a
+child can't pass work on or start another thread.
 
-Read-only work can include running commands and tests. A reviewer can
-inspect a change in Git and write temporary files in private without
-changing the original. Lever shows what each harness can do before the
-parent chooses one. Routine work within the granted limits needs no
-extra approval to set up or use that protection.
+When a brief says to leave the project alone, that is an instruction. Lever
+tells the person and the parent which files changed and which child changed
+them, or that it can't tell. When two threads change the same file, or are
+expected to, it names the file and the other thread. It never holds back,
+reverts or overwrites an edit, least of all the person's.
 
-Reviewers can work independently. Threads working together can exchange
+Children can work independently. Threads working together can exchange
 messages and build on one another's results. The person can keep a team
 for another day, continue with a thread that knows the project, or ask
 for a fresh start.
 
-Threads can share a folder for a review or work on separate parts of a
-project. When edits are likely to overlap or the person wants to try
-alternatives, each child starts with its own copy of the current work.
-The person can see and change that choice. They can try each version
-before choosing what to keep or combine.
+Threads can share a folder and work on separate parts of a project. When
+edits are likely to overlap or the person wants to try alternatives,
+each child starts with its own copy of the current work. The person can
+see and change that choice. They can try each version before choosing
+what to keep or combine.
 
 Before undoing a change, a turn, a task, a group or a thread, the person
 can see what will go, what will stay and what cannot be taken back.

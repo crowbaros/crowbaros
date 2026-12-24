@@ -1177,7 +1177,7 @@ class Desktop(BuildFixture):
         council = (shipped / 'council/SKILL.md').read_text()
         self.assertIn('name: council', council)
         self.assertIn('Run the council', council)
-        for tool in ('review_targets', 'delegate', 'task_result', 'cancel_task'):
+        for tool in ('delegate_targets', 'delegate', 'task_result', 'cancel_task'):
             self.assertNotIn(f'`{tool}`', entry + software)
             self.assertIn(f'`{tool}`', delegation)
             self.assertIn(f'`{tool}`', council)
@@ -1185,6 +1185,10 @@ class Desktop(BuildFixture):
             self.assertIn(f'`{tool}`', delegation)
         for phrase in ('native helper', 'Side', 'attached', 'Super+Escape', 'verified project', 'No project'):
             self.assertIn(phrase, delegation)
+        for option in ('access', 'continue_child', 'context', 'messages', 'earlier_turns', 'files', 'done_when', 'stop_when'):
+            self.assertIn(f'`{option}`', delegation)
+        for gone in ('review_targets', 'reuse_child', '`research', '"desktop"', '"work"'):
+            self.assertNotIn(gone, entry + delegation + council)
         self.assertIn('A native helper belongs to the harness', delegation)
         self.assertIn('can keep working after the turn ends', ' '.join(delegation.split()))
         self.assertIn('Stop on the source reaches its helpers', delegation)
