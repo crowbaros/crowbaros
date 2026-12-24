@@ -20,6 +20,7 @@ use crate::{
     ui::layer,
 };
 use crowbar_protocol::launcher::ThemeHint;
+use crowbar_theme::{Appearance, typography::TextSize};
 use crowbar_ui::{FocusPool, TextInput, TextInputEvent};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
@@ -35,6 +36,7 @@ enum SwitcherControl {
     PreviousBackground,
     NextBackground,
     Filter(Filter),
+    Tone(Option<Appearance>),
     Clear,
     ShowAll,
     Favorite,
@@ -66,9 +68,9 @@ impl Popover for ThemeSwitcher {
     }
 }
 
-fn compact(w: &Window) -> bool {
+fn compact(w: &Window, text: TextSize) -> bool {
     let size = w.viewport_size();
-    (size.width > px(0.) && size.width < px(600.)) || (size.height > px(0.) && size.height < px(368.))
+    (size.width > px(0.) && size.width < px(600.)) || (size.height > px(0.) && size.height < px(text.grow(368.)))
 }
 
 impl ThemeSwitcher {
@@ -108,9 +110,13 @@ impl ThemeSwitcher {
             && !self.browser.busy
     }
 
-    fn favorite_target(&self, w: &Window) -> Option<&ThemeHint> {
+    fn compact(&self, w: &Window, cx: &App) -> bool {
+        compact(w, self.browser.model.read(cx).palette().text_size())
+    }
+
+    fn favorite_target(&self, w: &Window, cx: &App) -> Option<&ThemeHint> {
         let index = self.browser.index()?;
-        if compact(w) && self.browser.wallpapers && self.can_follow() && self.browser.active != Some(index) {
+        if self.compact(w, cx) && self.browser.wallpapers && self.can_follow() && self.browser.active != Some(index) {
             return None;
         }
         self.browser.hint(index)
@@ -126,7 +132,7 @@ impl ThemeSwitcher {
 
     fn keep_target(&self, w: &Window, cx: &App) -> Option<&Live> {
         let live = self.displayed(cx)?;
-        if compact(w) {
+        if self.compact(w, cx) {
             let choice = self.browser.cursor.as_ref()?;
             if !live.matches(choice)
                 || self.browser.wallpapers
@@ -167,8 +173,14 @@ impl ThemeSwitcher {
         w.focus(&handle, cx);
     }
 
-    fn filter(&mut self, filter: Filter, w: &mut Window, cx: &mut Context<Self>) {
-        self.browser.filter(filter, self.input.read(cx).text().into());
+    fn show_scope(&mut self, cx: &mut Context<Self>) {
+        self.browser.narrow();
+        let search = format!("Search {}", self.browser.scope());
+        self.input.update(cx, |input, cx| input.set_placeholder(search, cx));
+    }
+
+    fn narrow(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.show_scope(cx);
         self.focus_cursor(w, cx);
         cx.notify();
     }
@@ -186,7 +198,6 @@ impl ThemeSwitcher {
                 self.browser.wallpapers = false;
             }
             self.pictures.clear(w);
-            self.input.update(cx, TextInput::clear);
             self.browser.load_guide(w, cx);
             if focused {
                 self.focus_cursor(w, cx);
@@ -242,7 +253,7 @@ impl ThemeView for ThemeSwitcher {
 
     fn finished(&mut self, action: Operation, w: &mut Window, cx: &mut Context<Self>) {
         match action {
-            Operation::Favorite(..) => self.filter(self.browser.filter, w, cx),
+            Operation::Favorite(..) => self.narrow(w, cx),
             Operation::Keep(_) => self.dismiss(w, cx),
             _ => self.close(w, cx),
         }
@@ -286,7 +297,8 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
             cx.new(|cx| {
                 let subscription = cx.subscribe(&input, |this: &mut ThemeSwitcher, input, event, cx| {
                     if event == &TextInputEvent::Changed {
-                        this.browser.filter(this.browser.filter, input.read(cx).text().into());
+                        this.browser.query = input.read(cx).text().into();
+                        this.browser.narrow();
                         cx.notify();
                     }
                 });

@@ -247,12 +247,13 @@ fn a_corrected_trial_names_the_warning_and_keeps_cancel_at_every_width() {
             let cancel = report.find(Role::Button, "Cancel").unwrap();
             let keep = report.find(Role::Button, "Keep").unwrap();
             assert!(!cancel.disabled && !keep.disabled);
-            let status = report.controls.iter().find(|c| c.role == Role::Status).unwrap();
+            let mut statuses = report.controls.iter().filter(|c| c.role == Role::Status);
             let notice = ContrastMode::Adjusted.notice().unwrap();
             if width > 360. {
-                assert!(status.name.contains(notice), "{status:?}");
+                assert!(statuses.any(|status| status.name.contains(notice)), "{report:?}");
                 continue;
             }
+            let status = statuses.next().unwrap();
             let shaped = |ui: &mut Switcher, label: &str| {
                 ui.window.update(|w, _| {
                     let run = TextRun {
@@ -441,7 +442,7 @@ fn compact_search_names_the_active_filter_until_it_is_cleared(cx: &mut TestAppCo
     visible(&mut ui, Role::Status, "Favorites · 1/1", 92., 14.);
     ui.keys("ctrl-3");
     visible(&mut ui, Role::Status, "Recent · 2/3", 92., 14.);
-    ui.click_button("Clear search");
+    ui.click_button("Clear filters");
     visible(&mut ui, Role::Status, "Saved · 1/3", 92., 14.);
     ui.keys("escape");
     assert!(ui.trials().is_empty());
@@ -584,11 +585,11 @@ fn the_switcher_and_its_menu_grow_their_rows_and_keep_controls_apart_at_every_te
         Role::Status,
     ];
     for (width, height) in [(1280., 800.), (640., 400.), (320., 200.)] {
-        let small = width < 600. || height < 368.;
         let mut rows = Vec::new();
         for pixels in text_sizes::WALK {
             let p = text_sizes::set(&ui.model, pixels, &mut ui.window);
             let text = p.text_size();
+            let small = width < 600. || height < text.grow(368.);
             resize(&mut ui, width, height);
             let report = assert_window_tree(&mut ui.window);
             text_sizes::assert_apart(&mut ui.window, &report, &roles);

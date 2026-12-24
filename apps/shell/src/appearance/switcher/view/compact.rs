@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Control, Filter, Layout, SMALL_ACTION, SMALL_HEADING, ThemeSwitcher, label, row};
+use super::{Control, Layout, SMALL_ACTION, SMALL_HEADING, ThemeSwitcher, label, row};
 use crate::ui::hint;
 use crowbar_theme::accessibility::ContrastMode;
 use crowbar_ui::compact::search_field;
@@ -55,15 +55,9 @@ impl ThemeSwitcher {
                 )
                 .child(title)
         } else {
-            let clear = (!self.browser.query.is_empty() || self.browser.filter != Filter::All).then(|| {
-                self.small_action(
-                    Control::Clear,
-                    ButtonLabel::icon(Icon::Close, "Clear search"),
-                    true,
-                    w,
-                    cx,
-                )
-            });
+            let clear = self
+                .clear_label(false)
+                .map(|title| self.small_action(Control::Clear, ButtonLabel::icon(Icon::Close, title), true, w, cx));
             let search = search_field(&self.input, clear, p.ui, w, cx)
                 .flex_1()
                 .h(p.grow(SMALL_HEADING))
@@ -113,8 +107,11 @@ impl ThemeSwitcher {
         if let Some(message) = &self.browser.message {
             return message.clone();
         }
+        if self.browser.saving {
+            return "Saving…".into();
+        }
         if layout.results == 0 {
-            return self.empty_message().into();
+            return self.empty_message(true);
         }
         if self.browser.pending.is_some() || self.browser.live.is_some() && self.displayed(cx).is_none() {
             return "Loading preview…".into();
@@ -138,20 +135,15 @@ impl ThemeSwitcher {
             return "Picture pinned".into();
         }
         let count = format!("{}/{}", layout.position + 1, layout.results);
-        let label = match self.browser.filter {
-            Filter::Favorites if !layout.wallpapers => "Favorites",
-            Filter::Recent if !layout.wallpapers => "Recent",
-            _ if ready => "Preview",
+        let label = match self.browser.scope_label() {
+            Some(scope) if !layout.wallpapers => scope,
+            _ if ready => "Preview".into(),
             _ if self.browser.active.is_some() && self.browser.active == self.browser.index() => {
-                self.browser.saved_mark()
+                self.browser.saved_mark().into()
             }
             _ => return count,
         };
-        if narrow {
-            label.to_owned()
-        } else {
-            format!("{label} · {count}")
-        }
+        if narrow { label } else { format!("{label} · {count}") }
     }
 
     pub(super) fn compact_panel(
