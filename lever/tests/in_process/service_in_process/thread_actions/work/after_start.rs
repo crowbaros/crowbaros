@@ -128,22 +128,28 @@ fn a_recheck_goes_through_the_same_check_as_a_brief() {
     }
 }
 
+fn edits(working: &mut Working, path: std::path::PathBuf) {
+    working.pair.harness.push_event(HarnessEvent::FilesEdited {
+        thread_id: working.child.clone(),
+        paths: vec![path],
+    });
+    working.pair.service.on_harness_readable(&mut working.pair.log);
+}
+
 #[test]
-fn a_child_that_changed_files_or_left_its_parent_has_nothing_to_compare() {
+fn a_child_that_changed_its_folder_or_left_its_parent_has_nothing_to_compare() {
     let mut working = Working::new(FULL);
     let child = working.child.clone();
+    let project = working.pair.project.clone();
+    edits(&mut working, project.with_extension("notes").join("check.py"));
+    edits(&mut working, "../check.py".into());
     working.end(&child, 1);
     assert!(evidence(&mut working).is_object());
-    let edited = "INSERT INTO turn_edits(turn_id,path,edited_at,newest_turn)
-                  SELECT id,cwd||'/chapter.md',1,id FROM turns JOIN threads t ON t.id=thread_id WHERE thread_id=?1";
-    let mut turns = working.pair.db.prepare("SELECT cwd FROM threads WHERE id=?1").unwrap();
-    let folder: String = turns.query_row([&child], |row| row.get(0)).unwrap();
-    drop(turns);
-    assert!(!folder.is_empty());
-    let edited = edited
-        .replace("SELECT id,cwd", "SELECT turns.id,t.cwd")
-        .replace(",1,id FROM", ",1,turns.id FROM");
-    working.pair.db.execute(&edited, [&child]).unwrap();
+    let sent = recheck(&mut working);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert!(working.prompt(2).is_some());
+    edits(&mut working, "chapter.md".into());
+    working.end(&child, 2);
     assert!(evidence(&mut working).is_null());
     let refused = recheck(&mut working);
     assert_eq!(refused["code"], "refused", "{refused}");
@@ -286,6 +292,45 @@ fn a_brief_waits_while_its_parents_harness_starts_again() {
         working.text("SELECT starts||'' FROM tasks WHERE child_thread=?1", &child),
         "1"
     );
+}
+
+#[test]
+fn a_brief_waits_while_its_parent_moves_to_another_harness() {
+    for instance in ["claude", "opencode", "antigravity"].repeat(2) {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let parent = working.parent.clone();
+        let child = give_one(&mut working, "one", &assign("codex"));
+        working.end(&parent, 1);
+        let sent = json!({"op":"send","thread":parent,"text":"Meanwhile, list the chapters.",
+            "instance":instance,"model":model(instance),"mode":FULL});
+        let reply = person(&mut working.pair, &sent);
+        assert_eq!(reply["reply"], "sent", "{reply}");
+        open_on(&mut working, &child, "child", "unrestricted", model("codex"));
+        offer_high(&working.pair, "moved");
+        drive_harness_start(&mut working.pair.service, &mut working.pair.log, &parent);
+        working.pair.harness.set_session_mode("moved", FULL);
+        let mut catalog = one_model_catalog(model(instance));
+        catalog.modes = vec![FULL.into()];
+        let opened = [
+            HarnessEvent::Initialized,
+            HarnessEvent::SessionReady {
+                thread_id: parent.clone(),
+                session_id: "moved".into(),
+                afresh: false,
+                catalog: Some(catalog),
+                current_model: Some(model(instance).into()),
+            },
+        ];
+        for event in opened {
+            working.pair.harness.buffer_events(&parent, [event]);
+            working.pair.service.on_harness_readable(&mut working.pair.log);
+        }
+        assert!(working.prompt_in(&child, 1).is_some(), "{instance}");
+        assert_eq!(
+            working.text("SELECT harness_instance FROM threads WHERE id=?1", &parent),
+            instance
+        );
+    }
 }
 
 #[test]

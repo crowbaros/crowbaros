@@ -41,7 +41,7 @@ impl Service {
             session.ok_or_else(gone)?.cwd
         } else if task.independent {
             return Err(refused(INDEPENDENT));
-        } else if record.edited_since(child, assigned).map_err(storage)? {
+        } else if record.edited_its_folder_since(child, assigned).map_err(storage)? {
             return Err(refused(CHANGED_FILES));
         } else {
             record.meta(child).map_err(storage)?.ok_or_else(gone)?.cwd

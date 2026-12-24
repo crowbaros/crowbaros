@@ -1217,8 +1217,8 @@ impl<'a> Recorded<'a> {
         self.store.review_evidence(thread, task, current)
     }
 
-    pub(super) fn edited_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
-        self.store.edited_since(thread, turn)
+    pub(super) fn edited_its_folder_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.store.edited_its_folder_since(thread, turn)
     }
 
     pub(super) fn exchanges_messages(&self, group: &str) -> Result<bool, String> {

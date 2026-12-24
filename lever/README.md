@@ -3256,9 +3256,9 @@ is why the latest failed start failed. A task that worked in the end keeps
 `retry` in its history. When every start is used, the task is `failed` and its
 group reports to the parent.
 
-If the parent's own harness is starting when a brief is ready, the brief waits
-for the parent's session, which has to confirm its access first. That wait
-uses up no start.
+If the parent's own harness is starting when a brief is ready, or the parent is
+moving to another harness, the brief waits for the parent's session, which has
+to confirm its access first. That wait uses up no start.
 
 #### `recover-tasks`
 
@@ -6621,6 +6621,9 @@ attempt. A queued message keeps its saved attachments for the next
 attempt. If the harness fails to start, the same turn ends as `failed`.
 A message to an attached child takes one of its parent's three places. Lever
 refuses it while three others of that parent work.
+A first message in a project copy that names a `delegate` can come before
+Lever has read that harness's Models there. Lever then reads them, which can
+take up to 24 seconds, and answers after that.
 
 A message sent while a turn of the person's works is taken into that turn
 where the harness can steer one, as [the harness](#the-harness) says. The

@@ -326,14 +326,18 @@ impl Store {
         })
     }
 
-    pub(crate) fn edited_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
+    pub(crate) fn edited_its_folder_since(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        let folder = self.working_folder(thread)?;
         self.conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM turn_edits e JOIN turns w ON w.id=e.turn_id
-                 WHERE w.thread_id=?1 AND w.turn_number>=?2)",
-                params![thread, turn as i64],
-                |row| row.get(0),
+            .prepare_cached(
+                "SELECT e.path FROM turn_edits e JOIN turns w ON w.id=e.turn_id
+                 WHERE w.thread_id=?1 AND w.turn_number>=?2",
             )
+            .and_then(|mut q| {
+                q.query_map(params![thread, turn as i64], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .map(|paths| paths.iter().any(|path| Path::new(path).starts_with(&folder)))
             .map_err(failed)
     }
 

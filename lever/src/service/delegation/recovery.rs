@@ -47,20 +47,21 @@ impl Service {
             .is_some_and(|parent| self.turn_starting(parent))
     }
 
-    /// Whether a turn of `thread` waits for its session, so its access is not
-    /// known yet.
+    /// Whether a turn of `thread` waits for its session or is still moving to
+    /// one, so its access is not known yet.
     pub(in crate::service) fn turn_starting(&self, thread: &str) -> bool {
         self.turns.working_turn(thread).is_some_and(|turn| {
             turn.stop_asked.is_none()
-                && matches!(
-                    turn.dispatch,
-                    TurnDispatch::WaitingForInit
-                        | TurnDispatch::WaitingForSession
-                        | TurnDispatch::WaitingForModel
-                        | TurnDispatch::WaitingForEffort
-                        | TurnDispatch::WaitingForSwitches
-                        | TurnDispatch::WaitingForMode
-                )
+                && (turn.move_commit.as_ref().is_some_and(|commit| !commit.committed)
+                    || matches!(
+                        turn.dispatch,
+                        TurnDispatch::WaitingForInit
+                            | TurnDispatch::WaitingForSession
+                            | TurnDispatch::WaitingForModel
+                            | TurnDispatch::WaitingForEffort
+                            | TurnDispatch::WaitingForSwitches
+                            | TurnDispatch::WaitingForMode
+                    ))
         })
     }
 
