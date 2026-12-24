@@ -1991,6 +1991,13 @@ impl Service {
         threads
     }
 
+    pub(super) fn work_beside_a_turn_ended(&mut self, thread_id: &str) {
+        if !self.turns.works(thread_id) {
+            self.turns.forget_stopped_secrets();
+            self.end_turn_in_fulcrum(thread_id);
+        }
+    }
+
     /// Whether something of a thread works, waits, or is on its way, so
     /// that a Stop of it has something to stop.
     pub(super) fn has_work_to_stop(&self, thread_id: &str) -> bool {
