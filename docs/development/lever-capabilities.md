@@ -260,7 +260,7 @@ covers the card and its keyboard controls.
 ## Theme Studio integration
 
 - **C20. Use Lever for wallpaper requests.** For the person,
-  [`crowbar theme artwork`](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
+  [`crowbar theme artwork`](../../libs/crowbar-actions/src/appearance/library/artwork.rs)
   and Theme Studio use `capability-status` and `generate-image` on
   Lever's person socket. An Agent can check `thread-image-status` for
   its own writable turn. The artwork action uses the destination and

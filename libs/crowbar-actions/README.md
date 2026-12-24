@@ -25,28 +25,26 @@ conventions:
      - `appearance get` (`mutates: false`, `needs_root: false`)
      - `appearance set` (`mutates: true`, `needs_root: false`)
      - `appearance sync` (`mutates: true`, `needs_root: false`)
+     - [`appearance undo`](#undo) (`mutates: true`, `needs_root: false`)
      - [`appearance reset`](#recover-a-readable-desktop) (`mutates: true`, `needs_root: false`)
-     - [`theme list`](#themes-and-backgrounds) (`mutates: false`,
-       `needs_root: false`) reads the catalog and the saved selection.
+     - [`theme list`](#themes-and-backgrounds) and [`theme show`](#read-a-theme)
+       (`mutates: false`, `needs_root: false`) read the library and one theme
+       with its colors.
      - [`theme favorite`](#themes-and-backgrounds) (`mutates: true`,
-       `needs_root: false`) adds or removes a catalog favorite.
+       `needs_root: false`) adds or removes a favorite.
+     - [`theme create` and `theme edit`](#make-and-edit-themes),
+       [`theme reset`, `theme delete` and `theme restore`](#reset-delete-and-restore)
+       (`mutates: true`, `needs_root: false`) change the library.
+     - [`theme artwork`](#agent-artwork) (`mutates: true`, `needs_root: false`)
+       checks Lever and saves a generated picture as a new theme.
      - [`theme preview` and `theme cancel`](#desktop-previews)
        (`mutates: true`, `needs_root: false`) start and end a desktop trial.
-     - [`theme suggest`](#warmer-suggestions) (`mutates: true`, `needs_root: false`)
-       prepares three private drafts or dismisses a set.
-     - [`theme artwork`](#agent-artwork) (`mutates: true`, `needs_root: false`)
-       checks Lever, generates or imports a picture for review and handles Keep or Discard.
      - `theme apply`, `wallpaper set` and `wallpaper next`
-       (`mutates: true`, `needs_root: false`) apply a catalog design,
-       [add and apply a chosen draft](#apply-a-draft) or choose a background.
+       (`mutates: true`, `needs_root: false`) apply a theme or choose one of
+       its backgrounds.
      - [`wallpaper pin` and `wallpaper follow`](#personal-pictures)
        (`mutates: true`, `needs_root: false`) pin a local image across
        themes or return to the theme's own wallpaper.
-     - [`profile list` and `profile compare`](#appearance-profiles) (`mutates: false`, `needs_root: false`)
-     - [`profile save` and `profile apply`](#appearance-profiles) (`mutates: true`, `needs_root: false`)
-     - [`appearance history`](#history-and-undo) (`mutates: false`, `needs_root: false`)
-     - `appearance pin`, `appearance remove`, `appearance restore` and
-       `theme undo` (`mutates: true`, `needs_root: false`)
      - [`theme validate`](#theme-validation) (`mutates: false`,
        `needs_root: false`) checks a local bundle offline.
      - [`theme export`](#export-a-theme) (`mutates: true`,
@@ -285,9 +283,9 @@ conventions:
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
      (for example `appearance_get`, `appearance_set`, `appearance_sync`,
-     `appearance_history`, `appearance_pin`, `appearance_remove`, `appearance_restore`,
-     `profile_list`, `profile_save`, `profile_compare`, `profile_apply`,
-     `theme_list`, `theme_apply`, `theme_undo`, `theme_validate`,
+     `appearance_undo`, `appearance_reset`,
+     `theme_list`, `theme_show`, `theme_create`, `theme_edit`, `theme_apply`,
+     `theme_validate`,
      `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
      `apps_list`, `apps_start`, `git_clone`, `sound_get`, `sound_set`,
@@ -412,7 +410,7 @@ conventions:
    with the other settings. A published revision is visible even while the
    writer still holds the lock. The catalog watcher also reports a
    replacement store whose revision numbers start over. Studio Settings
-   verifies changed choices in the background before updating a draft.
+   verifies changed choices in the background before showing them.
    Idle windows do no polling.
 
 ## Settings a sandbox hides
@@ -424,7 +422,7 @@ action that would read or write the hidden settings. Nothing is read or
 changed. The error is `unavailable` (exit `4`) and names the tool to use:
 
 ```json
-{"error":{"kind":"unavailable","message":"This command cannot see the person's settings here, so use the Crowbar tool theme_drafts instead."}}
+{"error":{"kind":"unavailable","message":"This command cannot see the person's settings here, so use the Crowbar tool theme_list instead."}}
 ```
 
 Lever runs the tool outside the harness's sandbox, so it reaches the real
@@ -465,7 +463,7 @@ Limits:
   `~/.config` links to a folder it leaves out. A change made there is lost with
   the sandbox.
 - A cover over only part of the settings still reads as empty. That can be
-  `~/.config/crowbaros/theme-drafts`, or the file a link in the settings
+  `~/.config/crowbaros/themes`, or the file a link in the settings
   folder leads to.
 - A sandbox that also hides `/proc` leaves nothing to tell a cover by, so
   hidden settings look like a new account's.
@@ -473,7 +471,7 @@ Limits:
   `appearance set` also reports the GTK and foot files it writes beside it.
   Those reach only the sandbox.
 
-These actions keep settings: all of `appearance`, `wallpaper`, `profile`,
+These actions keep settings: all of `appearance`, `wallpaper`,
 `spelling`, `time-format`, `zone-suggestions`, `input`, `idle-art`,
 `default-apps`, `vendor-apps` and `windows placement`, all of `theme` except
 `theme validate`, and `power get` and `power set`. `apps open-folder` is
@@ -800,8 +798,8 @@ Both return `format`, which is `12-hour` until the person chooses.
 `time_format::clock` writes a time of day in the
 [designed style](../../DESIGN.md#times), and `clock_with_seconds` adds the
 seconds. Every app formats a time a person reads with one of them. Trash
-records, capture names, logs, the times this command prints and the time
-`appearance history --at` reads keep their fixed forms.
+records, capture names, logs and the times this command prints keep their
+fixed forms.
 
 The person's `~/.config/crowbaros/time-format.json` holds the choice
 in schema 1. The file is private (0600). `set` locks `time-format.lock`
@@ -1741,7 +1739,7 @@ status or any colors. A structural error names the field in the standard
 ## Install a theme
 
 Installation adds an author's release to the catalog for this account.
-It keeps the current theme, wallpaper, drafts and appearance history.
+The desktop stays as it is.
 In [Theme Studio](../../apps/theme-studio/README.md#install-a-theme)
 choose a local `theme.json`. The command can also read a folder, tar,
 tar.gz or [pinned download](#download-a-theme).
@@ -1784,7 +1782,7 @@ reported ID in the switcher or run a separate command.
 crowbar theme apply harbor
 ```
 
-[Undo](#history-and-undo) reverses that choice and keeps the release.
+[Undo](#undo) reverses that choice and keeps the release.
 For the accepted files, limits and digest calculation, see the
 [package rules](../../docs/appearance/theme-spec.md#installable-packages).
 
@@ -1876,9 +1874,9 @@ crowbar theme update harbor "$path" --accept "$review" --json
 ```
 
 The reply has `accepted: true`. It describes the comparison you accepted.
-Inspect again to see the current and previous selections. Your desktop,
-drafts and history stay unchanged. A separate `crowbar theme apply harbor`
-uses the selected release with compatible personal choices. If the
+Inspect again to see the current and previous selections. Your desktop
+stays unchanged, and so do your [edits](#make-and-edit-themes) of the theme.
+A separate `crowbar theme apply harbor` uses the selected release. If the
 installed wallpaper differs from the file you accepted, Apply stops
 and leaves your desktop unchanged.
 
@@ -1897,8 +1895,7 @@ For example, after reviewing a rollback, confirm with
 Rollback uses the retained files even if the original source and
 parents are gone. It remembers the previous version’s wallpaper choices
 even if the update removed a picture or variant. Older editions stay
-on disk. A [history pin](#history-and-undo) protects a saved desktop
-independently of a release pin.
+on disk.
 
 The Agent's `theme_update` action and `--input` take `id`, optional
 `proposal` and optional `accept`. The proposal is an absolute path,
@@ -1912,13 +1909,12 @@ Use [Theme Studio](../../apps/theme-studio/README.md#export-a-theme)
 or the [export action](src/appearance/export/mod.rs) to prepare a
 [standalone v2 folder](../../docs/appearance/theme-spec.md#portable-folders).
 The first call reads the source and checks the destination. It writes
-nothing. For a saved draft, use its ID and revision from `theme drafts`.
-Here the author has chosen to share generated wallpapers.
+nothing. For a theme of the library, use its ID and the version from
+`theme show`.
 
 ```sh
-crowbar theme export --draft headland --expected-revision 3 \
-  --author "Tide Studio" --license CC-BY-4.0 --include-generated \
-  --to "Headland" --json
+crowbar theme export --theme headland --expected-version "$version" \
+  --author "Tide Studio" --license CC-BY-4.0 --to "Headland" --json
 ```
 
 Use a public name and credit without paths, addresses, `:`, `@` or `~`.
@@ -1926,15 +1922,17 @@ Export trims spaces around a new credit. Keep an existing v1 author
 exactly as written.
 
 Check the public name, attribution, included files, license notices
-and reasons for each exclusion. Each variant lists the original
-selection, the remaining wallpaper order and the new default.
-A null default means the canvas color. Verify permission to distribute
-the design and each included image. To proceed, copy the 64 lowercase
-hex digits from `review` into `review_code` and repeat the command.
+and reasons for each exclusion. A theme of the library exports its
+colors as one variant, `dark` or `light`. Its wallpapers stay private.
+Each variant lists the original selection, the remaining wallpaper order
+and the new default. A null default means the canvas color. Verify
+permission to distribute the design and each included image. To proceed,
+copy the 64 lowercase hex digits from `review` into `review_code` and
+repeat the command.
 
 ```sh
-crowbar theme export --draft headland --expected-revision 3 \
-  --author "Tide Studio" --license CC-BY-4.0 --include-generated \
+crowbar theme export --theme headland --expected-version "$version" \
+  --author "Tide Studio" --license CC-BY-4.0 \
   --to "Headland" --confirm "$review_code" --json
 crowbar theme validate "Headland"
 ```
@@ -1967,7 +1965,7 @@ paths relative to the working directory. Supply one source object.
 
 | Source | Required fields | Optional fields |
 | --- | --- | --- |
-| Saved draft | `draft`, `expected_revision`, `author`, `license` | `include_generated` defaults to false |
+| Theme of the library | `theme`, `expected_version`, `author`, `license` | None |
 | V2 family | `bundle` | `parents` and `include` default to empty arrays |
 | V1 theme | `bundle`, `author`, `license` | None |
 
@@ -1976,143 +1974,111 @@ their own terms. Omit unused fields. Explicit nulls, mixing the three
 forms and unknown fields are errors. See `crowbar describe theme export`
 for both schemas.
 
-## Appearance files and access preferences
+## The saved desktop
 
-The [theme store](../crowbar-theme/README.md#saved-revisions) publishes the
-active revision under `$XDG_CONFIG_HOME/crowbaros/appearance/active.json`
+The [theme store](../crowbar-theme/README.md#saved-revisions) keeps one
+record of the desktop in `$XDG_CONFIG_HOME/crowbaros/appearance/active.json`
 (default `~/.config/crowbaros/appearance/active.json`). Until the first
-save, `appearance get` and `load_for_edit` return the embedded defaults
-without creating files. `load_preferences` returns `None` for that account.
-An invalid active reference, record or wallpaper header blocks ordinary
-reads and saves. Programs drawing the desktop can use `load_active_theme` to fall
-back to Nullkeel Dark.
+save, `appearance get` returns the embedded defaults as revision zero and
+creates no files. A damaged record blocks ordinary reads and saves until
+a [reset](#recover-a-readable-desktop). Programs drawing the desktop then
+show Nullkeel Dark.
 
-`appearance get` reads one saved revision. `appearance set`, `appearance reset`, `theme apply`, `profile apply`,
-`wallpaper set`, `wallpaper next`, `wallpaper pin`, `wallpaper follow`,
-`appearance restore` and `theme undo` return the revision each committed or the current one if unchanged.
-These fields identify the saved choice even under Studio Mode.
+`appearance get` reads the record. `appearance set`, `appearance undo`,
+`appearance reset`, `theme apply`, `wallpaper set`, `wallpaper next`,
+`wallpaper pin` and `wallpaper follow` return the revision each saved, or
+the current one if the desktop already matched. They add `applications`,
+the [result for each app](#retrying-application-settings), and `warnings`
+if an app's files could not be updated.
 
 | Field | Meaning |
 | --- | --- |
-| `revision` | Saved appearance number, starting at 1. Zero means unsaved defaults. |
-| `theme_id`, `personal_theme` | Catalog ID and whether the selected design came from the person's catalog. |
-| `theme` | Tonal family, one of `dark`, `light` and `warm-paper`. Nord and Tokyo Night both report `dark`. |
-| `background`, `background_revision` | Filename chosen in the theme and the pixel revision published with that selection. Either can be null. |
-| `selected_background` | Filename to mark in the switcher, or null when the active picture has no matching entry. |
-| `wallpaper` | Built-in wallpaper choice, retained when separate pixels cover it. |
+| `revision` | Number of the saved desktop, starting at 1. Zero means unsaved defaults. |
+| `theme_id`, `theme_name`, `appearance` | The applied theme and its tone, `dark` or `light`. |
+| `theme_changed` | The theme was edited or updated since it was applied. Apply it again to see the changes. |
+| `accent` | The accent on screen. |
+| `contrast_adjusted` | A readability repair changes the colors on screen. The theme keeps its own. |
+| `background`, `background_revision` | Filename chosen in the theme and the pixel revision saved with it. Either can be null. |
+| `selected_background` | Filename on screen, or null when another picture covers it. |
+| `wallpaper` | Built-in picture that is drawn when `wallpaper_origin` is `built-in`. |
 | `wallpaper_origin`, `wallpaper_revision` | [Pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md) and revision. The origin is `built-in` with a null revision, or `bundled`, `personal` or `ambiguous` with a pixel revision. |
-| `custom_wallpaper` | Whether the revision includes separate pixels, including bundled artwork. |
-| `wallpaper_pinned` | True for personal pictures and pictures of unverified origin. The saved theme background remains available underneath the pin. |
-| `accent` | Displayed hex color and its source, plus the requested color and its source. See [Personal accents](#personal-accents). |
-| `theme_accent` | The selected design's local accent, or null for inheritance. A lock can hide this on screen. |
-| `typography` | Requested [interface and monospace fonts](#typography), their sources and the selected design's adjustments. |
-| `icons` | Displayed [treatment and folder color](#icons), underlying choices, sources and local adjustments. |
-| `cursor` | [Cursor family and size](#cursors), sources and local adjustments. |
-| `apps` | [Application colors](#application-colors), availability and integration support for Editor, Foot and Ghostty. |
-| `studio`, `reduced_motion`, `high_contrast` | Saved Studio Mode, reduced motion and high contrast switches. |
-| `text_size` | The person's [text size](#text-size): body text in pixels, for every theme and display. |
-| `contrast_adjusted` | The displayed palette needed a readability repair. This stays false in Studio Mode and high contrast. |
+| `custom_wallpaper` | Whether separate pixels are saved, including bundled artwork. |
+| `wallpaper_pinned` | True for personal pictures and pictures of unverified origin. |
+| `visuals` | [Style, density and overrides](#desktop-style-and-density). |
+| `typography`, `text_size` | [Fonts](#typography) and the [size of body text](#text-size) in pixels. |
+| `icons`, `cursor` | [Icon treatment and folder color](#icons), and [cursor family and size](#cursors). |
+| `reduced_motion` | Prefer less motion. |
+| `apps` | How Foot and Ghostty take a new palette, one of `new-window`, `reload`, `not-configured`, `personal-config` or `unavailable`. |
+| `can_undo` | Whether [Undo](#undo) has a desktop to return to. |
+| `changed_by_agent` | Whether an Agent thread made the last change. |
 | `automation_paused` | Whether recovery has paused automatic appearance changes. |
 
-Use `crowbar appearance set --high-contrast true` to make the bar, dock
-and frames opaque and skip wallpaper fades. Use `--high-contrast false`
-to reveal the saved style and accent. The reduced motion switch is
-independent. A fade needs both switches off. JSON input accepts the
-same booleans, for example
-`crowbar appearance set --input '{"high_contrast":true,"reduced_motion":false}'`.
-A design with unreadable ink can trigger a local repair even with both
-switches off. The original colors stay in the store.
+While the caller has a [desktop preview](#desktop-previews), a `trial`
+field describes it. The other fields keep describing the saved desktop.
 
-A motion-only edit preserves the design and skips app configuration when
-there is already a revision. Studio Mode masks the saved palette. An
-explicit theme or built-in wallpaper selection applies a built-in design.
-Returning to a preset can restore its last background. A pinned picture
-stays in place unless the command explicitly selects a wallpaper.
+### Change settings together
 
-Theme changes update `ghostty.conf`, `foot/theme.ini`, GTK 3 and 4
-`colors.css` and GTK 3's dark preference. The store creates missing Foot
-and GTK entry files and preserves existing ones. Each app gets its own
-result. A warning about one app leaves the saved revision active and
-the other updates can finish.
-
-### Personal accents
-
-Read the current choice with `crowbar appearance get`. The terminal
-and the [Settings inspector](../../apps/studio-settings/README.md#personal-accents)
-explain the same value. In JSON, `accent.value` and `accent.source`
-describe the displayed color. `accent.choice` and `accent.choice_source`
-describe the color you chose before Studio Mode or a contrast adjustment.
-The choice comes from the theme author, a local adjustment or a lock.
+`appearance set` changes any of these settings in one revision and leaves
+the rest alone. One [Undo](#undo) takes all of them back.
 
 ```sh
-crowbar appearance set --accent '#ff8c42' --lock-accent true
-crowbar appearance set --accent '#46c992'
-crowbar appearance get --json
-crowbar appearance set --lock-accent false
-crowbar appearance set --accent inherit
+crowbar appearance set --theme nord --style sharp --text-size 14
+crowbar appearance set --input '{"theme":"nord","visuals":{"style":"sharp"},"text_size":14}'
 ```
 
-This locks orange, then sets green for the current theme. The query
-shows `#ff8c42` as the locked choice and `#46c992` in `theme_accent`.
-Unlocking reveals green. Inheriting clears that theme's adjustment and
-leaves any lock in place. Quote the six-digit hex value so the shell
-passes the leading `#` to the command.
+`--theme` takes an ID from [`theme list`](#themes-and-backgrounds) and
+`--wallpaper` a background of that theme, or of the applied one. A pinned
+picture stays unless you name a wallpaper. Every other setting holds for
+every theme. Colors belong to a theme. To change an accent,
+[edit the theme](#make-and-edit-themes) and apply it. For high contrast,
+apply `high-contrast-dark` or `high-contrast-light`.
 
-A lock captures the requested color even in Studio Mode. To change the
-lock and the local choice together, supply both in one edit. A theme or
-wallpaper flag selects the built-in design for that edit. An accent-only
-edit targets the saved design, even if it has left the catalog. The
-[store](../crowbar-theme/README.md#personal-accents) remembers up to 128
-adjusted designs and distinguishes installed and personal designs with
-the same ID.
+For a change based on a reviewed desktop, pass its `revision` as
+`--expected-revision`. A fresh account uses zero. The action refuses a
+stale number, a number by itself, an empty object, an unknown field and
+an explicit `null`.
 
-For an edit based on a reviewed appearance, pass the revision from
-`appearance get` as `--expected-revision`. A fresh account uses zero.
-Include at least one setting to change. The action rejects a revision
-number by itself. The writer checks the revision under the lock and
-refuses stale edits. Revision numbers belong to one store. After replacing
-the store, read the choice again because a number may be reused.
-The equivalent JSON input for a first save is
-`{"accent":"#ff8c42","lock_accent":true,"expected_revision":0}`.
-Omit settings you want to keep. The fields `accent`, `lock_accent`,
-`high_contrast` and `expected_revision` reject an explicit `null`.
-When selecting a preset, an explicit accent or lock request conflicts
-with a concurrent edit to that choice, even if the request was to
-inherit an already inherited accent or release an absent lock.
+A design with unreadable ink gets a local repair on screen. The original
+colors stay in the store.
+
+### Undo
+
+```sh
+crowbar appearance undo
+crowbar appearance undo --expected-revision 42 --json
+```
+
+Undo returns to the desktop before the last change, whoever made it, as a
+new revision. A second Undo brings the change back. A change that left the
+desktop as it was does not use up the Undo, and neither does an edit of a
+theme that was never applied. Pass the revision a change returned as
+`expected_revision` to refuse if anything else was saved since.
+
+Undo restores how the desktop looked, even if the theme was edited or
+deleted since. It never changes the library. If the picture it would bring
+back is missing or damaged, it refuses and the desktop stays.
 
 ### Desktop style and density
 
-Choose the shape and spacing independently of the palette. A style
+Choose the shape and spacing independently of the theme. A style
 change keeps individual overrides. Use `inherit` to return a control
 to the selected style or density.
 
 ```sh
-crowbar appearance set --style glass --density compact --dock-icons large --effects automatic
-crowbar appearance set --input '{"visuals":{"bar_height":"medium","opacity":"opaque"}}'
+crowbar appearance set --style sharp --density compact --dock-icons large
+crowbar appearance set --input '{"visuals":{"bar_height":"medium","corners":"square"}}'
 crowbar appearance set --dock-icons inherit
-crowbar appearance get --json
 ```
 
 | Flag | Key in `visuals` | Values |
 | --- | --- | --- |
-| `--style` | `style` | `crowbar`, `minimal`, `glass`, `sharp`, `soft`, `classic` |
+| `--style` | `style` | `crowbar`, `sharp`, `soft`, `minimal` |
 | `--density` | `density` | `compact`, `comfortable`, `spacious` |
 | `--bar-height` | `bar_height` | `inherit`, `small`, `medium`, `large` |
 | `--dock-icons` | `dock_icons` | `inherit`, `small`, `medium`, `large` |
 | `--frame-border` | `frame_border` | `inherit`, `none`, `thin`, `bold` |
 | `--corners` | `corners` | `inherit`, `square`, `rounded`, `soft` |
 | `--shadow` | `shadow` | `inherit`, `none`, `soft`, `deep` |
-| `--opacity` | `opacity` | `inherit`, `opaque`, `tinted`, `glass` |
-| `--effects` | `effects` | `automatic`, `full`, `minimal` |
-
-`--effects minimal` makes the bar and dock opaque and hides shadows.
-It preserves your style, opacity and shadow settings. Both `automatic`
-and `full` use opaque titlebars on desktops without blur.
-
-Send one or more choices in `visuals`. Omitted keys keep their saved
-values. An empty object, `null` and unknown settings are refused. The
-reply and the before and after choices in history include all nine
-settings. Undo checks for later edits to each control separately.
 
 ### Text size
 
@@ -2123,132 +2089,54 @@ crowbar appearance set --input '{"text_size":13}'
 
 `--text-size` takes 11, 12, 13, 14, 15, 16, 18 or 20: the size of body
 text in pixels. Every other text size keeps its proportion to it. Any
-other number is refused. It is the person's, so a theme change, a preset
-or a wallpaper never moves it, and it is separate from each display's
-scale. History records it as `text-size` with the size before and after,
-and undo restores the earlier one. Saving it also rewrites foot's
+other number is refused. A theme or a wallpaper never moves it, and it is
+separate from each display's scale. Saving it also rewrites foot's
 generated settings, so the next terminal window opens at the matching
 size, and a linked Ghostty's, which reloads at once.
 
 ### Typography
 
 Choose a [font pair](../../apps/studio-settings/README.md#typography)
-or edit just one font. The lock in this example keeps the bold
-interface font across theme switches. The semibold monospace text
-belongs to the current theme.
+or edit just one font.
 
 ```sh
-crowbar appearance set --font-pair modern --interface-weight bold --lock-interface true
-crowbar appearance set --monospace-weight semibold
-crowbar appearance get --json
+crowbar appearance set --font-pair modern --interface-weight bold
+crowbar appearance set --monospace-family jetbrains-mono
 crowbar appearance set --input '{"typography":{"monospace_family":"ibm-plex-mono"}}'
-crowbar appearance set --lock-interface false --reset-fonts both
 ```
 
-Use `--interface-family` or `--monospace-family` for a single family.
-Each role also accepts `regular`, `semibold` or `bold` for weight. Size
-is not a font's: one [text size](#text-size) sizes both. `--lock-interface` and
-`--lock-monospace` take `true` or `false`.
-
-In one request, `reset` clears the local `interface`, `monospace` or
-`both` first. Then `pairing` chooses the families and explicit role
-settings take precedence. Locks apply last. Editing a role under an
-existing lock changes its local value. Include the corresponding lock
-flag with `true` to lock the edited value as well. On a theme with no
-local choice, a partial edit starts from the bundled defaults. To keep
-a locked family while changing its weight across themes, specify the
-family and weight together with the lock flag. The size of type is the
-person's one [text size](#typography), set with `--text-size`, and no
-font carries a size of its own.
-
-Omit unused keys. An empty `typography` object, unknown keys and null
-values are refused.
+`--font-pair` sets both families. `--interface-family` and
+`--monospace-family` set one, and take precedence over a pair in the same
+request. Each role also accepts `regular`, `semibold` or `bold` with
+`--interface-weight` and `--monospace-weight`. The pair `crowbar` brings
+back the default families. No font carries a size of its own: one
+[text size](#text-size) sizes both.
 
 In the response, `typography.interface` and `typography.monospace` each
-give the requested `family`, `weight` and `source`. A source of
-`locked` takes precedence over `adjustment` and `default`. Each role's
-`adjustment` holds the local value or null. Apps check the fonts
-available to them. Studio Settings shows the actual fallback.
-History records `font_changes` and reports overlapping edits in
-`font_conflicts` when reviewing Undo. A role that is null in both
-`before` and `after` stayed unchanged. On one side only, null means
-inherited for a theme or unlocked for a lock.
+give the chosen `family` and `weight`. Apps check the fonts available to
+them. Studio Settings shows the actual fallback.
 
 ### Icons
 
-Use the [Icons panel](../../apps/studio-settings/README.md#icons) to
-preview the choices. These commands lock a pair, set a local folder
-color underneath it, then return this theme to its defaults.
-
 ```sh
-crowbar appearance set --icon-treatment duotone --folder-color gold --lock-icons true
+crowbar appearance set --icon-treatment duotone --folder-color gold
 crowbar appearance set --input '{"icons":{"folder":"teal"}}'
-crowbar appearance set --lock-icons false --reset-icons both
 ```
 
-The `icons` object accepts `treatment` (`outline`, `solid`, `duotone`),
-`folder` (`accent`, `blue`, `teal`, `gold`, `rose`, `violet`, `neutral`),
-`lock` (a boolean) and `reset` (`treatment`, `folder` or `both`). Omit
-unused keys. Empty objects, unknown fields and null values are refused.
-
-An explicit value takes precedence over a reset in the same request.
-A lock applies last. Locking the pair again updates only the fields
-edited in that request. Without a lock flag, an edit leaves an existing
-lock intact and changes the local choice.
-
-In the response, `icons.treatment` and `icons.folder` each report
-`value` and `source` for the displayed setting and `choice` and
-`choice_source` for the underlying selection. Studio Mode displays
-neutral folders. The two local values in `icons.adjustment` are null
-when inherited.
-
-History lists edits in `icon_changes`. Undo lists overlapping edits in
-`icon_conflicts`. For a theme, compare each field in `before` and
-`after`. A field that is null on both sides stayed unchanged, even if
-it has an explicit value. For example, resetting the treatment alone
-leaves `folder` null on both sides and keeps the saved folder color.
-A field that is null on only one side was inherited on that side.
-For a lock, null means unlocked.
-
-The CLI uses compact JSON for history, Restore and Undo when pretty
-printing would reach 256 KiB.
+The `icons` object accepts `treatment` (`outline`, `solid`, `duotone`)
+and `folder` (`accent`, `blue`, `teal`, `gold`, `rose`, `violet`,
+`neutral`).
 
 ### Cursors
 
-Use [Settings](../../apps/studio-settings/README.md#cursors) to preview
-the family and size, or set them from the command line.
-
 ```sh
-crowbar appearance set --cursor-family duotone --cursor-size 48 --lock-cursor-size true
-crowbar appearance set --input '{"theme":"light","cursor":{"family":"solid","size":32}}'
-crowbar appearance set --lock-cursor-size false
-crowbar appearance set --reset-cursor both
+crowbar appearance set --cursor-family duotone --cursor-size 48
+crowbar appearance set --input '{"cursor":{"size":32}}'
 ```
 
-The first command keeps 48 px across themes. Light uses Solid at
-48 px until the third command unlocks the size. It then uses 32 px.
-The last command clears Light's two local choices. A reset keeps locks.
-
-| Flag | Field in `cursor` | Values |
-| --- | --- | --- |
-| `--cursor-family` | `family` | `outline`, `solid`, `duotone` |
-| `--cursor-size` | `size` | 20, 24, 32, 40 or 48 logical pixels |
-| `--lock-cursor-family` | `lock_family` | `true`, `false` |
-| `--lock-cursor-size` | `lock_size` | `true`, `false` |
-| `--reset-cursor` | `reset` | `family`, `size`, `both` |
-
-Omit unused fields. An explicit choice takes precedence over a reset.
-Each lock applies last. Editing a locked field changes the local choice.
-Include its lock flag with `true` to update that lock too. A repeated
-lock without an edit keeps the existing value.
-
-`cursor.family` and `cursor.size` report the selected values and sources.
-A null field in `cursor.adjustment` inherits the default. The choice
-survives an offline save, a desktop without cursor support and an app
-using its own pointer. History lists changes under `cursor_changes`.
-Undo lists overlapping edits under `cursor_conflicts`. A field that
-is null in both `before` and `after` stayed unchanged. On one side only,
-null means inherited for a theme or unlocked for a lock.
+The `cursor` object accepts `family` (`outline`, `solid`, `duotone`) and
+`size` (20, 24, 32, 40 or 48 logical pixels). The choice survives a
+desktop without cursor support and an app using its own pointer.
 
 ### Recover a readable desktop
 
@@ -2258,51 +2146,15 @@ receipt use `crowbar appearance reset --json`. On an unlocked desktop
 with no protected ask showing, **Super+Ctrl+Shift+R** also restores the
 frames and shell immediately.
 
-The new revision uses embedded Nullkeel Dark and Signal Feather. It
-restores Crowbar style, Comfortable density and Automatic effects.
-It clears style overrides, personal accents, fonts, icons, cursors and
-their locks, returns the text size to 13 px, turns off Studio Mode and
-pauses automatic appearance changes. It
-keeps high contrast and reduced motion. If high contrast is on, its
-colors and frame border apply to the embedded desktop too. Personal
-themes and their files stay in place. A trial ends and a draft started
-before recovery needs review.
-Use [history](#history-and-undo) to inspect or restore an earlier choice.
-Restoring an appearance leaves automation paused.
+The new revision uses embedded Nullkeel Dark, Signal Feather and the
+default style, density, fonts, icons, cursor and text size. It keeps
+reduced motion, ends any trial and pauses automatic appearance changes.
+The library and its files stay in place.
 
-Missing or damaged wallpaper pixels can stay in history. Restoring a
-change that needs those pixels requires the intact picture. A damaged
-active reference or record needs [store repair](../crowbar-theme/README.md#recovery).
-A failed app update appears in `applications` and `warnings` alongside
-the saved revision.
-
-### Application colors
-
-```sh
-crowbar appearance set --theme light --app editor=always-dark
-crowbar appearance set --app foot=installed:nord --app ghostty=leave-unchanged
-crowbar appearance get --json
-crowbar appearance set --app editor=follow-desktop
-```
-
-Use one `--app` per program or supply an `apps` object such as
-`{"apps":{"editor":"always-light","foot":"personal:harbor"}}` in JSON.
-Only named choices change. The supported keys are `editor`, `foot` and
-`ghostty`. Choose `follow-desktop`, `always-dark`, `always-light`, or
-a specific design from `crowbar theme list` using `installed:ID` (including
-built-ins) or `personal:ID`. Both origins remain selectable when a personal
-theme shares an ID with an installed one. Terminals also accept `leave-unchanged`.
-
-Each result gives the saved `choice`, resolved `theme_id` (null for
-opt-out), and `dark_available` and `light_available` for the desktop
-theme. A new selection needs a matching design. If a saved edition
-changes or disappears, `available` becomes false and `retained: true`
-means the app keeps its saved colors. Choose the theme again to adopt
-a new edition. On a desktop without the requested variant the app uses
-desktop colors. If a new variant becomes available, repeat the choice
-to adopt it. `support` reports how the app receives a palette or why a
-file will stay untouched. The separate `applications` report
-describes the writes and reloads for one commit.
+Reset also works when the saved record is damaged or comes from a newer
+version. [Undo](#undo) then has nothing to return to, and the unreadable
+record is [set aside](../crowbar-theme/README.md#recovery). Otherwise Undo
+brings the earlier desktop back.
 
 ### Retrying application settings
 
@@ -2313,107 +2165,248 @@ crowbar appearance sync --json
 
 Run this after fixing an app configuration or when a reload fails. The
 launcher also retries at session start. Both call `appearance::sync_apps`,
-which takes no revision argument. It locks the latest choice, repairs
+which takes no revision argument. It locks the saved desktop, repairs
 the [managed files](../crowbar-theme/README.md#application-settings) and
 releases the lock before asking Ghostty to reload. A fresh account has
-revision zero and needs no files. No retry creates a history entry.
+revision zero and needs no files. A retry saves no revision.
 
 The JSON result has `revision`, `foot`, `ghostty`, `gtk3` and `gtk4`.
-`theme apply`, `wallpaper set` and `wallpaper next` return the same report
-in `applications`. So do `appearance set`, `appearance restore` and `theme undo`
-when they update app settings. The `warnings` field lists any problems.
+Every change to the desktop returns the same report in `applications`.
+A failed update for one app leaves the desktop saved and the other updates
+can finish.
 
 | Status | What to do |
 | --- | --- |
 | `unchanged` | The files already match. |
 | `restart-required` | Reopen running apps to use the new colors. |
 | `not-configured` | Ghostty has no configuration. Its palette is ready. |
-| `opted-out` | Leave unchanged skipped both writes and reloads. |
 | `not-running` | Ghostty can use the colors on its next start. |
 | `reload-requested` | The running Ghostty instance accepted the reload request. |
 | `personal-config` | Check the personal entry file or GTK settings. CrowbarOS left it alone. |
 | `write-failed` | Check the app's settings directory and retry. |
 | `reload-failed` | Restart Ghostty or retry with the session bus available. |
 
-### Editable theme drafts
+### Themes and backgrounds
 
-Use [Theme Studio](../../apps/theme-studio/README.md) or `crowbar theme`
-to make a private design. Creating, editing and saving a draft leave
-the active appearance and its history alone.
+A theme is one design in one tone. The library lists each once by its ID,
+whether CrowbarOS ships it, the person installed it or they made it.
 
 ```sh
-crowbar theme create "Sea Glass" --variant light --accent '#103b64'
-crowbar theme drafts --json
-crowbar theme edit sea-glass --expected-revision 1 --study muted
-crowbar theme save sea-glass --expected-revision 2 --name "Sea Mist"
-crowbar theme create "Sea Mist copy" --from sea-mist
+crowbar theme list --json
+crowbar theme favorite nord
+crowbar theme favorite nord --remove
+crowbar theme apply nord long-night.webp
+crowbar wallpaper set short-day.webp
+crowbar wallpaper next
+crowbar theme apply --input '{"id":"tokyo-night","background":"last-local.webp"}' --json
 ```
 
-- `theme create NAME` starts blank, with `--from ID` to duplicate a
-  catalog design, with `--image PATH` to study a picture, or with
-  [`--import FORMAT SOURCE`](#import-local-colors) for a palette. Use an
-  unused name of up to 80 UTF-8 bytes including an ASCII letter or
-  digit. No path separators, consecutive periods or control characters.
-  A rename keeps the initial ID, so another draft cannot use that ID
-  as its name. A new draft starts at revision 1.
-- `theme drafts` returns up to 128 summaries in `drafts`. Pass
-  `--offset` with a non-null `next_offset` to continue. Each record
-  includes the ID, revision, name, variant, study, source accent,
-  samples, picture count and selected zero-based index (null when
-  empty). It omits personal paths and pixels.
+`theme list` returns `active`, the saved desktop, with `themes` and
+`next_offset`. Each page holds up to 128 themes and stops earlier for long
+names. If `next_offset` is an integer, pass it to
+`crowbar theme list --offset NUMBER`, or `{"offset":128}` in JSON. A null
+offset ends the list. If a theme is added, renamed or removed while
+paging, start again at the first page.
+
+| Field of a theme | Meaning |
+| --- | --- |
+| `id`, `name`, `appearance` | The ID every other command takes, the name people see and the tone, `dark` or `light` |
+| `origin` | `shipped`, `installed` or `personal` |
+| `modified` | The person edited this shipped or installed theme |
+| `hidden` | Deleted. Listed only with `--hidden` or `{"hidden":true}` |
+| `favorite` | Null if the library's marks could not be read |
+| `recent_rank` | 1 for the theme applied last, or null |
+| `backgrounds` | Filenames in order. The first is the default |
+| `version` | Sixteen hexadecimal digits that change with every edit |
+
+`theme favorite ID` stars a theme. Use `--remove` to unstar it. The
+Agent sends `{"id":"nord"}` or `{"id":"nord","remove":true}`. The reply
+contains `id` and `favorite`. The desktop stays as it is.
+
+`theme apply ID` puts a theme on the desktop as it is now. It keeps a
+pinned picture. Otherwise it recalls the last background chosen for that
+theme or uses the first one. A theme without pictures falls back to
+built-in artwork. The desktop holds a copy, so later edits of the theme
+show only when you apply it again.
+
+`wallpaper set BACKGROUND` chooses a background of the applied theme.
+`wallpaper next` wraps from the last one to the first and refuses to
+replace a pin. Paths and names outside the theme are refused. Use JSON
+for a filename that starts with a hyphen.
+
+### Personal pictures
+
+Pin a local image across theme changes. The store keeps bounded pixels
+and the background to return to. The original file can move or disappear.
+
+```sh
+crowbar wallpaper pin ./portrait.png
+crowbar theme apply nord
+crowbar wallpaper follow
+```
+
+The JSON input for `wallpaper pin` takes an absolute path, for example
+`{"path":"/tmp/portrait.png"}`. The terminal also accepts a relative
+filename. The source path stays out of replies and the saved record.
+`wallpaper follow` takes `{}` and restores the applied theme's own
+picture. A missing or damaged picture leaves the pin intact. An
+unverified picture has the same protection as a personal photo.
+
+Naming a background with `wallpaper set BACKGROUND`,
+`theme apply ID BACKGROUND` or `appearance set --wallpaper` also releases
+a pin. Choosing a theme alone and opening a preview without a background
+keep it.
+
+## Make and edit themes
+
+Every theme is edited the same way and in its place, including the ones
+CrowbarOS ships. [Theme Studio](../../apps/theme-studio/README.md) and
+these commands call the same [library](src/appearance/library/mod.rs).
+Nothing here changes the desktop, even for the theme in use, until
+[`theme apply`](#themes-and-backgrounds).
+
+```sh
+crowbar theme create "Sea Glass" --appearance light --accent '#103b64'
+crowbar theme show sea-glass --json
+crowbar theme edit sea-glass --expected-version "$version" --study muted
+crowbar theme create "Sea Glass copy" --from sea-glass
+crowbar theme create "Sea Glass Night" --counterpart sea-glass
+```
+
+- `theme create NAME` starts blank or from one source: `--from ID` for a
+  copy, `--counterpart ID` for the same hues in the opposite tone,
+  `--image PATH` for a picture, or
+  [`--import FORMAT SOURCE`](#import-local-colors) for a palette. Use a
+  name of up to 80 UTF-8 bytes including an ASCII letter or digit that no
+  theme has, even a deleted one. No path separators, consecutive periods
+  or control characters. The ID comes from the name and never changes.
 - `theme edit ID` accepts `--name` and at most one picture operation.
-  `--image PATH` replaces the selected picture and extracts new colors.
-  `--add PATH` keeps the palette and selects the new wallpaper.
-  [`--generate`](#generate-a-wallpaper) draws from the draft palette.
-  `--select INDEX` and `--remove INDEX` count from zero. Each draft
-  holds up to 16 pictures. Use absolute local paths in JSON input.
-  Terminal arguments also accept relative paths.
-- Both creation and editing take `--variant dark|light|warm-paper`,
-  `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`.
-  A supplied accent wins over extraction. The same sample, study,
-  variant and color choices give the same palette offline.
-- Both also take [exact role colors](#inspect-and-edit-the-palette). Repeat
-  `--color ROLE=#rrggbb` to set several in one revision. The answer
-  includes a [`contrast` report](#inspect-and-edit-the-palette) for the
-  saved tone.
-- `theme save ID` puts an independent copy in the personal catalog.
-  The selected wallpaper comes first. The draft stays editable at its
-  existing revision. Omit `--name` to use the draft's name. Choose
-  another name if it is already in the catalog. Use `theme apply`
-  separately to switch the desktop.
+  `--image PATH` replaces the first wallpaper and samples it for a new
+  accent. `--add PATH` keeps the palette and puts the new wallpaper first.
+  [`--generate`](#generate-a-wallpaper) draws one from the theme's colors.
+  `--select INDEX` puts a wallpaper first and `--remove INDEX` drops one.
+  Indices count from zero. A theme holds up to 16 pictures. Use absolute
+  paths in JSON input. Terminal arguments also accept relative paths.
+- Both take `--appearance dark|light`,
+  `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`, which
+  derive a new palette. A supplied accent wins over a picture's. The same
+  choices give the same palette offline.
+- Both also take [exact role colors](#inspect-and-edit-the-palette).
+  Repeat `--color ROLE=#rrggbb` to set several at once.
 
-Use `--expected-revision` from the draft you reviewed for `edit`, `save`
-and [`preview --draft`](#preview-a-saved-draft). A conflict leaves the
-newer version untouched. Check `theme drafts` before retrying. These
-numbers belong to each draft and are independent of `appearance get`.
-A draft recreated under the same ID can start over at revision 1.
+Each answer is a receipt of the theme as it was saved.
 
-#### Import local colors
+| Field | Meaning |
+| --- | --- |
+| `id`, `name`, `appearance`, `backgrounds` | As in [`theme list`](#themes-and-backgrounds) |
+| `version` | Pass it as `expected_version` to change the theme again |
+| `contrast` | The [pairs of colors below target](#inspect-and-edit-the-palette) |
+| `import` | The [import report](#import-local-colors), only from `theme create` |
+
+Every change to an existing theme takes `--expected-version`, the version
+you read. If the theme changed since, the action refuses and leaves the
+newer one. Read it again with `theme show` before choosing.
+
+### Read a theme
+
+`theme show ID --json` returns the theme's entry from `theme list` with
+its `author`, `credits` (or null), `roles`, `contrast` and `recipes`. It
+reads a deleted theme too and opens no pictures. `recipes` maps each
+[generated wallpaper](#generate-a-wallpaper) to its settings and colors
+by filename. The other backgrounds are pictures.
+
+### Inspect and edit the palette
+
+`roles` holds the 36 role values. Each has its `value`, a `link` that is
+`linked` for a color that follows another and `custom` for one that does
+not, and a `correction` where correcting would change it.
+
+```sh
+crowbar theme create "Lagoon" --color 'canvas=#0c161c' --color 'text=#e8f1f2'
+crowbar theme edit lagoon --expected-version "$version" --color 'accent=#ffbb44'
+crowbar theme edit lagoon --expected-version "$version" --relink accent
+crowbar theme edit lagoon --expected-version "$version" --correct
+```
+
+An edit accepts one color operation. It applies after any image, tone,
+study and accent change and before a generated wallpaper.
+`--color ROLE=#rrggbb` sets an exact color. Use the role keys of the
+report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
+Repeat it for up to all 36 roles, in any order. They are saved together
+or not at all. An unknown or repeated role or a bad color refuses the
+whole edit and names that role. `--relink ROLE` lets a color follow its
+source again. `--correct` repairs the pairs it can and keeps every
+passing pair. A custom color stays when you change the accent, tone or
+study.
+
+The JSON `colors` argument of `theme create` and `theme edit` is a list,
+such as `[{"role":"canvas","value":"#0c161c"},{"role":"text","value":"#e8f1f2"}]`.
+The `color` argument of an edit is one operation:
+`{"action":"set","role":"accent","value":"#ffbb44"}`,
+`{"action":"relink","role":"accent"}` or `{"action":"correct"}`.
+An edit takes `colors` or `color`.
+
+In `contrast`, `pairs` lists each pair below target by its `foreground`
+and `background` roles, with the `ratio`, rounded down, and the `minimum`.
+`selected` marks a pair measured over a selected row. `failing` counts the
+pairs and `remaining` counts those that `correct` would leave.
+
+A saved theme holds only its colors. One that equals its source, such as
+an `ansi1` with the same color as `danger`, reads as linked when the theme
+is opened again.
+
+### Generate a wallpaper
+
+```sh
+crowbar theme edit headland --expected-version "$version" --generate waves --seed 104729 \
+  --composition left --contrast low --complexity high
+crowbar theme edit headland --expected-version "$version" --accent '#ffbb44' \
+  --generate waves --seed 104729 --replace 0 --recolor
+```
+
+Supply a style and an integer seed from 0 through 4294967295.
+Choose `gradient`, `geometry`, `contours`, `landscape`, `grain`, `waves` or
+`patterns`. Composition takes `left`, `center` or `right` (default).
+Contrast and complexity take `low`, `medium` (default) or `high`.
+
+Generation counts as one picture operation. A new wallpaper takes its
+colors after the other changes in the same command and becomes the first
+one. `--replace INDEX` updates a generated wallpaper in place, keeping
+omitted settings and captured colors. Add `--recolor` to take the current
+colors. An exact duplicate of another recipe in the theme is refused.
+
+The JSON edit takes a `generate` object with `generator`, `seed` and
+optional `composition`, `contrast`, `complexity` and `replace` fields.
+With `replace`, `recolor` is an optional boolean. The theme keeps a
+[recipe](../../docs/appearance/theme-spec.md#wallpaper-recipes) in place
+of a picture.
+
+### Import local colors
 
 ```sh
 crowbar theme create "Night Ferry" --import base16 ./night.yaml --json
-crowbar theme drafts --colors night-ferry --json
 crowbar theme create "Blue Lagoon" --import base24 ./lagoon.yaml --json
-crowbar theme drafts --colors blue-lagoon --json
 crowbar theme create "Harbor Light" --import ghostty ./harbor.ghostty --json
-crowbar theme drafts --colors harbor-light --json
 crowbar theme create "Estuary" --import omarchy ./estuary/colors.toml --json
-crowbar theme drafts --colors estuary --json
-crowbar theme drafts --wallpapers estuary --json
 ```
 
 Choose one source. The JSON form takes absolute paths for local files.
+No scripts run. The answer has an `import` report with `source`,
+`credits`, `inferred`, `skipped`, `export` and, for some formats, a
+`mapping` of the desktop and terminal colors. Only this answer has it.
+The theme itself keeps the credits. The `private-pictures` export rule
+says that imported pictures never leave with the theme. Check permission
+before sharing the palette.
 
 - For [Base16](../../docs/appearance/theme-spec.md#base16-import), use
   `{"name":"Night Ferry","import":{"format":"base16","path":"/themes/night.yaml"}}`.
   Supply a single scheme with all sixteen colors. The original scheme
-  name stays in the credit when you rename the draft.
+  name stays in the credit when you rename the theme.
 - For [Base24](../../docs/appearance/theme-spec.md#base24-import), use
   `{"name":"Blue Lagoon","import":{"format":"base24","path":"/themes/lagoon.yaml"}}`.
   Supply a single YAML file with all 24 colors. Check
   `import.mapping.desktop` and `import.mapping.terminal` for the original
-  assignments. The current values appear under `colors.roles` in the
-  `--colors` reply. For example, `ansi10` starts with `base14`.
+  assignments. For example, `ansi10` starts with `base14`.
 - For [Ghostty](../../docs/appearance/theme-spec.md#ghostty-import), use
   `{"name":"Harbor Light","import":{"format":"ghostty","path":"/themes/harbor.ghostty"}}`.
   Supply one file with `background` and `foreground`. Review the cursor
@@ -2423,7 +2416,7 @@ Choose one source. The JSON form takes absolute paths for local files.
   configuration.
 - For [Omarchy](../../docs/appearance/theme-spec.md#omarchy-import), use
   `{"name":"Estuary","import":{"format":"omarchy","path":"/themes/estuary"}}`.
-  Choose the folder or its `colors.toml`. The draft includes private
+  Choose the folder or its `colors.toml`. The theme includes private
   copies of compatible pictures. An absent `backgrounds/` folder is fine.
 
 To import an Omarchy theme directly, use the public GitHub repository
@@ -2432,7 +2425,7 @@ or its `themes.omarchy.org/themes/` page.
 
 ```sh
 crowbar theme create "Bebop" --import omarchy https://github.com/dalejandrot/omarchy-bebop-theme --json
-crowbar theme preview --draft bebop --expected-revision 1 --json
+crowbar theme preview bebop --json
 ```
 
 Lever's `theme_create` tool accepts
@@ -2444,29 +2437,18 @@ optional license and eligible wallpaper files are downloaded. The reader
 checks for `light.mode` in the listing and skips scripts and app configs.
 
 The Omarchy reader derives a name from the folder or repository and
-fills missing credits from the owner and `LICENSE`. The requested draft
-name stays yours. Check `import.mapping` for v4 depth and syntax colors.
+fills missing credits from the owner and `LICENSE`. The requested name
+stays yours. Check `import.mapping` for v4 depth and syntax colors.
 Elevated follows the direction from Canvas to Surface. Comment follows
 Muted (`dark_foreground`), `orange` supplies Number and a legible `brown`
-supplies Punctuation. The first 16 compatible pictures in filename order stay
-private. `import.skipped` reports omitted pictures, video wallpapers,
+supplies Punctuation. The first 16 compatible pictures in filename order
+come along. `import.skipped` reports omitted pictures, video wallpapers,
 mismatched extensions and ignored executable bits.
 
-Choose only one of `import`, `image` and `from`. No scripts run.
-The action saves revision 1. Check `import.source`,
-`credits`, `inferred`, `skipped` and `export` in the result. Edits and
-both detail queries keep that report. In a detail query look under
-`drafts[0].import`. Pages of draft summaries omit it. Picture names
-and paths stay private. Imported pictures have no recipe.
+Even for an install request, the Agent asks for separate confirmation
+before applying an imported theme.
 
-Review the design in [Theme Studio](../../apps/theme-studio/README.md#start-a-draft).
-To try it, use the returned ID and revision for a
-[temporary preview](#preview-a-saved-draft). Even for an install request,
-the Agent asks for separate confirmation before [applying](#apply-a-draft).
-The `private-pictures` export rule keeps the public credit and omits
-imported pictures. Check permission before sharing the palette.
-
-#### Agent artwork
+### Agent artwork
 
 Check Lever's image generation capability before sending anything.
 `crowbar theme artwork` shows the Provider or Harness, the exact Model
@@ -2475,8 +2457,8 @@ choices. Add `--json` for the following statuses. The check takes no arguments o
 
 | `status` | Next step |
 | --- | --- |
-| `off` | Enable image generation in Lever Settings or use local **Generate**. |
-| `unavailable` | Check the connection and configuration in Lever Settings or use local **Generate**. |
+| `off` | Enable image generation in Lever Settings or [generate a wallpaper locally](#generate-a-wallpaper). |
+| `unavailable` | Check the connection and configuration in Lever Settings or generate one locally. |
 | `ambiguous` | **Automatic** found several choices. Pick a default in Lever Settings. |
 | `offered` | Inspect `target` and use the returned `offer` for the chosen destination. |
 
@@ -2492,7 +2474,7 @@ crowbar theme artwork --offer "$offer" --prompt "Sunset over a bay" --reference 
 The matching JSON is
 `{"generate":{"offer":"…","prompt":"Sunset over a bay","reference":"/path/to/coast.png"}}`.
 Ctrl+C cancels an active request. A changed destination requires another
-check. Errors, invalid pictures and cancelled requests leave no draft.
+check. Errors, invalid pictures and cancelled requests leave no theme.
 
 In an Agent thread, follow the [wallpaper guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests).
 Use Lever's `generate_image` tool or the Harness's native generator when
@@ -2508,298 +2490,42 @@ The matching JSON is
 Lever checks the calling process and its writable turn with
 `thread-image-status`. The offer binds the thread, turn and resolved
 destination without reading thread history. The action rechecks it
-before publishing the draft.
+before publishing the theme.
 
 Both paths use the [local picture limits](../crowbar-theme/src/images.rs).
 Lever also bounds generated images to 20 MiB, 8,192 pixels per side and
-33,554,432 pixels in total. A successful result reports `review`, a unique
-`id`, a name and revision 1. The private draft appears in `theme drafts`
-with `artwork: true`. The summary omits the prompt, paths, pixels and
-backend details. The draft stays available offline across restarts.
+33,554,432 pixels in total. A successful result has the status `created`
+with the [receipt](#make-and-edit-themes) of a new personal theme. Its
+colors come from the picture. The desktop stays as it is, and the prompt,
+paths and backend details are not kept.
 
-Review it in [Theme Studio](../../apps/theme-studio/README.md#agent-artwork).
-Use the ID for **one** of these decisions, even after the thread ends.
+Look at the theme before applying it. To drop it, delete it with its ID
+and version. Imported artwork stays out of portable exports.
 
-- `crowbar theme artwork --cancel "$id"` or `{"cancel":"…"}` returns
-  `discarded`. It ends the caller's matching desktop preview and removes
-  this trial. The supplied file and other drafts stay put.
-- `crowbar theme artwork --keep "$id"` or `{"keep":"…"}` returns
-  `kept` with the same ID and revision 2. The draft becomes an ordinary
-  private design. Keep before a CLI edit, catalog save, export or
-  [Apply](#apply-a-draft). Imported artwork stays out of portable exports.
+Theme Studio and other pages get the picture alone from
+[`generate_picture`](src/appearance/library/artwork.rs), which saves
+nothing.
 
-Neither choice commits a desktop change. Review the saved draft and
-desktop revisions separately if the person wants to apply it.
-
-#### Warmer suggestions
-
-For “Give me three warmer versions of Nord and keep my font”, use
-`theme suggest`, which `crowbar describe theme suggest` explains. These
-two forms make the same request. Each invocation creates its own set.
+### Reset, delete and restore
 
 ```sh
-crowbar theme suggest --from nord --json
-crowbar theme suggest --input '{"from":"nord"}' --json
+crowbar theme reset nord --expected-version "$version"
+crowbar theme delete sea-glass --expected-version "$version" --json
+crowbar theme list --hidden
+crowbar theme restore nord
 ```
 
-Omit `--from` or pass `{}` for the saved design. The action reads the
-catalog and personal settings locally. It accepts no window, file or
-picture input. It starts no trial and leaves appearance history alone.
+`theme reset` discards the person's edits of a shipped or installed
+theme and the wallpapers they added, and returns the original's entry.
 
-The reply names the source and tone in `from` and `variant`. It includes
-`appearance_revision`, both fonts in `typography`, `locked_accent`,
-`wallpaper_pinned`, `studio` and `high_contrast`. Each of the three
-`choices` has a draft ID, name, revision and `changes`. Each changed
-role maps to two hex colors in source and proposal order. These are
-readable colors with the personal accent lock applied, before Studio
-Mode or high contrast. Contrast correction can change the visible
-accent while preserving the lock. Compare the designs themselves with
-[`theme drafts --colors ID`](#inspect-and-edit-the-palette).
+`theme delete` removes a personal theme for good. A shipped or installed
+one is hidden until `theme restore`, and its edits are discarded. The
+reply has the `id`, whether it is `hidden`, and `desktop_theme`. If the
+desktop shows the deleted theme it moves to Nullkeel in the same tone,
+and `desktop_theme` names it. Otherwise that field is null.
 
-Open [Drafts in Theme Studio](../../apps/theme-studio/README.md#compare-warmer-versions)
-to explore the set. Each suggestion starts at revision 1 with no pictures.
-The draft summary's `suggestion` is the reply's `request` ID. An edit
-through `theme edit` or **Keep draft** in Studio saves an independent
-draft with the same ID and a new revision. Its summary omits `suggestion`.
-
-To dismiss the remaining temporary drafts, pass the request ID alone
-with `crowbar theme suggest --cancel REQUEST` or JSON `{"cancel":"REQUEST"}`.
-The reply gives the request ID and `dismissed` count. Saved edits and
-personal themes survive. To stop a live trial, use [`theme cancel`](#desktop-previews)
-with its own trial ID.
-
-#### Apply a draft
-
-Wait for the person to choose a draft. End any preview, then check
-the saved draft revision and the desktop revision from `theme suggest`
-or `appearance get`. For example, to apply revision 2 of Sea Glass
-after reviewing desktop revision 7, use either form.
-
-```sh
-crowbar theme apply --draft sea-glass --expected-revision 2 --expected-appearance 7
-crowbar theme apply --input '{"id":"sea-glass","draft":{"expected_revision":2,"expected_appearance":7}}' --json
-```
-
-This adds the saved tone as a new personal theme and selects it in
-one appearance change. Use an unused theme name. A pin takes priority
-over the selected wallpaper. Fonts, icons, cursor, personal locks and
-accessibility settings carry over. Choose the tone and wallpaper in
-the draft before saving it. Omit `background` and `trial_id`.
-
-If either revision changed, review the current versions before
-choosing again. To undo the desktop change, pass the returned
-`revision` to [`crowbar theme undo`](#history-and-undo). The new theme
-stays in the library. To publish a theme without selecting it, use
-`theme save`.
-
-#### Generate a wallpaper
-
-```sh
-crowbar theme create "Headland"
-crowbar theme edit headland --expected-revision 1 --generate waves --seed 104729 \
-  --composition left --contrast low --complexity high
-crowbar theme drafts --wallpapers headland --json
-crowbar theme edit headland --expected-revision 2 --variant light \
-  --generate waves --seed 104729 --replace 0 --recolor
-```
-
-Supply a style and an integer seed from 0 through 4294967295.
-Choose `gradient`, `geometry`, `contours`, `landscape`, `grain`, `waves` or
-`patterns`. Composition takes `left`, `center` or `right` (default).
-Contrast and complexity take `low`, `medium` (default) or `high`.
-
-Generation counts as one picture operation. A new wallpaper takes its
-colors after any study, tone, sample and color edits in the same command.
-It becomes the selected picture. `--replace INDEX` updates a generated
-picture in place, keeping omitted settings and captured colors. Add
-`--recolor` to take the current colors on replacement. An exact duplicate
-of another recipe in the draft is refused.
-
-The JSON edit takes a `generate` object with `generator`, `seed` and
-optional `composition`, `contrast`, `complexity` and `replace` fields.
-With `replace`, `recolor` is an optional boolean. The wallpaper query
-returns a summary and an ordered `wallpapers` array with one
-[recipe](../../docs/appearance/theme-spec.md#wallpaper-recipes) per
-generated picture and `null` for each import. It checks recipe digests
-and the saved manifest without drawing the pictures.
-
-#### Inspect and edit the palette
-
-`theme drafts --colors ID --json` returns that draft's summary with a
-`colors` report. It lists the 36 role values, each link state
-(`linked`, `custom` or `locked`), the companion tone or null, and the
-number of pairs below target. Where correction can help, changed roles
-include a proposed `correction`. Compare `failing` and `remaining` before
-committing it. The query reads the draft manifest without opening artwork.
-Use a page offset only for the ordinary list.
-
-```sh
-crowbar theme create "Lagoon" --color 'canvas=#0c161c' --color 'text=#e8f1f2'
-crowbar theme edit lagoon --expected-revision 1 --color 'accent=#ffbb44'
-crowbar theme edit lagoon --expected-revision 2 --lock-color keyword
-crowbar theme edit lagoon --expected-revision 3 --companion
-crowbar theme drafts --colors lagoon --json
-crowbar theme edit lagoon --expected-revision 4 --unlock-color keyword
-crowbar theme edit lagoon --expected-revision 5 --companion
-crowbar theme edit lagoon --expected-revision 6 --relink accent
-```
-
-An edit accepts one color operation after any image, variant, study
-and sample changes and before wallpaper generation. `--accent` chooses
-the study sample. `--color ROLE=#rrggbb` sets an exact color in the
-current tone. Use the role keys returned by
-the report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
-Repeat it for up to all 36 roles, in any order. They are saved as one
-revision or not at all. An unknown or repeated role, a bad color or a
-locked role refuses the whole edit and names that role. `theme create`
-takes the same flag and sets the colors after its source and other choices.
-`--lock-color ROLE` holds the current value in every tone. Unlock it
-before setting or relinking it. `--relink ROLE` removes that tone's
-custom value. `--companion` generates or switches to the linked tone.
-Starting from the third tone replaces the pair and retains per-tone
-choices. `--correct` applies the proposed correction for the current
-tone, keeping locks and every passing pair intact.
-
-The JSON `colors` argument of `theme create` and `theme edit` is a list,
-such as `[{"role":"canvas","value":"#0c161c"},{"role":"text","value":"#e8f1f2"}]`.
-An edit takes `colors` or `color`. The other operations stay separate, so
-the order of a list never matters.
-
-Both actions return the draft summary with a `contrast` report for its
-current tone. `pairs` lists each pair below target by its `foreground` and
-`background` roles, with the `ratio`, rounded down, and the `minimum`.
-`selected` marks a pair measured over a selected row. `failing` counts the
-pairs and `remaining` counts those that `correct` would leave.
-
-The JSON `color` argument accepts `{"action":"set","role":"accent","value":"#ffbb44"}`,
-`{"action":"lock","role":"accent"}`, the analogous `unlock` and `relink`
-actions, or `{"action":"companion"}` and `{"action":"correct"}`.
-To save both tones in the catalog, save each under a different name.
-
-### Themes and backgrounds
-
-`appearance set` accepts the three built-in theme and wallpaper choices.
-Use the catalog ID and an exact filename from `theme list` to select any
-installed or personal design. With `--input`, the catalog commands
-require a JSON object. Use `{}` for an empty argument list. Use JSON to
-select a background whose filename starts with a hyphen.
-
-```sh
-crowbar theme list --json
-crowbar theme favorite nord
-crowbar theme favorite nord --remove
-crowbar theme apply nord long-night.webp
-crowbar wallpaper set short-day.webp
-crowbar wallpaper next
-crowbar theme apply --input '{"id":"tokyo-night","background":"last-local.webp"}' --json
-crowbar appearance get --json
-```
-
-`theme list` returns `active`, `themes` and `next_offset`. Each page holds
-up to 128 entries and stops earlier for long names. If `next_offset` is
-an integer, pass it to `crowbar theme list --offset NUMBER`. For example,
-an offset of 128 in JSON is `{"offset":128}`. A null offset in the answer
-ends the list. Offsets refer to the current catalog. If an entry is
-added, renamed or removed while paging, start again at the first page.
-
-Each design includes `favorite` and `recent_rank`. The most recently
-saved design ranks 1. Ranks count distinct designs in the last 30
-history entries. A null rank means no recent entry was found. A null
-favorite means the list could not be read.
-
-`theme favorite ID` stars a choice. Use `--remove` to unstar it. The
-Agent sends `{"id":"nord"}` or `{"id":"nord","remove":true}`. The reply
-contains `id`, `personal_theme` and `favorite`. These changes leave the
-saved appearance and its history alone.
-
-Without a matching preview, `theme apply ID` keeps a pinned picture.
-Otherwise it recalls the last listed background for that design or
-uses the first one. A design without pictures falls back to built-in
-artwork. The saved design matches on ID, origin, name, tone and
-underlying colors. A personal copy with the same ID has its own choices.
-
-`wallpaper set BACKGROUND` accepts `{"background":"short-day.webp"}`
-for the installed Nord family. `wallpaper next` wraps from the last
-background to the first and refuses to replace a pin. Both commands
-check the saved design against the catalog. Unknown IDs, paths and names
-outside the chosen theme are refused before saving. These commands
-preserve Studio Mode, high contrast, reduced motion and any accent
-changes saved while the background loads.
-
-In `crowbar_actions::appearance`, `list_themes` reads a catalog page.
-`apply_theme_result`, `set_background` and `cycle_background_result`
-return the saved selection, revision and any app configuration warning.
-The shell's launcher uses the same writes and returns the committed
-theme ID and revision. An optional `notice` in that successful reply
-names apps that need attention without exposing personal paths.
-
-### Appearance profiles
-
-Give the current desktop a name, then save another combination after
-editing Appearance. List and compare work offline and leave the desktop,
-history, themes and app files alone.
-
-```sh
-crowbar profile save Day
-crowbar appearance set --theme warm-paper --style soft
-crowbar profile save Reading
-crowbar profile list --json
-crowbar profile compare Reading Day
-crowbar profile compare Day --json
-```
-
-Choose up to 128 unique names of 1 to 64 characters. Matching ignores
-case. Outer spaces, a leading dash and control characters are refused.
-Pass `--expected-revision N` from `profile list` when saving a particular
-desktop. Zero denotes the initial defaults. Saving leaves the appearance
-revision untouched.
-
-With one name, `profile compare` starts at the current desktop. With two
-names it compares the saved combinations on this desktop. Each side
-reports its theme, variant, style, effective colors, personal choices and
-any missing assets. A changed theme name appears with `renamed_from`.
-The preview carries the current revision. A new wallpaper pixel revision
-is assigned only on apply.
-
-Stop after comparison to cancel. To apply the reviewed Day profile, pass
-the code from its side as `crowbar profile apply Day --review CODE`.
-The JSON input is `{"name":"Day","review":"…"}` with the full 64-character
-code. A changed desktop, profile, theme or picture requires another
-review. Without a code, `crowbar profile apply Day` resolves the current
-catalog entry. A missing required asset blocks both forms. An identical
-choice keeps the revision. Otherwise the command returns the new
-appearance and app integration report. Use `crowbar theme undo N` with
-that revision to go back.
-
-Profiles restore only the chosen design and its adjustments. Text size,
-Studio Mode, accessibility, locks, app preferences, display settings
-and pinned pictures keep their current values. [Studio Settings](../../apps/studio-settings/README.md#appearance-profiles),
-the command and Lever all call the [same actions](src/appearance/profiles/).
-
-### Personal pictures
-
-Pin a local image across theme changes. The store keeps bounded pixels
-and the background to return to. The original file can move or disappear.
-
-```sh
-crowbar wallpaper pin ./portrait.png
-crowbar theme apply nord
-crowbar appearance get --json
-crowbar wallpaper follow
-```
-
-The JSON input for `wallpaper pin` takes an absolute path, for example
-`{"path":"/tmp/portrait.png"}`. The terminal also accepts a relative
-filename. The source path stays out of replies and appearance history.
-`wallpaper follow` takes `{}` and restores the current theme's own
-picture. A missing or damaged selection leaves the pin intact. An
-unverified picture has the same protection as a personal photo.
-
-Explicit wallpaper choices through `wallpaper set BACKGROUND`,
-`theme apply ID BACKGROUND` or `appearance set --wallpaper` also release
-a pin. Choosing a palette alone, opening a preview without a background
-and cycling through pictures cannot do that. The separate
-[`appearance pin`](#history-and-undo) command retains a history entry.
+[Undo](#undo) brings back the desktop and never a theme or its edits, so
+the Agent asks before resetting or deleting one.
 
 ### Desktop previews
 
@@ -2813,46 +2539,44 @@ ends or the launcher is unavailable. Save and Apply use the ordinary
 checked writers and never commit the overlay.
 
 In an unlocked CrowbarOS session, try a theme for up to 30 seconds.
-The shell, window frames and participating native apps follow the trial.
-Studio Mode stays neutral. A personal photo stays in place unless you
-name a background. Foot, Ghostty, GTK and the desktop portal keep their
-saved settings. A preview creates no account files or history entries.
+The shell, window frames and participating native apps follow the trial
+with the saved fonts, style, icons, cursor and text size. A pinned photo
+stays in place unless you name a background. Foot, Ghostty, GTK and the
+desktop portal keep their saved settings. A preview saves nothing.
 
 ```sh
 crowbar theme preview nord short-day.webp
 crowbar appearance get --json
 ```
 
-For a catalog theme, the first command prints how to keep or cancel the selection.
+The first command prints how to keep or cancel the selection.
 Use the same terminal or Agent thread. With JSON, the receipt gives
 `trial_id`, `base_revision`, `sequence`, `theme_id`, `background`,
 `keeps_photo` and `expires_in_seconds`. The `trial` field in
 `appearance get` shows only the caller's current receipt. If the launcher
 is busy, reconnecting or unable to identify the caller, the command still
-returns the saved choice and omits `trial`. The other fields and
-`theme list`'s `active` describe the saved choice.
+returns the saved choice and omits `trial`.
 
 - `crowbar theme apply nord --trial TRIAL_ID` commits exactly the
   previewed selection, including its picture. Supply the receipt's
   `trial_id` in JSON alongside `id`. A replaced, canceled, expired or
-  already used ID fails. A changed design, image, local accent for that
-  design or accent lock needs a fresh preview. The same checks apply
-  when keeping a wallpaper preview.
+  already used ID fails. A theme edited since needs a fresh preview.
 - `crowbar theme cancel TRIAL_ID` discards the preview and reports the
-  latest saved `revision`. Motion and other edits made during the trial
-  survive. Another preview by the same owner replaces the first and
-  returns a new ID.
+  latest saved `revision`. Another preview by the same owner replaces the
+  first and returns a new ID.
 - `crowbar theme apply nord` keeps a matching trial, including the
   chosen background. A different ID or an explicitly different background
   selects a fresh choice. Without a trial ID and with no launcher running,
   Apply can still select a theme locally.
 
+A preview ends early when the saved theme or wallpaper changes or the
+appearance is reset. A change to another setting, such as text size, shows
+in the preview and survives it.
+
 The shell calls `ConnectedTrial::browse_on` with the saved revision,
-the design fingerprint and any reviewed image digest. A wallpaper-only
-trial must match the saved design. `ConnectedTrial::apply_on` uses a
-second connection to keep the choice while its owner remains connected.
-`accept_trial` verifies the design and picture when Studio Settings
-takes over a switcher preview.
+the design fingerprint and any reviewed image digest.
+`ConnectedTrial::apply_on` uses a second connection to keep the choice
+while its owner remains connected.
 
 Call `preview_theme`, `current_trial`, `cancel_trial` and `apply_named_theme`
 from Rust. An editor can hold the handle from `connected_trial` for up
@@ -2864,237 +2588,42 @@ directory recorded for the login account. Changing `HOME` or
 the command local unless you supply `CROWBAR_LAUNCH_SOCKET` explicitly.
 Set the variable to an empty string to disable the preview connection.
 
-#### Preview a saved draft
-
-Use the ID and revision from `crowbar theme drafts`. For example, to try
-revision 2 of Sea Glass in the light tone, use either command.
-
-```sh
-crowbar theme preview --draft sea-glass --expected-revision 2 --variant light
-crowbar theme preview --input '{"id":"sea-glass","draft":{"expected_revision":2,"variant":"light"}}' --json
-```
-
-Omit `variant` for the draft's saved tone. You can choose `dark`, `light`
-or `warm-paper` without editing the draft. The preview uses the selected
-picture unless you pinned a personal photo. A background argument is
-invalid for a draft.
-
-The owner's receipt includes `draft` with `id`, `revision` and `variant`.
-Its `theme_id` identifies a temporary overlay. The same client can
-replace the trial or run `crowbar theme cancel TRIAL_ID`. It expires
-within 30 seconds. Applying a draft trial is refused, even if a catalog
-theme has the same ID. To keep the design, end the trial, save the
-desired tone and [apply the draft](#apply-a-draft).
-
-[Theme Studio](../../apps/theme-studio/README.md#compare-drafts) calls
-`connect_draft_trial` with the saved summary and tone it displayed.
-`DraftConnection::watch` starts staging on a worker and reports the
-receipt and the end of the trial. Dropping the watch cancels a pending
-or active preview. The launcher checks the reviewed manifest and the
-selected artwork before showing it. The connected limit is two minutes.
-
 ### Concurrent edits
 
-Catalog changes, Studio Settings, Viewer and `appearance set` share
-`appearance.lock` in the person's configuration directory. A writer waits
-up to one second for the lock. Image conversion happens outside the lock.
-The catalog checks the chosen theme, image location and SHA-256 of the
-source bytes again under the lock before publishing the prepared pixels.
-Theme Studio stages a new folder privately and refuses a name already in
-use. It checks the manifest and every copied image again before moving
-the folder into the catalog. Deleting an active personal override stages
-the installed design that it will reveal. A cleanup failure after the
-switch reports that some personal files remain.
+Every writer takes `appearance.lock` in the person's configuration
+directory and waits up to one second for it. Images are converted outside
+the lock. Under it, the writer checks the chosen theme, image location and
+SHA-256 of the source bytes again before publishing the prepared pixels.
+
+[`apply`](src/appearance/change.rs) takes an `AppearanceChange` with a
+theme, a wallpaper, preferences or any of them, and merges it with the
+latest desktop in one revision. Two programs that change different
+settings both succeed. `expected_revision` refuses a change to a desktop
+the person has not seen. `undo` takes one too.
 
 `load_for_edit` returns the active theme and an `AppearanceRevision`.
-Keep that revision with the draft. It distinguishes catalog IDs within
-the same tone and checks the design's origin, name, tone and unmasked
-palette. It also tracks the chosen background and wallpaper header.
-`save_checked` applies only edited fields to the latest preferences.
-An explicit choice counts even when the category or wallpaper name
-matches the saved one, such as choosing Dark while using Tokyo Night.
-The [local editor](src/appearance/themes/editor.rs) uses `theme_catalog`
-to list designs and `preview_background` to get a bounded thumbnail
-with the source digest. `preview_wallpaper` reads the committed image for
-a revision or a named built-in wallpaper. Both preview paths run on a
-worker and leave the account untouched.
+`preview_background` gets a bounded thumbnail of a theme's background with
+its digest. `preview_wallpaper` reads the saved image for a revision or a
+named built-in wallpaper. Both run on a worker and leave the account
+untouched.
 
-`save_catalog_checked` verifies the design and
-picture, merges untouched switches and publishes the draft once. Leave
-the background out to keep a personal picture. An explicit background
-replaces it. A picture edit within the current design records a wallpaper
-change. A replaced source cannot silently stand in for a picture the
-person previewed.
+Viewer and Files call `set_personal_wallpaper` with normalized pixels and
+the revision they showed. Settings reads a file once with
+`PersonalPicture::read` and passes it to `apply`. A newer wallpaper or
+theme is a conflict. A change to another setting is not.
 
-Viewer and Files call `set_personal_wallpaper` with normalized pixels.
-The command uses `pin_wallpaper` for a local file. Settings stages the
-normalized pixels with `PersonalPicture::read` and reviews a return to
-theme artwork with `PhotoEdit::follow`. Save checks the displayed
-revision and commits the pin or release with the other edits. A
-background selected underneath a pin is remembered for that design.
-The command `follow_theme_wallpaper` checks the design and picture again. An overlapping edit returns
-`AppearanceError::Conflict` with the affected fields and latest revision.
-The caller keeps its draft for review.
+A [`WorkingTheme`](src/appearance/library/mod.rs) is a theme open for
+editing, in memory. `open_theme` reads one, `save_theme` writes it and
+returns it as saved, and `save_and_apply` also puts it on the desktop in
+one step for the person. If the theme was saved elsewhere since it was
+opened, saving is a conflict and the open copy keeps the edits. If saving
+succeeds and the desktop refuses, the theme stays saved and the error says
+why. [The store](../crowbar-theme/README.md#the-theme-library) describes
+the files.
 
-A save stages and verifies any replacement pixels and the complete record
-before publishing the active reference. A pre-publication error keeps the
-previous revision active and restores a staged personal folder. A failure
-to restore retains the folder privately.
-
-Fulcrum has no window or workspace animations and exposes no reduced-motion
-IPC. The `crowbar` command and Studio Settings both use `NoAnimations`, so a
-save works identically on the desktop, at a console, and over SSH.
-
-### History and Undo
-
-A restore applies the selected revision's high contrast and reduced
-motion settings. Undo checks for overlapping edits before reversing
-a change to either switch. Recovery keeps both preferences.
-
-Read the [local history](../crowbar-theme/README.md#local-history) with
-`crowbar appearance history`. Changes appear newest first, up to 30 per
-page. The unfiltered list shows UTC time, the kind of edit, its changed fields
-and a label for edits made in an Agent thread. The action records only
-a yes or no for the thread hint. It never saves a thread ID or relies
-on the hint for authorization. History labels both `wallpaper set` and
-`wallpaper next` as wallpaper edits. It shows the catalog filename when
-the saved picture matches that selection. Personal pictures have no
-source path in history. Large sets of accent edits can shorten a page.
-In JSON, pass `next_before` as `before` to read
-the next page, stopping when the cursor is null.
-
-```sh
-crowbar appearance history --json
-crowbar appearance history --before 37
-crowbar appearance pin 28
-crowbar appearance pin 28 --remove --expected-revision 36
-```
-
-For “Go back to Friday”, look up the day first. The most recent Friday
-includes today if it is Friday. You can also give a calendar date,
-`today` or `yesterday`. Add a local minute to narrow the search.
-
-```sh
-crowbar appearance history --on Friday
-crowbar appearance history --on 2026-12-11 --at 14:05 --json
-crowbar appearance history --agent --json
-```
-
-Filtered results use the current local time zone. Each entry includes
-`local_time` with its UTC offset. A minute that occurred twice when the
-clocks went back can return both sets of changes. An entry with no usable
-time still appears in undated lists.
-
-`lookup.total` counts all retained matches, including older pins.
-Use the resolved date in `lookup.on` with the same filters and
-`next_before` when paging. Check `lookup.status` before choosing.
-
-| Status | What to do |
-| --- | --- |
-| `choose` | Show local times, offsets and changes. Ask which revision the person means, even if only one match fits on this page. |
-| `single` | Show the matching revision and what it would bring back. Confirm before restoring. |
-| `missing` | Explain that history keeps the last 30 changes and pins unless removed. Never substitute a nearby choice. |
-| `end` | There are matches, but none older than this cursor. |
-
-Looking up a date leaves the desktop alone. To bring back the selected
-appearance, pass its revision and `lookup.current_revision` to
-`appearance restore` as `revision` and `expected_revision`. To reverse that
-restore, pass the new revision to `theme undo`.
-
-Pin a revision to keep it beyond the latest 30 changes. Removing an
-older pin can release the choice and its images immediately. Neither
-operation changes the active revision. For either operation, pass the
-current revision as `--expected-revision` (or `expected_revision` in JSON)
-to refuse a change after another save. If history reports an unreadable
-older pin, restore its record from a backup or remove the pin by the
-reported revision number. Removing that pin works even if the record
-is gone. An unfiltered list can still show other pages. A filtered search
-reads every retained record on each page to count matches, so an unreadable
-pin prevents that search. You can still undo or restore other changes by
-revision number.
-
-Use `crowbar appearance remove 28 --expected-revision 36` to permanently
-remove entry 28 while 36 is current. The action refuses a pinned entry
-or the current one. Its JSON reply gives `removed_revision` and the
-unchanged active `revision`. Later changes keep their own Undo data,
-including any pictures they still need. In
-[Studio Settings](../../apps/studio-settings/README.md#appearance-history),
-the same action follows Delete and confirmation. History comparisons
-use `history_scene` for saved colors and asset availability. Its result
-contains no image data or paths.
-
-To reverse just one Agent edit, find it with `--agent` and review it
-against the desktop revision returned by the lookup. For example, if
-the Agent made edit 34 and the desktop is at 36, run
-`crowbar theme undo 34 --agent --review --expected-revision 36`.
-The Agent filter refuses a personal edit. Review writes nothing. It
-shows current and proposed values, including separate changes for locks
-and theme adjustments. If the same theme ID has two palettes, the review
-names the first differing color and counts the others. A `review`
-result can be applied by omitting `--review`.
-For `needs-decision`, ask whether to keep or replace the later choices.
-Keep `--agent` and both revision numbers when sending the decision.
-Cancel by leaving the review without sending a command.
-
-Use `crowbar theme undo` for the last change or name a revision, as in
-`crowbar theme undo 34`. Suppose revision 34 changed the theme and Studio
-Mode. Revision 35 changed reduced motion and revision 36 changed Studio
-Mode again. Undo reports `needs-decision`, lists the theme in `fields`
-and Studio Mode in `conflicts`, and leaves revision 36 active. Choose one
-of the following after reviewing the later edits.
-
-| Decision | Command |
-| --- | --- |
-| Undo the theme change and keep the later Studio Mode setting | `crowbar theme undo 34 --overlap keep --expected-revision 36` |
-| Undo both changes from revision 34 | `crowbar theme undo 34 --overlap replace --expected-revision 36` |
-
-Both choices preserve the motion preference. A new save after review
-invalidates either command. Read history again before deciding.
-
-If you change the theme and keep the same picture, you can still undo
-an earlier wallpaper change on its own. When Undo combines a built-in
-theme and wallpaper from different edits, `wallpaper next` advances from
-the picture on display.
-
-History includes the active design's `accent` and `theme_accent` before
-and after each edit. When a save changes an accent, `accent_changes`
-lists every adjustment, including edits to inactive designs. Each item
-gives the `before` and `after` colors. A `theme` scope names the design
-by `theme_id` and `personal_theme`. A `lock` scope applies across themes.
-A null color means inherited for a design or unlocked for the lock.
-
-Undo checks each edited design and the lock separately. In a
-`needs-decision` result, `accent_changes` lists what can be undone
-without disturbing later edits. Each entry in `accent_conflicts` shows
-the current color in `before` and what replacing it would restore in
-`after`. Choosing `keep` skips those changes. Choosing `replace` includes
-them in the applied changes. Empty lists are omitted. Restore brings
-back the recorded design's local accent, fonts, icons and cursor along
-with the saved locks across themes. Other designs keep their adjustments.
-
-To restore a retained appearance, use a command such as
-`crowbar appearance restore 28 --expected-revision 36` while 28 is
-retained and 36 is still current. Restore verifies the original pixels
-even if their catalog entry has gone away. Missing or damaged pixels
-prevent that restore. For a built-in wallpaper, Restore and Undo check
-that the shell's installed image can be decoded before saving. Restore
-also checks the picture that Undo would bring back.
-
-Restore and Undo return the same saved choice as `appearance get` along
-with `source_revision`, `status`, `fields`, `conflicts` and `warnings`.
-An `applied` result describes the new revision. Both `unchanged` and
-`needs-decision` describe the current revision without adding an entry.
-When Restore or Undo changes the theme, accent, Studio Mode or high
-contrast, `applications` reports each app's result. `warnings` names apps
-that need attention or a restart. A theme change under Studio Mode
-leaves a matching Ghostty palette alone. A missing palette is repaired.
-The revision stays saved if an app update fails. Fix the app configuration
-and run
-[`crowbar appearance sync`](#retrying-application-settings) to retry the
-latest revision without adding another history entry.
-
-The source and expected revision are positive integers. Omit optional
-arguments to use their defaults. An explicit JSON `null` is invalid.
+A save stages and verifies any new pixels and the complete record before
+one rename publishes it. An error before that leaves the previous desktop
+in effect.
 
 ## Build and test
 
