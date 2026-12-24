@@ -215,7 +215,9 @@ impl Service {
         let turn = if stopping {
             None
         } else if harness_subagent_id.is_none() {
-            let opens = !self.harness_ends_its_own_turns(thread_id);
+            let opens = self
+                .thread_harness(thread_id)
+                .is_none_or(|h| h.runs_own_turn() || !h.capabilities().ends_its_own_turns);
             self.turn_for_session_update(thread_id, opens, &mut effects.broadcasts, log)
         } else {
             self.turn_for_update(thread_id)

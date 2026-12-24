@@ -2088,6 +2088,20 @@ impl Service {
         };
 
         let stop_uncommitted_move = active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
+        let prompt_waits = !matches!(
+            active.dispatch,
+            TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+        );
+        if prompt_waits
+            && let Some(harness) = self.thread_harness_mut(thread_id)
+            && harness.runs_own_turn()
+            && let Some(session) = harness.session_for_thread(thread_id).map(str::to_string)
+        {
+            harness.cancel_session(&session);
+        }
+        let Some(active) = self.turns.working_turn_mut(thread_id) else {
+            return Vec::new();
+        };
         match &active.dispatch {
             // HarnessStarted turns share cancel_session + stop_timeout handling since they have no Lever prompt.
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {

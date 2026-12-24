@@ -2051,6 +2051,11 @@ impl Service {
         }
     }
 
+    /// Whether a settings change must wait for the harness in this slot.
+    pub(super) fn slot_in_use(&self, key: &HarnessKey) -> bool {
+        self.slot_has_active_work(key) || self.harnesses.harness(key).is_some_and(Harness::has_background_work)
+    }
+
     /// Stops any idle harness slots for `instance_id` and marks active ones
     /// `env_stale` so the next harness process reads updated settings/secrets
     /// without interrupting an active turn.
@@ -2061,7 +2066,7 @@ impl Service {
             if !affects {
                 continue;
             }
-            if !self.slot_has_active_work(&key) {
+            if !self.slot_in_use(&key) {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after harness settings changed", log);
                 if let Some(thread_id) = thread_id {
@@ -2084,7 +2089,7 @@ impl Service {
             if !matches_inst {
                 continue;
             }
-            if !self.slot_has_active_work(&key) {
+            if !self.slot_in_use(&key) {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after free hosted Models setting changed", log);
                 if let Some(thread_id) = thread_id {

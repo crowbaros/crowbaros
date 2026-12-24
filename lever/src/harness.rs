@@ -1263,6 +1263,11 @@ pub trait Harness {
         false
     }
 
+    /// Whether the harness works in a turn it began itself, which it will end.
+    fn runs_own_turn(&self) -> bool {
+        false
+    }
+
     /// Whether work the harness left running between turns still runs in its
     /// process, such as a background command.
     fn has_background_work(&self) -> bool {

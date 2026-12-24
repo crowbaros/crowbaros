@@ -1054,7 +1054,8 @@ ACP today:
   output opens a turn with `"origin":"harness"`, whether or not the thread had
   a subagent. Its own `result` ends the turn, so quiet never does, and each
   report is a turn of its own. The harness is not idle while such a turn works
-  or while `background_tasks_changed` lists work that is not ambient. A
+  or while `background_tasks_changed` lists work that is not ambient, and a
+  settings change waits for it, until the person's next message. A
   message sent meanwhile takes the turn over. Claude Code can take that
   message into the run and send one `result` marked `task-notification` for
   both. Once it has said it `started` the message, that `result` ends the

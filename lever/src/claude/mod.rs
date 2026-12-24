@@ -771,6 +771,10 @@ impl Harness for ClaudeHarness {
         self.active_turn.is_some() && !self.stop_requested && self.caller.current(session, evidence)
     }
 
+    fn runs_own_turn(&self) -> bool {
+        self.active_turn.is_none() && self.own_turn == OwnTurn::Working
+    }
+
     fn has_background_work(&self) -> bool {
         self.background_work || self.own_turn != OwnTurn::None
     }

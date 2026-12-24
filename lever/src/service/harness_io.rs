@@ -62,7 +62,7 @@ impl Service {
             }
             let stale = self.harnesses.is_env_stale(&key);
             let active = self.slot_has_active_work(&key);
-            if stale && !active {
+            if stale && !self.slot_in_use(&key) {
                 let thread_id = key.thread_id().map(str::to_string);
                 self.stop_harness_slot(&key, "after harness settings changed", log);
                 if let Some(thread_id) = thread_id {

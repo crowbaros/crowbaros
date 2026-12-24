@@ -1677,6 +1677,7 @@ impl ClaudeHarness {
         };
         self.caller.end();
         let outcome = if self.stop_requested {
+            self.own_turn = OwnTurn::None;
             TurnOutcome::Stopped
         } else {
             if self.own_turn == OwnTurn::Working {
@@ -1694,6 +1695,9 @@ impl ClaudeHarness {
 
     fn main_session_speaks(&mut self, thread_id: &str, events: &mut Vec<HarnessEvent>) -> bool {
         if self.active_turn.is_none() && self.own_turn == OwnTurn::Starting {
+            if self.deferred_turn_finish.is_some() {
+                return true;
+            }
             self.own_turn = OwnTurn::Working;
             self.stop_requested = false;
             self.suggestion_source = None;

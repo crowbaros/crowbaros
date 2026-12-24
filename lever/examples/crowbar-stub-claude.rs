@@ -197,6 +197,12 @@ struct Script {
     version: Option<String>,
     #[serde(default)]
     ignore_interrupt: bool,
+    /// A permission mode whose change is never answered.
+    #[serde(default)]
+    unanswered_mode: Option<String>,
+    /// A permission mode whose change is refused.
+    #[serde(default)]
+    refused_mode: Option<String>,
     #[serde(default)]
     hold_submit_on_turn: Option<usize>,
     #[serde(default)]
@@ -1634,6 +1640,17 @@ fn main() -> ExitCode {
                     }
                     "set_permission_mode" => {
                         let mode = req.get("mode").and_then(Value::as_str).unwrap_or("default");
+                        if guard.script.unanswered_mode.as_deref() == Some(mode) {
+                            continue;
+                        }
+                        if guard.script.refused_mode.as_deref() == Some(mode) {
+                            emit(
+                                &out,
+                                &json!({"type":"control_response","response":{"subtype":"error",
+                                    "request_id":req_id,"error":"That mode is not available."}}),
+                            );
+                            continue;
+                        }
                         guard.permission_mode = mode.to_string();
                         append_log(
                             guard.log_path.as_deref(),

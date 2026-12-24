@@ -298,3 +298,81 @@ fn claude_answers_a_message_it_takes_up_after_a_turn_it_began_itself() {
     assert_eq!(text_of(&events), "They pass.");
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
 }
+
+fn send_in_mode(person: &mut UnixStream, thread: &str, mode: &str) -> u64 {
+    let sent = call(person, json!({"op":"send","thread":thread,"text":"next","mode":mode}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    sent["turn"].as_u64().unwrap()
+}
+
+#[test]
+fn claude_stop_while_a_message_waits_on_a_mode_reaches_the_turn_it_began_itself() {
+    let dir = TempDir::new();
+    let steps = background(
+        50,
+        &json!([{"step":"text","text":"Working."},{"step":"sleep_ms","ms":30000}]),
+    );
+    let script = json!({"unanswered_mode":"acceptEdits","rules":[{"contains":"start","steps":steps}]});
+    let (_lever, mut person, thread, first) = configured(&dir.0, &script, &["--stop-timeout-ms", "60000"]);
+    turn_events(&mut person, &thread, first);
+    let own = own_turn(&mut person);
+    read_until(&mut person, |f| f["event"] == "text" && f["turn"] == own);
+    let mine = send_in_mode(&mut person, &thread, "accept-edits");
+    stop(&mut person, &thread);
+    let events = turn_events(&mut person, &thread, mine);
+    assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
+    common::wait_until("Claude Code to be told to stop", || {
+        live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|entry| entry["event"] == "interrupt")
+    });
+}
+
+#[test]
+fn claude_asks_in_a_turn_of_its_own_after_a_message_that_could_not_be_sent() {
+    let dir = TempDir::new();
+    let steps = background(
+        50,
+        &json!([
+            {"step":"text","text":"Working."},
+            {"step":"sleep_ms","ms":700},
+            {"step":"ask_user_question","id":"ask","questions":[{"question":"Which one?","header":"Pick",
+                "multiSelect":false,"options":[{"label":"Left","description":""},{"label":"Right","description":""}]}]}
+        ]),
+    );
+    let script = json!({"refused_mode":"plan","rules":[{"contains":"start","steps":steps}]});
+    let (_lever, mut person, thread, first) = configured(&dir.0, &script, &[]);
+    turn_events(&mut person, &thread, first);
+    let own = own_turn(&mut person);
+    read_until(&mut person, |f| f["event"] == "text" && f["turn"] == own);
+    let mine = send_in_mode(&mut person, &thread, "plan");
+    let events = turn_events(&mut person, &thread, mine);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    let asked = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    let later = asked["turn"].as_u64().unwrap();
+    assert!(later > mine, "{asked}");
+    let answer =
+        json!({"op":"answer","thread":thread,"request":asked["request"],"answer":asked["answers"][0]["answer"]});
+    assert_eq!(call(&mut person, answer)["reply"], "ok");
+    let events = turn_events(&mut person, &thread, later);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+}
+
+#[test]
+fn a_settings_change_waits_for_claude_background_work() {
+    let dir = TempDir::new();
+    let steps = background(1200, &json!([{"step":"text","text":"Built."}]));
+    let (_lever, mut person, thread, first) = started(&dir.0, &steps, &[]);
+    turn_events(&mut person, &thread, first);
+    let path = dir.0.join("lever-settings.json");
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    settings["instances"][0]["env"]["TAG"] = json!("changed");
+    let next = dir.0.join("next-settings.json");
+    std::fs::write(&next, serde_json::to_vec(&settings).unwrap()).unwrap();
+    std::fs::rename(&next, &path).unwrap();
+    let own = own_turn(&mut person);
+    assert_eq!(text_of(&turn_events(&mut person, &thread, own)), "Built.");
+    common::wait_until("the harness with the old settings to stop", || {
+        !harness_runs(&mut person)
+    });
+}
