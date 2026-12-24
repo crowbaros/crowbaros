@@ -4524,7 +4524,8 @@ When `thread` is given, Lever uses the parent thread's recorded folder and
 mode. A client composing a first message before a thread exists may omit
 `thread` and pass optional `cwd` (defaulting to Lever's home folder),
 `parent_instance` and `parent_mode` to list the exact choices for that folder.
-Pass `"in_copy":true` when that thread will start in a project copy.
+Pass `"in_copy":true` when that thread will start in a project copy. The copy
+need not exist yet. `cwd` is then the folder it comes from.
 
 ```json
 {"op":"delegate-targets","thread":"t-01a2b3c4d5e6"}
@@ -4537,6 +4538,9 @@ Pass `"in_copy":true` when that thread will start in a project copy.
   {"instance":"other","name":"Other","status":"unsupported-version","detail":"Read-only delegates need Antigravity 1.5.30 or newer.","messages":false,"models":[]}
 ]}
 ```
+
+`parent_mode` is the access the parent has now. A parent that plans reports its
+planning access, whatever mode the person chose for it.
 
 The fields of a target describe an assignment that leaves `access` out:
 

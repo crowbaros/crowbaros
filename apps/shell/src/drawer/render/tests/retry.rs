@@ -41,12 +41,22 @@ impl<'a> Drawer<'a> {
     }
 
     pub(super) fn hear(&mut self, event: &Value) {
-        let event = parse_agent_event(event).unwrap();
+        self.happens(parse_agent_event(event).unwrap());
+    }
+
+    pub(super) fn happens(&mut self, event: crate::agent::AgentEvent) {
         self.model.update(self.win, |m, _| {
             let _ = m.agent.handle_event(event);
         });
         self.win.update(|w, _| w.refresh());
         self.win.run_until_parked();
+    }
+
+    pub(super) fn open_child(&mut self) {
+        self.model.update(self.win, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::Open("child".into())));
+        });
     }
 
     fn turn(&mut self, turn: &Value) {

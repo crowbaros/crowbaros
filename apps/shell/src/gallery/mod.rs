@@ -79,7 +79,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 152] = [
+pub(crate) const SCENES: [&str; 154] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -160,34 +160,36 @@ pub(crate) const SCENES: [&str; 152] = [
     "thread-instance-removed",
     "thread-no-harness",
     "trouble",
-    "reviews",
-    "reviews-done",
-    "reviews-failed",
-    "reviews-retrying",
-    "reviews-retry-spent",
-    "review-picker",
-    "review-empty",
-    "reviews-interrupted",
-    "reviews-uncertain",
-    "reviews-repeat-failed",
-    "reviews-repeat-stopped",
-    "reviews-continuing",
-    "reviews-resumed",
-    "reviews-saved",
-    "reviews-return-interrupted",
-    "reviews-stopped",
-    "review-child",
-    "review-brief",
-    "review-brief-whole",
-    "review-child-retrying",
-    "review-question",
-    "review-finding",
-    "review-stale",
-    "review-proof",
-    "review-recheck",
-    "review-unknown",
-    "work",
-    "work-child",
+    "delegates",
+    "delegates-done",
+    "delegates-failed",
+    "delegates-retrying",
+    "delegates-retry-spent",
+    "delegate-ask",
+    "delegate-ask-group",
+    "delegate-picker",
+    "delegate-empty",
+    "delegates-interrupted",
+    "delegates-uncertain",
+    "delegates-repeat-failed",
+    "delegates-repeat-stopped",
+    "delegates-continuing",
+    "delegates-resumed",
+    "delegates-saved",
+    "delegates-return-interrupted",
+    "delegates-stopped",
+    "delegate-child",
+    "delegate-brief",
+    "delegate-brief-whole",
+    "delegate-child-retrying",
+    "delegate-question",
+    "delegate-finding",
+    "delegate-stale",
+    "delegate-proof",
+    "delegate-recheck",
+    "delegate-unknown",
+    "delegates-editing",
+    "delegate-editing",
     "subagents",
     "subagents-open",
     "subagent-work",
@@ -745,9 +747,9 @@ mod tests {
             controller.render_snapshot()
         };
         let now = crate::agent::unix_now();
-        let working = review("review-child");
+        let working = review("delegate-child");
         let live = &working.review_parent.as_ref().unwrap().turns()[1].tasks;
-        let done = review("review-proof");
+        let done = review("delegate-proof");
         let parent = done.review_parent.as_ref().unwrap();
         for task in live {
             let finished = parent.turns()[1]
@@ -1021,27 +1023,29 @@ mod tests {
                     assert_eq!(*all, name == "list-guidance-all");
                     assert!(guidance.started.as_ref().unwrap().changed);
                 }
-                "work" => {
-                    use crowbar_protocol::lever::TaskKind;
-                    let kinds: Vec<_> = state.turns()[1].tasks.iter().map(|task| &task.kind).collect();
-                    assert_eq!(kinds, [&TaskKind::Review, &TaskKind::Work, &TaskKind::Work]);
-                    let shared = state.turns()[1].tasks.iter().filter(|task| !task.overlaps.is_empty());
-                    assert_eq!(shared.count(), 2);
+                "delegates-editing" => {
+                    let tasks = &state.turns()[1].tasks;
+                    let limited: Vec<_> = tasks.iter().map(|task| task.access.limited()).collect();
+                    assert_eq!(limited, [true, false, false]);
+                    assert_eq!(tasks.iter().filter(|task| !task.overlaps.is_empty()).count(), 2);
+                    let changes = tasks.iter().filter_map(|task| task.changes.as_deref());
+                    assert!(changes.clone().any(|changes| !changes.reported.is_empty()));
+                    assert!(changes.clone().any(|changes| !changes.unattributed.is_empty()));
                 }
-                "work-child" => {
+                "delegate-editing" => {
                     let parent = state.task_parent().unwrap();
-                    assert_eq!(parent.kind, crowbar_protocol::lever::TaskKind::Work);
+                    assert!(!parent.access.limited());
                 }
-                "reviews" | "reviews-done" | "reviews-failed" => {
+                "delegates" | "delegates-done" | "delegates-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");
                 }
-                "reviews-retrying" | "reviews-retry-spent" => {
+                "delegates-retrying" | "delegates-retry-spent" => {
                     let status: Vec<_> = state.turns()[1]
                         .tasks
                         .iter()
                         .map(crowbar_protocol::lever::TaskSummary::retry_status)
                         .collect();
-                    let expected = if name == "reviews-retrying" {
+                    let expected = if name == "delegates-retrying" {
                         [None, Some("Trying again, attempt 2 of 3"), Some("Attempt 2 of 3")]
                     } else {
                         [
@@ -1052,30 +1056,39 @@ mod tests {
                     };
                     assert_eq!(status, expected.map(|text| text.map(str::to_owned)), "{name}");
                 }
-                "review-child-retrying" => {
+                "delegate-child-retrying" => {
                     let snapshot = controller.render_snapshot();
                     assert!(snapshot.assignment(1).unwrap().waits_to_retry(), "{name}");
                     assert!(!state.turns()[0].has_agent_activity(), "{name}");
                 }
-                "review-picker" | "review-empty" => {
-                    assert!(state.review_targets_known());
+                "delegate-picker" | "delegate-empty" => {
+                    assert!(state.delegate_targets_known());
                     let menu = controller.render_snapshot().menu.unwrap();
-                    if name == "review-empty" {
-                        assert!(menu.note.as_deref().is_some_and(|note| note.contains("No reviewers")));
+                    if name == "delegate-empty" {
+                        assert!(menu.note.as_deref().is_some_and(|note| note.contains("No harness")));
                     } else {
                         assert_eq!(state.review_capacity().unwrap().available, 2);
-                        assert!(menu.items.iter().any(|i| i.detail.contains("temporary files")));
+                        let access: Vec<_> = menu.items.iter().map(|item| item.detail.as_str()).collect();
+                        assert_eq!(access[1], "Ask first");
+                        assert_eq!(access[2], "Read-only commands · Can’t match Ask first");
                     }
                 }
-                "reviews-interrupted"
-                | "reviews-uncertain"
-                | "reviews-repeat-failed"
-                | "reviews-repeat-stopped"
-                | "reviews-continuing"
-                | "reviews-resumed"
-                | "reviews-saved"
-                | "reviews-return-interrupted"
-                | "reviews-stopped" => {
+                "delegate-ask" | "delegate-ask-group" => {
+                    let ask = controller.pending_ask().unwrap();
+                    let crate::agent::PendingAskKind::Request { request, .. } = &ask.kind else {
+                        panic!("{name}")
+                    };
+                    assert!(request.gives_work(), "{name}");
+                }
+                "delegates-interrupted"
+                | "delegates-uncertain"
+                | "delegates-repeat-failed"
+                | "delegates-repeat-stopped"
+                | "delegates-continuing"
+                | "delegates-resumed"
+                | "delegates-saved"
+                | "delegates-return-interrupted"
+                | "delegates-stopped" => {
                     use crowbar_protocol::lever::{RecoveryAction, RecoveryState, TaskState};
                     let tasks = &state.turns()[1].tasks;
                     assert_eq!(tasks[0].state, TaskState::Done);
@@ -1084,28 +1097,28 @@ mod tests {
                     assert_eq!(
                         left,
                         match name {
-                            "reviews-interrupted" => 2,
-                            "reviews-uncertain" | "reviews-continuing" => 1,
+                            "delegates-interrupted" => 2,
+                            "delegates-uncertain" | "delegates-continuing" => 1,
                             _ => 0,
                         },
                         "{name}"
                     );
-                    assert_eq!(controller.confirming_repeat(), name == "reviews-uncertain", "{name}");
-                    if name == "reviews-uncertain" {
+                    assert_eq!(controller.confirming_repeat(), name == "delegates-uncertain", "{name}");
+                    if name == "delegates-uncertain" {
                         assert_eq!(tasks[2].child.as_ref().unwrap().turn, 2);
                         assert_eq!(tasks[2].progress_turn, Some(1));
                     }
-                    if matches!(name, "reviews-repeat-failed" | "reviews-repeat-stopped") {
+                    if matches!(name, "delegates-repeat-failed" | "delegates-repeat-stopped") {
                         assert!(
                             tasks[1..]
                                 .iter()
                                 .all(|t| t.dispatch_warning().is_some() && RecoveryAction::for_task(t).is_none())
                         );
                         assert_eq!(tasks[1].state, TaskState::Failed);
-                        assert_eq!(tasks[1].child.is_none(), name == "reviews-repeat-stopped");
+                        assert_eq!(tasks[1].child.is_none(), name == "delegates-repeat-stopped");
                         assert_eq!(
                             tasks[2].state,
-                            if name == "reviews-repeat-stopped" {
+                            if name == "delegates-repeat-stopped" {
                                 TaskState::Stopped
                             } else {
                                 TaskState::Failed
@@ -1119,32 +1132,35 @@ mod tests {
                     }
                     assert_eq!(
                         RecoveryAction::ReturnResults {}.request("parent", tasks).is_some(),
-                        matches!(name, "reviews-interrupted" | "reviews-uncertain" | "reviews-saved"),
+                        matches!(
+                            name,
+                            "delegates-interrupted" | "delegates-uncertain" | "delegates-saved"
+                        ),
                         "{name}"
                     );
-                    if name == "reviews-return-interrupted" {
+                    if name == "delegates-return-interrupted" {
                         assert_eq!(
                             tasks[0].recovery.unwrap().state,
                             RecoveryState::ReturnInterrupted { turn: 3 }
                         );
                         assert!(state.turns()[2].from_task);
                     }
-                    if name == "reviews-resumed" {
+                    if name == "delegates-resumed" {
                         assert!(tasks[1].state.is_active() && tasks[2].waiting);
                     }
-                    if name == "reviews-stopped" {
+                    if name == "delegates-stopped" {
                         assert_eq!(tasks[0].recovery.unwrap().state, RecoveryState::Suppressed);
                     }
                 }
-                "review-finding" | "review-stale" | "review-proof" | "review-recheck" | "review-unknown" => {
+                "delegate-finding" | "delegate-stale" | "delegate-proof" | "delegate-recheck" | "delegate-unknown" => {
                     let display = controller.render_snapshot();
                     assert_eq!(display.review_evidence.as_deref().unwrap().task, "restart");
                     assert_eq!(
                         display.review_details,
-                        matches!(name, "review-proof" | "review-recheck")
+                        matches!(name, "delegate-proof" | "delegate-recheck")
                     );
-                    assert_eq!(display.unedited_recheck, name == "review-recheck");
-                    if name == "review-recheck" {
+                    assert_eq!(display.unedited_recheck, name == "delegate-recheck");
+                    if name == "delegate-recheck" {
                         assert_eq!(display.state.thread(), Some("restart"));
                         assert!(display.draft.contains("A restart resets the retry count."));
                     }
@@ -1177,14 +1193,14 @@ mod tests {
                         "{name}"
                     );
                 }
-                "review-brief" | "review-brief-whole" => {
+                "delegate-brief" | "delegate-brief-whole" => {
                     let snapshot = controller.render_snapshot();
                     let whole = snapshot.open_briefs.get(&crate::agent::controller::BriefPlace::Turn(1));
-                    assert_eq!(whole, Some(&(name == "review-brief-whole")), "{name}");
+                    assert_eq!(whole, Some(&(name == "delegate-brief-whole")), "{name}");
                 }
-                "review-child" | "review-question" => {
+                "delegate-child" | "delegate-question" => {
                     assert!(controller.render_snapshot().review_parent.is_some(), "{name}");
-                    assert_eq!(controller.pending_question().is_some(), name == "review-question");
+                    assert_eq!(controller.pending_question().is_some(), name == "delegate-question");
                 }
                 "live-reasoning" => {
                     let snapshot = controller.render_snapshot();

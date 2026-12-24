@@ -404,7 +404,7 @@ impl AgentSurface {
                             .child(status),
                     ),
             );
-        card = self.append_request_meta_and_body(card, req, p);
+        card = self.append_request_meta_and_body(card, req, kind, p);
         card
     }
 
@@ -413,10 +413,14 @@ impl AgentSurface {
         req.action_card(|id| self.app_names.get(id).cloned())
     }
 
-    fn append_request_meta_and_body<E: ParentElement>(&self, mut container: E, req: &agent::Request, p: Palette) -> E {
-        use crowbar_protocol::lever::{TOOL_DELEGATE, names_tool};
-        let title = req.title.trim().to_ascii_lowercase();
-        if req.kind != "command" && (title == TOOL_DELEGATE || names_tool(&title, TOOL_DELEGATE)) {
+    fn append_request_meta_and_body<E: ParentElement>(
+        &self,
+        mut container: E,
+        req: &agent::Request,
+        heading: &str,
+        p: Palette,
+    ) -> E {
+        if req.gives_work() {
             container = container.child(
                 div()
                     .id(SharedString::from(format!("delegation-effect-{}", req.id)))
@@ -458,6 +462,7 @@ impl AgentSurface {
                     .first()
                     .is_some_and(|q| q.header.as_deref() == Some(title) || q.prompt.trim() == title));
         if !title.is_empty()
+            && title != heading
             && !title.eq_ignore_ascii_case(request_kind_label(&req.kind))
             && !(req.kind == "plan" && title.eq_ignore_ascii_case("Approve plan"))
             && !redundant_question_title
@@ -492,6 +497,8 @@ impl AgentSurface {
             container = container.child(Self::render_answered_question_summary(req, p));
         } else if req.kind == "plan" && !req.detail.trim().is_empty() {
             container = container.child(Self::render_plan_card_body(&req.detail, p));
+        } else if req.gives_work() {
+            container = container.child(Self::render_work_box(req, p));
         } else if let Some(detail) = Self::render_request_detail_box(req, p) {
             container = container.child(detail);
         }
@@ -543,6 +550,23 @@ impl AgentSurface {
             );
         }
         box_div
+    }
+
+    fn render_work_box(req: &agent::Request, p: Palette) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(format!("request-detail:{}", req.id)))
+            .role(Role::Label)
+            .aria_label(req.detail.clone())
+            .flex_none()
+            .w_full()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(p.canvas))
+            .text_size(p.interface.px(style::UI))
+            .line_height(p.interface.line(20.))
+            .text_color(rgb(p.text))
+            .child(req.detail.clone())
     }
 
     fn render_request_detail_box(req: &agent::Request, p: Palette) -> Option<Stateful<Div>> {
@@ -1274,6 +1298,7 @@ impl AgentSurface {
                 let glyph = if request.kind == "command" { "terminal" } else { "clock" };
                 let lead = icon(glyph, if interactive { p.warning() } else { p.muted }, 15.).into_any_element();
                 let question = match request.kind.as_str() {
+                    _ if request.gives_work() => request.title.trim(),
                     "command" if repeated_command(controller, request) => "Allow the same command?",
                     "command" => "Allow this command?",
                     "edit" => "Allow this edit?",
@@ -1327,14 +1352,18 @@ impl AgentSurface {
                 let mut body = div()
                     .id("pending-ask-scroll")
                     .w_full()
-                    .max_h(px(220.))
+                    .max_h(if request.gives_work() {
+                        px(220.).max(available * 0.5)
+                    } else {
+                        px(220.)
+                    })
                     .overflow_y_scroll()
                     .px(px(12.))
                     .pb(px(if tight { 0. } else { 8. }))
                     .flex()
                     .flex_col()
                     .gap(px(detail_gap));
-                body = self.append_request_meta_and_body(body, request, p);
+                body = self.append_request_meta_and_body(body, request, question, p);
                 let labels = request
                     .answers
                     .iter()

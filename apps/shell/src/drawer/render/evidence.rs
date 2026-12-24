@@ -220,7 +220,7 @@ fn line(text: impl Into<SharedString>, p: Palette) -> Div {
 }
 
 fn field(name: &'static str, p: Palette) -> Div {
-    row().child(line(name, p).flex_none().w(p.grow(82.)))
+    row().child(line(name, p).flex_none().w(p.grow(96.)))
 }
 
 impl AgentSurface {
@@ -293,7 +293,7 @@ impl AgentSurface {
         let source = record.assigned.source.as_ref()?;
         let access = access_label(&source.access).unwrap_or("Access unknown");
         let mut block = div().w_full().flex().flex_col();
-        let mut revision = field("At review", p);
+        let mut revision = field("When it started", p);
         if let Some(id) = &source.revision {
             let full = id.clone();
             revision = revision.child(
@@ -311,7 +311,7 @@ impl AgentSurface {
                 .text_size(p.mono.px(style::SMALL))
                 .line_height(p.mono.line(18.))
                 .child(icon("copy", p.muted, 13.))
-                .aria_label(format!("Copy the revision Lever observed at review time, {id}"))
+                .aria_label(format!("Copy the revision Lever observed when the task started, {id}"))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("Copy {full}"), p)).into()),
             );
         } else {
@@ -380,6 +380,11 @@ impl AgentSurface {
             .review_parent
             .as_deref()
             .and_then(|parent| parent.turns().iter().find(|t| t.turn == link.turn));
+        let access = reviews::access_note(
+            link.access,
+            state.shown_mode().as_deref().unwrap_or_default(),
+            link.independent,
+        );
         let result = match record.outcome {
             TaskState::Done => "Done",
             TaskState::Working => "Working",
@@ -393,7 +398,7 @@ impl AgentSurface {
         let mut detail = div().w_full().min_w_0().flex().flex_col();
         if let Some(path) = shared_path(controller) {
             let note = format!(
-                "The reviewer reported reading {path}. Parent turn {} reported an edit to it. Lever’s comparison cannot identify which file changed.",
+                "This thread reported reading {path}. Parent turn {} reported an edit to it. Lever’s comparison cannot identify which file changed.",
                 link.turn
             );
             detail = detail.child(
@@ -411,7 +416,7 @@ impl AgentSurface {
                             .aria_label(note.clone())
                             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(note.clone(), p)).into()),
                     )
-                    .child(line("Reviewer reported a read · Parent reported an edit", p)),
+                    .child(line("This thread reported a read · Parent reported an edit", p)),
             );
         }
         let mut links = div()
@@ -422,7 +427,7 @@ impl AgentSurface {
             .flex_col();
         let assigned = state.turns().iter().find(|t| t.turn == turn);
         for (is_parent, label, source) in [
-            (false, format!("Review turn {turn} · {result}"), assigned),
+            (false, format!("Task turn {turn} · {result}"), assigned),
             (true, format!("Parent turn {}", link.turn), parent),
         ] {
             let available = enabled && (!is_parent || controller.review_parent.is_some());
@@ -461,14 +466,12 @@ impl AgentSurface {
         }
         detail = detail
             .child(links)
-            .when_some(link.tools, |d, tools| {
-                d.child(
-                    line(tools.description(), p)
-                        .id("review-tool-limits")
-                        .role(Role::Label)
-                        .aria_label(tools.description()),
-                )
-            })
+            .child(
+                line(access.clone(), p)
+                    .id("task-access")
+                    .role(Role::Label)
+                    .aria_label(access),
+            )
             .children(self.review_observation(controller, record, p, cx));
         if let Some(follow) = &record.latest {
             let text = follow.source.as_ref().map_or_else(
@@ -537,6 +540,9 @@ impl AgentSurface {
         let child = state.thread()?;
         let enabled = state.connected() && !state.is_busy();
         let evidence = controller.review_evidence.as_deref().filter(|e| e.task == link.task);
+        if evidence.is_none() && !controller.may_have_evidence() {
+            return None;
+        }
         let (title, caution) = if !state.connected() {
             ("Offline · Check on reconnect".into(), false)
         } else if controller.checking_review && evidence.is_none() {
@@ -639,7 +645,7 @@ impl AgentSurface {
             );
             if !controller.confirm_promotion && !state.can_stop() && clear {
                 let tip = format!(
-                    "Edit a message to this reviewer about turn {} before sending",
+                    "Edit a message to this thread about turn {} before sending",
                     recheck_target(record).turn
                 );
                 let action = ThreadAction::DraftRecheck(child.into());

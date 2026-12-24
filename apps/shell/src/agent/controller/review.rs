@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState, FocusTarget};
-use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
-use crowbar_protocol::lever::{RecoverTasks, RecoveryAction, ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary};
+use crate::agent::types::{ActState, AgentCommand, AgentEvent, ResumedThread};
+use crowbar_protocol::lever::{
+    OverlapEvidence, RecoverTasks, RecoveryAction, ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary,
+};
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +28,7 @@ impl RecheckState {
     pub(crate) fn blocker(self) -> Option<&'static str> {
         match self {
             Self::Ready => None,
-            Self::Busy => Some("Wait for this reviewer to finish, then send the recheck again."),
+            Self::Busy => Some("Wait for this thread to finish, then send the recheck again."),
             Self::Unavailable => Some("This assignment is no longer available."),
         }
     }
@@ -75,7 +78,7 @@ pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
 pub(super) fn recheck_message(state: &AgentState, target: &ReviewTurn) -> String {
     let turn = target.turn;
     if target.answer_bytes == 0 {
-        return format!("Review the assignment from turn {turn} against the current files. What did you find?");
+        return format!("Check the assignment from turn {turn} against the current files. What did you find?");
     }
     let finding = state
         .turns()
@@ -376,6 +379,41 @@ fn assigned_task<'a>(
 /// The assignment a turn of the thread in front works on, from its parent's
 /// record.
 pub(super) fn assignment<'a>(parent: Option<&'a AgentState>, state: &AgentState, turn: u64) -> Option<&'a TaskSummary> {
+    task_in_front(parent, state).filter(|task| task.child.as_ref().is_some_and(|child| child.turn == turn))
+}
+
+pub(super) fn may_have_evidence(parent: Option<&AgentState>, state: &AgentState) -> bool {
+    state.task_parent().is_some_and(|link| {
+        link.access.limited()
+            || !link.independent
+                && !task_in_front(parent, state).is_some_and(reported_a_change)
+                && !edited_since_assigned(state)
+    })
+}
+
+fn reported_a_change(task: &TaskSummary) -> bool {
+    let in_folder =
+        |files: &[String], count: u32| count as usize > files.len() || files.iter().any(|file| !file.starts_with('/'));
+    task.changes
+        .as_ref()
+        .is_some_and(|changes| in_folder(&changes.reported, changes.reported_count))
+        || task
+            .overlaps
+            .iter()
+            .any(|overlap| overlap.evidence == OverlapEvidence::Reported && in_folder(&overlap.files, overlap.count))
+}
+
+fn edited_since_assigned(state: &AgentState) -> bool {
+    let turns = state.turns();
+    let assigned = turns.iter().rposition(|turn| state.is_assignment(turn)).unwrap_or(0);
+    let folder = state.cwd().map(Path::new);
+    turns[assigned..]
+        .iter()
+        .flat_map(|turn| &turn.acts)
+        .any(|act| act.state == ActState::Done && act.may_have_edited(folder))
+}
+
+fn task_in_front<'a>(parent: Option<&'a AgentState>, state: &AgentState) -> Option<&'a TaskSummary> {
     let link = state.task_parent()?;
     let parent = parent.filter(|p| p.thread() == Some(&link.thread))?;
     let tasks = parent
@@ -387,8 +425,6 @@ pub(super) fn assignment<'a>(parent: Option<&'a AgentState>, state: &AgentState,
         t.id == link.task
             && t.group == link.group
             && t.turn == link.turn
-            && t.child
-                .as_ref()
-                .is_some_and(|c| c.turn == turn && state.thread() == Some(&c.thread))
+            && t.child.as_ref().is_some_and(|c| state.thread() == Some(&c.thread))
     })
 }

@@ -43,30 +43,20 @@ impl Choices {
         let detail = item.refusal.as_ref().unwrap_or(&item.detail);
         let refused = item.refusal.is_some();
         let label = match &item.take {
-            agent::slash::Take::Run(Run::PickDelegate { delegate, .. }) => delegate.label(),
+            agent::slash::Take::Run(Run::PickDelegate { delegate, .. }) => format!("{} · {detail}", delegate.label()),
             _ => item.label.clone(),
         };
         let explanation = match &item.take {
             agent::slash::Take::Refuse(why) => why,
-            _ => detail,
+            _ if refused => detail,
+            _ => item.explanation.as_ref().unwrap_or(detail),
         };
         let on = at == self.highlight;
         let modes = matches!(self.menu.kind, MenuKind::Modes | MenuKind::DefaultModes);
         let commands = self.menu.kind == MenuKind::Commands;
         let targets = self.menu.kind == MenuKind::Targets;
-        let reviewer = targets && !matches!(item.take, agent::slash::Take::Run(Run::ReferenceFiles { .. }));
+        let delegate = targets && !matches!(item.take, agent::slash::Take::Run(Run::ReferenceFiles { .. }));
         let summarize = self.summarize || targets;
-        let access = match &item.take {
-            agent::slash::Take::Run(Run::PickDelegate { delegate, .. }) => {
-                use crowbar_protocol::lever::DelegateAccess;
-                match delegate.access {
-                    DelegateAccess::Commands => "Offline commands",
-                    DelegateAccess::CommandsWithScratch => "Offline commands · Scratch space",
-                    access => access.label(),
-                }
-            }
-            _ => detail.as_str(),
-        };
         div()
             .id(SharedString::from(item.id.clone()))
             .role(Role::Button)
@@ -76,8 +66,8 @@ impl Choices {
             .relative()
             .flex_none()
             .w_full()
-            .when(!modes && !reviewer, |r| r.h(p.grow(ROW_HEIGHT)))
-            .when(reviewer, |r| {
+            .when(!modes && !delegate, |r| r.h(p.grow(ROW_HEIGHT)))
+            .when(delegate, |r| {
                 r.h(p.grow(48.)).pb(p.grow(18.)).child(
                     div()
                         .absolute()
@@ -89,7 +79,7 @@ impl Choices {
                         .text_color(rgb(p.muted))
                         .truncate()
                         .child(style::clipped_text(
-                            access.to_string().into(),
+                            detail.clone().into(),
                             explanation.clone().into(),
                             p,
                         )),

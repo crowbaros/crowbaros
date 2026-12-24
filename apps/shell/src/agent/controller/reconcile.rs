@@ -58,7 +58,7 @@ impl AgentController {
                 self.slash_menu.provider = None;
             }
             if self.slash_menu.last_menu_kind == Some(MenuKind::Targets) {
-                self.state.invalidate_review_targets();
+                self.state.invalidate_delegate_targets();
             }
             self.fetches.menu_closed(self.slash_menu.last_menu_kind, &self.state);
             self.slash_menu.last_menu_kind = menu_kind;

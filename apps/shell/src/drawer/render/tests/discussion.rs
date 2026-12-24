@@ -11,11 +11,11 @@ fn messages_follow_their_group_and_only_the_waiting_child_needs_a_person() {
     let child = json!({"thread":"child","turn":1});
     let parent = json!({"thread":"parent","turn":1});
     let other = json!({"thread":"other","turn":1});
-    let mut first = json!({"id":"count","group":"check","turn":1,"position":0,"kind":"research","purpose":"Examples",
+    let mut first = json!({"id":"count","group":"check","turn":1,"position":0,"access":"commands","purpose":"Examples",
         "state":"done","instance":"work","model":"example","started":1,"ended":5,"child":other,
         "discussion":{"revision":1,"limited":false,"messages":[
             {"id":1,"sender":other,"origin":other,"to":"child","kind":"message","text":"I checked both examples."}]}});
-    let waiting = json!({"id":"test","group":"check","turn":1,"position":1,"kind":"research","purpose":"Draft",
+    let waiting = json!({"id":"test","group":"check","turn":1,"position":1,"access":"commands","purpose":"Draft",
         "state":"working","instance":"work","model":"example","waiting":true,
         "started":crate::agent::unix_now() - 2 * 3600,"child":child});
     model.update(&mut cx, |m, _| {
@@ -83,7 +83,7 @@ fn messages_follow_their_group_and_only_the_waiting_child_needs_a_person() {
         assert_eq!(m.agent.state().thread(), Some("child"));
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"resumed","thread":"child","title":"Draft",
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":"research"},
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":"commands"},
             "turns":[{"turn":1,"message":"Check the draft.","state":"done","answer":"Checked."}]}))
             .unwrap(),
         );

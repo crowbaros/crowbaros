@@ -855,7 +855,7 @@ impl<'a> SelectionRenderCtx<'a> {
         };
         let open = self.state.thread() == Some(&place.thread);
         if open && let Some(turn) = self.state.turns().iter().rev().find(|t| t.turn == point.turn) {
-            return self.state.assignment_of(turn).is_some();
+            return self.state.is_assignment(turn);
         }
         let parent = if open {
             self.state.task_parent()

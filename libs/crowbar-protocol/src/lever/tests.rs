@@ -1673,6 +1673,7 @@ fn asking_for_targets_and_giving_work_have_one_request_and_one_reply_each() {
         json!({"op":"delegate","thread":"t-p","turn":4,"key":"k","report":"group","assignments":[assignment]}),
         json!({"op":"delegate-targets","thread":"t-p","instance":"codex"}),
         json!({"op":"delegate-targets","cwd":"/work","parent_instance":"codex","parent_mode":"unrestricted"}),
+        json!({"op":"delegate-targets","cwd":"/work","in_copy":true,"parent_instance":"codex","parent_mode":"unrestricted"}),
     ] {
         let request: ClientRequest = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&request).unwrap(), value);
@@ -1704,6 +1705,23 @@ fn a_receipt_lists_each_task_as_started_or_refused() {
         let mut without = receipt.clone();
         without["tasks"][0].as_object_mut().unwrap().remove(part);
         assert!(serde_json::from_value::<DelegateReceipt>(without).is_err(), "{part}");
+    }
+}
+
+#[test]
+fn a_card_that_gives_work_is_known_by_its_title_and_no_other_is() {
+    for threads in 1..=MAX_ACTIVE_REVIEWS {
+        assert!(gives_work(&give_work_title(threads)), "{threads}");
+    }
+    for title in [
+        "",
+        "delegate",
+        "Give this work to 1 threads?",
+        "Give this work to 9 threads?",
+        "Give this work to another thread? Yes",
+        "Start an independent thread?",
+    ] {
+        assert!(!gives_work(title), "{title}");
     }
 }
 

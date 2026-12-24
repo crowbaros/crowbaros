@@ -438,7 +438,6 @@ pub(crate) fn draft_row(
 
 #[derive(Default)]
 pub(crate) struct ReviewActivity {
-    has_other_tasks: bool,
     has_side: bool,
     updated: i64,
     waiting: usize,
@@ -459,10 +458,6 @@ pub(crate) fn review_activity<'a>(
             continue;
         };
         let entry = activity.entry(parent).or_insert_with(ReviewActivity::default);
-        entry.has_other_tasks |= child
-            .parent
-            .as_ref()
-            .is_some_and(|task| !task.independent && !task.kind.is_review());
         entry.has_side |= child.side.as_ref().is_some_and(|side| !side.independent);
         entry.updated = entry.updated.max(child.updated);
         if stopping.contains(&child.thread) && (child.waiting || child.working) {
@@ -505,13 +500,7 @@ impl ThreadRow {
         } else if a.updated > updated && matches!(self.stand, Stand::Ago(_)) {
             self.stand = Stand::Ago(super::style::ago(now, a.updated));
         }
-        let noun = if a.has_side {
-            "thread"
-        } else if a.has_other_tasks {
-            "task"
-        } else {
-            "review"
-        };
+        let noun = if a.has_side { "thread" } else { "task" };
         let mut notes = Vec::new();
         for (count, stand, label) in [
             (a.waiting, Stand::Waiting, "waiting"),
@@ -1050,10 +1039,10 @@ mod tests {
         assert_eq!(view.stand, Stand::Waiting);
         assert_eq!(view.reviews.len(), 4);
         for label in [
-            "1 review waiting",
-            "1 review working",
-            "1 review failed",
-            "1 review draft",
+            "1 task waiting",
+            "1 task working",
+            "1 task failed",
+            "1 task draft",
             "1 subagent",
         ] {
             assert!(view.name().contains(label), "{label} missing in {}", view.name());
@@ -1075,11 +1064,11 @@ mod tests {
         parent.queued = true;
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Queued);
-        assert!(view.name().contains("1 review failed"));
+        assert!(view.name().contains("1 task failed"));
         parent.working = true;
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Working);
-        assert!(view.name().contains("1 review failed"));
+        assert!(view.name().contains("1 task failed"));
         assert_eq!(view.name().to_lowercase().matches("queued").count(), 1);
         for (children, stand) in [(&entries[..1], Stand::Working), (&entries[..2], Stand::Waiting)] {
             let activity = review_activity(children, &drafts, &Default::default());
@@ -1091,7 +1080,7 @@ mod tests {
         parent.working = false;
         parent.queued = false;
         let mut mixed = entries;
-        mixed[0].parent.as_mut().unwrap().kind = crowbar_protocol::lever::TaskKind::Research;
+        mixed[0].parent.as_mut().unwrap().access = crowbar_protocol::lever::DelegateAccess::Parent;
         let activity = review_activity(&mixed, &drafts, &Default::default());
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert!(view.name().contains("1 task working"));

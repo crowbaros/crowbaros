@@ -2,31 +2,20 @@
 use super::*;
 use crate::agent::controller::DraftArchive;
 use crate::agent::slash::{self, MenuKind, Run};
-use crate::agent::types::{Queued, ReviewTargetsKey};
-use crowbar_protocol::lever::{QueuedState, ReviewModel, ReviewStatus, ReviewTarget, SendDelegate, TurnDelegate};
+use crate::agent::types::{DelegateTargetsKey, Queued};
+use crowbar_protocol::lever::{DelegateAccess, DelegateTarget, QueuedState, ReviewStatus, SendDelegate, TurnDelegate};
 
-fn sample_review_targets() -> Vec<ReviewTarget> {
-    vec![
-        ReviewTarget {
-            capabilities: None,
-            instance: "codex".into(),
-            name: "Codex".into(),
-            detail: None,
-            status: ReviewStatus::Available,
-            models: vec![ReviewModel {
-                id: "gpt-5.4".into(),
-                efforts: Some(vec!["low".into(), "high".into()]),
-            }],
-        },
-        ReviewTarget {
-            capabilities: None,
-            instance: "claude-code".into(),
-            name: "Claude Code".into(),
-            detail: None,
-            status: ReviewStatus::DelegationOff,
-            models: Vec::new(),
-        },
+fn sample_delegate_targets() -> Vec<DelegateTarget> {
+    [
+        serde_json::json!({
+            "instance":"codex","name":"Codex","status":"available","access":"parent","mode":"unrestricted",
+            "allows":"Can change files and run commands with network access.",
+            "models":[{"id":"gpt-5.4","efforts":["low","high"]}]
+        }),
+        serde_json::json!({"instance":"claude-code","name":"Claude Code","status":"delegation-off","models":[]}),
     ]
+    .map(|target| serde_json::from_value(target).unwrap())
+    .into()
 }
 
 fn resumed_parent() -> super::super::types::ResumedThread {
@@ -71,7 +60,7 @@ fn delegate_search_finds_the_display_name_before_a_partial_match_in_another_name
             let mut ctrl = connected_parent_controller();
             ctrl.handle_intent(AgentIntent::DrawerOpened);
             ctrl.handle_intent(AgentIntent::DraftChanged("Review @cod".into()));
-            let mut targets = sample_review_targets();
+            let mut targets = sample_delegate_targets();
             targets[1].models = targets[0].models.clone();
             for (n, target) in targets.iter_mut().enumerate() {
                 target.status = status;
@@ -80,9 +69,10 @@ fn delegate_search_finds_the_display_name_before_a_partial_match_in_another_name
             if reverse {
                 targets.reverse();
             }
-            ctrl.handle_event(AgentEvent::ReviewTargets {
+            ctrl.handle_event(AgentEvent::DelegateTargets {
+                parent_mode: "full-access".into(),
                 capacity: None,
-                key: ctrl.state().review_targets_key(),
+                key: ctrl.state().delegate_targets_key(),
                 targets,
             });
             let menu = ctrl.menu().unwrap();
@@ -101,13 +91,14 @@ fn same_named_delegates_remain_distinct_in_the_list_and_on_the_unsent_message() 
         let mut ctrl = connected_parent_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         ctrl.handle_intent(AgentIntent::DraftChanged("Review @cod".into()));
-        let mut target = sample_review_targets().remove(0);
+        let mut target = sample_delegate_targets().remove(0);
         target.models[0].efforts = Some(vec!["high".into()]);
         let mut other = target.clone();
         other.instance = "work".into();
-        ctrl.handle_event(AgentEvent::ReviewTargets {
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            parent_mode: "full-access".into(),
             capacity: None,
-            key: ctrl.state().review_targets_key(),
+            key: ctrl.state().delegate_targets_key(),
             targets: vec![target, other],
         });
         let menu = ctrl.menu().unwrap();
@@ -133,16 +124,17 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
         let mut ctrl = connected_parent_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         ctrl.handle_intent(AgentIntent::DraftChanged("Review @claude".into()));
-        let mut targets = sample_review_targets();
+        let mut targets = sample_delegate_targets();
         targets[1].status = status;
         let explained = matches!(
             status,
             ReviewStatus::UnsupportedVersion | ReviewStatus::UnsupportedSettings
         );
         targets[1].detail = explained.then(|| detail.into());
-        ctrl.handle_event(AgentEvent::ReviewTargets {
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            parent_mode: "full-access".into(),
             capacity: None,
-            key: ctrl.state().review_targets_key(),
+            key: ctrl.state().delegate_targets_key(),
             targets,
         });
         let menu = ctrl.menu().unwrap();
@@ -164,7 +156,7 @@ fn blocked_delegates_give_a_short_reason_and_explain_it_without_changing_access(
 }
 
 #[test]
-fn typing_at_offers_review_targets_beside_file_references_and_ignores_paths_and_emails() {
+fn typing_at_offers_delegate_targets_beside_file_references_and_ignores_paths_and_emails() {
     assert_eq!(slash::mention("@"), Some(("", "")));
     assert_eq!(slash::mention("check @cod"), Some(("check ", "cod")));
     assert_eq!(slash::mention("@\"/tmp/file.rs\""), None);
@@ -174,10 +166,10 @@ fn typing_at_offers_review_targets_beside_file_references_and_ignores_paths_and_
     let mut ctrl = connected_parent_controller();
 
     let effects = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
-    let expected_key = ctrl.render_snapshot().state.review_targets_key();
+    let expected_key = ctrl.render_snapshot().state.delegate_targets_key();
     assert!(effects.iter().any(|e| matches!(
         e,
-        AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key })
+        AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets { key })
             if key == &expected_key && key.thread.as_deref() == Some("t-parent")
     )));
     let loading_snap = ctrl.render_snapshot();
@@ -185,17 +177,18 @@ fn typing_at_offers_review_targets_beside_file_references_and_ignores_paths_and_
     assert_eq!(loading_menu.kind, MenuKind::Targets);
     assert!(loading_menu.items.iter().any(|item| item.id == "target:files"));
 
-    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+    let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        parent_mode: "full-access".into(),
         capacity: None,
         key: expected_key,
-        targets: sample_review_targets(),
+        targets: sample_delegate_targets(),
     });
     let snap = ctrl.render_snapshot();
     let menu = snap.menu.expect("@ menu populated");
     assert_eq!(menu.kind, MenuKind::Targets);
     let ids: Vec<&str> = menu.items.iter().map(|i| i.id.as_str()).collect();
-    assert!(ids.contains(&"target:codex:gpt-5.4:low:read-only"), "{ids:?}");
-    assert!(ids.contains(&"target:codex:gpt-5.4:high:read-only"), "{ids:?}");
+    assert!(ids.contains(&"target:codex:gpt-5.4:low:parent"), "{ids:?}");
+    assert!(ids.contains(&"target:codex:gpt-5.4:high:parent"), "{ids:?}");
     assert!(ids.contains(&"target:files"), "{ids:?}");
     assert!(ids.contains(&"target-unavailable:claude-code"), "{ids:?}");
     for row in &menu.items {
@@ -221,24 +214,25 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
     let mut ctrl = connected_parent_controller();
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("Check @\"/tmp/a.rs\" @cod".into()));
-    let key = ctrl.render_snapshot().state.review_targets_key();
-    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+    let key = ctrl.render_snapshot().state.delegate_targets_key();
+    let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        parent_mode: "full-access".into(),
         capacity: None,
         key,
-        targets: sample_review_targets(),
+        targets: sample_delegate_targets(),
     });
     let menu = ctrl.render_snapshot().menu.unwrap();
     let high_row = menu
         .items
         .iter()
-        .position(|i| i.id == "target:codex:gpt-5.4:high:read-only")
+        .position(|i| i.id == "target:codex:gpt-5.4:high:parent")
         .unwrap();
 
     let _ = ctrl.handle_intent(AgentIntent::ClickMenuRow(high_row));
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.draft, "Check @\"/tmp/a.rs\" ");
     let expected = TurnDelegate {
-        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+        access: DelegateAccess::Parent,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -264,7 +258,7 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
             AgentEffect::SendLeverCommand(AgentCommand::Send {
                 thread: Some(t),
                 text,
-                delegate: Some(SendDelegate::Exact { instance, model, effort, .. }),
+                delegate: Some(SendDelegate::Exact { access: DelegateAccess::Parent, instance, model, effort }),
                 ..
             }) if t == "t-parent"
                 && text == "Check @\"/tmp/a.rs\""
@@ -310,57 +304,60 @@ fn picking_delegate_stages_removable_target_keeps_parent_settings_and_sends_with
 }
 
 #[test]
-fn stale_review_targets_reply_is_discarded_after_mode_or_draft_change() {
+fn stale_delegate_targets_reply_is_discarded_after_mode_or_draft_change() {
     let mut ctrl = connected_parent_controller();
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
-    let old_key = ctrl.render_snapshot().state.review_targets_key();
+    let old_key = ctrl.render_snapshot().state.delegate_targets_key();
     assert_eq!(old_key.parent_mode.as_deref(), Some("full-access"));
 
     let _ = ctrl.handle_event(AgentEvent::ModeSet {
         thread: "t-parent".into(),
         mode: "ask-first".into(),
     });
-    let new_key = ctrl.render_snapshot().state.review_targets_key();
+    let new_key = ctrl.render_snapshot().state.delegate_targets_key();
     assert_ne!(old_key, new_key);
 
-    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+    let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        parent_mode: "full-access".into(),
         capacity: None,
         key: old_key,
-        targets: sample_review_targets(),
+        targets: sample_delegate_targets(),
     });
     assert!(
-        !ctrl.render_snapshot().state.review_targets_known(),
+        !ctrl.render_snapshot().state.delegate_targets_known(),
         "stale reply for old mode must not populate the new mode's cache"
     );
 
-    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+    let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        parent_mode: "full-access".into(),
         capacity: None,
         key: new_key,
-        targets: sample_review_targets(),
+        targets: sample_delegate_targets(),
     });
-    assert!(ctrl.render_snapshot().state.review_targets_known());
+    assert!(ctrl.render_snapshot().state.delegate_targets_known());
 
     let _ = ctrl.handle_intent(AgentIntent::Pick(Run::New));
     let effects = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
-    let draft_key = ctrl.render_snapshot().state.review_targets_key();
+    let draft_key = ctrl.render_snapshot().state.delegate_targets_key();
     assert_eq!(draft_key.thread, None);
     assert!(effects.iter().any(|e| matches!(
         e,
-        AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key }) if key == &draft_key
+        AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets { key }) if key == &draft_key
     )));
 
-    let wrong_folder_key = ReviewTargetsKey {
+    let wrong_folder_key = DelegateTargetsKey {
         cwd: Some("/tmp/other-project".into()),
         ..draft_key.clone()
     };
-    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+    let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        parent_mode: "full-access".into(),
         capacity: None,
         key: wrong_folder_key,
-        targets: sample_review_targets(),
+        targets: sample_delegate_targets(),
     });
     assert!(
-        !ctrl.render_snapshot().state.review_targets_known(),
+        !ctrl.render_snapshot().state.delegate_targets_known(),
         "stale reply for a different draft folder must not poison the current draft"
     );
 }
@@ -377,7 +374,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
     let _ = ctrl.handle_intent(AgentIntent::Pick(Run::New));
 
     let expected = TurnDelegate {
-        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+        access: DelegateAccess::Parent,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -449,7 +446,7 @@ fn draft_archive_roundtrips_staged_delegate_and_deleting_thread_clears_it() {
 fn queued_message_preserves_delegate_in_state() {
     let mut ctrl = connected_parent_controller();
     let expected = TurnDelegate {
-        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+        access: DelegateAccess::Parent,
         instance: "codex".into(),
         name: "Codex".into(),
         model: "gpt-5.4".into(),
@@ -488,13 +485,14 @@ fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scop
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("@".into()));
-    let key = ctrl.render_snapshot().state.review_targets_key();
-    let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+    let key = ctrl.render_snapshot().state.delegate_targets_key();
+    let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+        parent_mode: "full-access".into(),
         capacity: None,
         key: key.clone(),
-        targets: sample_review_targets(),
+        targets: sample_delegate_targets(),
     });
-    assert!(ctrl.render_snapshot().state.review_targets_known());
+    assert!(ctrl.render_snapshot().state.delegate_targets_known());
 
     let snapshot = crowbar_protocol::lever::InstancesSnapshot {
         instances: vec![crate::agent::tests::harness_instance(
@@ -514,7 +512,7 @@ fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scop
     assert!(
         effects.iter().any(|e| matches!(
             e,
-            AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key: refetched }) if refetched == &key
+            AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets { key: refetched }) if refetched == &key
         )),
         "Instances invalidation while @ menu is open must reset latch and re-fetch targets: {effects:?}"
     );
@@ -523,35 +521,36 @@ fn instances_update_while_at_menu_is_open_refetches_targets_and_errors_stay_scop
         ("Resumed", AgentEvent::Resumed(resumed_parent())),
         ("Recovered", AgentEvent::Recovered(resumed_parent())),
     ] {
-        let _ = ctrl.handle_event(AgentEvent::ReviewTargets {
+        let _ = ctrl.handle_event(AgentEvent::DelegateTargets {
+            parent_mode: "full-access".into(),
             capacity: None,
             key: key.clone(),
-            targets: sample_review_targets(),
+            targets: sample_delegate_targets(),
         });
-        assert!(ctrl.render_snapshot().state.review_targets_known());
+        assert!(ctrl.render_snapshot().state.delegate_targets_known());
         let refetch_effects = ctrl.handle_event(event);
         assert!(
             refetch_effects.iter().any(|e| matches!(
                 e,
-                AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key: refetched }) if refetched == &key
+                AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets { key: refetched }) if refetched == &key
             )),
             "{label} while @ menu is open must reset latch and re-fetch targets for the same key: {refetch_effects:?}"
         );
     }
 
-    let stale_key = ReviewTargetsKey {
+    let stale_key = DelegateTargetsKey {
         thread: Some("t-deleted".into()),
         ..key.clone()
     };
-    let _ = ctrl.handle_event(AgentEvent::ReviewTargetsError {
+    let _ = ctrl.handle_event(AgentEvent::DelegateTargetsError {
         key: stale_key,
         message: "No such thread".into(),
     });
     assert_eq!(ctrl.render_snapshot().state.thread(), Some("t-parent"));
     assert_eq!(ctrl.render_snapshot().state.error(), None);
-    assert_eq!(ctrl.render_snapshot().state.review_targets_error(), None);
+    assert_eq!(ctrl.render_snapshot().state.delegate_targets_error(), None);
 
-    let _ = ctrl.handle_event(AgentEvent::ReviewTargetsError {
+    let _ = ctrl.handle_event(AgentEvent::DelegateTargetsError {
         key,
         message: "Could not read targets.".into(),
     });
@@ -575,10 +574,11 @@ fn arriving_choices_keep_reference_files_under_the_same_key_and_pointer() {
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         ctrl.handle_intent(AgentIntent::DraftChanged("Inspect @".into()));
         assert_eq!(ctrl.menu().unwrap().items[0].id, "target:files");
-        ctrl.handle_event(AgentEvent::ReviewTargets {
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            parent_mode: "full-access".into(),
             capacity: None,
-            key: ctrl.state().review_targets_key(),
-            targets: sample_review_targets(),
+            key: ctrl.state().delegate_targets_key(),
+            targets: sample_delegate_targets(),
         });
         let effects = ctrl.handle_intent(intent);
         assert!(effects.contains(&AgentEffect::OpenFileReferencePicker), "{effects:?}");
@@ -602,14 +602,15 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
         delegate: None,
     });
     ctrl.handle_intent(AgentIntent::DraftChanged("Check @cod".into()));
-    let capacity = |active| AgentEvent::ReviewTargets {
-        key: ctrl.state().review_targets_key(),
+    let capacity = |active| AgentEvent::DelegateTargets {
+        parent_mode: "full-access".into(),
+        key: ctrl.state().delegate_targets_key(),
         capacity: Some(ReviewCapacity {
             limit: 3,
             active,
             available: 3 - active,
         }),
-        targets: sample_review_targets(),
+        targets: sample_delegate_targets(),
     };
     let initial = capacity(0);
     let working = capacity(1);
@@ -626,7 +627,7 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
             .unwrap(),
         });
         assert_eq!(
-            has_command(&effects, |cmd| matches!(cmd, AgentCommand::FetchReviewTargets { .. })),
+            has_command(&effects, |cmd| matches!(cmd, AgentCommand::FetchDelegateTargets { .. })),
             refresh,
             "{state}"
         );
@@ -652,36 +653,90 @@ fn open_delegate_picker_refreshes_capacity_only_when_a_place_changes() {
 }
 
 #[test]
-fn refreshing_an_open_picker_cannot_change_the_tools_under_the_highlight() {
-    use crowbar_protocol::lever::{ReviewCapabilities, ReviewTools};
+fn refreshing_an_open_picker_cannot_change_the_access_under_the_highlight() {
     let mut ctrl = connected_parent_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     ctrl.handle_intent(AgentIntent::DraftChanged("Check @cod".into()));
-    for tools in [ReviewTools::FilesOnly, ReviewTools::CommandsWithScratch] {
-        let mut targets = sample_review_targets();
-        targets[0].capabilities = Some(ReviewCapabilities {
-            tools,
-            file_reads: true,
-            project_writes: false,
-            session_in_folder: false,
-            command_network: false,
-            provider_network: true,
-            free_hosted: false,
-            integrations: vec![],
-        });
-        ctrl.handle_event(AgentEvent::ReviewTargets {
-            key: ctrl.state().review_targets_key(),
+    for access in [DelegateAccess::Parent, DelegateAccess::Commands] {
+        let mut targets = sample_delegate_targets();
+        targets[0].access = Some(access);
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            parent_mode: "full-access".into(),
+            key: ctrl.state().delegate_targets_key(),
             capacity: None,
             targets,
         });
-        if tools == ReviewTools::FilesOnly {
+        if access == DelegateAccess::Parent {
             ctrl.handle_intent(AgentIntent::StepMenu(1));
         }
     }
     ctrl.handle_intent(AgentIntent::Enter);
     assert_eq!(ctrl.current_draft(), "Check @cod");
     assert!(ctrl.render_snapshot().staged_delegate.is_none());
-    assert!(ctrl.menu().unwrap().items[1].refusal.is_some());
+    let menu = ctrl.menu().unwrap();
+    assert!(menu.items[1].refusal.is_some());
+    let offered = menu
+        .items
+        .iter()
+        .find(|item| item.id == "target:codex:gpt-5.4:low:commands");
+    assert!(offered.is_some_and(|item| item.refusal.is_none()));
+}
+
+#[test]
+fn each_choice_says_what_a_delegate_could_do_and_why_that_is_less() {
+    const WHY: &str = "Lever can’t match this harness to the parent’s access, so this delegate can only read.";
+    let mut ctrl = connected_parent_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check @".into()));
+    for (parent, access, mode, why, shown) in [
+        (
+            "full-access",
+            DelegateAccess::Parent,
+            "unrestricted",
+            None,
+            "Full access",
+        ),
+        ("ask-first", DelegateAccess::Parent, "ask-first", None, "Ask first"),
+        (
+            "ask-first",
+            DelegateAccess::Commands,
+            "read-only+never",
+            Some(WHY),
+            "Read-only commands · Can’t match Ask first",
+        ),
+        (
+            "workspace-write+network",
+            DelegateAccess::FilesOnly,
+            "read-only+never",
+            Some(WHY),
+            "Files only · Can’t match Workspace write",
+        ),
+        (
+            "read-only+never",
+            DelegateAccess::FilesOnly,
+            "read-only+never",
+            Some(WHY),
+            "Files only · Can’t match Read only",
+        ),
+    ] {
+        let mut targets = sample_delegate_targets();
+        targets[0].access = Some(access);
+        targets[0].mode = Some(mode.into());
+        targets[0].why = why.map(str::to_owned);
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            parent_mode: parent.into(),
+            capacity: None,
+            key: ctrl.state().delegate_targets_key(),
+            targets,
+        });
+        let menu = ctrl.menu().unwrap();
+        let id = format!("target:codex:gpt-5.4:high:{}", access.id());
+        let row = menu.items.iter().find(|item| item.id == id).unwrap();
+        assert_eq!(row.detail, shown);
+        let explanation = row.explanation.as_deref().unwrap();
+        assert_eq!(explanation.contains(WHY), why.is_some(), "{explanation}");
+        assert!(explanation.contains("Can change files"), "{explanation}");
+    }
 }
 
 #[test]
@@ -690,14 +745,15 @@ fn arriving_choices_cannot_exchange_a_delegate_or_its_effort() {
         let mut ctrl = connected_parent_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         ctrl.handle_intent(AgentIntent::DraftChanged("Check @cod".into()));
-        let key = ctrl.state().review_targets_key();
-        let mut targets = sample_review_targets();
-        ctrl.handle_event(AgentEvent::ReviewTargets {
+        let key = ctrl.state().delegate_targets_key();
+        let mut targets = sample_delegate_targets();
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            parent_mode: "full-access".into(),
             capacity: None,
             key: key.clone(),
             targets: targets.clone(),
         });
-        let selection = "target:codex:gpt-5.4:high:read-only";
+        let selection = "target:codex:gpt-5.4:high:parent";
         let at = ctrl
             .menu()
             .unwrap()
@@ -712,7 +768,8 @@ fn arriving_choices_cannot_exchange_a_delegate_or_its_effort() {
         } else {
             choices.reverse();
         }
-        ctrl.handle_event(AgentEvent::ReviewTargets {
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            parent_mode: "full-access".into(),
             capacity: None,
             key,
             targets,
@@ -743,17 +800,18 @@ fn enter_in_an_empty_mention_list_keeps_the_draft_until_escape() {
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         let draft = if state == "skills" { "Use $" } else { "Review @cod" };
         ctrl.handle_intent(AgentIntent::DraftChanged(draft.into()));
-        let key = ctrl.state().review_targets_key();
+        let key = ctrl.state().delegate_targets_key();
         match state {
             "none" => {
-                ctrl.handle_event(AgentEvent::ReviewTargets {
+                ctrl.handle_event(AgentEvent::DelegateTargets {
+                    parent_mode: "full-access".into(),
                     capacity: None,
                     key,
                     targets: vec![],
                 });
             }
             "error" => {
-                ctrl.handle_event(AgentEvent::ReviewTargetsError {
+                ctrl.handle_event(AgentEvent::DelegateTargetsError {
                     key,
                     message: "No response.".into(),
                 });

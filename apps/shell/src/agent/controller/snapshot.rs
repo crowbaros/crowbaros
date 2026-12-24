@@ -111,6 +111,10 @@ impl AgentRenderSnapshot {
         review::assignment(self.review_parent.as_deref(), &self.state, turn)
     }
 
+    pub(crate) fn may_have_evidence(&self) -> bool {
+        review::may_have_evidence(self.review_parent.as_deref(), &self.state)
+    }
+
     pub(crate) fn destination_warning(&self) -> Option<&'static str> {
         if self.can_change_destination && self.state.connected() && self.project.received_projects {
             self.project.draft_blocker(&self.state)
