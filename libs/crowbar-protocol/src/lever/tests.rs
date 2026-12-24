@@ -2684,6 +2684,46 @@ fn a_client_hears_that_a_report_was_interrupted_or_went_on_hold_in_a_group_nobod
 }
 
 #[test]
+fn a_result_only_moves_on_to_the_turn_that_got_it_while_the_group_stays_as_it_was() {
+    use RecoveryState::{Claimed, Held, Read, Resumed, ReturnInterrupted, Returning, Uncertain, Unsent};
+    let waiting = [
+        None,
+        Some(Unsent),
+        Some(Uncertain),
+        Some(Held),
+        Some(Resumed),
+        Some(Returning),
+    ];
+    let arrived = |turn| [Claimed { turn }, Read { turn }].map(Some);
+    let interrupted = |turn| [ReturnInterrupted { turn }].map(Some);
+    let steps: [&[Option<RecoveryState>]; 5] = [&waiting, &arrived(4), &interrupted(4), &arrived(5), &interrupted(5)];
+    for state in [
+        TaskState::Done,
+        TaskState::Failed,
+        TaskState::Stopped,
+        TaskState::Interrupted,
+    ] {
+        let task = |recovery: Option<RecoveryState>| TaskSummary {
+            state: state.clone(),
+            recovery: recovery.map(|state| TaskRecovery { revision: 0, state }),
+            ..held_assignment()
+        };
+        for (i, earlier) in steps.iter().enumerate() {
+            for (j, later) in steps.iter().enumerate().skip(1) {
+                for (old, new) in earlier.iter().flat_map(|old| later.iter().map(move |new| (*old, *new))) {
+                    assert_eq!(task(new).supersedes(&task(old)), j > i, "{new:?} over {old:?}");
+                }
+            }
+            for old in earlier.iter().filter(|_| i > 0) {
+                for new in waiting {
+                    assert!(!task(new).supersedes(&task(*old)), "{new:?} over {old:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn group_stop_closes_every_held_choice_even_with_a_stale_summary() {
     use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
     for state in [RecoveryState::Uncertain, RecoveryState::Unsent, RecoveryState::Held] {

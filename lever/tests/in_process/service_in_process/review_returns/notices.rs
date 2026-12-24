@@ -86,13 +86,21 @@ impl Scene {
     }
 
     fn begin_report(&mut self) -> bool {
-        let begun = self.reports().last().map_or(0, |(turn, _)| *turn);
-        if begun <= self.turn {
-            return false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let begun = self.reports().last().map_or(0, |(turn, _)| *turn);
+            if begun > self.turn {
+                self.turn = begun;
+                self.open();
+                return true;
+            }
+            if !self.shown().iter().any(TaskSummary::result_waits) {
+                return false;
+            }
+            assert!(std::time::Instant::now() < deadline, "the report did not begin");
+            std::thread::sleep(Duration::from_millis(1));
+            self.wake();
         }
-        self.turn = begun;
-        self.open();
-        true
     }
 
     fn be_working(&mut self) {
@@ -793,6 +801,57 @@ fn a_result_put_on_hold_while_others_work_is_not_pending_until_the_next_one_ends
 }
 
 #[test]
+fn a_client_sees_a_read_result_arrive_in_a_recovered_group_that_still_works() {
+    for report in ["each", "group"] {
+        let dir = TempDir::new();
+        let mut scene = Scene::working(&dir, report, 2);
+        scene
+            .db
+            .execute("UPDATE task_groups SET recovery_version=2", [])
+            .unwrap();
+        let before = scene.shown();
+        scene.finish(0);
+        scene.answer(Answer::Taken).unwrap();
+        let ended = scene.followed(before);
+        assert_eq!(ended[0].recovery.unwrap().state, RecoveryState::Resumed);
+        scene.read(0);
+        assert_eq!(scene.delivery(), "collecting");
+        let read = scene.followed(ended);
+        let states = read.iter().map(|task| task.recovery.unwrap().state);
+        assert!(
+            states.eq([RecoveryState::Read { turn: 2 }, RecoveryState::Resumed]),
+            "{read:?}"
+        );
+        scene.close();
+    }
+}
+
+#[test]
+fn a_client_sees_every_result_of_a_report_that_starts_as_the_last_one_ends() {
+    let dir = TempDir::new();
+    let mut scene = Scene::idle(&dir, "each", 3, false);
+    scene.ask("My next question");
+    let before = scene.shown();
+    scene.handle.mark_exited(&scene.children[0]);
+    scene.svc.on_harness_readable(&mut scene.log);
+    scene.wake();
+    assert_eq!(scene.delivery(), "held");
+    scene.finish(2);
+    let waiting = scene.followed(before);
+    scene.end_turn();
+    assert!(scene.reports().is_empty());
+    std::thread::sleep(Duration::from_millis(100));
+    scene.finish(1);
+    assert!(scene.begin_report());
+    assert_eq!(scene.reports(), [(3, vec!["second".to_owned(), "third".to_owned()])]);
+    let told = scene.followed(waiting);
+    let claimed = RecoveryState::Claimed { turn: 3 };
+    let states = told.iter().map(|task| task.recovery.unwrap().state);
+    assert!(states.eq([RecoveryState::Held, claimed, claimed]), "{told:?}");
+    scene.close();
+}
+
+#[test]
 fn an_interrupted_report_turn_says_so_in_every_state_of_its_group() {
     for restarts in [false, true] {
         let dir = TempDir::new();
@@ -972,19 +1031,25 @@ fn every_order_of_endings_notices_reads_and_turns_brings_each_result_exactly_onc
     std::thread::scope(|threads| {
         for part in orders.chunks(orders.len().div_ceil(2)) {
             threads.spawn(move || {
-                for order in part {
-                    replay("each", order);
-                    replay("group", order);
+                for (at, order) in part.iter().enumerate() {
+                    let revision = at as i64 % 2;
+                    replay("each", order, revision);
+                    replay("group", order, 1 - revision);
                 }
             });
         }
     });
 }
 
-fn replay(report: &str, order: &[Step]) {
+fn replay(report: &str, order: &[Step], revision: i64) {
     let dir = TempDir::new();
-    let trace = format!("{report}: {order:?}");
+    let trace = format!("{report} {revision}: {order:?}");
     let mut scene = Scene::working(&dir, report, 2);
+    scene
+        .db
+        .execute("UPDATE task_groups SET recovery_version=?1", [revision])
+        .unwrap();
+    let mut known = scene.shown();
     let mut read = Vec::new();
     let mut taken = Vec::new();
     let mut seen = 0;
@@ -1008,8 +1073,10 @@ fn replay(report: &str, order: &[Step]) {
             Step::End => scene.end_turn(),
         }
         scene.check_new_notices(&mut seen, &read, &taken, &trace);
+        known = scene.followed(known);
     }
     scene.settle();
+    scene.followed(known);
     let reports = scene.reports();
     assert!(report == "each" || reports.len() <= 1, "{trace}: {reports:?}");
     for task in &TASKS[..2] {

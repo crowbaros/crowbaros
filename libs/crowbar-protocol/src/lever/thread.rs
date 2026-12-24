@@ -231,6 +231,14 @@ impl RecoveryState {
         matches!(self, Self::Unsent | Self::Uncertain | Self::Held)
     }
 
+    fn arrival(self) -> Option<(u64, bool)> {
+        match self {
+            Self::Claimed { turn } | Self::Read { turn } => Some((turn, false)),
+            Self::ReturnInterrupted { turn } => Some((turn, true)),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> String {
         match self {
             Self::Unsent => "Prompt not sent".into(),
@@ -542,9 +550,9 @@ impl TaskSummary {
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
                             || self.recovery != previous.recovery
-                                && self.recovery.is_some_and(|r| match r.state {
-                                    RecoveryState::ReturnInterrupted { .. } => true,
-                                    state => state.held() && previous.recovery.is_none(),
+                                && self.recovery.is_some_and(|r| {
+                                    r.state.arrival() > previous.recovery.and_then(|r| r.state.arrival())
+                                        || r.state.held() && previous.recovery.is_none()
                                 })
                             || previous.recovery.is_some_and(|r| r.state.held())
                                 && !self.recovery.is_some_and(|r| r.state.held())
