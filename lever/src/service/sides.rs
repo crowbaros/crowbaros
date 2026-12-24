@@ -1,4 +1,4 @@
-use super::delegate_access::fits;
+use super::delegate_access::{fits, same_harness};
 use super::thread_access::within;
 use super::wire::{Broadcast, RequestOutcome, ThreadChange, error_outcome, mode_set, thread_updated};
 use super::{HarnessKey, Service};
@@ -8,7 +8,9 @@ use crate::harness::Harness;
 use crate::log::Log;
 use crate::store::SideLink;
 pub(super) use crowbar_protocol::lever::is_known_mode as known;
-use crowbar_protocol::lever::{AccessMode, DelegateAccess, ErrorCode, HarnessKind, WriteScope, canonical_mode_name};
+use crowbar_protocol::lever::{
+    AccessMode, DelegateAccess, ErrorCode, HarnessInstanceConfig, WriteScope, canonical_mode_name,
+};
 
 const CANNOT_DELEGATE: &str =
     "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread.";
@@ -76,22 +78,22 @@ impl Service {
         if !link.work {
             return within(mode, ceiling);
         }
-        let Some(parent) = self.parent_kind(link) else {
+        let Some(parent) = self.parent_instance(link) else {
             return false;
         };
         fits(
-            parent,
+            parent.kind,
             ceiling,
-            self.same_kind(link, parent),
+            self.matches_parent(link, parent),
             DelegateAccess::Parent,
             mode,
         )
     }
 
-    fn parent_kind(&self, link: &SideLink) -> Option<HarnessKind> {
+    fn parent_instance(&self, link: &SideLink) -> Option<&HarnessInstanceConfig> {
         let parent = self.recorded().meta(&link.parent).ok()??;
         let instance = self.resolve_session_instance(&parent)?;
-        Some(self.instance_config(&instance)?.kind)
+        self.instance_config(&instance)
     }
 
     /// The mode that limits a child now. A parent waiting to move still has its
@@ -123,8 +125,8 @@ impl Service {
         if self.within_parent(link, &link.mode, &ceiling) {
             return link.mode.clone();
         }
-        self.parent_kind(link)
-            .filter(|parent| self.same_kind(link, *parent))
+        self.parent_instance(link)
+            .filter(|parent| self.matches_parent(link, parent))
             .and_then(|_| limited(&link.mode, &ceiling))
             .unwrap_or_else(|| match AccessMode::parse(&link.mode) {
                 Some(mode) if mode.writes == WriteScope::ReadOnly => link.mode.clone(),
@@ -134,9 +136,9 @@ impl Service {
             })
     }
 
-    fn same_kind(&self, link: &SideLink, parent: HarnessKind) -> bool {
+    fn matches_parent(&self, link: &SideLink, parent: &HarnessInstanceConfig) -> bool {
         self.instance_config(&link.instance)
-            .is_some_and(|instance| instance.kind == parent)
+            .is_some_and(|child| same_harness(parent, child))
     }
 
     pub(super) fn access_now(&self, thread: &str, mode: &str) -> String {
@@ -232,8 +234,8 @@ impl Service {
         }
         let comparable = !link.work
             || self
-                .parent_kind(link)
-                .is_some_and(|parent| self.same_kind(link, parent));
+                .parent_instance(link)
+                .is_some_and(|parent| self.matches_parent(link, parent));
         comparable.then(|| limited(&link.own_mode, &ceiling)).flatten().ok_or_else(|| {
             refused(if link.work {
                 "Lever can’t compare this child’s access with its parent’s now. Choose the parent’s access again or make this thread independent."

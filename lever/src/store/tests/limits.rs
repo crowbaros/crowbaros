@@ -1,7 +1,6 @@
 use super::desktop::task;
 use super::*;
-use crate::store::Work;
-use crowbar_protocol::lever::{DelegateAccess, RecoveryAction, RecoveryState, ReviewTools};
+use crowbar_protocol::lever::{DelegateAccess, RecoveryAction, RecoveryState, TaskKind};
 use rusqlite::Connection;
 
 struct Saved {
@@ -61,17 +60,18 @@ fn folder() -> ReviewFolder {
     }
 }
 
-pub(super) fn limited(child: &str, tools: ReviewTools) -> ReviewPlan {
-    ReviewPlan::Launch {
-        tools,
+pub(super) fn limited(child: &str, access: DelegateAccess) -> ReviewPlan {
+    ReviewPlan::Limited {
+        access,
         child: child.into(),
         name: "Example".into(),
         continuation_key: Some("store".into()),
+        session_id: None,
     }
 }
 
 pub(super) fn ordinary(child: &str, mode: &str) -> ReviewPlan {
-    ReviewPlan::Work {
+    ReviewPlan::Parent {
         child: child.into(),
         name: "Example".into(),
         mode: mode.into(),
@@ -84,21 +84,19 @@ fn give(store: &Store, saved: &Saved, parent: &str, child: &str) -> String {
     let mut request: ReviewGroup = task().into();
     request.thread = parent.into();
     let plan = if saved.kind == "work" {
-        request.assignment = AssignmentKind::Work(Work::default());
+        request.kind = TaskKind::Work;
         ordinary(child, saved.mode)
     } else {
         if saved.kind == "research" {
-            request.assignment = AssignmentKind::Research(Research {
-                collaborate: true,
-                ..Research::default()
-            });
+            request.kind = TaskKind::Research;
+            request.messages = true;
         }
         limited(
             child,
             saved
                 .tools
-                .and_then(ReviewTools::parse)
-                .unwrap_or(ReviewTools::Commands),
+                .and_then(DelegateAccess::parse)
+                .unwrap_or(DelegateAccess::Commands),
         )
     };
     let (_, tasks) = store.begin_review(&request, &folder(), &[plan], true, 12).unwrap();
@@ -118,8 +116,8 @@ fn column(store: &Store, query: &str, id: &str) -> String {
 fn check_session(store: &Store, child: &str, limited_to: DelegateAccess, collaborate: bool, independent: bool) {
     let session = store.review_session(child, "work").unwrap();
     assert_eq!(
-        session.map(|session| (session.tools, session.collaborate)),
-        limited_to.limited().then(|| (limited_to.tools(), collaborate)),
+        session.map(|session| (session.access, session.collaborate)),
+        limited_to.limited().then_some((limited_to, collaborate)),
         "{child}"
     );
     let held = store.work_link(child).unwrap().is_some();
@@ -246,9 +244,10 @@ fn what_a_child_is_limited_to_decides_its_session_its_parents_hold_and_whether_i
         for standing in ["attached", "independent", "parent deleted"] {
             let store = store_in_temp("limits-table");
             begin_thread(&store, "parent", "Check");
-            let plan = match access.tools() {
-                Some(tools) => limited("child", tools),
-                None => ordinary("child", "read-only+never"),
+            let plan = if access.limited() {
+                limited("child", access)
+            } else {
+                ordinary("child", "read-only+never")
             };
             let request: ReviewGroup = task().into();
             let (_, tasks) = store.begin_review(&request, &folder(), &[plan], true, 12).unwrap();
@@ -281,7 +280,7 @@ fn an_unknown_saved_limit_opens_no_session() {
     let store = store_in_temp("limits-unknown");
     begin_thread(&store, "parent", "Check");
     let request: ReviewGroup = task().into();
-    let plan = limited("child", ReviewTools::FilesOnly);
+    let plan = limited("child", DelegateAccess::FilesOnly);
     store.begin_review(&request, &folder(), &[plan], true, 12).unwrap();
     let change = "UPDATE tasks SET limited_to='a-later-word'";
     assert!(store.conn.execute(change, []).is_err());
@@ -302,7 +301,7 @@ fn a_group_with_both_kinds_of_access_keeps_each_ones_own_after_every_start() {
     request.assignments.extend(ReviewGroup::from(task()).assignments);
     let plans = [
         ordinary("ordinary", "full-access"),
-        limited("limited", ReviewTools::FilesOnly),
+        limited("limited", DelegateAccess::FilesOnly),
     ];
     store.begin_review(&request, &folder(), &plans, true, 12).unwrap();
     let check = |store: &Store| {
@@ -336,7 +335,7 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
         for (child, access) in [("one", one), ("two", two)] {
             let mut request: ReviewGroup = task().into();
             request.key = child.into();
-            let plan = limited(child, ReviewTools::Commands);
+            let plan = limited(child, DelegateAccess::Commands);
             store.begin_review(&request, &folder(), &[plan], true, 12).unwrap();
             store.finish_turn(child, 1, &TurnState::Failed, None, 13).unwrap();
             store.finish_task(child, 1, 13).unwrap();
@@ -348,5 +347,86 @@ fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
         let chosen = store.standing_choices("parent", 1).unwrap();
         let found: Vec<_> = chosen.iter().map(|(_, target)| target.access).collect();
         assert_eq!(found, [lower; 2], "{one} {two}");
+    }
+}
+
+#[test]
+fn a_refused_member_keeps_the_access_it_asked_for() {
+    let store = store_in_temp("limits-refused");
+    begin_thread(&store, "parent", "Check");
+    let mut request: ReviewGroup = task().into();
+    let mut plans = vec![limited("child", DelegateAccess::Commands)];
+    for access in [DelegateAccess::Parent, DelegateAccess::FilesOnly] {
+        request.assignments.extend(ReviewGroup::from(task()).assignments);
+        plans.push(ReviewPlan::Refused {
+            access,
+            reason: "Not here.".into(),
+        });
+    }
+    let (receipt, tasks) = store.begin_review(&request, &folder(), &plans, true, 12).unwrap();
+    let access: Vec<_> = tasks.iter().map(|task| task.access).collect();
+    assert_eq!(
+        access,
+        [
+            DelegateAccess::Commands,
+            DelegateAccess::Parent,
+            DelegateAccess::FilesOnly
+        ]
+    );
+    let saved = serde_json::json!(receipt);
+    for refused in [1, 2] {
+        assert!(tasks[refused].child.is_none());
+        assert_eq!(saved["tasks"][refused]["refusal"], "Not here.");
+    }
+    assert!(store.work_link("child").unwrap().is_none());
+}
+
+#[test]
+fn a_key_repeats_a_request_only_when_every_option_is_the_same() {
+    let store = store_in_temp("limits-options");
+    begin_thread(&store, "parent", "Check");
+    let group = || {
+        let mut group: ReviewGroup = task().into();
+        group.assignments.extend(ReviewGroup::from(task()).assignments);
+        group
+    };
+    let plans = [
+        limited("one", DelegateAccess::Commands),
+        limited("two", DelegateAccess::Commands),
+    ];
+    store.begin_review(&group(), &folder(), &plans, true, 12).unwrap();
+    let same = |group: &ReviewGroup| store.prior_review(group).unwrap().unwrap().1;
+    assert!(same(&group()));
+    fn some() -> Option<String> {
+        Some("changed".into())
+    }
+    type Change = fn(&mut ReviewGroup);
+    let changes: [(&str, Change); 17] = [
+        ("purpose", |group| group.purpose = some()),
+        ("messages", |group| group.messages = true),
+        ("earlier turns", |group| group.earlier_turns = true),
+        ("report", |group| {
+            group.report = crowbar_protocol::lever::TaskReport::Group;
+        }),
+        ("fewer", |group| group.assignments.truncate(1)),
+        ("harness", |group| group.assignments[1].instance = "changed".into()),
+        ("model", |group| group.assignments[1].model = "changed".into()),
+        ("effort", |group| group.assignments[1].effort = "changed".into()),
+        ("its purpose", |group| group.assignments[1].purpose = some()),
+        ("brief", |group| group.assignments[1].brief = "changed".into()),
+        ("access", |group| {
+            group.assignments[1].access = Some(DelegateAccess::Parent);
+        }),
+        ("no access", |group| group.assignments[1].access = None),
+        ("child", |group| group.assignments[1].continue_child = some()),
+        ("context", |group| group.assignments[1].context = some()),
+        ("files", |group| group.assignments[1].files = vec!["changed".into()]),
+        ("done when", |group| group.assignments[1].done_when = some()),
+        ("stop when", |group| group.assignments[1].stop_when = some()),
+    ];
+    for (name, change) in changes {
+        let mut other = group();
+        change(&mut other);
+        assert!(!same(&other), "{name}");
     }
 }

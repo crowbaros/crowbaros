@@ -1,13 +1,14 @@
 use super::desktop::task;
 use super::*;
 use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn};
-use crowbar_protocol::lever::{ReviewTools, TaskReport};
+use crowbar_protocol::lever::{DelegateAccess, TaskReport};
 
 fn give(store: &Store, child: &str) -> String {
     let mut request: ReviewGroup = task().into();
     request.key = child.into();
-    let plan = ReviewPlan::Launch {
-        tools: ReviewTools::FilesOnly,
+    let plan = ReviewPlan::Limited {
+        session_id: None,
+        access: DelegateAccess::FilesOnly,
         child: child.into(),
         name: "Example".into(),
         continuation_key: None,
@@ -82,8 +83,9 @@ fn give_both(store: &Store, report: &TaskReport) -> [String; 2] {
     let mut request: ReviewGroup = task().into();
     request.report = report.clone();
     request.assignments.extend(ReviewGroup::from(task()).assignments);
-    let plans = ["chosen", "other"].map(|child| ReviewPlan::Launch {
-        tools: ReviewTools::FilesOnly,
+    let plans = ["chosen", "other"].map(|child| ReviewPlan::Limited {
+        session_id: None,
+        access: DelegateAccess::FilesOnly,
         child: child.into(),
         name: "Example".into(),
         continuation_key: None,
@@ -273,8 +275,9 @@ fn hears(store: &Store, way: &str, chosen: &str, ending: TurnState) -> u64 {
             request.turn = turn;
             request.key = "approved".into();
             request.replaces = (way == "approved").then(|| chosen.into()).into_iter().collect();
-            let plan = |child: &str| ReviewPlan::Launch {
-                tools: ReviewTools::FilesOnly,
+            let plan = |child: &str| ReviewPlan::Limited {
+                session_id: None,
+                access: DelegateAccess::FilesOnly,
                 child: child.into(),
                 name: "Example".into(),
                 continuation_key: None,

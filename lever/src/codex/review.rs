@@ -400,7 +400,7 @@ mod tests {
             cwd: "/project".into(),
             model: "sample".into(),
             effort: "medium".into(),
-            tools: None,
+            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
             collaborate: false,
         }
     }

@@ -1,41 +1,37 @@
-use super::super::delegate_access::{Given, Giver, continued_mode, give};
-use super::super::instances::{AssignmentCheck, ProjectResult, ReviewFolders};
+use super::super::delegate_access::{Given, Giver, UNCONFIRMED, give, same_harness};
+use super::super::instances::{ProjectResult, ReviewFolders};
 use super::super::turns::WorkingTurn;
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{
-    CatalogDirectory, FolderFingerprint, ReviewCapacity, ReviewFolder, ReviewPlan, ReviewPlans, ReviewRequester,
-    ReviewStatus, ReviewTarget, ReviewTargetsQuery, Service, ThreadMeta, factory, refused, require_capacity, storage,
+    CatalogDirectory, ReviewCapacity, ReviewStatus, ReviewTarget, ReviewTargetsQuery, Service, ThreadMeta, factory,
+    refused, storage,
 };
 use crate::store::TaskEvidence;
 use crowbar_protocol::lever::{
-    AccessMode, DelegateAccess, HarnessInstanceConfig, HarnessKind, ProjectDelegation, Reply, mode_can_write,
+    AccessMode, DelegateAccess, HarnessInstanceConfig, ProjectDelegation, Reply, mode_can_write,
 };
 
-const NO_WRITING: &str = "The parent can’t change files now, so it can’t give work that does. Give read-only research or change the parent’s mode first.";
-const UNCONFIRMED: &str =
-    "Lever can’t confirm the parent’s access in this folder. Check its mode in the parent thread, then try again.";
-const NOT_COMPARABLE: &str = "Lever can’t hold this harness to the parent’s access. Choose the parent’s own harness, or give this work from a parent with Full access.";
-const IN_A_COPY: &str = "Work that changes files can’t start from a managed copy yet. Do it in this thread.";
 const CHANGED: &str = "The parent, its access or the folder changed before the work could start. Nothing was sent.";
 
-/// The mode that gives a `child` harness the access a parent has now, or
-/// None when Lever could not tell one harness's modes from the other's.
-fn child_mode(parent: HarnessKind, mode: &str, child: HarnessKind) -> Option<String> {
-    let giver = Giver {
-        kind: parent,
-        mode,
-        in_copy: false,
-    };
-    let needed = Some(DelegateAccess::Parent);
-    match give(Some(&giver), parent == child, child, needed, Err(NOT_COMPARABLE)) {
-        Ok(Given::Parent(given)) if mode_can_write(mode) => Some(given),
-        _ => None,
+pub(super) struct Giving<'a> {
+    pub(super) instance: &'a HarnessInstanceConfig,
+    mode: String,
+    in_copy: bool,
+}
+
+impl Giving<'_> {
+    pub(super) fn giver(&self) -> Giver<'_> {
+        Giver {
+            kind: self.instance.kind,
+            mode: &self.mode,
+            in_copy: self.in_copy,
+        }
     }
 }
 
 impl Service {
-    fn work_parent(&self, thread: &str, parent: &ThreadMeta) -> Result<(HarnessKind, String), RequestOutcome> {
+    pub(super) fn giving(&self, thread: &str, parent: &ThreadMeta) -> Result<Giving<'_>, RequestOutcome> {
         let record = self.recorded();
         if record.being_deleted(thread)
             || record.stop_pending(Some(thread))
@@ -45,30 +41,25 @@ impl Service {
         {
             return Err(refused(CHANGED));
         }
-        if record.in_managed_copy(thread, &parent.cwd).map_err(storage)? {
-            return Err(refused(IN_A_COPY));
-        }
-        let kind = self
+        let instance = self
             .resolve_session_instance(parent)
             .and_then(|id| self.instance_config(&id))
             .filter(|instance| instance.enabled)
-            .map(|instance| instance.kind)
             .ok_or_else(|| refused(UNCONFIRMED))?;
         if !sides::known(&parent.mode)
             || !thread_access::live_session(self, thread, parent)
-            || kind.configured_access() && !record.source_access(thread, &parent.cwd).map_err(storage)?
+            || instance.kind.configured_access() && !record.source_access(thread, &parent.cwd).map_err(storage)?
         {
             return Err(refused(UNCONFIRMED));
         }
-        let mode = self.access_now(thread, &parent.mode);
-        if mode_can_write(&mode) {
-            Ok((kind, mode))
-        } else {
-            Err(refused(NO_WRITING))
-        }
+        Ok(Giving {
+            instance,
+            mode: self.access_now(thread, &parent.mode),
+            in_copy: record.in_managed_copy(thread, &parent.cwd).map_err(storage)?,
+        })
     }
 
-    fn work_target(
+    pub(super) fn work_target(
         &self,
         inst: &HarnessInstanceConfig,
         directory: CatalogDirectory<'_>,
@@ -94,8 +85,13 @@ impl Service {
         };
         let access = mode.and_then(AccessMode::parse);
         ReviewTarget {
-            capabilities: (status == ReviewStatus::Available)
-                .then(|| factory::work_capabilities(inst, access.is_none_or(|mode| mode.network))),
+            capabilities: (status == ReviewStatus::Available).then(|| {
+                factory::work_capabilities(
+                    inst,
+                    mode.is_some_and(mode_can_write),
+                    access.is_none_or(|mode| mode.network),
+                )
+            }),
             instance: inst.id.clone(),
             name: inst.name.clone(),
             status,
@@ -114,8 +110,8 @@ impl Service {
         let Some((thread, parent)) = query.thread.zip(parent) else {
             return refused("Choose the parent thread that gives the work.");
         };
-        let (kind, mode) = match self.work_parent(thread, parent) {
-            Ok(access) => access,
+        let giving = match self.giving(thread, parent) {
+            Ok(giving) => giving,
             Err(outcome) => return outcome,
         };
         let instances = match self.instances_for_query(query.instance) {
@@ -125,8 +121,14 @@ impl Service {
         let targets: Vec<_> = instances
             .iter()
             .map(|inst| {
-                let child = child_mode(kind, &mode, inst.kind);
-                self.work_target(inst, directory, limits, child.as_deref())
+                let same = same_harness(giving.instance, inst);
+                let needed = Some(DelegateAccess::Parent);
+                let given = give(Some(&giving.giver()), same, inst.kind, needed, Err(UNCONFIRMED));
+                let mode = given.ok().and_then(|given| match given {
+                    Given::Parent(mode) => Some(mode),
+                    Given::Limited(..) => None,
+                });
+                self.work_target(inst, directory, limits, mode.as_deref())
             })
             .collect();
         let capacity: Option<ReviewCapacity> = targets
@@ -138,9 +140,9 @@ impl Service {
             reply: Some(
                 Reply::ReviewTargets {
                     thread: thread.into(),
-                    parent_mode: mode.clone(),
+                    parent_mode: giving.mode.clone(),
                     delegation: self.delegation_settings().map(|settings| settings.when),
-                    required_access: mode,
+                    required_access: giving.mode,
                     capacity,
                     targets,
                 }
@@ -149,87 +151,6 @@ impl Service {
             subscribe: None,
             broadcasts: Vec::new(),
         }
-    }
-
-    pub(in crate::service) fn plan_work(
-        &self,
-        check: &AssignmentCheck,
-        requester: ReviewRequester,
-        parent: &ThreadMeta,
-        result: &ProjectResult,
-        folder: &ReviewFolder,
-    ) -> Result<ReviewPlans, RequestOutcome> {
-        let request = &check.request;
-        let thread = request.thread.as_str();
-        let [choice] = request.assignments.as_slice() else {
-            return Err(refused("Give one work task at a time."));
-        };
-        let (kind, mode) = self.work_parent(thread, parent)?;
-        let limits = self.review_project_limits(&parent.cwd, &check.folders, result.matches())?;
-        let directory = self.review_directory(Some(thread), &parent.cwd, result)?;
-        let inst = self
-            .instance_config(&choice.instance)
-            .ok_or_else(|| requester.unavailable("There is no such harness."))?;
-        let Some(mode) = child_mode(kind, &mode, inst.kind) else {
-            return Err(refused(NOT_COMPARABLE));
-        };
-        let target = self.work_target(inst, directory, Some(&limits), Some(&mode));
-        if target.status != ReviewStatus::Available {
-            return Err(requester.unavailable(target.status.label()));
-        }
-        let offered = target.models.iter().find(|model| model.id == choice.model);
-        if !offered
-            .and_then(|model| model.efforts.as_ref())
-            .is_some_and(|levels| levels.contains(&choice.effort))
-        {
-            return Err(requester.unavailable(
-                "This harness doesn’t offer that Model and effort in the parent’s folder. Check the choices for work and try again.",
-            ));
-        }
-        require_capacity(self.review_capacity(thread)?, 1)?;
-        let (child, own_mode, mode, session_id) = match request.reuse_child() {
-            None => (format!("t-{}", crate::sys::random_hex(6)), mode.clone(), mode, None),
-            Some(child) => {
-                let record = self.recorded();
-                let session = record
-                    .work_session(request, folder)
-                    .map_err(storage)?
-                    .filter(|session| {
-                        self.free_for_machine_turn(child)
-                            && !record.return_waits_for_work(child)
-                            && !record.holds_old_session(child)
-                            && !self.session_owned_or_loading_elsewhere(&choice.instance, child, session)
-                            && !self.session_disputed(&choice.instance, session)
-                    });
-                let Some(session) = session else {
-                    return Err(refused(
-                        "Choose an idle work child of this parent with the same folder, harness, Model and effort, or start fresh.",
-                    ));
-                };
-                let link = record
-                    .work_link(child)
-                    .map_err(storage)?
-                    .ok_or_else(|| refused(CHANGED))?;
-                let mode = self.side_mode(&link)?;
-                if !mode_can_write(&mode) {
-                    return Err(refused(
-                        "This child can’t change files in its own mode. Ask the person to change it, or start fresh.",
-                    ));
-                }
-                let mode = continued_mode(&link.own_mode, mode).map_err(refused)?;
-                (child.to_owned(), link.own_mode, mode, Some(session))
-            }
-        };
-        Ok(ReviewPlans::Ready(
-            vec![ReviewPlan::Work {
-                child,
-                name: target.name,
-                mode,
-                own_mode,
-                session_id,
-            }],
-            directory.folders.map(FolderFingerprint::checked),
-        ))
     }
 
     /// The access a child's harness is asked for: the parent's own choice when
@@ -282,7 +203,9 @@ impl Service {
         {
             return Err(changed());
         }
-        self.work_parent(&link.parent, &parent)?;
+        if self.giving(&link.parent, &parent)?.in_copy {
+            return Err(changed());
+        }
         let harness = self.thread_harness(child).ok_or_else(changed)?;
         let session = harness.session_for_thread(child).ok_or_else(changed)?;
         if harness.thread_for_session(session) != Some(child)
@@ -315,88 +238,5 @@ impl Service {
             return Err(changed());
         }
         Ok(session.to_owned())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::super::sides;
-    use super::super::super::thread_access::has_full_access;
-    use super::{child_mode, mode_can_write};
-    use crowbar_protocol::lever::{AccessMode, HarnessKind, Review, WriteScope};
-
-    fn modes() -> Vec<String> {
-        let mut modes: Vec<String> = [
-            "plan",
-            "ask-first",
-            "accept-edits",
-            "auto",
-            "full-access",
-            "configured",
-            "",
-        ]
-        .map(str::to_owned)
-        .into();
-        for writes in [WriteScope::ReadOnly, WriteScope::Workspace, WriteScope::Unrestricted] {
-            for review in [Review::Untrusted, Review::OnRequest, Review::Never] {
-                for bits in 0..16 {
-                    let mode = AccessMode {
-                        writes,
-                        review,
-                        automatic: bits & 1 != 0,
-                        network: bits & 2 != 0,
-                        exclude_tmp: bits & 4 != 0,
-                        exclude_tmpdir: bits & 8 != 0,
-                    };
-                    if AccessMode::parse(&mode.id()) == Some(mode) {
-                        modes.push(mode.id());
-                    }
-                }
-            }
-        }
-        modes
-    }
-
-    #[test]
-    fn a_child_gets_its_parents_access_or_none_at_all() {
-        let kinds = [
-            HarnessKind::OpenCode,
-            HarnessKind::ClaudeCode,
-            HarnessKind::Codex,
-            HarnessKind::Antigravity,
-            HarnessKind::Acp,
-        ];
-        for mode in modes() {
-            for parent in kinds {
-                for child in kinds {
-                    let given = child_mode(parent, &mode, child);
-                    if let Some(given) = &given {
-                        assert!(
-                            mode_can_write(&mode) && sides::known(given),
-                            "{parent:?} {mode} {child:?}"
-                        );
-                        assert!(
-                            parent == child && *given == mode || has_full_access(parent, &mode),
-                            "{parent:?} {mode} {child:?} {given}"
-                        );
-                    }
-                    assert_eq!(
-                        given.is_some(),
-                        mode_can_write(&mode) && (parent == child || has_full_access(parent, &mode)),
-                        "{parent:?} {mode} {child:?}"
-                    );
-                }
-            }
-        }
-        for mode in [
-            "plan",
-            "read-only",
-            "read-only+never",
-            "configured",
-            "choose-access",
-            "",
-        ] {
-            assert!(!mode_can_write(mode), "{mode}");
-        }
     }
 }

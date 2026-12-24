@@ -1,6 +1,6 @@
 use super::{ClaudeTransport, new_uuid_v4, parse_initialize_catalog, user_message_line};
 use crate::harness::{ReviewSession, review_failure};
-use crowbar_protocol::lever::ReviewTools;
+use crowbar_protocol::lever::DelegateAccess;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -13,7 +13,7 @@ pub(crate) fn supports_review(version: Option<&str>) -> bool {
 }
 
 fn allowed_tools(session: &ReviewSession) -> &'static [&'static str] {
-    if session.tools == Some(ReviewTools::CommandsWithScratch) {
+    if session.access == DelegateAccess::CommandsWithScratch {
         &["Read", "Glob", "Grep", "Bash"]
     } else {
         &["Read", "Glob", "Grep"]
@@ -162,7 +162,7 @@ impl Review {
     }
 
     pub(super) fn commands(&self) -> bool {
-        self.session.tools == Some(ReviewTools::CommandsWithScratch)
+        self.session.access == DelegateAccess::CommandsWithScratch
     }
 
     fn rules(&self, state: &Value) -> bool {
@@ -439,7 +439,7 @@ mod tests {
 
     fn commands() -> Review {
         let session = ReviewSession {
-            tools: Some(ReviewTools::CommandsWithScratch),
+            access: DelegateAccess::CommandsWithScratch,
             cwd: "/work".into(),
             model: "sonnet".into(),
             effort: "high".into(),
@@ -502,7 +502,7 @@ mod tests {
         );
     }
 
-    fn working(tools: ReviewTools) -> ClaudeHarness {
+    fn working(access: DelegateAccess) -> ClaudeHarness {
         let options = HarnessLaunchOptions {
             thread_id: Some("child".into()),
             ..Default::default()
@@ -515,7 +515,7 @@ mod tests {
         };
         harness.transport = Some(ClaudeTransport::spawn("Claude", "/bin/cat", &[], env, None, None, None).unwrap());
         let mut review = commands();
-        review.session.tools = Some(tools);
+        review.session.access = access;
         review.step = Step::Ready;
         harness.review = Some(review);
         harness.thread_to_session.insert("child".into(), "session".into());
@@ -595,7 +595,7 @@ mod tests {
     #[test]
     fn a_message_asks_no_command_to_move() {
         use crate::harness::Harness;
-        let mut harness = working(ReviewTools::CommandsWithScratch);
+        let mut harness = working(DelegateAccess::CommandsWithScratch);
         harness.hurry_message();
         for message in [command("a"), started("a")] {
             assert_eq!(hear(&mut harness, &message), Ok(()));
@@ -608,7 +608,7 @@ mod tests {
 
     #[test]
     fn long_commands_side_by_side_keep_the_session() {
-        let mut harness = working(ReviewTools::CommandsWithScratch);
+        let mut harness = working(DelegateAccess::CommandsWithScratch);
         for message in [
             command("a"),
             command("b"),
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn a_long_call_of_any_allowed_tool_keeps_the_session() {
-        for tools in [ReviewTools::FilesOnly, ReviewTools::CommandsWithScratch] {
+        for tools in [DelegateAccess::FilesOnly, DelegateAccess::CommandsWithScratch] {
             let mut harness = working(tools);
             let allowed = allowed_tools(&harness.review.as_ref().unwrap().session);
             for tool in allowed {
@@ -650,7 +650,7 @@ mod tests {
 
     #[test]
     fn progress_ends_the_session_unless_it_matches_a_call_the_session_is_waiting_for() {
-        for tools in [ReviewTools::FilesOnly, ReviewTools::CommandsWithScratch] {
+        for tools in [DelegateAccess::FilesOnly, DelegateAccess::CommandsWithScratch] {
             for (before, message) in [
                 (vec![], progress("Read", "a")),
                 (vec![called("Read", "a")], progress("Read", "b")),
@@ -720,7 +720,7 @@ mod tests {
             bad.push((json!({"type":"system","subtype":subtype}), reason));
         }
         for (message, reason) in bad {
-            let mut harness = working(ReviewTools::CommandsWithScratch);
+            let mut harness = working(DelegateAccess::CommandsWithScratch);
             for before in [
                 command("a"),
                 command("b"),
@@ -744,7 +744,7 @@ mod tests {
 
     #[test]
     fn a_session_ends_when_background_work_is_running_or_cannot_be_read() {
-        for tools in [ReviewTools::FilesOnly, ReviewTools::CommandsWithScratch] {
+        for tools in [DelegateAccess::FilesOnly, DelegateAccess::CommandsWithScratch] {
             for rest in [
                 json!({"tasks":[{"task_id":"task-a","task_type":"local_bash"}]}),
                 json!({"tasks":[{}]}),
@@ -769,12 +769,12 @@ mod tests {
             ended("a", "completed"),
             task("task_updated", "a", &json!({"patch":{}})),
         ] {
-            let mut harness = working(ReviewTools::FilesOnly);
+            let mut harness = working(DelegateAccess::FilesOnly);
             assert_eq!(hear(&mut harness, &command("a")), Ok(()));
             let (told, _) = hear(&mut harness, &message).unwrap_err();
             assert_eq!(told, review_failure::UNSEEN_WORK, "{message}");
         }
-        let mut harness = working(ReviewTools::FilesOnly);
+        let mut harness = working(DelegateAccess::FilesOnly);
         assert_eq!(hear(&mut harness, &command("a")), Ok(()));
         assert_eq!(
             hear(&mut harness, &heartbeat("a")).unwrap_err().0,

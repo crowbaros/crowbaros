@@ -1,25 +1,26 @@
+mod plan;
 mod recovery;
 mod work;
 
 use super::Service;
 use super::catalog::CatalogDirectory;
 use super::decode::MainCaller;
-use super::delegate_access::continued;
 use super::instances::{AssignmentCheck, ProjectCheck, ProjectResult, ReviewFolders};
 use super::wire::{ReplyFrame, RequestOutcome, ThreadChange, default_cwd, error_outcome, thread_updated};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::project::{FolderFingerprint, ProjectError};
 use crate::store::{
-    AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, TaskEvidence,
-    ThreadMeta,
+    GroupStop, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, TaskEvidence, ThreadMeta,
 };
 use crowbar_protocol::lever::{
-    AccessMode, AskSide, DelegateAccess, ErrorCode, HarnessInstanceConfig, InstanceState, MAX_ACTIVE_REVIEWS,
-    ProjectDelegation, Reply, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools, SendDelegate,
-    TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
+    AccessMode, AskSide, ErrorCode, HarnessInstanceConfig, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation, Reply,
+    ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, SendDelegate, TaskKind, TaskState, TaskSummary,
+    TurnDelegate, resolve_delegate_target,
 };
 use std::fmt::Write as _;
+
+pub(super) use plan::ReviewPlans;
 
 pub(super) struct ReviewTargetsQuery<'a> {
     pub(super) work: bool,
@@ -65,11 +66,6 @@ pub(super) struct SidePlan {
     pub(super) access: Option<String>,
 }
 
-pub(super) enum ReviewPlans {
-    CheckBindings,
-    Ready(Vec<ReviewPlan>, Option<FolderFingerprint>),
-}
-
 pub(super) enum ReviewDelivery {
     Wait,
     Hold,
@@ -104,17 +100,6 @@ fn failure_guidance<'a>(mut tasks: impl Iterator<Item = &'a TaskSummary>) -> &'s
 enum ReviewUse {
     Assignment,
     Continuation,
-}
-
-enum ReviewChoice {
-    Available(String, ReviewTools),
-    Unavailable(&'static str),
-    MissingTools(&'static str),
-}
-
-struct ChildTools {
-    required: Option<ReviewTools>,
-    offered: ReviewTools,
 }
 
 fn require_capacity(capacity: ReviewCapacity, count: usize) -> Result<(), RequestOutcome> {
@@ -236,10 +221,10 @@ pub(super) fn check_recovery_change(
 
 impl ReviewGroup {
     pub(super) fn accepted(&self, receipt: crowbar_protocol::lever::ReviewReceipt) -> Reply {
-        match self.assignment {
-            AssignmentKind::Review => Reply::ReviewAccepted(receipt),
-            AssignmentKind::Research(_) => Reply::ResearchAccepted(receipt),
-            AssignmentKind::Work(_) => Reply::WorkAccepted(receipt),
+        match self.kind {
+            TaskKind::Research => Reply::ResearchAccepted(receipt),
+            TaskKind::Work => Reply::WorkAccepted(receipt),
+            _ => Reply::ReviewAccepted(receipt),
         }
     }
 }
@@ -664,266 +649,6 @@ impl Service {
         })
     }
 
-    fn review_choice(
-        &self,
-        instance: &str,
-        model: &str,
-        effort: &str,
-        required: Option<ReviewTools>,
-        directory: CatalogDirectory<'_>,
-        limits: &[&ProjectDelegation],
-    ) -> Result<ReviewChoice, ReviewStatus> {
-        self.review_permission(instance, Some(limits))?;
-        let Some(inst) = self.instance_config(instance) else {
-            return Ok(ReviewChoice::Unavailable("There is no such harness."));
-        };
-        let target = self.review_target(inst, directory, true, Some(limits));
-        if target.status != ReviewStatus::Available {
-            let version = self.instance_status(inst).version;
-            let reason = factory::review_block(inst, version.as_deref())
-                .filter(|(status, _)| *status == target.status)
-                .map_or_else(|| target.status.label(), |(_, reason)| reason);
-            return Ok(ReviewChoice::Unavailable(reason));
-        }
-        let Some(offered) = target.models.iter().find(|m| m.id == model) else {
-            return Ok(ReviewChoice::Unavailable(
-                "This harness does not offer the requested Model in the parent’s folder.",
-            ));
-        };
-        if !offered
-            .efforts
-            .as_ref()
-            .is_some_and(|options| options.iter().any(|e| e == effort))
-        {
-            return Ok(ReviewChoice::Unavailable(
-                "That effort is unavailable for this task. Check the choices with crowbar-agent reviewers THREAD.",
-            ));
-        }
-        let Some(capabilities) = target.capabilities else {
-            return Ok(ReviewChoice::Unavailable(ReviewStatus::Unverified.label()));
-        };
-        Ok(
-            match factory::select_review_tools(inst.kind, capabilities.tools, required) {
-                Ok(tools) => ReviewChoice::Available(target.name, tools),
-                Err(reason) => ReviewChoice::MissingTools(reason),
-            },
-        )
-    }
-
-    fn research_continuation(
-        &self,
-        request: &ReviewGroup,
-        child: &str,
-        folder: &ReviewFolder,
-        name: String,
-        tools: ChildTools,
-        checked: Option<&ProjectResult>,
-    ) -> Result<ReviewPlan, RequestOutcome> {
-        let record = self.recorded();
-        let unavailable = || {
-            refused(
-                "Choose an idle child of this parent with the same folder, harness, Model, effort and access, or start fresh.",
-            )
-        };
-        let [assignment] = request.assignments.as_slice() else {
-            return Err(unavailable());
-        };
-        let instance = &assignment.instance;
-        if !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
-            if !self.machine_turns_stopped(child)
-                && !record.being_deleted(child)
-                && !record.archived(child).map_err(storage)?
-                && record
-                    .task_for_child(child)
-                    .map_err(storage)?
-                    .is_some_and(|(parent, task)| parent == request.thread && !task.independent)
-            {
-                return Err(refused("This child is busy. Wait for it to finish or start fresh."));
-            }
-            return Err(unavailable());
-        }
-        let harness = self.instance_config(instance).ok_or_else(unavailable)?;
-        let continuation_key = record
-            .meta(child)
-            .map_err(storage)?
-            .filter(|meta| !meta.has_pending_move())
-            .and_then(|meta| meta.session_continuation_key)
-            .filter(|key| !key.is_empty())
-            .ok_or_else(unavailable)?;
-        if factory::review_verification(harness.kind) == Some(factory::ReviewVerification::Store) {
-            if let Some(result) = checked {
-                self.confirm_child_binding(child, instance, Some(&continuation_key), result)?;
-            }
-        } else {
-            let configured = self.continuation_key_for_instance(instance).ok_or_else(unavailable)?;
-            if !factory::can_resume_review(harness.kind, &configured, &continuation_key) {
-                return Err(unavailable());
-            }
-        }
-        let session_id = record
-            .research_session(request, folder, &continuation_key)
-            .map_err(storage)?
-            .ok_or_else(unavailable)?;
-        if record.holds_old_session(child)
-            || self.session_owned_or_loading_elsewhere(instance, child, &session_id)
-            || self.session_disputed(instance, &session_id)
-        {
-            return Err(unavailable());
-        }
-        let saved = record
-            .review_session(child, instance)
-            .map_err(storage)?
-            .ok_or_else(unavailable)?;
-        let access = saved.tools.map_or(DelegateAccess::ReadOnly, DelegateAccess::from);
-        let asked = tools.required.map(|_| DelegateAccess::from(tools.offered));
-        if continued(access, asked).is_err()
-            || saved.tools.is_some_and(|original| {
-                factory::select_review_tools(harness.kind, tools.offered, Some(original)) != Ok(original)
-            })
-        {
-            return Err(refused(
-                "The child’s review tools do not match. Use its original tools or start a new task.",
-            ));
-        }
-        Ok(ReviewPlan::Resume {
-            access,
-            child: child.into(),
-            name,
-            session_id,
-            continuation_key,
-        })
-    }
-
-    pub(super) fn plan_reviews(
-        &self,
-        check: &mut AssignmentCheck,
-        requester: ReviewRequester,
-        parent: &ThreadMeta,
-        result: &ProjectResult,
-        folder: &ReviewFolder,
-    ) -> Result<ReviewPlans, RequestOutcome> {
-        let request = &check.request;
-        let limits = self.review_limits(
-            &request.thread,
-            parent,
-            &parent.cwd,
-            ReviewUse::Assignment,
-            &check.folders,
-            result.matches(),
-        )?;
-        let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
-        let selected = match requester {
-            ReviewRequester::Person => None,
-            ReviewRequester::Agent => self
-                .recorded()
-                .turn_delegate(&request.thread, request.turn)
-                .map_err(storage)?,
-        };
-        let mut plans = Vec::new();
-        let mut targets = std::collections::BTreeSet::new();
-        let mut refusals = Vec::new();
-        let mut missing_tools = Vec::new();
-        for (index, choice) in request.assignments.iter().enumerate() {
-            if request.collaborating()
-                && !self
-                    .instance_config(&choice.instance)
-                    .is_some_and(|config| factory::can_collaborate(config.kind))
-            {
-                return Err(requester.unavailable("Choose a harness that supports task messages."));
-            }
-            let selected_tools = selected
-                .as_ref()
-                .filter(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
-                .and_then(|target| target.access.tools());
-            let required = choice.tools.or(selected_tools);
-            let plan = match self
-                .review_choice(
-                    &choice.instance,
-                    &choice.model,
-                    &choice.effort,
-                    required,
-                    directory,
-                    &limits,
-                )
-                .map_err(|status| requester.unavailable(status.label()))?
-            {
-                ReviewChoice::Available(_, tools) if selected_tools.is_some_and(|expected| tools != expected) => {
-                    let reason = "The reviewer’s tools differ from the selected tools. Check the available reviewers.";
-                    missing_tools.push(reason);
-                    ReviewPlan::Refused(reason)
-                }
-                ReviewChoice::Available(name, tools) if let Some(child) = request.reuse_child() => {
-                    if self.review_verification(&choice.instance) == Some(factory::ReviewVerification::Store) {
-                        targets.insert(choice.instance.clone());
-                    }
-                    self.research_continuation(
-                        request,
-                        child,
-                        folder,
-                        name,
-                        ChildTools {
-                            required,
-                            offered: tools,
-                        },
-                        check.targets.as_ref().map(|_| result),
-                    )?
-                }
-                ReviewChoice::Available(name, tools) => {
-                    let continuation_key = if self.review_verification(&choice.instance).is_some() {
-                        targets.insert(choice.instance.clone());
-                        result.first_assignment_key(self, &choice.instance)
-                    } else {
-                        self.continuation_key_for_instance(&choice.instance)
-                            .filter(|key| factory::private_review_store(key))
-                    };
-                    ReviewPlan::Launch {
-                        tools,
-                        child: format!("t-{}", crate::sys::random_hex(6)),
-                        continuation_key,
-                        name,
-                    }
-                }
-                ReviewChoice::MissingTools(reason) => {
-                    missing_tools.push(reason);
-                    ReviewPlan::Refused(reason)
-                }
-                ReviewChoice::Unavailable(reason) => {
-                    refusals.push(format!(
-                        "{} {} ({}): {reason}",
-                        request.kind().label(),
-                        index + 1,
-                        choice.instance
-                    ));
-                    ReviewPlan::Refused(reason)
-                }
-            };
-            plans.push(plan);
-        }
-        let count = plans.len() - refusals.len() - missing_tools.len();
-        if count == 0 {
-            if refusals.is_empty() {
-                return Err(refused(&missing_tools.join("\n")));
-            }
-            refusals.extend(missing_tools.into_iter().map(str::to_owned));
-            return Err(requester.unavailable(&refusals.join("\n")));
-        }
-        require_capacity(self.review_capacity(&request.thread)?, count)?;
-        if let Some((original, expected)) = &check.targets {
-            if original != folder || expected != &targets || !result.bindings_current(self, &targets) {
-                return Err(
-                    requester.unavailable("The folder or sign-in could not be verified. Check the assignment again.")
-                );
-            }
-        } else if !targets.is_empty() {
-            check.targets = Some((folder.clone(), targets));
-            return Ok(ReviewPlans::CheckBindings);
-        }
-        Ok(ReviewPlans::Ready(
-            plans,
-            directory.folders.map(FolderFingerprint::checked),
-        ))
-    }
-
     pub(super) fn review_prompt_ready(
         &self,
         child: &str,
@@ -1001,23 +726,13 @@ impl Service {
         {
             return Err(refused("The read-only session is no longer in the checked folder."));
         }
-        match self
-            .review_choice(
-                instance,
-                &session.model,
-                &session.effort,
-                session.tools,
-                directory,
-                &limits,
-            )
-            .map_err(|status| refused(status.label()))?
-        {
-            ReviewChoice::Available(_, tools) if session.tools.is_none_or(|saved| saved == tools) => Ok(parent_ready),
-            ReviewChoice::Available(_, _) | ReviewChoice::MissingTools(_) => {
-                Err(refused(crate::harness::review_failure::CHANGED))
-            }
-            ReviewChoice::Unavailable(message) => Err(refused(message)),
-        }
+        self.limited_choice(
+            (instance, &session.model, &session.effort),
+            session.access,
+            directory,
+            &limits,
+        )?;
+        Ok(parent_ready)
     }
 
     pub(super) fn task_session_available(&self, instance: &str, thread: &str, session: &str) -> bool {
@@ -1155,7 +870,6 @@ impl Service {
         if results.is_empty() {
             return Ok(ReviewDelivery::Heard);
         }
-        let only_work = results.first().is_some_and(|result| !result.task.access.limited());
         if parent.cwd != target.cwd
             || parent.harness_instance != target.instance
             || parent.needs_history
@@ -1166,7 +880,7 @@ impl Service {
         }
         for result in &mut results {
             result.task.return_pending = false;
-            if let Some(child) = result.task.child.as_ref().filter(|_| only_work) {
+            if let Some(child) = result.task.child.as_ref().filter(|_| !result.task.access.limited()) {
                 if record.comparing_turn(&child.thread, child.turn) {
                     return Ok(ReviewDelivery::Wait);
                 }
@@ -1180,7 +894,7 @@ impl Service {
         let guidance = if first.task.kind.is_review() {
             "Give one answer with actionable findings. Cite the assigned turns and identify disagreement, \
              missing answers and truncated excerpts."
-        } else if only_work {
+        } else if results.iter().any(|result| result.files.is_some()) {
             "A child changed files for this request. Check what it changed and run what proves it before you rely on it. \
              In files, reported is what its harness said it changed. Lever can’t tell who changed what unattributed lists: \
              a command, the person or another program. A comparison that isn’t complete can miss files. \
@@ -1611,7 +1325,6 @@ impl Service {
         }
     }
 
-    /// Whether a parent may give work and receive results.
     pub(super) fn results_fit(&self, thread: &str, parent: &ThreadMeta) -> Result<bool, String> {
         Ok(self
             .review_access_refusal(thread, parent, ReviewUse::Assignment)?
@@ -1806,8 +1519,9 @@ mod tests {
             done_when: None,
             stop_when: None,
         };
-        let launch = ReviewPlan::Launch {
-            tools: crowbar_protocol::lever::ReviewTools::FilesOnly,
+        let launch = ReviewPlan::Limited {
+            access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
+            session_id: None,
             child: "child".into(),
             name: "Reviewer".into(),
             continuation_key: None,

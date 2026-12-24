@@ -1,0 +1,231 @@
+use super::*;
+
+const READS: &str = "read-only+never";
+const WRITES: &str = "unrestricted";
+
+fn parent_of_codex(mode: &str) -> Pair {
+    let mut pair = Pair::build(mode, None, |store, harness, fulcrum, dir, log| {
+        let mut service = Service::new(
+            store,
+            Some(HarnessConfig {
+                kind: HarnessKind::OpenCode,
+                ..fake_config()
+            }),
+            Box::new(harness.factory()),
+            None,
+            Some(fulcrum.sock.clone()),
+            dir.0.join("tool.sock"),
+            DEFAULT_IDLE_TIMEOUT,
+            DEFAULT_STOP_TIMEOUT,
+            DEFAULT_WAKE_QUIET,
+            DEFAULT_DISCOVERY_DEBOUNCE,
+        );
+        let add =
+            json!({"op":"add-instance","instance":{"id":"codex","name":"Codex","kind":"codex","program":"/bin/true"}});
+        let added = service.handle_request(10, true, false, &add, log).reply.unwrap();
+        assert_eq!(added["reply"], "instance", "{added}");
+        catalog::settle_instances(&mut service, log);
+        service
+    });
+    offer_models(&mut pair, "codex");
+    pair.harness.take_calls();
+    pair
+}
+
+fn assignment(brief: &str) -> Value {
+    json!({"instance":"codex","model":MODEL,"effort":"high","brief":brief})
+}
+
+fn delegate(pair: &mut Pair, key: &str, work: &Value, assignments: &[Value]) -> Value {
+    let call = tool(
+        pair,
+        "main",
+        "delegate",
+        json!({"key":key,"work":work,"assignments":assignments}),
+    );
+    let reply = pair.response(&call);
+    assert_eq!(reply["ok"], true, "{reply}");
+    serde_json::from_str(reply["text"].as_str().unwrap()).unwrap()
+}
+
+fn mixed(pair: &mut Pair) -> [String; 2] {
+    let mut reader = assignment("Read the pages.");
+    reader["tools"] = json!("commands");
+    let receipt = delegate(pair, "mixed", &json!({}), &[assignment("Fix the pages."), reader]);
+    [0, 1].map(|index| receipt["tasks"][index]["child"].as_str().unwrap().to_owned())
+}
+
+fn open(working: &mut Working, thread: &str, session: &str, mode: &str) {
+    let pair = &mut working.pair;
+    offer_high(pair, session);
+    drive_harness_start(&mut pair.service, &mut pair.log, thread);
+    pair.harness.set_session_mode(session, mode);
+    pair.harness.buffer_events(thread, [HarnessEvent::Initialized]);
+    pair.service.on_harness_readable(&mut pair.log);
+    pair.selected(HarnessEvent::SessionReady {
+        thread_id: thread.into(),
+        session_id: session.into(),
+        afresh: false,
+        catalog: Some(one_model_catalog(MODEL)),
+        current_model: Some(MODEL.into()),
+    });
+}
+
+fn prompted(working: &Working, thread: &str) -> bool {
+    let calls = working.pair.harness.calls();
+    calls
+        .iter()
+        .any(|call| matches!(call, RecordedCall::SendPrompt { thread_id, .. } if thread_id == thread))
+}
+
+#[test]
+fn each_member_of_a_group_gets_its_own_access_and_the_check_that_goes_with_it() {
+    let mut pair = parent_of_codex("full-access");
+    let [writer, reader] = mixed(&mut pair);
+    let mut working = Working {
+        parent: pair.caller.clone(),
+        pair,
+        child: writer.clone(),
+    };
+    for (thread, mode, limit) in [(&writer, WRITES, "parent"), (&reader, READS, "commands")] {
+        assert_eq!(working.text("SELECT mode FROM threads WHERE id=?1", thread), mode);
+        assert_eq!(
+            working.text(
+                "SELECT limited_to||' '||access FROM tasks WHERE child_thread=?1",
+                thread
+            ),
+            format!("{limit} {mode}")
+        );
+        open(&mut working, thread, limit, mode);
+        let prompt = working.prompt_in(thread, 1).unwrap();
+        assert_eq!(prompt.contains("<work-task>"), limit == "parent", "{prompt}");
+        let checked = "SELECT CASE WHEN review_source IS NULL THEN '' ELSE 'checked' END FROM turns WHERE thread_id=?1";
+        assert_eq!(working.text(checked, thread), "checked", "{limit}");
+    }
+}
+
+#[test]
+fn a_change_just_before_the_brief_stops_every_member_it_reaches() {
+    for (change, writer_gets, reader_gets) in [
+        ("less access", false, true),
+        ("unknown access", false, false),
+        ("another folder", false, false),
+        ("project limits", false, false),
+    ] {
+        let mut pair = parent_of_codex("full-access");
+        let [writer, reader] = mixed(&mut pair);
+        let mut working = Working {
+            parent: pair.caller.clone(),
+            pair,
+            child: writer.clone(),
+        };
+        open(&mut working, &writer, "writer", WRITES);
+        open(&mut working, &reader, "reader", READS);
+        let parent = working.parent.clone();
+        let columns = |working: &Working, set: &str| {
+            let change = format!("UPDATE threads SET {set} WHERE id=?1");
+            working.pair.db.execute(&change, [&parent]).unwrap();
+        };
+        match change {
+            "less access" => {
+                working.pair.harness.set_session_mode("main", "ask-first");
+                columns(&working, "mode='ask-first'");
+            }
+            "unknown access" => columns(&working, "mode='configured'"),
+            "another folder" => columns(&working, "cwd='/var'"),
+            _ => {
+                let limits = json!({"op":"set-project-delegation","expected":[],
+                    "projects":[{"folder":working.pair.project,"allowed":["fake"]}]});
+                let reply = working
+                    .pair
+                    .service
+                    .handle_request(PERSON, true, false, &limits, &mut working.pair.log)
+                    .reply
+                    .unwrap_or_else(|| project_reply(&mut working.pair.service, &mut working.pair.log, PERSON));
+                assert_eq!(reply["reply"], "ok", "{reply}");
+            }
+        }
+        for (thread, gets) in [(&reader, reader_gets), (&writer, writer_gets)] {
+            let sent = working.prompt_in(thread, 1).is_some();
+            assert_eq!(sent, gets, "{change} {thread}");
+            assert_eq!(prompted(&working, thread), gets, "{change}");
+        }
+    }
+}
+
+#[test]
+fn every_member_that_can_write_is_told_which_files_it_may_share() {
+    let mut pair = parent_of_codex("full-access");
+    let named = |name: &str| {
+        let mut one = assignment("Fix the pages.");
+        one["purpose"] = json!(name);
+        one
+    };
+    let receipt = delegate(
+        &mut pair,
+        "shared",
+        &json!({"files":["pages.md"]}),
+        &[named("One"), named("Two"), named("Three")],
+    );
+    let names = ["One", "Two", "Three"];
+    for (index, member) in receipt["tasks"].as_array().unwrap().iter().enumerate() {
+        let shared = member["overlaps"].to_string();
+        for (other, name) in names.iter().enumerate() {
+            assert_eq!(shared.contains(name), other != index, "{name} {member}");
+        }
+        assert!(shared.contains("pages.md"), "{member}");
+    }
+}
+
+#[test]
+fn a_parent_that_must_ask_can_have_another_harness_read_and_hear_what_it_found() {
+    let mut pair = parent_of_codex("ask-first");
+    let mut request = assignment("Read the pages.");
+    for (field, value) in [
+        ("op", json!("review")),
+        ("thread", json!(pair.caller)),
+        ("turn", json!(1)),
+        ("key", json!("read")),
+        ("tools", json!("commands")),
+    ] {
+        request[field] = value;
+    }
+    let by_person = |pair: &mut Pair, request: &Value| {
+        pair.service
+            .handle_request(PERSON, true, false, request, &mut pair.log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON))
+    };
+    let mut needs_all = request.clone();
+    needs_all["op"] = json!("work");
+    needs_all["key"] = json!("write");
+    needs_all.as_object_mut().unwrap().remove("tools");
+    let refusal = by_person(&mut pair, &needs_all);
+    assert_eq!(refusal["code"], "refused", "{refusal}");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .contains("needs the parent’s access"),
+        "{refusal}"
+    );
+    let receipt = by_person(&mut pair, &request);
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    let child = receipt["child"].as_str().unwrap().to_owned();
+    let mut working = Working {
+        parent: pair.caller.clone(),
+        pair,
+        child: child.clone(),
+    };
+    open(&mut working, &child, "reader", READS);
+    assert!(working.prompt_in(&child, 1).is_some());
+    working.pair.harness.push_event(HarnessEvent::TextChunk {
+        thread_id: child.clone(),
+        text: "Twelve pages".into(),
+    });
+    working.end(&child, 1);
+    let parent = working.parent.clone();
+    working.end(&parent, 1);
+    let results = working.prompt_in(&parent, 2).unwrap();
+    assert!(results.contains("Twelve pages"), "{results}");
+}

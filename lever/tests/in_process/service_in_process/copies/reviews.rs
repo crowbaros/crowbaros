@@ -1226,3 +1226,21 @@ fn review_targets_checks_copy_when_no_project_folders_remain() {
     assert_eq!(reply["reply"], "review-targets", "{reply}");
     assert_eq!(reply["targets"][0]["status"], "project-unavailable", "{reply}");
 }
+
+#[test]
+fn a_delegate_from_a_copy_reads_and_never_gets_the_parents_access() {
+    let mut env = CopyReviewEnv::new();
+    let request = json!({"op":"work","thread":env.parent,"turn":1,"key":"write","instance":"fake",
+        "model":"org/neon-8","effort":"high","brief":"Fix the copy."});
+    let refused = reply_for(&mut env.svc, &mut env.log, 1, &request);
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("needs the parent’s access"),
+        "{refused}"
+    );
+    let (child, _) = env.assign_review("read", "rev-read");
+    env.start_review_prompt(&child);
+}

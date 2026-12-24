@@ -1,8 +1,8 @@
 use super::thread_access::{has_full_access, within};
-use crate::factory::can_leave_out_commands;
-use crowbar_protocol::lever::{DelegateAccess, HarnessKind, is_known_mode};
+use crate::factory::{can_leave_out_commands, instances_share_modes};
+use crowbar_protocol::lever::{DelegateAccess, HarnessInstanceConfig, HarnessKind, is_known_mode};
 
-const UNCONFIRMED: &str =
+pub(super) const UNCONFIRMED: &str =
     "Lever can’t confirm the parent’s access in this folder. Check its mode in the parent thread, then try again.";
 const NEEDS_PARENT: &str = "This assignment needs the parent’s access, which Lever can’t give this harness here.";
 const UNMATCHED: &str = "Lever can’t match this harness to the parent’s access, so this delegate can only read.";
@@ -10,6 +10,8 @@ const FROM_COPY: &str = "A delegate from a project copy can only read for now.";
 const NO_LIMITED_SESSION: &str = "Lever can’t open a read-only session on this harness.";
 const ONLY_READS: &str = "This child can only read. Continue it as it is or start a fresh one.";
 const ASKS_OTHERWISE: &str = "This child’s mode and the parent’s differ in when they ask the person, so Lever can’t keep to both. Ask the person to change one, or start fresh.";
+const LESS_THAN_PARENT: &str =
+    "This child has less access than this thread. Continue it as it is or start a fresh one.";
 const HAS_PARENTS: &str = "This child has its parent’s access. Start a fresh one for less.";
 
 pub(super) struct Giver<'a> {
@@ -29,7 +31,7 @@ pub(super) fn give(
     same_harness: bool,
     child: HarnessKind,
     asked: Option<DelegateAccess>,
-    offer: Result<DelegateAccess, &'static str>,
+    offer: Result<DelegateAccess, &str>,
 ) -> Result<Given, String> {
     let giver = giver.filter(|giver| is_known_mode(giver.mode)).ok_or(UNCONFIRMED)?;
     let offer = offer.and_then(|best| {
@@ -65,7 +67,15 @@ pub(super) fn give(
     }
 }
 
-fn opened(child: HarnessKind, best: DelegateAccess, limit: DelegateAccess) -> Result<DelegateAccess, &'static str> {
+pub(super) fn same_harness(one: &HarnessInstanceConfig, other: &HarnessInstanceConfig) -> bool {
+    one.kind == other.kind && (one.id == other.id || instances_share_modes(one.kind))
+}
+
+pub(super) fn opened(
+    child: HarnessKind,
+    best: DelegateAccess,
+    limit: DelegateAccess,
+) -> Result<DelegateAccess, &'static str> {
     match limit {
         DelegateAccess::ReadOnly => Ok(best),
         limit if limit == best => Ok(limit),
@@ -95,26 +105,30 @@ pub(super) fn fits(parent: HarnessKind, ceiling: &str, same_harness: bool, acces
 
 pub(super) fn continued(saved: DelegateAccess, asked: Option<DelegateAccess>) -> Result<DelegateAccess, &'static str> {
     match asked {
+        Some(DelegateAccess::ReadOnly) if saved.limited() => Ok(saved),
         Some(asked) if asked != saved => Err(if saved.limited() { ONLY_READS } else { HAS_PARENTS }),
         _ => Ok(saved),
     }
 }
 
-pub(super) fn continued_mode(own: &str, held: String) -> Result<String, &'static str> {
-    if within(&held, own) {
-        Ok(held)
-    } else {
+pub(super) fn continued_mode(own: &str, held: String, needed: Option<&str>) -> Result<String, &'static str> {
+    if !within(&held, own) {
         Err(ASKS_OTHERWISE)
+    } else if needed.is_some_and(|parent| !within(parent, &held)) {
+        Err(LESS_THAN_PARENT)
+    } else {
+        Ok(held)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Given, Giver, continued, continued_mode, fits, give};
+    use super::{Given, Giver, continued, continued_mode, fits, give, same_harness};
     use crate::service::sides::limited;
     use crate::service::thread_access::{has_full_access, within};
     use crowbar_protocol::lever::{
-        AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DelegateAccess, HarnessKind, Review, WriteScope, is_known_mode,
+        AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DelegateAccess, HarnessInstanceConfig, HarnessKind, Review,
+        WriteScope, is_known_mode,
     };
 
     const KINDS: [HarnessKind; 5] = [
@@ -420,10 +434,11 @@ mod tests {
         for saved in DelegateAccess::ALL {
             assert_eq!(continued(saved, None), Ok(saved));
             for asked in DelegateAccess::ALL {
+                let kept = asked == saved || asked == DelegateAccess::ReadOnly && saved.limited();
                 assert_eq!(
                     continued(saved, Some(asked)).ok(),
-                    (asked == saved).then_some(saved),
-                    "{asked:?}"
+                    kept.then_some(saved),
+                    "{saved:?} {asked:?}"
                 );
             }
         }
@@ -441,7 +456,14 @@ mod tests {
                 for own in &own_words {
                     let held = limited(own, ceiling).unwrap();
                     let common = modes.iter().any(|mode| within(mode, own) && within(mode, ceiling));
-                    let mode = continued_mode(own, held);
+                    let whole = continued_mode(own, held.clone(), Some(ceiling));
+                    let mode = continued_mode(own, held, None);
+                    assert_eq!(
+                        whole.is_ok(),
+                        within(ceiling, own),
+                        "{parent:?} {ceiling} {own} {whole:?}"
+                    );
+                    assert!(whole.is_err() || whole == mode, "{whole:?} {mode:?}");
                     assert_eq!(mode.is_ok(), common, "{parent:?} {ceiling} {own} {mode:?}");
                     if let Ok(mode) = mode {
                         assert!(
@@ -452,8 +474,26 @@ mod tests {
                 }
                 for own in &modes {
                     if fits(parent, ceiling, false, DelegateAccess::Parent, own) {
-                        assert_eq!(continued_mode(own, own.clone()), Ok(own.clone()));
+                        assert_eq!(continued_mode(own, own.clone(), None), Ok(own.clone()));
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_generic_harnesses_match_only_as_the_same_instance() {
+        for one in KINDS {
+            for other in KINDS {
+                for (id, same_id) in [("one", true), ("two", false)] {
+                    let instance = |id: &str, kind| HarnessInstanceConfig {
+                        id: id.into(),
+                        kind,
+                        ..crate::factory::builtin_codex()
+                    };
+                    let same = same_harness(&instance("one", one), &instance(id, other));
+                    let expected = one == other && (same_id || one != HarnessKind::Acp);
+                    assert_eq!(same, expected, "{one:?} {other:?} {id}");
                 }
             }
         }

@@ -4,9 +4,10 @@ use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
-use crate::store::{AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
+use crate::store::{GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage, read_only};
 use crowbar_protocol::lever::{
-    DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskReport, TaskState,
+    Assignment, DelegateAccess, DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskKind,
+    TaskReport, TaskState,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -33,10 +34,91 @@ struct Submission {
     key: String,
     purpose: Option<String>,
     assignments: Vec<ReviewAssignment>,
-    research: Option<crate::store::Research>,
-    work: Option<crate::store::Work>,
+    research: Option<Research>,
+    work: Option<Work>,
     #[serde(default = "each_result")]
     report: TaskReport,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Research {
+    context: Option<String>,
+    reuse_child: Option<String>,
+    #[serde(default)]
+    collaborate: bool,
+    #[serde(default)]
+    inherit: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Work {
+    reuse_child: Option<String>,
+    #[serde(default)]
+    files: Vec<String>,
+}
+
+impl Submission {
+    fn group(self, thread: &str, turn: u64) -> Result<ReviewGroup, RequestOutcome> {
+        let alone = self.assignments.len() == 1;
+        let mut group = ReviewGroup {
+            kind: TaskKind::Review,
+            thread: thread.into(),
+            turn,
+            key: self.key,
+            purpose: self.purpose,
+            messages: false,
+            earlier_turns: false,
+            history: None,
+            report: self.report,
+            assignments: Vec::new(),
+            replaces: Vec::new(),
+        };
+        match (self.research, self.work) {
+            (None, None) => group.assignments = self.assignments.into_iter().map(read_only).collect(),
+            (Some(research), None) => {
+                if !alone && (!research.collaborate || research.reuse_child.is_some()) {
+                    return Err(bad_request(
+                        "Give one research assignment or opt into collaboration for a group. Reuse one child at a time.",
+                    ));
+                }
+                group.kind = TaskKind::Research;
+                group.messages = research.collaborate;
+                group.earlier_turns = research.inherit;
+                group.assignments = self
+                    .assignments
+                    .into_iter()
+                    .map(|choice| Assignment {
+                        context: research.context.clone(),
+                        continue_child: research.reuse_child.clone(),
+                        ..read_only(choice)
+                    })
+                    .collect();
+            }
+            (None, Some(work)) => {
+                if !alone && work.reuse_child.is_some() {
+                    return Err(bad_request("Reuse one child at a time."));
+                }
+                group.kind = TaskKind::Work;
+                group.assignments = self
+                    .assignments
+                    .into_iter()
+                    .map(|choice| {
+                        let parents = work.reuse_child.is_none().then_some(DelegateAccess::Parent);
+                        Assignment {
+                            access: choice.tools.map(DelegateAccess::from).or(parents),
+                            continue_child: work.reuse_child.clone(),
+                            files: work.files.clone(),
+                            ..read_only(choice)
+                        }
+                    })
+                    .collect();
+            }
+            (Some(_), Some(_)) => return Err(bad_request("Choose one kind of assignment.")),
+        }
+        Ok(group)
+    }
 }
 
 fn each_result() -> TaskReport {
@@ -72,7 +154,7 @@ pub(super) enum ReviewAsk {
     },
 }
 
-fn proposed_targets(assignments: &[ReviewAssignment]) -> String {
+fn proposed_targets(assignments: &[Assignment]) -> String {
     let targets = assignments
         .iter()
         .map(|a| format!("{} · {} · {}", a.instance, a.model, a.effort))
@@ -212,46 +294,24 @@ impl Service {
                 {
                     return Err(bad_request("Give assignments as a list of objects."));
                 }
-                let Submission {
-                    key,
-                    purpose,
-                    assignments,
-                    research,
-                    work,
-                    report,
-                } = serde_json::from_value(args).map_err(|_| {
+                let submission: Submission = serde_json::from_value(args).map_err(|_| {
                     bad_request(
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
                     )
                 })?;
-                if matches!(report, TaskReport::Other(_)) {
+                if matches!(submission.report, TaskReport::Other(_)) {
                     return Err(bad_request(
                         "Choose each or group for report, or omit it to hear each result.",
                     ));
                 }
-                let mut request = ReviewGroup {
-                    report,
-                    thread: thread.into(),
-                    turn,
-                    key,
-                    purpose,
-                    assignments,
-                    replaces: approval.map_or_default(|approval| approval.replaces),
-                    assignment: match (research, work) {
-                        (Some(options), None) => AssignmentKind::Research(options),
-                        (None, Some(options)) => AssignmentKind::Work(options),
-                        (None, None) => AssignmentKind::Review,
-                        _ => return Err(bad_request("Choose one kind of assignment.")),
-                    },
-                };
+                let mut request = submission.group(thread, turn)?;
+                request.replaces = approval.map_or_default(|approval| approval.replaces);
                 super::super::decode::validate_review(&request)?;
                 self.admit_review(&request)?;
                 if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
                     return Err(bad_request("Keep private input and shares out of assignments."));
                 }
-                if let crate::store::AssignmentKind::Research(research) = &mut request.assignment
-                    && research.inherit
-                {
+                if request.earlier_turns {
                     let history = self
                         .recorded()
                         .research_history(thread, turn)
@@ -259,7 +319,7 @@ impl Service {
                     if !super::super::requests::task_scope(self.secret_files(), thread, &history) {
                         return Err(bad_request("Choose text without private input instead."));
                     }
-                    research.history = Some(crate::format::escape_prompt_json(&history.to_string()));
+                    request.history = Some(crate::format::escape_prompt_json(&history.to_string()));
                     super::super::decode::validate_review(&request)?;
                 }
                 ReviewTool::Give(request)
@@ -377,7 +437,11 @@ impl Service {
             return ReviewAsk::No;
         };
         let ask = self.assignment_ask(thread, request);
-        if !request.is_work() {
+        if request
+            .assignments
+            .iter()
+            .all(|choice| choice.access.is_some_and(DelegateAccess::limited))
+        {
             return ask;
         }
         let (mode, detail) = self.work_detail(thread, request);
@@ -468,40 +532,38 @@ impl Service {
     fn work_detail(&self, thread: &str, request: &ReviewGroup) -> (String, String) {
         let meta = self.recorded().meta(thread).ok().flatten();
         let mode = meta.as_ref().map_or("", |meta| meta.mode.as_str());
-        let access = crowbar_protocol::lever::mode_name(mode, &[]);
+        let parents = crowbar_protocol::lever::mode_name(mode, &[]);
         let folder = meta.as_ref().map_or("", |meta| meta.cwd.as_str());
-        let mut detail = request
+        let details: Vec<_> = request
             .assignments
             .iter()
             .map(|choice| {
                 let name = self
                     .instance_config(&choice.instance)
                     .map_or(choice.instance.as_str(), |instance| instance.name.as_str());
-                format!(
+                let access = choice
+                    .access
+                    .filter(|access| access.limited())
+                    .map_or(parents.as_str(), |access| access.label());
+                let mut detail = format!(
                     "{name} · {} · {}\n{folder}\nAccess: {access}\n\n{}",
                     choice.model, choice.effort, choice.brief
-                )
+                );
+                for (label, text) in [("Done when", &choice.done_when), ("Stop when", &choice.stop_when)] {
+                    if let Some(text) = text {
+                        let _ = write!(detail, "\n\n{label}: {text}");
+                    }
+                }
+                if !choice.files.is_empty() {
+                    let _ = write!(detail, "\n\nExpected to change: {}", choice.files.join(", "));
+                }
+                if let Some(child) = &choice.continue_child {
+                    let _ = write!(detail, "\n\nContinues child {child}");
+                }
+                detail
             })
-            .collect::<String>();
-        for (label, text) in request
-            .assignments
-            .iter()
-            .flat_map(|choice| [("Done when", &choice.done_when), ("Stop when", &choice.stop_when)])
-        {
-            if let Some(text) = text {
-                let _ = write!(detail, "\n\n{label}: {text}");
-            }
-        }
-        if !request.expected_files().is_empty() {
-            let _ = write!(
-                detail,
-                "\n\nExpected to change: {}",
-                request.expected_files().join(", ")
-            );
-        }
-        if let Some(child) = request.reuse_child() {
-            let _ = write!(detail, "\n\nContinues child {child}");
-        }
+            .collect();
+        let detail = details.join("\n\n");
         (mode.to_owned(), detail)
     }
 

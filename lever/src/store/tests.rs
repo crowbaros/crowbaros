@@ -3505,17 +3505,23 @@ fn check_interrupted_group_recovery(version: u32) {
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = ReviewGroup {
+        kind: crowbar_protocol::lever::TaskKind::Review,
+        messages: false,
+        earlier_turns: false,
+        history: None,
         report: crowbar_protocol::lever::TaskReport::Each,
-        assignment: AssignmentKind::Review,
         thread: "parent".into(),
         turn: 1,
         key: "check".into(),
         purpose: None,
         assignments: ["one", "two", "three"]
             .into_iter()
-            .map(|instance| crowbar_protocol::lever::ReviewAssignment {
-                tools: None,
+            .map(|instance| crowbar_protocol::lever::Assignment {
+                access: Some(crowbar_protocol::lever::DelegateAccess::ReadOnly),
                 purpose: None,
+                continue_child: None,
+                context: None,
+                files: Vec::new(),
                 instance: instance.into(),
                 model: "selected".into(),
                 effort: "high".into(),
@@ -3526,13 +3532,18 @@ fn check_interrupted_group_recovery(version: u32) {
             .collect(),
         replaces: Vec::new(),
     };
-    let launch = |name: &str| ReviewPlan::Launch {
-        tools: crowbar_protocol::lever::ReviewTools::FilesOnly,
+    let launch = |name: &str| ReviewPlan::Limited {
+        access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
+        session_id: None,
         continuation_key: None,
         child: name.into(),
         name: name.into(),
     };
-    let plans = [launch("one"), ReviewPlan::Refused("Unavailable"), launch("three")];
+    let refused = ReviewPlan::Refused {
+        access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
+        reason: "Unavailable".into(),
+    };
+    let plans = [launch("one"), refused, launch("three")];
     let folder = crate::store::ReviewFolder {
         cwd: "/tmp".into(),
         identity: "1:2".into(),
@@ -3540,15 +3551,15 @@ fn check_interrupted_group_recovery(version: u32) {
     let (receipt, tasks) = store.begin_review(&request, &folder, &plans, true, 12).unwrap();
     assert_eq!(tasks.len(), 3);
     assert_eq!(
-        store.review_session("one", "one").unwrap().unwrap().tools,
-        Some(crowbar_protocol::lever::ReviewTools::FilesOnly)
+        store.review_session("one", "one").unwrap().unwrap().access,
+        crowbar_protocol::lever::DelegateAccess::FilesOnly
     );
     assert_eq!(
         store
             .conn
             .query_row("SELECT request_hash FROM task_groups", [], |r| r.get::<_, String>(0))
             .unwrap(),
-        "ad980d66a91b28409e50973a286356310b02d571bcf3b26fac4ce4b390a97bbb"
+        "e428ba92e878d7955fda4fb6a814e035ee60115a74bece9de2a107e26decfbea"
     );
     store.conn.execute("UPDATE task_groups SET report='group'", []).unwrap();
     store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();
@@ -3581,7 +3592,10 @@ fn check_interrupted_group_recovery(version: u32) {
     };
     for now in [14, 15] {
         let store = Store::open(&path, now).unwrap();
-        assert_eq!(store.review_session("one", "one").unwrap().unwrap().tools, None);
+        assert_eq!(
+            store.review_session("one", "one").unwrap().unwrap().access,
+            crowbar_protocol::lever::DelegateAccess::ReadOnly
+        );
         assert_eq!(store.prior_review(&request).unwrap().unwrap(), (receipt.clone(), true));
         assert!(
             store

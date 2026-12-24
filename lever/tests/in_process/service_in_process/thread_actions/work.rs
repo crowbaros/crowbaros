@@ -2,6 +2,7 @@ mod notes;
 
 use super::*;
 
+mod groups;
 mod overlaps;
 mod starts;
 
@@ -21,8 +22,8 @@ fn person(pair: &mut Pair, request: &Value) -> Value {
         .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON))
 }
 
-fn offer_models(pair: &mut Pair) {
-    let read = json!({"op":"models","instance":"fake","cwd":pair.project});
+fn offer_models(pair: &mut Pair, instance: &str) {
+    let read = json!({"op":"models","instance":instance,"cwd":pair.project});
     pair.service.handle_request(3, true, false, &read, &mut pair.log);
     pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
     pair.selected(HarnessEvent::Initialized);
@@ -32,7 +33,7 @@ fn offer_models(pair: &mut Pair) {
 
 fn parent(mode: &str) -> Pair {
     let mut pair = Pair::new(mode);
-    offer_models(&mut pair);
+    offer_models(&mut pair, "fake");
     pair.harness.take_calls();
     pair
 }
@@ -517,7 +518,7 @@ fn a_child_cannot_give_work_reach_other_threads_or_change_the_project() {
 }
 
 #[test]
-fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_no_work() {
+fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_its_own_access() {
     let mut pair = parent("ask-first");
     let call = give(&pair, "one", None);
     let card = asked(&mut pair, &call);
@@ -541,7 +542,10 @@ fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_no_work() {
 
     let mut pair = parent("plan");
     let call = tool(&pair, "main", "review_targets", json!({"work":true}));
-    refused(&pair.response(&call), "can’t change files now");
+    let targets = pair.response(&call);
+    let targets: Value = serde_json::from_str(targets["text"].as_str().unwrap()).unwrap();
+    assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
+    assert_eq!(targets["targets"][0]["capabilities"]["project_writes"], false);
     let request = json!({"op":"work","thread":pair.caller,"turn":1,"key":"k","instance":"fake","model":MODEL,"effort":"high","brief":"Fix it"});
     assert_eq!(person(&mut pair, &request)["code"], "unsupported");
     let reply = pair
@@ -549,8 +553,14 @@ fn a_limited_parent_asks_the_person_first_and_a_planning_one_gives_no_work() {
         .handle_request(PERSON, true, false, &request, &mut pair.log)
         .reply
         .unwrap_or_else(|| project_reply(&mut pair.service, &mut pair.log, PERSON));
-    assert_eq!(reply["code"], "refused", "{reply}");
-    assert_eq!(children(&pair), 0);
+    assert_eq!(reply["reply"], "work-accepted", "{reply}");
+    let mut planning = Working {
+        parent: pair.caller.clone(),
+        pair,
+        child: reply["child"].as_str().unwrap().to_owned(),
+    };
+    assert_eq!(planning.mode(), "plan");
+    assert!(planning.open(1, "plan").is_some());
 }
 
 #[test]
@@ -665,7 +675,7 @@ fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() 
     let mut working = Working::new("full-access");
     let child = working.child.clone();
     let busy = give(&working.pair, "two", Some(&child));
-    refused(&working.pair.response(&busy), "idle work child");
+    refused(&working.pair.response(&busy), "This child is busy");
     working.end(&child, 1);
     let again = give(&working.pair, "three", Some(&child));
     assert_eq!(accepted(&working.pair.response(&again)), child);
@@ -680,7 +690,7 @@ fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() 
         json!({"key":"four","research":{"reuse_child":child},"assignments":[
             {"instance":"fake","model":MODEL,"effort":"high","brief":"Read it"}]}),
     );
-    assert_eq!(working.pair.response(&research)["ok"], false);
+    refused(&working.pair.response(&research), "has its parent’s access");
     working
         .pair
         .db
@@ -689,8 +699,13 @@ fn a_correction_goes_to_the_same_child_and_never_turns_a_reader_into_a_writer() 
             [&child],
         )
         .unwrap();
-    let reader = give(&working.pair, "five", Some(&child));
-    refused(&working.pair.response(&reader), "idle work child");
+    let mut reader = give(&working.pair, "five", Some(&child));
+    assert_eq!(working.pair.response(&reader)["ok"], false);
+    reader["arguments"]["key"] = json!("six");
+    reader["arguments"]["work"]["files"] = json!(["chapter-two.md"]);
+    assert_eq!(working.pair.response(&reader)["ok"], false);
+    let turns = "SELECT CAST(count(*) AS TEXT) FROM turns WHERE thread_id=?1";
+    assert_eq!(working.text(turns, &child), "2");
 }
 
 #[test]
@@ -707,19 +722,17 @@ fn an_independent_child_keeps_its_access_when_the_parent_gets_less() {
 }
 
 #[test]
-fn only_one_kind_and_one_child_can_be_chosen_for_work() {
+fn only_one_kind_can_be_chosen_and_one_child_continued_for_work() {
     let mut pair = parent("full-access");
     let one = json!({"instance":"fake","model":MODEL,"effort":"high","brief":"Fix it"});
-    let mut tools = one.clone();
-    tools["tools"] = json!("commands");
     for (index, arguments) in [
         json!({"work":{},"research":{},"assignments":[one]}),
         json!({"work":{},"desktop":{},"assignments":[one]}),
         json!({"work":true,"assignments":[one]}),
         json!({"work":{"access":"full-access"},"assignments":[one]}),
         json!({"work":{"reuse_child":7},"assignments":[one]}),
-        json!({"work":{},"assignments":[one, one]}),
-        json!({"work":{},"assignments":[tools]}),
+        json!({"work":{"reuse_child":"t-1"},"assignments":[one, one]}),
+        json!({"work":{},"assignments":[one, one, one, one]}),
     ]
     .into_iter()
     .enumerate()

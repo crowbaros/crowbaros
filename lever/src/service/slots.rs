@@ -2524,7 +2524,7 @@ mod tests {
         ManagedHarness {
             review: review.then(|| ReviewSession {
                 collaborate: false,
-                tools: None,
+                access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
                 cwd: "/tmp".into(),
                 model: "m".into(),
                 effort: "high".into(),

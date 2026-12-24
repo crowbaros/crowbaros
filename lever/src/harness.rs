@@ -137,7 +137,7 @@ pub struct LaunchSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewSession {
     pub collaborate: bool,
-    pub tools: Option<crowbar_protocol::lever::ReviewTools>,
+    pub access: crowbar_protocol::lever::DelegateAccess,
     pub cwd: String,
     pub model: String,
     pub effort: String,

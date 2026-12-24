@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_protocol::lever::{DelegateAccess, ReviewRequest, ReviewTools, TaskKind};
+use crowbar_protocol::lever::{DelegateAccess, ReviewRequest, TaskKind};
 use rusqlite::Connection;
 
 pub(super) fn task() -> ReviewRequest {
@@ -22,11 +22,12 @@ pub(super) fn launch(store: &Store, request: &ReviewGroup, child: &str) -> Strin
         cwd: "/tmp".into(),
         identity: "1:2".into(),
     };
-    let launch = ReviewPlan::Launch {
-        tools: crowbar_protocol::lever::ReviewTools::Commands,
+    let launch = ReviewPlan::Limited {
+        access: DelegateAccess::Commands,
         child: child.into(),
         name: "Example".into(),
         continuation_key: Some("store".into()),
+        session_id: None,
     };
     let (_, tasks) = store.begin_review(request, &folder, &[launch], true, 12).unwrap();
     tasks[0].id.clone()
@@ -43,12 +44,15 @@ pub(super) fn saved_desktop(store: &Store, child: &str) -> String {
 
 #[test]
 fn a_saved_desktop_task_opens_only_as_a_read_only_session_whatever_was_saved_of_its_tools() {
-    for (tools, named) in [
+    for (tools, access) in [
         (
             "UPDATE threads SET review_tools='commands' WHERE id=?1",
-            Some(ReviewTools::Commands),
+            DelegateAccess::Commands,
         ),
-        ("UPDATE threads SET review_tools=NULL WHERE id=?1", None),
+        (
+            "UPDATE threads SET review_tools=NULL WHERE id=?1",
+            DelegateAccess::ReadOnly,
+        ),
     ] {
         for promoted in [false, true] {
             let store = store_in_temp("desktop");
@@ -67,12 +71,11 @@ fn a_saved_desktop_task_opens_only_as_a_read_only_session_whatever_was_saved_of_
             drop(earlier);
             let store = Store::open(&path, 20).unwrap();
             let session = store.review_session("child", "work").unwrap().unwrap();
-            assert_eq!((session.tools, session.collaborate), (named, false));
+            assert_eq!((session.access, session.collaborate), (access, false));
             assert!(store.work_link("child").unwrap().is_none());
             let parent = store.task_parent("child").unwrap().unwrap();
             assert_eq!((parent.kind, parent.independent), (TaskKind::Desktop, promoted));
             let (_, task) = store.task_for_child("child").unwrap().unwrap();
-            let access = named.map_or(DelegateAccess::ReadOnly, DelegateAccess::from);
             assert_eq!((parent.access, task.access), (access, access));
             store.close().unwrap();
             std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -99,7 +102,7 @@ fn an_upgrade_keeps_the_kind_of_each_saved_task_and_what_it_may_do() {
             let mut request: ReviewGroup = task().into();
             request.key = kind.into();
             if kind == "research" {
-                request.assignment = AssignmentKind::Research(Research::default());
+                request.kind = TaskKind::Research;
             }
             launch(&store, &request, kind);
         }

@@ -1286,7 +1286,7 @@ fn review_harness() -> AcpHarness {
         "t".into(),
         crate::harness::ReviewSession {
             collaborate: false,
-            tools: None,
+            access: crowbar_protocol::lever::DelegateAccess::ReadOnly,
             cwd: "/tmp".into(),
             model: "example".into(),
             effort: "high".into(),

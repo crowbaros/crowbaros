@@ -7,8 +7,8 @@
 use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
-    ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
-    MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES,
+    ClientRequest, DelegateAccess, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire,
+    LastPick, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES,
     NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
     SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendRetry, SendShare, Switches, TitleModel,
     TurnDelegate, TurnText,
@@ -497,49 +497,47 @@ pub(super) fn research_fields(value: &Value) -> bool {
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
-    if review.is_work() && (review.assignments.len() != 1 || review.assignments.iter().any(|a| a.tools.is_some())) {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Give one work task at a time and omit tools. The child works with the parent’s access.",
-        ));
-    }
-    if review.is_work() && review.reuse_child().is_some_and(|child| !valid(child, 128)) {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Give the child thread ID or omit reuse_child to start fresh.",
-        ));
-    }
+    let invalid = |message: &str| Err(error_outcome(ErrorCode::InvalidRequest, message));
     let named = |file: &String| {
         valid(file, MAX_EXPECTED_FILE_BYTES)
             && std::path::Path::new(file)
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))
     };
-    let expected = review.expected_files();
-    if expected.len() > MAX_EXPECTED_FILES || !expected.iter().all(named) {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Give files as up to 32 paths inside this thread’s folder, such as src/main.rs or docs. Omit it when you don’t know.",
-        ));
+    if review.earlier_turns && !review.messages {
+        return invalid(
+            "Earlier turns go only to delegates that exchange messages. Turn messages on or choose text for context.",
+        );
     }
-    if let Some(research) = review.research() {
-        if (review.assignments.len() != 1 && (!research.collaborate || research.reuse_child.is_some()))
-            || (research.inherit && (!research.collaborate || research.context.is_some()))
-            || research
-                .context
-                .as_ref()
-                .is_some_and(|context| !text(context, MAX_ASSIGNMENT_BYTES))
-        {
-            return Err(error_outcome(
-                ErrorCode::InvalidRequest,
-                "Give one research assignment or opt into collaboration for a group. Reuse one child at a time. Choose selected text or earlier turns for context.",
-            ));
+    let mut continued = std::collections::HashSet::new();
+    for choice in &review.assignments {
+        if review.earlier_turns && choice.context.is_some() {
+            return invalid("Choose selected text or earlier turns for context, not both.");
         }
-        if research.reuse_child.as_deref().is_some_and(|child| !valid(child, 128)) {
-            return Err(error_outcome(
-                ErrorCode::InvalidRequest,
-                "Give the child thread ID or omit reuse_child to start fresh.",
-            ));
+        if choice
+            .context
+            .as_ref()
+            .is_some_and(|context| !text(context, MAX_ASSIGNMENT_BYTES))
+        {
+            return invalid("Give context as nonempty text of up to 64 KiB, or omit it.");
+        }
+        if let Some(child) = &choice.continue_child {
+            if !valid(child, 128) {
+                return invalid("Give the child thread ID or omit reuse_child to start fresh.");
+            }
+            if !continued.insert(child) {
+                return invalid("Give each child one assignment at a time.");
+            }
+        }
+        if choice.files.len() > MAX_EXPECTED_FILES || !choice.files.iter().all(named) {
+            return invalid(
+                "Give files as up to 32 paths inside this thread’s folder, such as src/main.rs or docs. Omit it when you don’t know.",
+            );
+        }
+        if !choice.files.is_empty() && choice.access.is_some_and(DelegateAccess::limited) {
+            return invalid(
+                "This assignment names files to change but asks for read-only access. Leave out one of them.",
+            );
         }
     }
     let max = crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS;

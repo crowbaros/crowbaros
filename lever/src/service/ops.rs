@@ -4213,12 +4213,7 @@ impl Service {
             );
         };
         let by_person = matches!(requester, ReviewRequester::Person);
-        let planned = if check.request.is_work() {
-            self.plan_work(&check, requester, &parent, result, folder)
-        } else {
-            self.plan_reviews(&mut check, requester, &parent, result, folder)
-        };
-        let (plans, catalog_folder) = match planned {
+        let (plans, catalog_folder) = match self.plan_delegates(&mut check, requester, &parent, result, folder) {
             Ok(ReviewPlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
             Ok(ReviewPlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
@@ -4226,29 +4221,24 @@ impl Service {
         let request = &check.request;
         let mut launches = Vec::new();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
-            let (child, name, existing_session_id) = match plan {
-                ReviewPlan::Launch { child, name, .. } => (child, name, None),
-                ReviewPlan::Resume {
+            let (child, name, existing_session_id, mode, access) = match plan {
+                ReviewPlan::Limited {
                     child,
                     name,
                     session_id,
                     ..
-                } => (child, name, Some(session_id.clone())),
-                ReviewPlan::Work {
+                } => (child, name, session_id, REVIEW_ACCESS.id(), Some(REVIEW_ACCESS.id())),
+                ReviewPlan::Parent {
                     child,
                     name,
+                    mode,
                     session_id,
                     ..
-                } => (child, name, session_id.clone()),
-                ReviewPlan::Refused(_) => continue,
-            };
-            let Some(given) = plan.access() else { continue };
-            let (mode, access) = match plan {
-                ReviewPlan::Work { mode, .. } => match self.work_access(&request.thread, &choice.instance, mode) {
-                    Ok(access) => (mode.clone(), access),
+                } => match self.work_access(&request.thread, &choice.instance, mode) {
+                    Ok(access) => (child, name, session_id, mode.clone(), access),
                     Err(outcome) => return outcome,
                 },
-                _ => (REVIEW_ACCESS.id(), Some(REVIEW_ACCESS.id())),
+                ReviewPlan::Refused { .. } => continue,
             };
             let mut message = match SendRequest::to_thread(child, &request.prompt(choice)) {
                 Ok(message) => message,
@@ -4258,8 +4248,8 @@ impl Service {
             message.catalog_folder = catalog_folder;
             let target = SendTarget {
                 new_thread: existing_session_id.is_none(),
-                mode_changed: request.is_work() && existing_session_id.is_some(),
-                existing_session_id,
+                mode_changed: !plan.access().limited() && existing_session_id.is_some(),
+                existing_session_id: existing_session_id.clone(),
                 effort_required: true,
                 mode,
                 ..SendTarget::read_only(
@@ -4271,7 +4261,7 @@ impl Service {
                     &choice.effort,
                 )
             };
-            launches.push((target, message, access, given));
+            launches.push((target, message, access, plan.access()));
         }
         let started_at = unix_now();
         let super::record::RecordedReviews {

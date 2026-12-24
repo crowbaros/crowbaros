@@ -1,8 +1,8 @@
 use super::super::thread_access;
 use super::super::turns::{TurnDispatch, WorkingTurn};
 use super::{
-    FolderFingerprint, ProjectCheck, ProjectResult, RequestOutcome, ReviewChoice, ReviewFolder, ReviewFolders,
-    ReviewUse, Service, ThreadMeta, factory, refused, require_capacity, storage,
+    FolderFingerprint, ProjectCheck, ProjectResult, RequestOutcome, ReviewFolder, ReviewFolders, ReviewUse, Service,
+    ThreadMeta, factory, refused, require_capacity, storage,
 };
 use crate::store::{RecoveryPlan, RecoveryTurn};
 use crowbar_protocol::lever::RecoverTasks;
@@ -284,23 +284,8 @@ impl Service {
         let mut names = Vec::new();
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;
-            let tools = self
-                .recorded()
-                .review_session(&saved.child.thread, &saved.instance)
-                .map_err(storage)?
-                .and_then(|session| session.tools);
-            let choice = self
-                .review_choice(&saved.instance, &saved.model, &saved.effort, tools, directory, &limits)
-                .map_err(|status| refused(status.label()))?;
-            match choice {
-                ReviewChoice::Available(name, offered) if tools.is_none_or(|saved| saved == offered) => {
-                    names.push(name);
-                }
-                ReviewChoice::Available(_, _) | ReviewChoice::MissingTools(_) => {
-                    return Err(refused(crate::harness::review_failure::CHANGED));
-                }
-                ReviewChoice::Unavailable(reason) => return Err(refused(reason)),
-            }
+            let choice = (saved.instance.as_str(), saved.model.as_str(), saved.effort.as_str());
+            names.push(self.limited_choice(choice, saved.access, directory, &limits)?);
         }
         Ok(CheckedRecovery {
             plan,

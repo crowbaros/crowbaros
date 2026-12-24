@@ -8,9 +8,8 @@ use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
-    DelegateAccess, MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember,
-    ReviewMembers, ReviewReceipt, ReviewTools, ReviewTurn, TaskChild, TaskKind, TaskReport, TaskState, TaskSummary,
-    TurnDelegate,
+    Assignment, DelegateAccess, MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewMember, ReviewMembers,
+    ReviewReceipt, ReviewTurn, TaskChild, TaskKind, TaskReport, TaskState, TaskSummary, TurnDelegate,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -52,75 +51,9 @@ fn standing_choices_of(columns: &str) -> String {
     )
 }
 
-fn request_hash(request: &ReviewGroup) -> String {
-    let mut hash = Sha256::new();
-    if let crate::store::AssignmentKind::Work(work) = &request.assignment {
-        hash.update(b"work");
-        if let Some(child) = &work.reuse_child {
-            hash.update((child.len() as u64).to_le_bytes());
-            hash.update(child);
-        }
-        for file in &work.files {
-            hash.update(b"file");
-            hash.update((file.len() as u64).to_le_bytes());
-            hash.update(file);
-        }
-    }
-    if let Some(research) = request.research() {
-        hash.update(b"research");
-        if research.collaborate {
-            hash.update(b"collaboration");
-            hash.update([u8::from(research.inherit)]);
-        }
-        let context = research.context.as_deref().unwrap_or_default();
-        hash.update((context.len() as u64).to_le_bytes());
-        hash.update(context);
-        if let Some(child) = &research.reuse_child {
-            hash.update(b"reuse child");
-            hash.update((child.len() as u64).to_le_bytes());
-            hash.update(child);
-        }
-    }
-    if request.report != TaskReport::Each {
-        hash.update(b"report");
-        hash.update(request.report.as_str());
-    }
-    let named = request.purpose.is_some() || request.assignments.iter().any(|a| a.purpose.is_some());
-    if named {
-        hash.update(b"review purposes");
-    }
-    let conditions = request.assignments.iter().any(ReviewAssignment::has_conditions);
-    if conditions {
-        hash.update(b"assignment conditions");
-    }
-    let tools = request.assignments.iter().any(|a| a.tools.is_some());
-    if tools {
-        hash.update(b"assignment tools");
-    }
-    let mut field = |value: &str| {
-        hash.update((value.len() as u64).to_le_bytes());
-        hash.update(value);
-    };
-    for choice in &request.assignments {
-        field(&choice.instance);
-        field(&choice.model);
-        field(&choice.effort);
-        field(&choice.brief);
-        if tools {
-            field(choice.tools.map_or("", ReviewTools::id));
-        }
-        if conditions {
-            field(choice.done_when.as_deref().unwrap_or_default());
-            field(choice.stop_when.as_deref().unwrap_or_default());
-        }
-    }
-    if named {
-        field(request.purpose.as_deref().unwrap_or_default());
-        for choice in &request.assignments {
-            field(choice.purpose.as_deref().unwrap_or_default());
-        }
-    }
-    format!("{:x}", hash.finalize())
+fn request_hash(request: &ReviewGroup) -> Result<String, String> {
+    let options = serde_json::to_vec(request).map_err(|e| format!("could not read the request: {e}"))?;
+    Ok(format!("{:x}", Sha256::digest(options)))
 }
 
 fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> ReviewReceipt {
@@ -297,7 +230,7 @@ impl Store {
             return Ok(None);
         };
         let tasks = self.group_tasks(&request.thread, &group)?;
-        Ok(Some((receipt(request, group, &tasks), hash == request_hash(request))))
+        Ok(Some((receipt(request, group, &tasks), hash == request_hash(request)?)))
     }
 
     pub(crate) fn turn_has_other_review(&self, thread: &str, turn: u64, key: &str) -> Result<bool, String> {
@@ -570,7 +503,7 @@ impl Store {
                         row.get::<_, String>(0)?,
                         ReviewSession {
                             collaborate: row.get(6)?,
-                            tools: limited_to(row)?.tools(),
+                            access: limited_to(row)?,
                             model: row.get(1)?,
                             effort: row.get(2)?,
                             cwd: row.get(3)?,
@@ -603,12 +536,10 @@ impl Store {
     pub(crate) fn research_session(
         &self,
         request: &ReviewGroup,
+        choice: &Assignment,
         folder: &ReviewFolder,
         continuation_key: &str,
     ) -> Result<Option<String>, String> {
-        let (Some(child), [choice]) = (request.reuse_child(), request.assignments.as_slice()) else {
-            return Ok(None);
-        };
         self.conn.query_row(
             "SELECT c.harness_session_id FROM threads c
              JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
@@ -626,15 +557,17 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=c.id AND state IN ('queued','steering','confirming'))
                AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=c.id AND state='waiting')
                AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')",
-            params![child,request.thread,folder.cwd,choice.instance,continuation_key,choice.model,choice.effort,REVIEW_ACCESS.id(),folder.identity,request.collaborating()],
+            params![choice.continue_child,request.thread,folder.cwd,choice.instance,continuation_key,choice.model,choice.effort,REVIEW_ACCESS.id(),folder.identity,request.messages],
             |row| row.get(0)
         ).optional().map_err(|e| format!("could not check the child's session: {e}"))
     }
 
-    pub(crate) fn work_session(&self, request: &ReviewGroup, folder: &ReviewFolder) -> Result<Option<String>, String> {
-        let (Some(child), [choice]) = (request.reuse_child(), request.assignments.as_slice()) else {
-            return Ok(None);
-        };
+    pub(crate) fn work_session(
+        &self,
+        parent: &str,
+        choice: &Assignment,
+        folder: &ReviewFolder,
+    ) -> Result<Option<String>, String> {
         self.conn
             .query_row(
                 "SELECT c.harness_session_id FROM threads c
@@ -651,8 +584,8 @@ impl Store {
                    AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=c.id AND state='waiting')
                    AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')",
                 params![
-                    child,
-                    request.thread,
+                    choice.continue_child,
+                    parent,
                     folder.cwd,
                     folder.identity,
                     choice.instance,
@@ -675,7 +608,10 @@ impl Store {
     ) -> Result<(ReviewReceipt, Vec<TaskSummary>), String> {
         let cwd = folder.cwd.as_str();
         let group = format!("g-{}", sys::random_hex(12));
-        let count = plans.iter().filter(|p| !matches!(p, ReviewPlan::Refused(_))).count();
+        let count = plans
+            .iter()
+            .filter(|p| !matches!(p, ReviewPlan::Refused { .. }))
+            .count();
         self.all_or_none("record the review", || {
             if count == 0
                 || plans.len() != request.assignments.len()
@@ -701,10 +637,10 @@ impl Store {
                     )
                     .map_err(|e| format!("could not record which chosen target this replaces: {e}"))?;
             }
-            let kind = if plans.iter().any(|plan| matches!(plan, ReviewPlan::Work { .. })) {
-                TaskKind::Work
+            let kind = if plans.iter().any(|plan| matches!(plan, ReviewPlan::Parent { .. })) {
+                &TaskKind::Work
             } else {
-                request.kind()
+                &request.kind
             };
             self.conn
                 .execute(
@@ -717,7 +653,7 @@ impl Store {
                         request.thread,
                         request.turn as i64,
                         request.key,
-                        request_hash(request),
+                        request_hash(request)?,
                         now,
                         request.purpose,
                         kind.as_str(),
@@ -726,7 +662,7 @@ impl Store {
                     ],
                 )
                 .map_err(|e| format!("could not save the review group: {e}"))?;
-            if request.collaborating() {
+            if request.messages {
                 self.conn
                     .execute("INSERT INTO task_discussions (group_id) VALUES (?1)", [&group])
                     .map_err(|e| format!("could not start the task discussion: {e}"))?;
@@ -734,85 +670,70 @@ impl Store {
             for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
                 let id = format!("task-{}", sys::random_hex(12));
                 let mode = match plan {
-                    ReviewPlan::Work { mode, .. } => mode.clone(),
+                    ReviewPlan::Parent { mode, .. } => mode.clone(),
                     _ => REVIEW_ACCESS.id(),
                 };
-                let (state, child, turn, ended, error) = match plan {
-                    ReviewPlan::Launch {
+                let taken = "This child can no longer take the assignment.";
+                let (child, name) = match plan {
+                    ReviewPlan::Limited {
                         child,
                         name,
-                        continuation_key,
-                        ..
-                    } => {
-                        if request.reuse_child().is_some() {
-                            return Err("The selected child cannot be replaced by a new one.".into());
-                        }
-                        let title = choice
-                            .purpose
-                            .clone()
-                            .unwrap_or_else(|| format!("{} with {name}", request.kind().label()));
-                        let thread = NewThread {
-                            project: None,
-                            title: &title,
-                            cwd,
-                            harness_instance: Some(&choice.instance),
-                            harness_name: Some(name),
-                            mode: &mode,
-                        };
-                        self.create_thread(child, &thread, now)?;
-                        if let Some(key) = continuation_key {
-                            self.set_thread_session_continuation_key(child, Some(key))?;
-                        }
-                        self.set_thread_model(child, &choice.model, now)?;
-                        self.set_thread_effort(child, Some(&choice.effort), now)?;
-                        let turn =
-                            self.create_turn(child, &request.prompt(choice), None, Some(TurnOrigin::Assignment), now)?;
-                        ("working", Some(child), Some(turn as i64), None, None)
-                    }
-                    ReviewPlan::Resume {
                         access,
-                        child,
-                        session_id,
                         continuation_key,
-                        ..
+                        session_id,
                     } => {
-                        if request.reuse_child() != Some(child.as_str())
-                            || self.saved_limit(child)? != *access
-                            || self.research_session(request, folder, continuation_key)?.as_ref() != Some(session_id)
-                        {
-                            return Err("This child can no longer take the assignment.".into());
+                        if session_id.is_some() {
+                            let key = continuation_key.as_deref().ok_or(taken)?;
+                            if choice.continue_child.as_ref() != Some(child)
+                                || self.saved_limit(child)? != *access
+                                || self.research_session(request, choice, folder, key)? != *session_id
+                            {
+                                return Err(taken.into());
+                            }
                         }
-                        let turn =
-                            self.create_turn(child, &request.prompt(choice), None, Some(TurnOrigin::Assignment), now)?;
-                        ("working", Some(child), Some(turn as i64), None, None)
+                        (Some(child), session_id.is_none().then_some(name))
                     }
-                    ReviewPlan::Work {
+                    ReviewPlan::Parent {
                         child,
                         name,
                         session_id,
                         ..
                     } => {
                         if session_id.is_some() {
-                            if request.reuse_child() != Some(child.as_str())
-                                || self.work_session(request, folder)?.as_ref() != session_id.as_ref()
+                            if choice.continue_child.as_ref() != Some(child)
+                                || self.work_session(&request.thread, choice, folder)? != *session_id
                             {
-                                return Err("This child can no longer take the assignment.".into());
+                                return Err(taken.into());
                             }
                             self.set_thread_mode(child, &mode, now)?;
-                        } else {
-                            if request.reuse_child().is_some() {
-                                return Err("The selected child cannot be replaced by a new one.".into());
-                            }
-                            let title = choice.purpose.clone().unwrap_or_else(|| format!("Work with {name}"));
-                            let thread = NewThread {
-                                project: None,
-                                title: &title,
-                                cwd,
-                                harness_instance: Some(&choice.instance),
-                                harness_name: Some(name),
-                                mode: &mode,
-                            };
-                            self.create_thread(child, &thread, now)?;
+                        }
+                        (Some(child), session_id.is_none().then_some(name))
+                    }
+                    ReviewPlan::Refused { .. } => (None, None),
+                };
+                if let Some((child, name)) = child.zip(name) {
+                    if choice.continue_child.is_some() {
+                        return Err("The selected child cannot be replaced by a new one.".into());
+                    }
+                    let title = choice
+                        .purpose
+                        .clone()
+                        .unwrap_or_else(|| format!("{} with {name}", kind.label()));
+                    let thread = NewThread {
+                        project: None,
+                        title: &title,
+                        cwd,
+                        harness_instance: Some(&choice.instance),
+                        harness_name: Some(name),
+                        mode: &mode,
+                    };
+                    self.create_thread(child, &thread, now)?;
+                    match plan {
+                        ReviewPlan::Limited {
+                            continuation_key: Some(key),
+                            ..
+                        } => self.set_thread_session_continuation_key(child, Some(key))?,
+                        ReviewPlan::Parent { .. } => {
                             self.conn
                                 .execute(
                                     "UPDATE threads SET (project_id,project_state)=
@@ -821,14 +742,21 @@ impl Store {
                                     params![request.thread, child],
                                 )
                                 .map_err(|e| format!("could not save the child's project: {e}"))?;
-                            self.set_thread_model(child, &choice.model, now)?;
-                            self.set_thread_effort(child, Some(&choice.effort), now)?;
                         }
-                        let turn =
-                            self.create_turn(child, &request.prompt(choice), None, Some(TurnOrigin::Assignment), now)?;
-                        ("working", Some(child), Some(turn as i64), None, None)
+                        _ => {}
                     }
-                    ReviewPlan::Refused(reason) => ("refused", None, None, Some(now), Some(*reason)),
+                    self.set_thread_model(child, &choice.model, now)?;
+                    self.set_thread_effort(child, Some(&choice.effort), now)?;
+                }
+                let turn = child
+                    .map(|child| {
+                        self.create_turn(child, &request.prompt(choice), None, Some(TurnOrigin::Assignment), now)
+                    })
+                    .transpose()?
+                    .map(|turn| turn as i64);
+                let (state, ended, error) = match plan {
+                    ReviewPlan::Refused { reason, .. } => ("refused", Some(now), Some(reason)),
+                    _ => ("working", None, None),
                 };
                 if let (Some(child), Some(turn)) = (child, turn) {
                     self.record_assignment(
@@ -839,12 +767,6 @@ impl Store {
                         choice.stop_when.as_deref(),
                     )?;
                 }
-                let asked = if request.is_work() {
-                    DelegateAccess::Parent
-                } else {
-                    choice.tools.map_or(DelegateAccess::ReadOnly, DelegateAccess::from)
-                };
-                let access = plan.access().unwrap_or(asked);
                 let task_at = self.turn_answer_bytes(&request.thread, request.turn)?;
                 let task_seq = self.next_activity_seq(&request.thread)?;
                 self.conn
@@ -871,18 +793,18 @@ impl Store {
                             task_at.map(|at| at as i64),
                             task_seq,
                             person_chose,
-                            access.id(),
+                            plan.access().id(),
                         ],
                     )
                     .map_err(|e| format!("could not save the review task: {e}"))?;
-                if let ReviewPlan::Work { own_mode, .. } = plan {
+                if let ReviewPlan::Parent { own_mode, .. } = plan {
                     self.conn
                         .execute(
                             "UPDATE tasks SET chosen=nullif(?1,access) WHERE id=?2",
                             params![own_mode, id],
                         )
                         .map_err(|e| format!("could not save the child's own mode: {e}"))?;
-                    self.expect_files(&request.thread, &id, request.expected_files())?;
+                    self.expect_files(&request.thread, &id, &choice.files)?;
                 }
             }
             let tasks = self.group_tasks(&request.thread, &group)?;

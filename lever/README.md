@@ -3637,9 +3637,9 @@ that helper. A fresh child has its own session and record.
 
 The person socket accepts one assignment with the same choices, limits
 and automatic return as [`review`](#review). Choose an available target
-from [`review-targets`](#review-targets). If Lever cannot verify access,
-choose a compatible mode on the parent and confirm it in this folder
-before trying again. Lever never widens access to make an assignment fit.
+from [`review-targets`](#review-targets). If Lever cannot confirm the
+parent's access, check its mode in this folder before trying again. Lever
+never widens access to make an assignment fit.
 
 ```json
 {"op":"research","thread":"t-01a2b3c4d5e6","turn":1,"key":"fruit","instance":"work","model":"work/one","effort":"high","brief":"What was counted?","context":"The sample contains twelve pears."}
@@ -3702,8 +3702,8 @@ one assignment. The folder needs no Git repository or registered project.
   parent has now. A child of a parent with Full access has Full access,
   including the network, commits and files elsewhere. A child of a Codex
   parent in `workspace-write` keeps that sandbox. In Ask first the child asks
-  the person, in its own thread. A parent that is planning or read-only
-  can't give work.
+  the person, in its own thread. A child of a parent that plans or only reads
+  can do no more than that.
 - **Harnesses.** Any harness that is ready can take work from a parent with
   Full access. From other modes the child must use the same kind of harness,
   because Lever can't compare one harness's modes with another's. Rules in a
@@ -3840,7 +3840,7 @@ on a new assignment. Require the capability the work depends on.
 | `tools` | Effect |
 | --- | --- |
 | `files-only` | Read files without running commands. Claude Code can narrow to this choice. OpenCode and Antigravity offer only this choice. |
-| `commands` | Require offline commands, for example to inspect a Git diff. Codex offers this. Claude Code with private scratch space also qualifies. |
+| `commands` | Require offline commands, for example to inspect a Git diff. Codex offers this. Claude Code runs commands only with private scratch space, so it refuses this choice. |
 | `commands-with-scratch` | Require offline commands and private temporary writes. An eligible Claude Code reviewer can use `$TMPDIR` for test output. |
 
 Every choice keeps the original folder read-only. A harness can send
@@ -3976,9 +3976,9 @@ A return carries no desktop context, chooses no new
 access and leaves the person's last pick alone.
 
 The parent can keep working or [change harness](#moving-a-parent).
-Its folder stays fixed while an attached review works. If its harness
-tightens access beyond what the review requires, Lever stops the
-affected work. Stop the parent to stop all attached work, [stop one
+Its folder stays fixed while an attached review works. A review goes on
+in any mode the parent changes to. If its harness reports a mode Lever does
+not know, Lever stops the affected work. Stop the parent to stop all attached work, [stop one
 group](#stop-group) or stop the child alone.
 
 The child opens a fresh session in the parent's folder. Use the real
@@ -4165,7 +4165,7 @@ pending destination, Model or effort until the move settles.
 An unsuccessful check sends no assignment text to the new session.
 
 Lever checks the receiving harness’s main session, the actual project
-folder and access that covers the children. Lever compares the folder’s
+folder and that Lever knows its access mode. Lever compares the folder’s
 [identity](#folder-identity). A mismatch withholds assignments and
 results. Without a distinct creation time, Lever cannot detect a deleted
 directory whose replacement gets the same inode on the same filesystem.
@@ -4511,14 +4511,13 @@ A project provider or free hosted Models can give OpenCode choices
 without a global sign-in.
 
 The required access allows reads with no network and no requests for
-more access. The parent must cover that policy in this folder. Lever
+more access. A parent in any mode Lever knows can have it given to a child.
+Codex must also have confirmed the parent's mode in this folder. Lever
 uses a saved confirmation only for the session, harness instance and
 folder that confirmed it. Choosing a mode or cancelling a failed move
-cannot transfer another session's confirmation. For a harness
-with named modes alone, only Full access passes this comparison.
-For Antigravity, Lever provides that mode, and a `deny` rule in the CLI's own
-settings can still keep files from the parent. A reviewer from another harness
-does not follow that rule and could read them.
+cannot transfer another session's confirmation. Rules in a harness's own
+settings limit that harness only, so a child on another harness does not
+follow them and could read what they keep from the parent.
 An `available` entry offers only Models and efforts the adapter can check
 for a review. See the checks for
 [Codex](../docs/development/lever-codex-review-2026-12-13.md),

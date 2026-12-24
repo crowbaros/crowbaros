@@ -1,5 +1,5 @@
 use crate::harness::{HarnessConfig, HarnessSpawnError, ReviewSession, resolve_executable, review_failure};
-use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, HarnessInstanceConfig, ReviewTools};
+use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, DelegateAccess, HarnessInstanceConfig};
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 
@@ -126,7 +126,7 @@ impl Sandbox {
         let cwd = Path::new(&session.cwd);
         let account = account_folder(&mut env, home);
 
-        if session.tools != Some(ReviewTools::CommandsWithScratch)
+        if session.access != DelegateAccess::CommandsWithScratch
             || !helpers_available()
             || !folders(cwd, home, &account)
             || !account.is_dir()

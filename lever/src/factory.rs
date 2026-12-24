@@ -17,7 +17,9 @@ use crate::keyring::Keyring;
 use crate::opencode;
 #[cfg(test)]
 use crate::opencode::OpenCodeAcpDialect;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, ReviewCapabilities, ReviewStatus, ReviewTools};
+use crowbar_protocol::lever::{
+    DelegateAccess, HarnessInstanceConfig, HarnessKind, ReviewCapabilities, ReviewStatus, ReviewTools,
+};
 use std::sync::Arc;
 
 type DiscovererBuilder =
@@ -217,11 +219,15 @@ pub(crate) fn review_capabilities(
     }
 }
 
-pub(crate) fn work_capabilities(instance: &HarnessInstanceConfig, command_network: bool) -> ReviewCapabilities {
+pub(crate) fn work_capabilities(
+    instance: &HarnessInstanceConfig,
+    project_writes: bool,
+    command_network: bool,
+) -> ReviewCapabilities {
     ReviewCapabilities {
         tools: ReviewTools::Commands,
         file_reads: true,
-        project_writes: true,
+        project_writes,
         session_in_folder: false,
         command_network,
         provider_network: true,
@@ -230,26 +236,12 @@ pub(crate) fn work_capabilities(instance: &HarnessInstanceConfig, command_networ
     }
 }
 
-pub(crate) fn can_leave_out_commands(kind: HarnessKind) -> bool {
-    kind == HarnessKind::ClaudeCode
+pub(crate) fn instances_share_modes(kind: HarnessKind) -> bool {
+    kind != HarnessKind::Acp
 }
 
-pub(crate) fn select_review_tools(
-    kind: HarnessKind,
-    offered: ReviewTools,
-    required: Option<ReviewTools>,
-) -> Result<ReviewTools, &'static str> {
-    match required {
-        None => Ok(offered),
-        Some(tools) if offered == tools => Ok(tools),
-        Some(ReviewTools::FilesOnly) if can_leave_out_commands(kind) => Ok(ReviewTools::FilesOnly),
-        Some(ReviewTools::FilesOnly) => Err("This harness cannot disable commands. Choose a files-only reviewer."),
-        Some(ReviewTools::Commands) if offered == ReviewTools::CommandsWithScratch => Ok(offered),
-        Some(ReviewTools::Commands) => Err("This reviewer cannot run commands. Choose a reviewer that can run them."),
-        Some(ReviewTools::CommandsWithScratch) => {
-            Err("This reviewer cannot run commands with private scratch space. Check the available reviewers.")
-        }
-    }
+pub(crate) fn can_leave_out_commands(kind: HarnessKind) -> bool {
+    kind == HarnessKind::ClaudeCode
 }
 
 pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
@@ -382,11 +374,13 @@ impl HarnessFactory for ProductionHarnessFactory {
                 ));
             }
         }
-        if let Some(tools) = options.review.as_ref().and_then(|review| review.tools) {
-            let fits = match config.kind {
-                HarnessKind::Codex => tools == ReviewTools::Commands,
-                HarnessKind::ClaudeCode => matches!(tools, ReviewTools::FilesOnly | ReviewTools::CommandsWithScratch),
-                _ => tools == ReviewTools::FilesOnly,
+        if let Some(review) = &options.review {
+            let fits = match review.access {
+                DelegateAccess::ReadOnly => true,
+                DelegateAccess::Commands => config.kind == HarnessKind::Codex,
+                DelegateAccess::CommandsWithScratch => config.kind == HarnessKind::ClaudeCode,
+                DelegateAccess::FilesOnly => config.kind != HarnessKind::Codex,
+                DelegateAccess::Parent => false,
             };
             if !fits {
                 return Err(HarnessSpawnError::Harness(
@@ -488,33 +482,6 @@ mod tests {
         }
         let codex = review_capabilities(&test_instance("codex", HarnessKind::Codex), None, "/projects/book");
         assert!(!codex.session_in_folder);
-    }
-
-    #[test]
-    fn every_review_requirement_is_honored_or_refused_before_launch() {
-        use HarnessKind::{Antigravity, ClaudeCode, Codex, OpenCode};
-        use ReviewTools::{Commands, CommandsWithScratch, FilesOnly};
-        for (kind, offered) in [
-            (ClaudeCode, CommandsWithScratch),
-            (ClaudeCode, FilesOnly),
-            (Codex, Commands),
-            (OpenCode, FilesOnly),
-            (Antigravity, FilesOnly),
-        ] {
-            assert_eq!(select_review_tools(kind, offered, None), Ok(offered));
-            for required in ReviewTools::ALL {
-                let expected = match required {
-                    FilesOnly => (kind != Codex).then_some(FilesOnly),
-                    Commands => (offered != FilesOnly).then_some(offered),
-                    CommandsWithScratch => (offered == CommandsWithScratch).then_some(offered),
-                };
-                assert_eq!(
-                    select_review_tools(kind, offered, Some(required)).ok(),
-                    expected,
-                    "{kind:?} {offered:?} {required:?}"
-                );
-            }
-        }
     }
 
     #[test]

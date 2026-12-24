@@ -28,7 +28,7 @@ use crate::store::{
     SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord,
     ThreadSummary, TitleBy, TurnRecord, UntoldTask, VideoSource, ViewedFiles, WaitRecord,
 };
-use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
+use crowbar_protocol::lever::{ActState, Assignment, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CreateProjectCopy, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies,
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
@@ -1031,10 +1031,11 @@ impl<'a> Recorded<'a> {
     pub(super) fn research_session(
         &self,
         request: &ReviewGroup,
+        choice: &Assignment,
         folder: &ReviewFolder,
         continuation_key: &str,
     ) -> Result<Option<String>, String> {
-        self.store.research_session(request, folder, continuation_key)
+        self.store.research_session(request, choice, folder, continuation_key)
     }
 
     pub(super) fn review_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
@@ -1093,8 +1094,13 @@ impl<'a> Recorded<'a> {
         self.store.work_link(thread)
     }
 
-    pub(super) fn work_session(&self, request: &ReviewGroup, folder: &ReviewFolder) -> Result<Option<String>, String> {
-        self.store.work_session(request, folder)
+    pub(super) fn work_session(
+        &self,
+        parent: &str,
+        choice: &Assignment,
+        folder: &ReviewFolder,
+    ) -> Result<Option<String>, String> {
+        self.store.work_session(parent, choice, folder)
     }
 
     pub(super) fn side_parent(&self, thread: &str) -> Result<Option<String>, String> {
@@ -1813,21 +1819,26 @@ impl<'a> Recorder<'a> {
     ) -> Result<RecordedReviews, String> {
         let (mut receipt, tasks) = self.store.begin_review(request, folder, plans, by_person, now)?;
         let mut turns = Vec::new();
+        let mut writers = Vec::new();
         let mut broadcasts = Vec::new();
         for task in tasks {
             let assignment = (request.thread.clone(), task);
             if let Some(child) = &assignment.1.child {
                 turns.push(child.turn);
+                if !assignment.1.access.limited() {
+                    writers.push((child.thread.clone(), child.turn));
+                }
                 self.turns.remember_parent(&child.thread, Some(&assignment));
             }
             broadcasts.push(task_event(assignment.0, assignment.1));
         }
-        if request.is_work()
-            && let ReviewMembers::One(member) = &mut receipt.members
-            && let Some(child) = member.child.clone()
-        {
-            for (parent, task) in self.files_noted(&child, turns[0], false, log) {
-                if task.id == member.task {
+        for (child, turn) in writers {
+            for (parent, task) in self.files_noted(&child, turn, false, log) {
+                let members = match &mut receipt.members {
+                    ReviewMembers::One(member) => std::slice::from_mut(member),
+                    ReviewMembers::Group { tasks } => tasks,
+                };
+                if let Some(member) = members.iter_mut().find(|member| member.task == task.id) {
                     member.overlaps.clone_from(&task.overlaps);
                 }
                 broadcasts.push(task_event(parent, task));

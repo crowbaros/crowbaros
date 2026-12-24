@@ -114,7 +114,10 @@ fn research_rejects_unknown_targets_and_incompatible_access_before_launch() {
         .unwrap();
     let refusal = call(&mut peer, research(&parent, "blocked"));
     assert_eq!(refusal["code"], "refused", "{refusal}");
-    assert!(refusal["message"].as_str().unwrap().contains("Choose"), "{refusal}");
+    assert!(
+        refusal["message"].as_str().unwrap().contains("Check its mode"),
+        "{refusal}"
+    );
     assert_eq!(
         call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"],
         json!([])

@@ -1,18 +1,19 @@
 use super::desktop::{launch, saved_desktop, task};
 use super::*;
-use crate::store::{AssignmentKind, ReviewFolder, ReviewGroup, ReviewPlan, Work};
+use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan};
 use crowbar_protocol::lever::{DelegateAccess, TaskKind};
 use rusqlite::Connection;
 
 fn work(key: &str) -> ReviewGroup {
     let mut request: ReviewGroup = task().into();
     request.key = key.into();
-    request.assignment = AssignmentKind::Work(Work::default());
+    request.kind = TaskKind::Work;
+    request.assignments[0].access = Some(DelegateAccess::Parent);
     request
 }
 
 fn give(store: &Store, child: &str, mode: &str) -> String {
-    let plan = ReviewPlan::Work {
+    let plan = ReviewPlan::Parent {
         child: child.into(),
         name: "Example".into(),
         mode: mode.into(),
@@ -51,7 +52,7 @@ fn a_store_from_before_overlaps_keeps_its_work_and_warns_from_then_on() {
 }
 
 #[test]
-fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on() {
+fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on() {
     let target = |model: &str, access| crowbar_protocol::lever::TurnDelegate {
         access,
         instance: "work".into(),
@@ -59,16 +60,7 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         model: model.into(),
         effort: "high".into(),
     };
-    let kinds: [fn() -> AssignmentKind; 3] = [
-        || AssignmentKind::Review,
-        || AssignmentKind::Research(Research::default()),
-        || AssignmentKind::Work(Work::default()),
-    ];
-    for kind in kinds {
-        let access = match kind() {
-            AssignmentKind::Work(_) => DelegateAccess::Parent,
-            _ => DelegateAccess::Commands,
-        };
+    for access in [DelegateAccess::Parent, DelegateAccess::Commands] {
         let store = store_in_temp("who-chose");
         begin_thread(&store, "parent", "Check");
         let folder = ReviewFolder {
@@ -78,10 +70,10 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
         let give = |child: &str, model: &str, by_person: bool| {
             let mut request: ReviewGroup = task().into();
             request.key = child.into();
-            request.assignment = kind();
+            request.assignments[0].access = Some(access);
             request.assignments[0].model = model.into();
-            let plan = if request.is_work() {
-                ReviewPlan::Work {
+            let plan = if access == DelegateAccess::Parent {
+                ReviewPlan::Parent {
                     child: child.into(),
                     name: "Example".into(),
                     mode: "full-access".into(),
@@ -89,11 +81,12 @@ fn every_kind_records_who_chose_its_target_and_a_failure_carries_the_choice_on()
                     session_id: None,
                 }
             } else {
-                ReviewPlan::Launch {
-                    tools: crowbar_protocol::lever::ReviewTools::Commands,
+                ReviewPlan::Limited {
+                    access,
                     child: child.into(),
                     name: "Example".into(),
                     continuation_key: None,
+                    session_id: None,
                 }
             };
             store.begin_review(&request, &folder, &[plan], by_person, 12).unwrap();
@@ -260,11 +253,8 @@ impl Family {
 
     fn give_in(&self, cwd: &str, child: &str, files: &[&str]) {
         let mut request = work(child);
-        request.assignment = AssignmentKind::Work(Work {
-            files: files.iter().map(|file| (*file).to_owned()).collect(),
-            ..Work::default()
-        });
-        let plan = ReviewPlan::Work {
+        request.assignments[0].files = files.iter().map(|file| (*file).to_owned()).collect();
+        let plan = ReviewPlan::Parent {
             child: child.into(),
             name: child.into(),
             mode: "full-access".into(),
