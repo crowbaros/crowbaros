@@ -18,6 +18,7 @@ who only wants a new wallpaper can stop there.
 
 | For a question about | Read |
 | --- | --- |
+| The streamlined Appearance, Wallpapers, and Theme Studio redesign plan | [Appearance, Wallpapers, and Theme Studio redesign](redesign.md) |
 | What a person sees, what sticks and what Escape does | [Use and customize the desktop](experience.md) |
 | What an author can distribute and how a palette resolves | [Theme specification](theme-spec.md) |
 | Who owns a change, how clients agree and how to recover | [Architecture and action contracts](architecture.md) |
