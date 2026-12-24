@@ -1,7 +1,7 @@
-use crate::commands::{AddHarnessArgs, Assignment, GenerateImageArgs, SetHarnessArgs};
+use crate::commands::{AddHarnessArgs, GenerateImageArgs, SetHarnessArgs};
 use crowbar_protocol::lever::{
-    CheckWorkFolder, CopyStart, HarnessKind, LaunchCopy, LaunchThread, LaunchWorkspace, MAX_ASSIGNMENT_BYTES,
-    MAX_CONDITION_BYTES, NewThreadStart, RecoveryAction, ReviewRequest, Switches,
+    Assignment, CheckWorkFolder, CopyStart, DelegateAccess, DelegateRequest, HarnessKind, LaunchCopy, LaunchThread,
+    LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, RecoveryAction, Switches, TaskReport,
 };
 use std::collections::BTreeMap;
 
@@ -73,21 +73,15 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent recover THREAD --return GROUP
                                               report saved work and close the group
        crowbar-agent promote THREAD           make a child and its attached work independent
-       crowbar-agent reviewers THREAD [--harness ID] [--work]
-                                              check read-only review and research choices,
-                                              or with --work those for work that changes files
-       crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
-                                              give one read-only review
-       crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--context TEXT] [--reuse-child ID]
-                     [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
-                                              give one read-only research task
-       crowbar-agent work THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--reuse-child ID] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF
-                                              give a child work that changes files, with the
-                                              parent's access
-       TOOLS is files-only, commands or commands-with-scratch
+       crowbar-agent targets THREAD [--harness ID]
+                                              show who can take a task and the access
+                                              each would have
+       crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
+                     [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID]
+                     [--context TEXT] [--file PATH]... [--done-when TEXT]
+                     [--stop-when TEXT] BRIEF
+                                              give a task to another thread
+       ACCESS is parent, files-only, commands or commands-with-scratch
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent switches [--harness ID] M
                                               list the switches of Model M and what they cost
@@ -217,11 +211,10 @@ pub(crate) enum Command {
     Promote {
         thread: String,
     },
-    Assign(ReviewRequest, Assignment),
-    Reviewers {
+    Delegate(DelegateRequest),
+    Targets {
         thread: String,
         instance: Option<String>,
-        work: bool,
     },
     SetSwitch {
         thread: String,
@@ -598,19 +591,8 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
     Ok(Command::Launch(launch))
 }
 
-fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
-    let research = op == "research";
-    let usage = match op {
-        "research" => {
-            "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF."
-        }
-        "work" => {
-            "Use work THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--reuse-child ID] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF."
-        }
-        _ => {
-            "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF."
-        }
-    };
+fn parse_delegate(args: &[String]) -> Result<Command, String> {
+    let usage = "Use delegate THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID] [--context TEXT] [--file PATH]... [--done-when TEXT] [--stop-when TEXT] BRIEF.";
     let [thread, turn, options @ .., brief] = args else {
         return Err(usage.into());
     };
@@ -618,64 +600,62 @@ fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
         return Err(usage.into());
     };
     let valid = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
-    if !valid(thread) || brief.trim().is_empty() || brief.starts_with("--") || brief.len() > MAX_ASSIGNMENT_BYTES {
+    let text = |value: &str, max: usize| !value.trim().is_empty() && value.len() <= max;
+    if !valid(thread) || !text(brief, MAX_ASSIGNMENT_BYTES) || brief.starts_with("--") {
         return Err(usage.into());
     }
-    let mut values = BTreeMap::new();
+    let mut access = None;
     let mut files = Vec::new();
+    let mut values = BTreeMap::new();
     let mut rest = options;
     while let [name, value, tail @ ..] = rest {
-        if op == "work" && name == "--file" && valid(value) {
+        rest = tail;
+        if name == "--file" && valid(value) {
             files.push(value.clone());
-            rest = tail;
+            continue;
+        }
+        if name == "--access" && access.is_none() {
+            access = DelegateAccess::parse(value).filter(|access| *access != DelegateAccess::ReadOnly);
+            if access.is_none() {
+                return Err("--access takes parent, files-only, commands or commands-with-scratch.".into());
+            }
             continue;
         }
         let allowed = match name.as_str() {
-            "--harness" | "--model" | "--effort" | "--key" => valid(value),
-            "--tools" if op != "work" => crowbar_protocol::lever::ReviewTools::parse(value).is_some(),
-            "--reuse-child" if research || op == "work" => valid(value),
-            "--context" if research => !value.trim().is_empty() && value.len() <= MAX_ASSIGNMENT_BYTES,
-            "--done-when" | "--stop-when" => !value.trim().is_empty() && value.len() <= MAX_CONDITION_BYTES,
+            "--harness" | "--model" | "--effort" | "--key" | "--purpose" | "--child" => valid(value),
+            "--context" => text(value, MAX_ASSIGNMENT_BYTES),
+            "--done-when" | "--stop-when" => text(value, MAX_CONDITION_BYTES),
             _ => false,
         };
         if !allowed || values.insert(name.as_str(), value.clone()).is_some() {
             return Err(usage.into());
         }
-        rest = tail;
     }
     if !rest.is_empty() {
         return Err(usage.into());
     }
-    let task = if research {
-        Assignment::Research {
-            context: values.remove("--context"),
-            reuse_child: values.remove("--reuse-child"),
-        }
-    } else if op == "work" {
-        Assignment::Work {
-            reuse_child: values.remove("--reuse-child"),
-            files,
-        }
-    } else {
-        Assignment::Review
-    };
-    Ok(Command::Assign(
-        ReviewRequest {
-            thread: thread.clone(),
-            turn,
+    Ok(Command::Delegate(DelegateRequest {
+        thread: thread.clone(),
+        turn,
+        key: values.remove("--key").unwrap_or_default(),
+        purpose: None,
+        messages: false,
+        earlier_turns: false,
+        report: TaskReport::Each,
+        assignments: vec![Assignment {
             instance: values.remove("--harness").ok_or(usage)?,
             model: values.remove("--model").ok_or(usage)?,
             effort: values.remove("--effort").ok_or(usage)?,
-            key: values.remove("--key").unwrap_or_default(),
-            tools: values
-                .get("--tools")
-                .and_then(|value| crowbar_protocol::lever::ReviewTools::parse(value)),
+            purpose: values.remove("--purpose"),
             brief: brief.clone(),
+            access,
+            continue_child: values.remove("--child"),
+            context: values.remove("--context"),
+            files,
             done_when: values.remove("--done-when"),
             stop_when: values.remove("--stop-when"),
-        },
-        task,
-    ))
+        }],
+    }))
 }
 
 fn parse_generate_image(args: &[String]) -> Result<Command, String> {
@@ -933,33 +913,22 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 _ => Err(format!("Use {first} THREAD.")),
             };
         }
-        if matches!(first, "review" | "research" | "work") {
-            return parse_assignment(&args[1..], first);
+        if first == "delegate" {
+            return parse_delegate(&args[1..]);
         }
-        if first == "reviewers" {
+        if first == "targets" {
             let valid = |s: &str| !s.trim().is_empty() && !s.starts_with('-');
-            let usage = "Use reviewers THREAD [--harness ID] [--work].";
-            let [thread, options @ ..] = &args[1..] else {
-                return Err(usage.into());
+            return match &args[1..] {
+                [thread] if valid(thread) => Ok(Command::Targets {
+                    thread: thread.clone(),
+                    instance: None,
+                }),
+                [thread, flag, id] if valid(thread) && flag == "--harness" && valid(id) => Ok(Command::Targets {
+                    thread: thread.clone(),
+                    instance: Some(id.clone()),
+                }),
+                _ => Err("Use targets THREAD [--harness ID].".into()),
             };
-            let (flags, rest): (Vec<_>, Vec<_>) = options.iter().partition(|option| *option == "--work");
-            if flags.len() > 1 {
-                return Err(usage.into());
-            }
-            let work = !flags.is_empty();
-            let instance = match rest.as_slice() {
-                [] => None,
-                [flag, id] if *flag == "--harness" && valid(id) => Some((*id).clone()),
-                _ => return Err(usage.into()),
-            };
-            if !valid(thread) {
-                return Err(usage.into());
-            }
-            return Ok(Command::Reviewers {
-                thread: thread.clone(),
-                instance,
-                work,
-            });
         }
         if first == "commands" {
             return match args.len() {
@@ -1107,7 +1076,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             "--delegate" if delegate.is_none() => {
                 let value = rest
                     .next()
-                    .ok_or("--delegate needs a target from `crowbar-agent reviewers`")?;
+                    .ok_or("--delegate needs a target from `crowbar-agent targets`")?;
                 if value.trim().is_empty() {
                     return Err("--delegate needs a non-empty target".to_string());
                 }
@@ -1589,124 +1558,122 @@ mod tests {
         }
     }
 
+    fn delegate(flags: &[&str]) -> Result<DelegateRequest, String> {
+        let mut args = vec!["delegate", "parent", "7", "--harness", "work", "--model", "example"];
+        args.extend_from_slice(&["--effort", "high"]);
+        args.extend_from_slice(flags);
+        args.push("Check the count");
+        read(&args).map(|command| match command {
+            Command::Delegate(request) => request,
+            other => panic!("expected a task: {other:?}"),
+        })
+    }
+
     #[test]
-    fn tasks_accept_optional_assignment_conditions() {
-        for op in ["review", "research", "work"] {
-            let parse = |flags: &[&str]| {
-                let mut args = vec![
-                    op,
-                    "parent",
-                    "1",
-                    "--harness",
-                    "work",
-                    "--model",
-                    "example",
-                    "--effort",
-                    "high",
-                ];
-                args.extend_from_slice(flags);
-                args.push("Check the count");
-                read(&args)
-            };
-            let Command::Assign(request, _) =
-                parse(&["--stop-when", "No source", "--done-when", "Give a total"]).unwrap()
-            else {
-                panic!("expected an assignment");
-            };
-            assert_eq!(request.brief, "Check the count");
-            if op == "work" {
-                assert!(parse(&["--context", "anything"]).is_err());
-                let flags = ["--file", "src", "--reuse-child", "t-child", "--file", "docs/a.md"];
-                let Command::Assign(_, kind) = parse(&flags).unwrap() else {
-                    panic!("expected an assignment");
-                };
-                assert_eq!(
-                    kind,
-                    Assignment::Work {
-                        reuse_child: Some("t-child".into()),
-                        files: vec!["src".into(), "docs/a.md".into()],
-                    }
-                );
+    fn a_task_asks_only_for_what_was_written() {
+        let mut expected = DelegateRequest {
+            thread: "parent".into(),
+            turn: 7,
+            key: String::new(),
+            purpose: None,
+            messages: false,
+            earlier_turns: false,
+            report: TaskReport::Each,
+            assignments: vec![Assignment {
+                instance: "work".into(),
+                model: "example".into(),
+                effort: "high".into(),
+                purpose: None,
+                brief: "Check the count".into(),
+                access: None,
+                continue_child: None,
+                context: None,
+                files: Vec::new(),
+                done_when: None,
+                stop_when: None,
+            }],
+        };
+        assert_eq!(delegate(&[]).as_ref(), Ok(&expected));
+        let all = [
+            ("--stop-when", "No source"),
+            ("--file", "src"),
+            ("--access", "parent"),
+            ("--key", "again"),
+            ("--child", "t-child"),
+            ("--file", "docs/a.md"),
+            ("--purpose", "Count the pears"),
+            ("--context", "Twelve pears"),
+            ("--done-when", "Give a total"),
+        ];
+        expected.key = "again".into();
+        let task = &mut expected.assignments[0];
+        task.stop_when = Some("No source".into());
+        task.access = Some(DelegateAccess::Parent);
+        task.continue_child = Some("t-child".into());
+        task.purpose = Some("Count the pears".into());
+        task.context = Some("Twelve pears".into());
+        task.done_when = Some("Give a total".into());
+        for turn in 0..all.len() {
+            let mut flags = all;
+            flags.rotate_left(turn);
+            let named = flags.iter().filter(|(name, _)| *name == "--file");
+            expected.assignments[0].files = named.map(|(_, file)| (*file).to_owned()).collect();
+            let flags: Vec<_> = flags.iter().flat_map(|(name, value)| [*name, *value]).collect();
+            assert_eq!(delegate(&flags).as_ref(), Ok(&expected), "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn every_option_of_a_task_needs_one_usable_value() {
+        for (name, value) in [
+            ("--key", "again"),
+            ("--purpose", "Count the pears"),
+            ("--access", "commands"),
+            ("--child", "t-child"),
+            ("--context", "Twelve pears"),
+            ("--done-when", "Give a total"),
+            ("--stop-when", "No source"),
+        ] {
+            assert!(delegate(&[name, value]).is_ok(), "{name}");
+            assert!(delegate(&[name, value, name, value]).is_err(), "{name}");
+            assert!(delegate(&[name]).is_err(), "{name}");
+            assert!(delegate(&[name, " "]).is_err(), "{name}");
+        }
+        for name in ["--done-when", "--stop-when"] {
+            assert!(delegate(&[name, &"é".repeat(2048)]).is_ok());
+            assert!(delegate(&[name, &"é".repeat(2049)]).is_err());
+        }
+        assert!(delegate(&["--context", &"x".repeat(65536)]).is_ok());
+        assert!(delegate(&["--context", &"x".repeat(65537)]).is_err());
+        for flags in [
+            ["--child", "--key"],
+            ["--file", " "],
+            ["--tools", "commands"],
+            ["--messages", "on"],
+        ] {
+            assert!(delegate(&flags).is_err(), "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn a_task_can_ask_for_every_access_a_request_may_name() {
+        for access in DelegateAccess::ALL {
+            let asked = delegate(&["--access", access.id()]).map(|request| request.assignments[0].access);
+            if access == DelegateAccess::ReadOnly {
+                assert!(asked.unwrap_err().contains("files-only"));
             } else {
-                assert!(parse(&["--file", "src"]).is_err());
-            }
-            assert_eq!(request.done_when.as_deref(), Some("Give a total"));
-            assert_eq!(request.stop_when.as_deref(), Some("No source"));
-            assert_eq!(request.tools, None);
-            for tools in crowbar_protocol::lever::ReviewTools::ALL {
-                if op == "work" {
-                    assert!(parse(&["--tools", tools.id()]).is_err());
-                    continue;
-                }
-                let Command::Assign(request, _) = parse(&["--tools", tools.id()]).unwrap() else {
-                    panic!("expected an assignment");
-                };
-                assert_eq!(request.tools, Some(tools));
-            }
-            assert!(parse(&["--tools", "write"]).is_err());
-            assert!(parse(&["--tools", "commands", "--tools", "files-only"]).is_err());
-            for flag in ["--done-when", "--stop-when"] {
-                assert!(parse(&[flag, " "]).is_err());
-                assert!(parse(&[flag, &"é".repeat(2049)]).is_err());
-                assert!(parse(&[flag, "one", flag, "two"]).is_err());
+                assert_eq!(asked, Ok(Some(access)));
             }
         }
+        assert!(delegate(&["--access", "write"]).is_err());
     }
 
     #[test]
-    fn only_research_accepts_selected_text_including_lines_that_look_like_options() {
-        let parse = |op: &str, context: &str| {
-            read(&[
-                op,
-                "parent",
-                "1",
-                "--harness",
-                "work",
-                "--model",
-                "example",
-                "--effort",
-                "high",
-                "--context",
-                context,
-                "Summarize the sample",
-            ])
-        };
+    fn selected_text_can_look_like_an_option() {
         for sample in ["--- a/old\n+++ b/new", "--model", "-- SQL comment"] {
-            let Command::Assign(_, Assignment::Research { context, .. }) = parse("research", sample).unwrap() else {
-                panic!("expected a research task");
-            };
-            assert_eq!(context.as_deref(), Some(sample));
+            let request = delegate(&["--context", sample]).unwrap();
+            assert_eq!(request.assignments[0].context.as_deref(), Some(sample));
         }
-        assert!(parse("research", " ").is_err());
-        assert!(parse("research", &"x".repeat(65537)).is_err());
-        assert!(parse("review", "selected text").is_err());
-    }
-
-    #[test]
-    fn only_research_can_ask_for_an_existing_child() {
-        let parse = |op: &str, child: &str| {
-            read(&[
-                op,
-                "parent",
-                "7",
-                "--harness",
-                "work",
-                "--model",
-                "example",
-                "--effort",
-                "high",
-                "--reuse-child",
-                child,
-                "Check the count",
-            ])
-        };
-        let Command::Assign(_, Assignment::Research { reuse_child, .. }) = parse("research", "t-child").unwrap() else {
-            panic!("expected a research task");
-        };
-        assert_eq!(reuse_child.as_deref(), Some("t-child"));
-        assert!(parse("review", "t-child").is_err());
-        assert!(parse("research", " ").is_err());
-        assert!(parse("research", "--key").is_err());
     }
 
     #[test]
@@ -2282,9 +2249,9 @@ mod tests {
             &["promote", " "][..],
             &["promote", "--yes"][..],
             &["promote", "thread", "yes"][..],
-            &["review"][..],
+            &["delegate"][..],
             &[
-                "review",
+                "delegate",
                 "parent",
                 "0",
                 "--harness",
@@ -2295,9 +2262,9 @@ mod tests {
                 "e",
                 "Check.",
             ][..],
-            &["review", "parent", "1", "--harness", "h", "--model", "m", "Check."][..],
+            &["delegate", "parent", "1", "--harness", "h", "--model", "m", "Check."][..],
             &[
-                "review",
+                "delegate",
                 "parent",
                 "1",
                 "--harness",
@@ -2310,7 +2277,7 @@ mod tests {
                 "Check.",
             ][..],
             &[
-                "review",
+                "delegate",
                 "parent",
                 "1",
                 "--harness",
@@ -2323,11 +2290,12 @@ mod tests {
                 "e",
                 "Check.",
             ][..],
-            &["reviewers", "--harness"][..],
-            &["reviewers", "thread", "--harness", " "][..],
-            &["reviewers", "thread", "extra"][..],
-            &["reviewers", "--work"][..],
-            &["reviewers", "thread", "--work", "--work"][..],
+            &["targets"][..],
+            &["targets", "--harness"][..],
+            &["targets", "thread", "--harness"][..],
+            &["targets", "thread", "--harness", " "][..],
+            &["targets", "thread", "extra"][..],
+            &["targets", "thread", "--work"][..],
             &["--harness"][..],
             &["--harness", " "][..],
             &["--harness", "a", "--harness", "b"][..],

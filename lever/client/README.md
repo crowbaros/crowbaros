@@ -62,17 +62,15 @@ crowbar-agent modes [--harness ID]     # list access choices for this folder
 crowbar-agent models [--harness ID]    # list the Models a harness offers
 crowbar-agent tasks THREAD             # list a thread’s assignments and its parent
 crowbar-agent promote THREAD           # make a child and its attached work independent
-crowbar-agent reviewers THREAD [--harness ID] [--work]
-                                       # check which harnesses can review for this thread,
-                                       # or with --work take work that changes files
-crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
-              [--key KEY] [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
-crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
-              [--key KEY] [--context TEXT] [--reuse-child ID]
-              [--tools TOOLS] [--done-when TEXT] [--stop-when TEXT] BRIEF
-crowbar-agent work THREAD TURN --harness ID --model MODEL --effort LEVEL
-              [--key KEY] [--reuse-child ID] [--file PATH]...
-              [--done-when TEXT] [--stop-when TEXT] BRIEF
+crowbar-agent targets THREAD [--harness ID]
+                                       # show who can take a task and the access each
+                                       # would have
+crowbar-agent delegate THREAD TURN --harness ID --model MODEL --effort LEVEL
+              [--key KEY] [--purpose TEXT] [--access ACCESS] [--child ID]
+              [--context TEXT] [--file PATH]... [--done-when TEXT]
+              [--stop-when TEXT] BRIEF # give a task to another thread
+                                       # ACCESS is parent, files-only, commands or
+                                       # commands-with-scratch
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent switches [--harness ID] M
                                        # list the switches of Model M and what they cost
@@ -202,10 +200,14 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   with `--resume ID`, or alongside a message).
 - **[Tasks](../README.md#tasks).** `crowbar-agent tasks THREAD` lists the
   assignments given by a thread and shows who gave it work. When the
-  parent names a group or a review, the label precedes its ID. The
+  parent names a group or a task, the label precedes its ID. After its state
+  each task says what its child can do: the mode of a child with its parent's
+  access, such as **Ask first**, or its limit, such as **Read-only commands**.
+  Under it `tasks` names the [files that changed](../README.md#files-that-changed)
+  while the child worked. While you follow the parent, the
   terminal shows a `[task]` line on standard error with the parent turn number for
-  each assignment and when its status changes. Check the assigned tools
-  and any failure explanation there. When a start fails before its prompt
+  each assignment and when its status changes. The changed files come with the
+  line that says the task ended. When a start fails before its prompt
   is sent and Lever tries again, the line says `Trying again, attempt 2 of 3`
   with the reason below. It then says `Attempt 2 of 3` while that attempt
   runs and `Finished on attempt 2` if it succeeds. After the last attempt,
@@ -216,67 +218,110 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **[Make a thread independent](../README.md#promote).** Run
   `crowbar-agent promote CHILD` with the child ID from `tasks`. Check the
   source and type `yes` to confirm. Any other answer or Ctrl-D cancels.
-  Reviews and research keep running with read-only access. Work keeps the
-  access it has. Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
+  A child with its parent's access keeps the access it has, and a read-only
+  child stays read-only. The question says which. Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
   prevent a pending return to that parent. It leaves the branch running.
   The original task keeps its answer. `tasks` shows the source and marks
   the child independent. `--list` marks it independent too.
-- **Reviewers.** `crowbar-agent reviewers THREAD` shows the thread's mode,
-  when the Agent may delegate, the free places when known and each
-  harness's cached Models, efforts and tools or reason it cannot review.
-  A harness excluded in Lever Settings or by a project limit offers no
-  Models for review. Lever checks the thread's saved folder.
-  Add `--harness ID` to check one instance.
-  This [query](../README.md#review-targets) starts no work.
-- **[Give a review](../README.md#review).** Choose an existing turn and
-  an available harness, Model and effort from `reviewers`. Use the exact
-  IDs from your list. For example, to review a change on turn 2,
+- **Who can take a task.** `crowbar-agent targets THREAD` shows the thread's
+  mode, when the Agent may delegate, the free places when known and each
+  harness with the access a child there would have. If that is less than the
+  thread has, the reason is below it. A harness that can't take a task says why.
+  The Models and efforts follow, and what to pass to `--access` for less. Add
+  `--harness ID` to check one instance.
+  This [query](../README.md#delegate-targets) starts no work.
+
+  ```
+  $ crowbar-agent targets t-example
+  t-example · Ask first
+  Delegation · Whenever useful
+  3 of 3 places free
+  claude-code  Claude Code · Ask first · the parent’s access
+    Can change files and run commands with network access. The harness can contact its provider.
+    opus  low, medium, high
+    To ask for less, use --access files-only or commands-with-scratch
+  codex  Codex · Read-only commands
+    Lever can’t match this harness to the parent’s access, so this delegate can only read.
+    Can read files and run commands offline. The project stays read-only. The harness can contact its provider.
+    gpt-5.5  low, high
+    Give it a task with --access commands
+  ```
+- **[Give a task](../README.md#delegate).** The brief says what the work is: a
+  question, a review, a change or a check. Choose an existing turn and a
+  harness, Model and effort from `targets`. Use the exact IDs from your list.
+  For example, to have a retry count saved and tested on turn 2,
 
   ```sh
-  crowbar-agent reviewers t-example
-  crowbar-agent review t-example 2 --harness codex --model gpt-5.5 --effort high --tools commands 'Check the staged diff for missing tests.'
+  crowbar-agent targets t-example
+  crowbar-agent delegate t-example 2 --harness codex --model gpt-5.5 --effort high \
+    --done-when 'The recovery test passes.' 'Save the retry count with the job and add a test.'
   crowbar-agent tasks t-example
   ```
 
+  The child works in the parent's folder with [the parent's access](../README.md#access-of-a-delegate)
+  and no more. A plain folder works. It must be a real path without symbolic
+  links. The child gets the brief, with no parent messages, desktop shares or
+  desktop context. See the [verified harnesses](../../docs/development/lever-plan.md#what-works-today).
+
+  Your own request shows no card. If a child there could only read and you
+  gave no `--access`, Lever sends nothing, says why and names an access to ask
+  for. Repeat the command with it to go on.
+
+  Everything else is optional:
+
+  | Option | What it asks for |
+  | --- | --- |
+  | `--access files-only` | A child that reads files and runs no commands |
+  | `--access commands` | One that also runs offline commands that change nothing, such as Git |
+  | `--access commands-with-scratch` | One that can also write private temporary files, such as test output |
+  | `--access parent` | The parent's access, or a refusal |
+  | `--child ID` | The next step in an idle child of this parent |
+  | `--context TEXT` | Text to go with the brief |
+  | `--file PATH` | A file or folder you expect the child to change. Repeat it for each |
+  | `--done-when TEXT`, `--stop-when TEXT` | [The result you need, or where to stop](../README.md#assignment-conditions) |
+  | `--purpose TEXT` | A label for the task |
+  | `--key KEY` | The same task again, after a lost connection |
+
+  Lever refuses an access the harness can't give exactly. The Model provider
+  can still receive file contents. A condition takes up to 4 KiB of text. The
+  full message, with any selected text and formatting, must fit in 64 KiB.
+
   A direct request counts as asking under each delegation preference.
-  Harness and project limits still apply. The terminal gives one review
-  per command. Up to three attached reviewers can work for the parent at once.
-  The Agent can [give a group](../README.md#reviews-through-the-crowbar-bridge)
-  in one request and hear of [each result or of the whole
-  group](../README.md#when-results-return). `tasks` says which while the group
-  works. When Lever tells a working Agent that a task ended, the turn shows
-  `[update] Lever told the Agent: …` where it happened.
-  The parent can continue. The reviewer gets the brief
-  in a fresh read-only session in the parent's folder, with no parent
-  messages or desktop context. See the [verified harnesses](../../docs/development/lever-plan.md#what-works-today).
-  The parent folder must be a real path without symbolic links.
-
-  For reviews and research, the brief alone is enough. To require
-  [specific tools](../README.md#review-tools), pass `--tools commands`
-  for Git and other offline commands or `--tools commands-with-scratch`
-  for tests that need private temporary storage. Use `--tools files-only`
-  to prohibit commands. Lever refuses an incompatible choice before
-  dispatch. The Model provider can still receive file contents.
-
-  Optionally give
-  [`--done-when`](../README.md#assignment-conditions) to describe the
-  result you need or `--stop-when` to say where to stop. Each takes up
-  to 4 KiB of text. The full message, including any selected text and
-  formatting, must fit in 64 KiB. The verified parent can read these
-  conditions when it moves or receives the result.
+  Harness and project limits still apply. The terminal gives one task
+  per command. Up to three attached children can work for the parent at once.
+  The Agent can [give a group](../README.md#the-agents-task-tools)
+  in one request, let its members exchange messages and hear of [each result or
+  of the whole group](../README.md#when-results-return). `tasks` says which
+  while the group works. When Lever tells a working Agent that a task ended, the
+  turn shows `[update] Lever told the Agent: …` where it happened.
 
   The client prints a retry key on standard error before it sends the
   request. On a lost connection, repeat the command with `--key KEY`
-  and keep the tools, brief and conditions unchanged. The key identifies the same
-  review on that turn, even after a restart. Use a new key for a new review.
-  Exit status 0 means Lever saved the assignment. Check `tasks` for the
-  outcome and open the child with the printed `--resume` command to
-  read the answer. Text follow-ups keep the same choices and access.
-  When the parent is free, it gets one turn to sum up the outcome.
-  `--resume` shows `[Results for turn 1]` above that answer.
-  Open the child for the full review. The parent gets up to 4,096 bytes
-  of a successful answer. A parent Stop or archive cancels a pending
-  return. A restart holds any result still waiting.
+  and keep everything else unchanged. The key identifies the same
+  task on that turn, even after a restart. Use a new key for a new task.
+  Exit status 0 means Lever saved the assignment. The reply names the task,
+  the access its child has and any file that
+  [another thread may change too](../README.md#overlapping-edits).
+
+  Open the child with the printed `--resume` command to follow it, answer it
+  or read the whole answer. Its first message is marked `[Brief]`. The parent
+  can continue meanwhile. While the child works, `tasks` shows whether the
+  parent is working, waiting for you or waiting for results. When the parent is
+  free and your queued messages are done, it gets a turn with the result.
+  `--resume` shows `[Results for turn 2]` above its answer. The parent gets up
+  to 4,096 bytes of a successful answer. A parent Stop or archive cancels a
+  pending return. A restart holds any result still waiting.
+
+  To continue the same conversation, use `--child ID` with the same folder,
+  harness, Model and effort. The child remembers its own earlier messages and
+  keeps the access it has. Each task keeps its own answer and link to the
+  assigned turn. Leave the option out for a fresh child.
+
+  ```sh
+  crowbar-agent delegate t-example 2 --harness codex --model gpt-5.5 --effort high --child t-child 'Also check the count after a restart.'
+  ```
+
+  Use `--stop CHILD` to stop it. Files it already changed stay as they are.
 - **[Move a parent](../README.md#moving-a-parent).** While a child works,
   wait for the parent to finish its turn. Use
   `crowbar-agent --resume PARENT --model MODEL` for another Model on the
@@ -287,52 +332,6 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   and Model to cancel. Children keep working in the same folder. Answer
   each question in the child that asked. The new parent session gets
   progress and available answers only after Lever checks its access.
-- **[Give a research task](../README.md#research).** A plain folder works.
-  Choose a turn and an available target from `reviewers`. If Lever
-  cannot confirm the parent's access, check its mode in that folder before
-  trying again. To include a specific piece of text, pass `--context TEXT` before
-  the brief. The child gets that text and the brief, with no parent history
-  or desktop shares.
-
-  ```sh
-  crowbar-agent research t-example 1 --harness work --model work/one --effort high \
-    --context 'The sample contains twelve pears.' \
-    --done-when 'Name the fruit and quote the source.' \
-    --stop-when 'Stop if the sample leaves the fruit unnamed.' 'What was counted?'
-  crowbar-agent tasks t-example
-  ```
-
-  Use the printed `--resume` command to inspect the child. While it works,
-  `tasks` shows whether the parent is working, waiting for you or waiting for results.
-  The result comes back automatically after any queued messages. The
-  same retry rules and three active places apply to research and reviews.
-
-  To continue the same conversation, use `--reuse-child ID` with an idle
-  child of this parent and the same folder, harness, Model and effort.
-  The child remembers its own earlier messages. Each task keeps its own
-  answer and link to the assigned turn. Leave the option out for a fresh
-  child. Independent reviews always start fresh.
-
-  ```sh
-  crowbar-agent research t-example 2 --harness work --model work/one --effort high --reuse-child t-child 'How many were there?'
-  ```
-- **[Give work that changes files](../README.md#work).** The child works in
-  the parent's folder with the parent's access and no more. Check the choices
-  and that access with `--work` first.
-
-  ```sh
-  crowbar-agent reviewers t-example --work
-  crowbar-agent work t-example 2 --harness codex --model gpt-5.5 --effort high \
-    --done-when 'The recovery test passes.' 'Save the retry count with the job and add a test.'
-  crowbar-agent tasks t-example
-  ```
-
-  The child edits, tests and reports, and the result comes back to the
-  parent. To send a correction to the same child, add `--reuse-child ID`.
-  Name what you expect it to change with `--file PATH`, once for each file or
-  folder. The task's line then warns when another thread
-  [changes or may change the same file](../README.md#overlapping-edits).
-  Use `--stop CHILD` to stop it. Files it already changed stay as they are.
 - **[Read a task discussion](../README.md#task-messages).** Use
   `crowbar-agent tasks PARENT` to read group and direct messages together.
   While watching the parent, each new message appears on standard error
@@ -515,7 +514,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
-- **`status`, `home`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `retry`, `promote`, `reviewers`, `review`, `research`, `work`, `efforts`, `commands`,
+- **`status`, `home`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `retry`, `promote`, `targets`, `delegate`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.

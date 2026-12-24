@@ -504,7 +504,7 @@ Harness instances are never passed on Lever's command line.
   tasks. Turning it off puts its ID in `delegation.disabled`, where it
   stays even if the instance is removed and added again. Ordinary threads
   and native subagents are unaffected. The default settings omit `delegation`.
-  [Reviewer discovery](#review-targets) shows these choices. It starts no work.
+  The [list of targets](#delegate-targets) shows these choices. It starts no work.
 - **Project limits.** A folder and its subfolders can be limited to named
   harness instances. Every matching limit applies, including a folder entered
   through one symbolic link and left through another. An empty `allowed`
@@ -519,7 +519,7 @@ Harness instances are never passed on Lever's command line.
   version. Lever writes the lowest version that covers every setting.
   Lever accepts up to 32 absolute folder paths. Use the real folder name
   to keep a rule tied to that location if a link changes.
-  Lever checks folders in the background during reviewer discovery. If a
+  Lever checks folders in the background while it lists targets. If a
   check takes more than five seconds or the limits differ when it finishes,
   Lever offers no Models. These limits do not isolate files from other
   programs running as the person.
@@ -709,8 +709,8 @@ the app is the thread's and ends with it. With `for: "person"`, it starts the
 person's app on the person's workspace instead, for the person to use. Either
 way, no window that comes of it takes the person's keyboard while they type
 ([the actions' README](../libs/crowbar-actions/README.md#apps)). The tool
-comes from `crowbar describe`. A child doing [work](#work) opens apps in its
-own workspace the same way.
+comes from `crowbar describe`. A child with its [parent's access](#access-of-a-delegate)
+opens apps in its own workspace the same way.
 
 ### Checking visible work
 
@@ -743,13 +743,13 @@ with separate guides for [system actions](../base/desktop/skills/crowbaros/syste
 The [council skill](../base/desktop/skills/council/SKILL.md) is separate. Say
 “Run the council” in an eligible OpenCode, Codex, Claude Code or Antigravity thread.
 Name three reviewers in the request or in standing instructions. The skill asks
-for missing choices and checks the [review targets](#review-targets)
+for missing choices and checks the [targets](#delegate-targets)
 for the current folder. [Eligible harnesses](../docs/development/lever-plan.md#what-works-today)
-can take reviews and [research tasks](#research) without a project.
+can take [tasks](#delegate) without a project.
 Lever can run separate sessions of the same Model. A missing reviewer
 needs the person's decision.
 
-One [submission](#reviews-through-the-crowbar-bridge) gives all three
+One [request](#the-agents-task-tools) gives all three
 the same change to review independently. Open the group in the drawer
 to inspect an answer, ask a follow-up or stop a reviewer. The parent
 weighs the findings in one answer, cites the assigned turns and flags
@@ -898,14 +898,15 @@ there for now.
   leaves the person's message as it is and says so in the thread's details.
 
 A running session keeps what it started with. [Side](#ask-side) follows the
-person's instructions as any thread does. A Side that is still read-only
-gets them once the person chooses a mode for it.
-A child given [work](#work) gets them too, in its parent's project. Reviews and
-research follow their brief. Titles and image runs get none. If the Agent's home cannot be read, the session starts
-without them and a note in the thread gives the reason. A Codex session
-that continues still has what its history says, and the thread's details go
-on naming it. What Lever records for a start is what that session holds, so
-the next start adds text only when it differs.
+person's instructions as any thread does. A Side that is still read-only gets
+them once the person chooses a mode for it. A child with its [parent's
+access](#access-of-a-delegate) gets them too, in its parent's project. A
+read-only child follows its brief. Titles and image runs get none. If the
+Agent's home cannot be read, the session starts without them and a note in the
+thread gives the reason. A Codex session that continues still has what its
+history says, and the thread's details go on naming it. What Lever records for
+a start is what that session holds, so the next start adds text only when it
+differs.
 
 The text grants nothing. Permissions, folder limits, delegation and asks
 stay with Lever, the harness and the OS whatever the instructions say.
@@ -1358,7 +1359,7 @@ ACP today:
     same switch, and Lever sends the command on in the lowercase that Claude
     Code takes for one. When Claude Code refuses the change, a note gives its
     reason. The session is read again after any slash command. A read-only
-    review verifies that Ultracode is off.
+    child verifies that Ultracode is off.
   - *Codex reasoning, command output, and compaction.* In `codex app-server`
     threads, main-session `item/reasoning/summaryTextDelta`,
     `item/reasoning/textDelta`, and `item/reasoning/summaryPartAdded` (plus
@@ -1405,11 +1406,11 @@ ACP today:
   A supported main session can also
   [send to or stop another thread in its project](#sending-and-stopping-another-thread).
   A Side can also send to its parent.
-  Eligible parents also have [review tools](#reviews-through-the-crowbar-bridge).
+  Eligible parents also have [task tools](#the-agents-task-tools).
   The `generate_image` tool takes a prompt and up to four reference images.
   Ask first and Accept edits show the destination, Model, prompt, references
-  and output for confirmation. Full access runs directly. Plan, read-only
-  and review threads cannot use it. The complete confirmation must fit
+  and output for confirmation. Full access runs directly. Plan and read-only
+  threads cannot use it. The complete confirmation must fit
   in 16 KiB. The bridge allows 210 seconds including time waiting for approval.
   Stop, a lost Harness or a disconnected caller cancels work until publication
   starts. Without an explicit output path, Lever saves the image privately in
@@ -2560,7 +2561,7 @@ calling thread's current project. The one exception is
   **Make independent** gives the thread ordinary project visibility.
 - A task stays out of general discovery and reads in both directions,
   including after promotion. The verified parent can still ask for the
-  assigned answer through [`task_result`](#reviews-through-the-crowbar-bridge).
+  assigned answer through [`task_result`](#the-agents-task-tools).
   General history and fresh-session handoffs omit saved history and
   assignment tool payloads. A result turn shows its heading and the
   parent's answer.
@@ -2630,11 +2631,11 @@ no turn or Model call for one.
   itself.
 - **Who can look.** `find_notes` answers for the calling thread's own
   project, to the callers that can use [`list_threads`](#who-can-read-a-thread)
-  and to a child doing [work that changes files](#work). The child gets the
+  and to a child with its [parent's access](#access-of-a-delegate). The child gets the
   notes alone. It sees where each came from but can't list or read those
   threads, so it gives its parent the link. An attached Side can look notes
   up, unless it keeps the read-only access it had before Side could work. It
-  can't suggest one. A review, research and a thread without a project get
+  can't suggest one. A read-only child and a thread without a project get
   nothing. Notes of another project are never found, named or
   counted.
 - **What it returns.** Each match has its `kind`, `text`, `date` and
@@ -2642,25 +2643,23 @@ no turn or Model call for one.
   Dates are in UTC. A search matches notes that have every word, in any
   case, in their text, web address or file path. A page holds up to 64 KiB.
   Pass `next_cursor` for more.
-- **A suggestion is yours to keep.** `keep_note` shows you all of the text
-  and source. In the drawer you can change them, and you can keep the note
-  once every line has been in view. The terminal prints both and takes yes
-  or no. A suggested source has up to 300 characters and is real: a message
-  the Agent can read, a web address, or a file that is in the project now.
-  Lever holds the
-  suggestion in memory and saves only that it asked and how you answered.
-  The thread's record says that `find_notes` and `keep_note` ran, without
-  what they were given or returned. Lever refuses a suggestion with
-  characters you could not see.
-  A suggestion without a source links to the message the turn answers.
-  Only the main session of a turn you started can suggest one, or the main
-  session of a child doing work that such a turn gave it. A child given work
-  by a wait or another automatic turn can't, and neither can a native helper.
-  A child's source is a message in its own thread, a web address or a file.
-  Its card is in the child's thread, and the parent shows that the child
-  waits for you, as with its other requests. A suggestion waits
-  up to 200 seconds. After that, or when the turn, the connection or Lever
-  ends, nothing is kept.
+- **A suggestion is yours to keep.** `keep_note` shows you all of the text and
+  source. In the drawer you can change them, and you can keep the note once
+  every line has been in view. The terminal prints both and takes yes or no. A
+  suggested source has up to 300 characters and is real: a message the Agent
+  can read, a web address, or a file that is in the project now. Lever holds
+  the suggestion in memory and saves only that it asked and how you answered.
+  The thread's record says that `find_notes` and `keep_note` ran, without what
+  they were given or returned. Lever refuses a suggestion with characters you
+  could not see. A suggestion without a source links to the message the turn
+  answers. Only the main session of a turn you started can suggest one, or the
+  main session of a child with its parent's access whose task such a turn gave
+  it. A child given a task by a wait or another automatic turn can't, and
+  neither can a native helper. A child's source is a message in its own thread,
+  a web address or a file. Its card is in the child's thread, and the parent
+  shows that the child waits for you, as with its other requests. A suggestion
+  waits up to 200 seconds. After that, or when the turn, the connection or
+  Lever ends, nothing is kept.
 - **When a source goes away.** If its thread is archived, deleted or moved
   to another project, the note stays and says only that its source is no
   longer available. For the Agent the same goes for a thread it cannot
@@ -3102,32 +3101,33 @@ Reading tasks starts no work and subscribes to no events.
 ```
 
 ```json
-{"reply":"tasks","thread":"t-01a2b3c4d5e6","tasks":[{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","access":"commands-with-scratch","mode":"read-only+never","tools":"commands-with-scratch","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000,"ended":1796450010}]}
+{"reply":"tasks","thread":"t-01a2b3c4d5e6","tasks":[{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","access":"commands-with-scratch","mode":"read-only+never","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000,"ended":1796450010}]}
 ```
 
-Each page holds up to 16 groups, newest group first. Pass the reply's
-`before` in the next request for older groups. The terminal follows the
-pages. Within a group, tasks appear in the order requested, starting at
-position zero. Each names the parent turn, requested harness instance,
-Model and optional effort. The task and its child’s `parent` link include
-the child's `access`: `parent` for the parent's access, or the read-only
-[tools](#review-tools) it was given, repeated in `tools`. A task that recorded
-no tools has `read-only`. This describes the assignment even if the harness
-fails its launch check. A task's `mode` is the child's mode now, or the one
-the task was given once the child is gone. A named review
-has a `purpose` and a named group has a `group_purpose` on each task.
-Both are optional. A refusal
-can have an `error` and no child.
-The terminal lists [Stop group](#stop-group) once per group that can
-still stop. Use the `group` ID with the parent thread. An independent task
-still working on a report for the parent carries `"return_pending":true`.
-So does each result that is saved and has yet to [reach the
-parent](#when-results-return). `"report":"each"` marks a group that wakes
-its parent for each result. Without it the group reports together. While a
-group of several works, both clients say **Reports each result** or
-**Reports when all finish**.
-After a group Stop, each carries `"group_stopped":true`. Both fields
-default to false. A completed answer keeps its own outcome and link.
+Each page holds up to 16 groups, newest group first. Pass the reply's `before`
+in the next request for older groups. The terminal follows the pages. Within a
+group, tasks appear in the order requested, starting at position zero. Each
+names the parent turn, requested harness instance, Model and optional effort.
+The task and its child’s `parent` link include the child's
+[`access`](#access-of-a-delegate): `parent` for the parent's access, or the
+read-only limit it was given. A task saved without its tools has `read-only`.
+This describes the assignment even if the harness fails its launch check. A
+task's `mode` is the child's mode now, or the one the task was given once the
+child is gone. The terminal shows the mode of a child with its parent's access
+and the limit of any other. Files that changed while a child worked are in
+[`changes`](#files-that-changed) and those it may share with another thread in
+[`overlaps`](#overlapping-edits). A named task has a `purpose` and a named
+group has a `group_purpose` on each task. Both are optional. A refusal can have
+an `error` and no child. The terminal lists [Stop group](#stop-group) once per
+group that can still stop. Use the `group` ID with the parent thread. An
+independent task still working on a report for the parent carries
+`"return_pending":true`. So does each result that is saved and has yet to
+[reach the parent](#when-results-return). `"report":"each"` marks a group that
+wakes its parent for each result. Without it the group reports together. While
+a group of several works, both clients say **Reports each result** or **Reports
+when all finish**. After a group Stop, each carries `"group_stopped":true`.
+Both fields default to false. A completed answer keeps its own outcome and
+link.
 
 For a [collaborating group](#task-messages), the first task carries
 `discussion` with a `revision`, ordered `messages` and a `limited` flag.
@@ -3141,13 +3141,11 @@ its own brief and full answer. Deleting the child removes all those links.
 Reading the child’s tasks gives the latest assignment’s link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
 threads have no `parent`. A [promoted child](#promote) keeps this link as
-its source. Give a [review](#review), a [research task](#research) or
-[work](#work).
+its source. A thread [gives a task](#delegate) through the Agent or a terminal.
 
-The summary and the child’s `parent` link carry `"kind":"research"`
-or `"kind":"work"`. An omitted `kind` means `review`. A task saved as
-`"kind":"desktop"` still opens and shows its result. It has read-only
-commands and no windows.
+Tasks saved before every delegate was given its work the same way still open,
+show their results and keep the access they had. One that was given its own
+windows for a turn keeps read-only commands and has no windows.
 
 While a group has unfinished tasks and still reports to the parent, the
 parent’s first `tasks` page carries `parent_activity`.
@@ -3239,9 +3237,9 @@ as the child's. What a harness wrote before it exited stays in the child's
 thread where the adapter can read it. A [Stop](#stop), a
 [group Stop](#stop-group), `cancel_task` and archiving end the task without
 another start. Turning off the harness or its delegation fails the task. So
-does making a work child independent, since it needs its parent. A
-restart holds the task as `unsent`. If the person resumes it, `retry` goes
-away and Lever doesn't start it again by itself.
+does making a child with its parent's access independent, since it needs its
+parent. A restart holds the task as `unsent`. If the person resumes it, `retry`
+goes away and Lever doesn't start it again by itself.
 
 From the first failed start on, the task carries `retry`:
 
@@ -3272,26 +3270,29 @@ release a held report, through the person or surface socket.
 | **Send again…** | `crowbar-agent recover THREAD --send-again TASK` | Repeat one prompt that may have reached the Model. Check for effects or charges first. Confirm in the drawer or type `yes` in the terminal. |
 | **Report and close group** or **Return saved results** | `crowbar-agent recover THREAD --return GROUP` | When all work has ended, send the results and partial progress the parent has yet to get, once. This closes the group to further recovery. |
 
-Each summary in a held group includes `recovery` with a common `revision`
-and a `state`. Only `unsent` can resume in a batch. A saved observation
-before dispatch, evidence of work or a record too old to establish
-dispatch makes an eligible task `uncertain`. A repeat needs a fresh
-individual decision after every interruption. While asking for confirmation,
-the terminal follows the parent with [resume](#resume). If the group stops
-or the choice changes, both clients dismiss the warning. Other members
-show `held`, or `returning` when the group reports each result and theirs
-still comes by itself. A result that has [arrived](#when-results-return)
-shows `claimed` or `read`. If the turn that reported it was interrupted, it
-shows `return-interrupted`, also while the rest of the group works. When a
-move to another folder puts a finished result on hold while others work,
-only that result shows `held`. Both clients say where the reports stand once for the
-whole group when its tasks agree, and beside each task when they differ.
-A completed answer stays on its assigned turn. If a helper or a later turn
-started by the harness was interrupted, the assignment stays on hold.
-A helper marked interrupted can keep it on hold even if the reviewer
-later finished. **Answer saved** means the parent can read the full answer
-when you return the results. **Last progress** shows work from an unfinished turn.
-Open the child for the full record, including earlier interrupted attempts.
+Each summary in a held group includes `recovery` with a common `revision` and a
+`state`. Only `unsent` can resume in a batch. A saved observation before
+dispatch, evidence of work or a record too old to establish dispatch makes an
+eligible task `uncertain`. A repeat needs a fresh individual decision after
+every interruption. A child with its parent's access can have changed files, so
+Lever never sends its brief again and offers only its saved results. When the
+record shows that its prompt never left Lever, the task says so and the parent
+can give the work again. While asking for confirmation, the terminal follows
+the parent with [resume](#resume). If the group stops or the choice changes,
+both clients dismiss the warning. Other members show `held`, or `returning`
+when the group reports each result and theirs still comes by itself. A result
+that has [arrived](#when-results-return) shows `claimed` or `read`. If the turn
+that reported it was interrupted, it shows `return-interrupted`, also while the
+rest of the group works. When a move to another folder puts a finished result
+on hold while others work, only that result shows `held`. Both clients say
+where the reports stand once for the whole group when its tasks agree, and
+beside each task when they differ. A completed answer stays on its assigned
+turn. If a helper or a later turn started by the harness was interrupted, the
+assignment stays on hold. A helper marked interrupted can keep it on hold even
+if the child later finished. **Answer saved** means the parent can read the
+full answer when you return the results. **Last progress** shows work from an
+unfinished turn. Open the child for the full record, including earlier
+interrupted attempts.
 
 Give the parent thread, group and revision shown together. For example,
 to return a held group without sending any child prompt, use
@@ -3361,15 +3362,15 @@ workspace, Lever cannot detect a change of workspace from that reply.
 The same limit applies to a user with no ID or email address. Check
 the sign-in before continuing work in the same session folder.
 
-For Claude Code, Lever saves the reviewer’s session folder when the
+For Claude Code, Lever saves a read-only child’s session folder when the
 assignment begins. It checks the folder again when you choose to
 continue and before sending the brief. Changing the folder or pointing
-a link to a different one blocks the review. Restore the original folder
+a link to a different one blocks the child. Restore the original folder
 to continue. Claude Code does not provide a stable account ID for this
 check. If you change sign-ins within the same folder, verify the sign-in
 yourself before continuing.
 
-For some older Claude Code reviews, Lever recorded the instance but
+For some older Claude Code tasks, Lever recorded the instance but
 could not identify the session folder supplied by the keyring. You can
 still read the answer and return saved results. Start a new assignment
 to ask a follow-up when Lever cannot identify the original folder.
@@ -3384,7 +3385,7 @@ session for that child. Otherwise it keeps the saved session. It never
 retries a failed resume by sending the assignment to a fresh session.
 
 When you stop, archive, make independent or delete a child, its recovery
-choice goes away. A later turn in the child, including a new research
+choice goes away. A later turn in the child, including a new
 assignment, also withdraws that choice. The parent receives the updated
 group revision. In summaries and reports, `prompt_may_have_been_sent`
 describes the interrupted assignment using its saved evidence, even
@@ -3401,7 +3402,7 @@ In a group that reports together, the report stays on hold while any
 interruption remains unresolved. In one that reports each result, only the
 interrupted task's own report waits.
 After the last continuation, the group is `resumed` and follows the usual
-[return order](#review). A released report is `returning` until claimed.
+[return order](#what-a-report-holds). A released report is `returning` until claimed.
 For a `claimed` or `return-interrupted` report, or a result the parent
 `read` itself, `turn` identifies the parent turn to inspect. Lever never replays a claimed report. A parent
 Stop leaves a held group `suppressed`, even after a restart or later
@@ -3479,7 +3480,7 @@ and what it can’t do. Lever enforces those limits.
   [message](#sending-and-stopping-another-thread) its parent. In a project
   it can list, read and message the other threads as an ordinary thread
   can. Without one, it reaches nothing but its parent.
-- **No delegation.** Lever leaves the task, review, research and launch
+- **No delegation.** Lever leaves the task and launch
   tools out of what Side is offered, and refuses them if called. It refuses
   the same requests from a terminal in the thread. The person asks for that
   work in the parent. A native helper of the harness still runs inside
@@ -3492,13 +3493,13 @@ and what it can’t do. Lever enforces those limits.
   `with_others`. A file that only this turn's harness reported doesn't
   count. Until both turns have ended there is nothing to compare, so the
   count is missing and arrives with a later `turn-changes` event. A Side also
-  counts the parent's [work children](#overlapping-edits).
+  counts the parent's [children that can change files](#overlapping-edits).
 
-A harness that [can’t prove which session calls](#reviews-through-the-crowbar-bridge)
+A harness that [can’t prove which session calls](#the-agents-task-tools)
 can’t send a message. Its first prompt tells Side to say so.
 
 A Side saved before Side could work has `read_only` set. It keeps the
-[verified read-only session](#review-targets) it started with, takes text
+[verified read-only session](#read-only-sessions) it started with, takes text
 only and has no Crowbar bridge, across restarts and after independence,
 until the person chooses a mode. Then Lever starts an ordinary session with
 the Side’s own conversation as history.
@@ -3509,7 +3510,7 @@ a harness in the test. Three more run the [real Codex CLI](tests/suite/codex/rea
 with a scripted Model.
 
 The drawer’s `side-parent` request names the parent directly, including
-before a Side has a thread ID. The [parent snapshot](#review-parent)
+before a Side has a thread ID. The [parent snapshot](#task-parent)
 reply names the requested parent in `thread` and subscribes to its events.
 A missing or archived parent leaves `parent` absent. Reading this page
 starts no harness and marks no thread seen.
@@ -3531,7 +3532,7 @@ The parent receives neither the history nor an automatic answer.
 
 Open a child in the drawer and choose **Make independent…**, or run
 `crowbar-agent promote CHILD`. Read what will keep working and confirm.
-Reviews, research and [work](#work) keep running. Stop the new branch from
+The child and its attached work keep running. Stop the new branch from
 that thread or with `crowbar-agent --stop CHILD`. Super+Escape still
 stops all work.
 
@@ -3557,17 +3558,20 @@ It cannot cancel the task. The child no longer counts toward the limit
 of three active children. A Stop already saved for the task still stands.
 
 Promotion starts no turn and grants no access. The child keeps its folder,
-harness, Model and effort. A review or research child keeps its read-only
-session, and a [work](#work) child keeps the access it has. Text follow-ups
+harness, Model and effort. A child with its parent's access keeps the access it
+has, and a read-only child keeps its [read-only session](#read-only-sessions).
+Text follow-ups to a read-only child
 still require the person and the same session and project checks.
 They stay in the independent thread.
 
-#### `review-parent`
+#### `task-parent`
+
+<a id="review-parent"></a>
 
 The drawer can read a task’s parent without leaving the child. On the
-surface socket, send `{"op":"review-parent","thread":"t-abcdef012345"}`
+surface socket, send `{"op":"task-parent","thread":"t-abcdef012345"}`
 with the **child** thread ID. Lever looks up the recorded assignment. The
-`review-parent` reply names that child in `thread` and gives the parent's
+`task-parent` reply names that child in `thread` and gives the parent's
 latest page in `parent`, with the same fields as `resumed`. The connection
 receives subsequent events for the parent as well. This read starts no
 harness and marks neither thread seen.
@@ -3576,14 +3580,16 @@ If the child has no available parent, either thread is archived, or the
 record cannot be read, the reply omits `parent`. A reply for a child the
 person has left must not select a thread or replace the new view.
 
-#### `review-evidence`
+#### `task-evidence`
 
-On the surface socket, send `{"op":"review-evidence","thread":"t-abcdef012345"}`
+<a id="review-evidence"></a>
+
+On the surface socket, send `{"op":"task-evidence","thread":"t-abcdef012345"}`
 with the child ID. The reply names that thread. Its optional `evidence`
 gives the task ID, outcome and `assigned` turn. When a group returns,
 `return_turn` identifies its own result in the parent, even when the parent
 assigned several groups in a single turn. A later answer in the child
-appears in `latest`. Comparing a review starts no harness and
+appears in `latest`. The comparison starts no harness and
 sends nothing to a Model. Only the surface socket accepts this request.
 
 Each turn has its number and `answer_bytes`, the length in UTF-8 bytes.
@@ -3594,12 +3600,13 @@ A turn without that observation has no `source`. The service keeps the
 observation on that turn. A follow-up gets its own. A deleted child takes
 those observations with it. Lever verifies the task and folder again before
 returning a comparison. If the child or parent is archived, being deleted
-or missing, the reply omits `evidence`.
+or missing, the reply omits `evidence`. So does the reply for a child whose
+own turns changed files, since its edits would make its answer look stale.
 
 `checked` and the outer `revision` refer to the latest comparison.
 `folder_changed` and `settings_changed` on each source compare its record
 to that check. An absent value means unknown. A difference can make a
-finding stale. Matching metadata cannot establish what the reviewer
+finding stale. Matching metadata cannot establish what the child
 read or whether the conclusion still holds.
 
 - Lever reads the root repository’s Git HEAD, including a loose or packed
@@ -3610,9 +3617,9 @@ read or whether the conclusion still holds.
   world-writable roots. It skips Git internals, never follows symbolic
   links and reads no project file contents. A different device, a read
   failure or a scan past 16,384 entries, 32 levels or 250 milliseconds
-  leaves the comparison unknown. Each prompt to a reviewer waits for
+  leaves the comparison unknown. Each prompt to a child with a task waits for
   the background project check, including the Git reads and the bounded
-  scan. Up to three of the eight project workers can compare reviews for
+  scan. Up to three of the eight project workers can compare tasks for
   the drawer. If the check cannot run, the reply has no `checked` time.
 - Lever compares file metadata for its own settings separately. Neither
   the settings values nor file names, command output, answers or images
@@ -3621,153 +3628,250 @@ read or whether the conclusion still holds.
 
 #### `recheck`
 
-The surface socket accepts `{"op":"recheck","thread":"t-abcdef012345","task":"task-id","text":"Does the retry limit survive a restart?"}`.
-Lever verifies the child, task and parent before it accepts the message.
-The request takes text only, and a `request` ID as [`send`](#send) does. If
-the reviewer is busy, Lever refuses it so the person can retry. An accepted recheck starts its own turn with a new
-observation. The assigned answer and the group’s return stay intact.
+The surface socket accepts
+`{"op":"recheck","thread":"t-abcdef012345","task":"task-id","text":"Does the
+retry limit survive a restart?"}`. Lever verifies the child, task and parent
+before it accepts the message. The request takes text only, and a `request` ID
+as [`send`](#send) does. If the child is busy, Lever refuses it so the person
+can retry. An accepted recheck starts its own turn with a new observation. The
+assigned answer and the group’s return stay intact. A child with its parent's
+access can be rechecked while it is attached and has changed no files. Its
+folder and access are checked as they were for the brief.
 
-#### `research`
+#### `delegate`
 
-Ask the Agent to research a question in a separate thread, or use
-[`crowbar-agent research`](client/README.md#using-it). The folder needs
-no Git repository or registered project. When the
-harness’s own helper can answer in the same thread, the Agent can use
-that helper. A fresh child has its own session and record.
+<a id="review"></a><a id="research"></a><a id="work"></a><a id="desktop"></a>
 
-The person socket accepts one assignment with the same choices, limits
-and automatic return as [`review`](#review). Choose an available target
-from [`review-targets`](#review-targets). If Lever cannot confirm the
-parent's access, check its mode in this folder before trying again. Lever
-never widens access to make an assignment fit.
-
-```json
-{"op":"research","thread":"t-01a2b3c4d5e6","turn":1,"key":"fruit","instance":"work","model":"work/one","effort":"high","brief":"What was counted?","context":"The sample contains twelve pears."}
-```
+Give one to three other threads a task. The brief says what the work is: a
+question, a review, a change or a check. The Agent calls the
+[`delegate` tool](#the-agents-task-tools). The person runs
+[`crowbar-agent delegate`](client/README.md#using-it) or sends the same fields
+to the person socket, with the parent's `thread` and one of its turns. Lever
+refuses that request from a process inside a thread.
 
 ```json
-{"reply":"research-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"fruit","group":"group-b","task":"task-b","child":"t-abcdef012346"}
+{"op":"delegate","thread":"t-01a2b3c4d5e6","turn":1,"key":"count","assignments":[{"instance":"work","model":"work/one","effort":"high","brief":"Save the retry count with the job and add a test.","done_when":"The recovery test passes."}]}
 ```
 
-By default, each request starts a fresh child. To continue the conversation
-in an idle child of this parent, give its thread ID in `reuse_child`.
-Match its folder, harness instance, Model, effort and read-only access.
-The child keeps its own history, including the person’s follow-ups.
-A busy, archived, stopped, independent or incompatible child cannot take the work.
-After a parent cancels an assignment, the child can stay unavailable until
-its harness exits or the person starts a new turn in it. A queued follow-up
-counts only when its turn starts.
-Lever never falls back to a fresh child on a request to continue.
+Each assignment needs an `instance`, `model`, `effort` and `brief`. Use the IDs
+from [`delegate-targets`](#delegate-targets). Every other field is optional and
+belongs to one assignment:
+
+| Field | What it asks for | Without it |
+| --- | --- | --- |
+| `access` | `files-only`, `commands` or `commands-with-scratch` for [less access](#access-of-a-delegate), or `parent` when nothing less will do | The parent's access, or read-only with a reason where Lever can't match the two harnesses |
+| `continue_child` | The next step in an idle child of this parent | A fresh child |
+| `context` | Text to go with the brief | The brief alone |
+| `files` | Up to 32 files or folders the child is expected to change, relative to the parent's folder | None named |
+| `done_when`, `stop_when` | [Conditions](#assignment-conditions) | None |
+| `purpose` | A label for the task in both clients | The task's ID |
+
+These belong to the whole request:
+
+| Field | What it asks for | Without it |
+| --- | --- | --- |
+| `purpose` | A label for the group | The group's ID |
+| `messages` | `true` lets the delegates and the parent [exchange messages](#task-messages) | They work independently |
+| `earlier_turns` | `true` gives them the parent's earlier turns. Only with `messages` | No history |
+| `report` | `"group"` wakes the parent once, when all have ended | `"each"`: [each result](#when-results-return) wakes it |
+
+A label is one line of up to 96 characters with no surrounding spaces or
+control characters. Any other field is refused.
+
+The reply lists `tasks` in the order they were given. Each has its ID and
+either the child with the `access` and `mode` it got, or the `refusal`:
 
 ```json
-{"op":"research","thread":"t-01a2b3c4d5e6","turn":2,"key":"fruit-count","instance":"work","model":"work/one","effort":"high","brief":"How many were there?","reuse_child":"t-abcdef012346"}
+{"reply":"delegated","thread":"t-01a2b3c4d5e6","turn":1,"key":"inspect","group":"group-a","tasks":[
+  {"task":"task-a","child":"t-abcdef012345","access":"commands","mode":"read-only+never","overlaps":[]},
+  {"task":"task-b","refusal":"That effort is unavailable for this task. Check the available targets."}
+]}
 ```
 
-The new task has its own ID, assigned turn, answer and return. Reuse the
-same key on that parent turn only to retry the identical request, including
-the child ID. Independent reviews always start fresh.
+`why` appears when a delegate has less access than its parent and nobody asked
+for that. `overlaps` names files the child may
+[share with another thread](#overlapping-edits).
 
-Omit `context` to send just the brief and any
-[assignment conditions](#assignment-conditions). If supplied, it must be
-nonempty text. Lever quotes it as untrusted JSON after the brief. The complete
-message, including formatting, must fit in 64 KiB. If the bridge needs
-confirmation, its complete `delegate` arguments must fit in 16 KiB of
-JSON so the person can inspect them. Open the child to read the message
-and the answer. The person socket sends no parent history,
-desktop shares or queued messages to the child. The bridge can opt into
-[collaboration](#task-messages) with a separate choice of context.
+The receipt confirms that Lever saved the assignments and each child's first
+turn together. Follow [tasks](#tasks) to see how they end. A failed launch ends
+only its own task. Repeat the same request with the same key on that turn to
+get the same tasks, even after a restart. A task whose child has been deleted
+then has a `refusal` that says so. Reusing the key for a request that differs
+in any field or in its order gives `invalid-request`.
 
-The parent can keep working or finish its turn to wait. The person's
-queued messages go first. Lever then delivers one `task-result` turn
-headed `Research results for turn 1` for this example. The result is
-evidence for any work still needed under the person's latest instructions.
-The parent can use the fact directly and cite the assigned turn.
-[Tasks](#tasks) shows the work on both clients. No polling is needed.
+**Limits.** A parent can have three attached children at work, across all its
+groups. A child with a running or queued follow-up counts once. The folder
+needs no Git repository or registered project. Use its real path without
+symbolic links. The whole message to a child, with conditions, context and
+formatting, must fit in 64 KiB. A child gets no parent history, desktop shares
+or queued messages.
 
-#### `work`
+A request from the person counts as asking under every
+[delegation preference](#harness-instances-and-settings-file). Harness and
+project limits still apply. It shows no card, so Lever doesn't lower its access
+quietly. If `access` is left out and the delegate could only read, Lever
+refuses the request, says why and names an access to ask for. Nothing is sent.
 
-Give a child work that changes files. Ask the Agent, or use
-[`crowbar-agent work`](client/README.md#using-it). The person socket takes
-one assignment. The folder needs no Git repository or registered project.
+**What can't work is refused with a reason.** Lever refuses the whole request
+when
+
+- a field is unknown, missing or malformed
+- `earlier_turns` comes without `messages`, or with a `context`
+- an assignment names `files` and asks for less access
+- one child gets two assignments
+- `messages` is on and a delegate can't exchange them
+- too few places are free
+- nothing is left to start
+
+Otherwise it records a refusal for one assignment and starts the others when
+
+- the harness, Model or effort is unavailable or left out by a delegation rule
+- the harness can't open the access that was asked for
+- `access` is `parent` and Lever can't give it there
+- `files` are named and the delegate could only read
+- the child to continue is busy or doesn't match
+
+**Continuing a child.** By default each assignment starts a fresh child. To go
+on in an idle child of this parent, give its thread ID in `continue_child`,
+with the same folder, harness, Model and effort. The child keeps its own
+history, including the person's follow-ups.
 
 ```json
-{"op":"work","thread":"t-01a2b3c4d5e6","turn":1,"key":"count","instance":"work","model":"work/one","effort":"high","brief":"Save the retry count with the job and add a test.","done_when":"The recovery test passes."}
+{"op":"delegate","thread":"t-01a2b3c4d5e6","turn":2,"key":"restart","assignments":[{"instance":"work","model":"work/one","effort":"high","brief":"Also check the count after a restart.","continue_child":"t-abcdef012345"}]}
 ```
 
-```json
-{"reply":"work-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"count","group":"group-d","task":"task-d","child":"t-abcdef012348"}
-```
+It keeps the access it has and never gets more. Asking for its own access is
+fine and any other is refused. A child with its parent's access keeps the mode
+the person picked in it, as far as the parent allows now. If the two modes
+differ in when they ask the person, so that no access keeps to both, Lever
+refuses and the parent can start a fresh child. A busy, archived, stopped or
+independent child can't take the work. After a parent cancels an assignment,
+the child can stay unavailable until its harness exits or the person starts a
+new turn in it. Lever never starts a fresh child in place of one it was asked
+to continue.
 
-- **Access.** The child works in the parent's folder with the mode the
-  parent has now. A child of a parent with Full access has Full access,
-  including the network, commits and files elsewhere. A child of a Codex
-  parent in `workspace-write` keeps that sandbox. In Ask first the child asks
-  the person, in its own thread. A child of a parent that plans or only reads
-  can do no more than that.
-- **Harnesses.** Any harness that is ready can take work from a parent with
-  Full access. From other modes the child must use the same kind of harness,
-  because Lever can't compare one harness's modes with another's. Rules in a
-  harness's own settings limit that harness only, so a child on another
-  harness does not follow them. The Model needs an effort
-  setting. `review-targets` with `"work":true` lists the choices, and
-  `required_access` is the access a child would get. A
-  managed copy can't give work yet.
-- **Approval.** With Full access the child starts at once. In any other mode
-  Lever first shows the person the brief, folder, harness, Model, effort and
-  access. A harness can also apply its own permission rules. The person's
-  choice of when the Agent may delegate still applies.
-- **Limits.** The child never has more access than its parent. If the parent
-  tightens, plans or moves, the work stops with a note and the task ends as
-  stopped. The person can lower the parent's mode at any time, also while the
-  child works. A mode chosen for a move counts only once the parent has moved.
-  From the terminal the person can pick a stricter mode in the child. A wider
-  one is refused.
-- **No further delegation.** The child can't give tasks, launch or message
-  threads or change the project. Lever refuses those tools and the same
-  requests from a terminal in the thread. The harness's own helpers run inside
-  the child's session and access. The parent's shares and root allowances
-  stay with the parent. The child asks for its own.
-- <a id="desktop"></a>**Windows.** The child has [its own
-  workspace](#the-agents-workspace). It opens apps there and uses its own
-  windows as any thread with its access can. For the parent's or the person's
-  windows it needs a share of its own. Stopping the child or lowering the
-  parent's access ends its waits and withdraws a request to open an app.
+The new task has its own ID, assigned turn, answer and return.
+
+**Selected context.** Lever quotes `context` as untrusted JSON after the brief.
+Open the child to read the whole message and the answer.
+
+#### Access of a delegate
+
+<a id="review-tools"></a>
+
+A delegate works in the parent's folder with the parent's access, in an
+ordinary session with the person's own tools for that harness. It never has
+more access than its parent.
+
+| The parent now | A delegate on the same harness | On another harness |
+| --- | --- | --- |
+| Has Full access | Full access | Full access |
+| Has any other mode Lever knows, or plans | Exactly that mode | Read-only |
+| Works in a managed copy | Read-only for now | Read-only for now |
+| Has access Lever can't confirm | Refused | Refused |
+
+Full access includes the network, commits and files elsewhere. In Ask first the
+child asks the person, in its own thread. From other modes the harness must be
+the same, because Lever can't compare one harness's modes with another's. Two
+accounts of one harness count as the same. A generic ACP instance counts as the
+same only as itself, and it has no read-only session, so there the assignment
+is refused. Rules in a harness's own settings limit that harness only. A
+delegate on another harness does not follow them, and could read or change what
+they keep from the parent.
+
+An assignment can ask for less with `access`. Lever then opens a
+[read-only session](#read-only-sessions) with exactly these tools, or refuses:
+
+| `access` | What the child can do |
+| --- | --- |
+| `files-only` | Read files without running commands. OpenCode and Antigravity offer only this. Claude Code can narrow to it. |
+| `commands` | Also run commands offline that change nothing, for example to inspect a Git diff. Codex offers this. |
+| `commands-with-scratch` | Also write private temporary files under `$TMPDIR`, for example for test output. Claude Code offers this where its command sandbox works. |
+
+A read-only delegate gets no shares, project notes or root allowance, and none
+of Lever's tools but [task messages](#task-messages) when its group exchanges
+them. A harness can still send the brief and what it reads to its Model
+provider. The read-only choice follows the child through follow-ups, restarts
+and [promotion](#promote). If the harness can no longer open it, the message
+stays unsent. A task, message or draft saved without its tools has
+`"access":"read-only"`. A new request can't ask for that word.
+
+What follows is about a delegate with its parent's access:
+
+- **While it works.** If the parent tightens, plans or moves so that the
+  delegate would have more, its work stops with a note and the task ends as
+  stopped. The person can lower the parent's mode at any time, also while a
+  delegate works. A mode chosen for a move counts only once the parent has
+  moved. The person can pick a stricter mode in the child. A wider one is
+  refused.
+- **Windows.** The child has [its own workspace](#the-agents-workspace). It
+  opens apps there and uses its own windows as any thread with its access can.
+  For the parent's or the person's windows it needs a share of its own.
+  Stopping the child or lowering the parent's access ends its waits and
+  withdraws a request to open an app.
+- **Its own grants.** The parent's shares and root allowances stay with the
+  parent. The child asks the person for its own.
 - **Project notes.** The child can look up its [project's notes](#project-notes)
-  and, when the person started the turn that gave the work, suggest one.
-- **The same folder.** Lever locks nothing and undoes nothing. The brief tells
-  the child to read a file again before editing it and to keep changes it did
-  not make. The parent checks the result before relying on it. Lever
+  and, when the person started the turn that gave the task, suggest one.
+- **The same folder.** Lever locks nothing and undoes nothing. The child is told
+  to read a file again before editing it and to keep changes it did not make.
+  The parent checks the result before relying on it. Lever
   [warns about overlapping edits](#overlapping-edits) in the meantime.
-- **Expected files.** `files` can name up to 32 files or folders the parent
-  expects the child to change, relative to its folder. They restrict
-  nothing. The child is told what they are, and they let Lever warn before
-  either thread has edited anything. Lever refuses an assignment that names
-  files if the child could only read or plan.
-- **Corrections.** `reuse_child` gives the next step to an idle work child of
-  this parent, with its conversation, in the same folder, harness, Model and
-  effort. It keeps its own mode as far as the parent allows then, so a
-  stricter mode the person picked in it still holds. If the two modes differ
-  in when they ask the person, so that no access keeps to both, Lever refuses
-  and the parent can start a fresh child. A reviewer or researcher can't
-  become a work child, or the reverse.
+- **Files it was told to leave alone.** A brief can say to leave the project as
+  it is. That is an instruction and not a limit. Lever doesn't interpret the
+  brief. It shows the person and the parent every
+  [file that changed](#files-that-changed). Ask for less access when the work
+  must not be able to change anything.
+- **Interrupted work.** Lever can't know which edits were made, so it offers
+  the saved results and never sends the brief again.
+
+For every delegate:
+
+- **No further delegation.** The child can't give tasks, launch, message, stop
+  or read other threads or change its project. Lever refuses those tools and
+  the same requests from a terminal in the thread. The exception is
+  [task messages](#task-messages) in a group that exchanges them. The harness's
+  own helpers run inside the child's session and access.
 - **Stop.** Stop on the parent, on the child and Super+Escape end the work.
   Files already changed stay as they are.
-- **Interrupted work.** Lever can't know which edits were made, so it offers
-  the saved results and never sends the brief again by itself.
-- **Independence.** After [promotion](#promote) the thread keeps the access it
-  has, and the parent's no longer limits it. If Lever couldn't compare the two
-  harnesses any more, it asks first from then on. A thread that began as a child
-  still can't give work to other threads, message, stop or read them, change
-  its project or run the project's actions. In a turn the person starts there
-  it can suggest a project note, also before it is independent.
+- **Independence.** After [promotion](#promote) a child with its parent's access
+  keeps the access it has, and the parent's no longer limits it. If Lever
+  couldn't compare the two harnesses any more, it asks first from then on. A
+  read-only child stays read-only. A thread that began as a child still can't
+  give work to other threads or run the project's actions.
+
+##### Files that changed
+
+Lever records what a child with its parent's access changed. A task carries it
+as `changes`, once there is something to show:
+
+```json
+{"changes":{"reported":["worker/jobs.rs"],"reported_count":3,"unattributed":["Cargo.lock"],"unattributed_count":1}}
+```
+
+`reported` are files the child's harness said it changed. `unattributed` are
+files that differ since the child began and that no thread working beside it
+reported. A command, the person or another program changed them, and Lever
+can't tell which. Each list names up to eight files, from the task's folder,
+and the count covers them all. A file outside the folder has its full path. A
+file is left out when the task's `overlaps` already say that it changed. The
+drawer and `crowbar-agent tasks` say it in a sentence each:
+
+- Changed `worker/jobs.rs` and 2 other files.
+- `Cargo.lock` changed while this thread worked. Lever can’t tell who changed it.
+
+A task without `changes` can still have changed files. Lever compares folders
+only inside a project, and skips ignored, generated and sensitive files. The
+lists can change after the task has ended, when another thread reports an edit
+later. A new [`task` event](#tasks) says so.
 
 ##### Overlapping edits
 
-Lever compares a child doing work with the threads that work beside it: its
-parent, the parent's Side threads and its other work children. It warns when
-their turns ran at the same time and touch the same file. The warning is on
-the child's row in the drawer, in the terminal and in the results the parent
-gets. It never stops, delays or undoes an edit. Stop is beside it.
+Lever compares a child that has its parent's access with the threads that work
+beside it: its parent, the parent's Side threads and its other children with
+that access. It warns when their turns ran at the same time and touch the same
+file. The warning is on the child's row in the drawer, in the terminal and in
+the results the parent gets. It never stops, delays or undoes an edit. Stop is beside it.
 
 A task carries its warnings as `overlaps`:
 
@@ -3785,24 +3889,26 @@ path, and `.` is the folder itself. `evidence` says how Lever knows:
 | `unattributed` | The [comparison](#read-changes) of both turns holds the file, and no harness that worked beside the child said it changed it. A command, the person or another program did. The warning goes away if one reports the file later. |
 | `expected` | Both still work, and `files` says one of them would change what the other was also given or has edited. |
 
-The results that return to the parent also hold `files` for each child:
-`expected`, `reported`, `unattributed` for what else differs since the child
-began, all named the same way, and `comparison`, which is `complete`, `partial` or `unavailable`.
+The results that return to the parent also hold `files` for each child with
+the parent's access: `expected`, `reported`, `unattributed` for what else
+differs since the child began, all named the same way, `omitted` for how many
+files the lists leave out, and `comparison`, which is `complete`, `partial` or
+`unavailable`. If it isn't `complete`, some changes may be missing.
 
 - Harnesses report edits made with their own edit tools, by their own helpers
   too. They don't report what a command changes. Only the comparison
   shows that, after the turn, and only in a project.
-- When one harness reported a file, Lever lists it as that thread's. If a
-  command in the other thread, or the person, changed the same file, Lever
-  can't tell.
+- When one harness reported a file, Lever lists it as that thread's and in no
+  other child's results. If a command in the other thread, or the person,
+  changed the same file, Lever can't tell.
 - An edit the parent made before the child began, or in the turn that got its
-  results, is no overlap. An edit later in the turn that gave the work is one,
+  results, is no overlap. An edit later in the turn that gave the task is one,
   even if the child has ended.
 - A child made [independent](#promote) is still compared while its assigned turn
   runs, since it works in the same folder.
 - Two names for one file, through a link, count as two files.
 
-The [work checks](tests/in_process/service_in_process/thread_actions/work.rs)
+The [checks of children that change files](tests/in_process/service_in_process/thread_actions/work.rs)
 use a harness in the test. Two more run the
 [real Codex CLI](tests/suite/codex/real_client.rs) with a scripted Model.
 
@@ -3810,10 +3916,10 @@ use a harness in the test. Two more run the
 
 A plain `brief` gives the child its goal. For any assignment,
 add `done_when` for an observable result or `stop_when` for a stopping
-point. Either can stand alone. For example, the person can send
+point. Either can stand alone. For example, an assignment can hold
 
 ```json
-{"op":"research","thread":"t-01a2b3c4d5e6","turn":1,"key":"counts","instance":"work","model":"work/one","effort":"high","brief":"Check the fruit counts.","done_when":"Give a total for each fruit and cite the source rows.","stop_when":"If a row has no count, flag it and stop before estimating."}
+{"instance":"work","model":"work/one","effort":"high","brief":"Check the fruit counts.","done_when":"Give a total for each fruit and cite the source rows.","stop_when":"If a row has no count, flag it and stop before estimating."}
 ```
 
 Each condition takes up to 4 KiB of nonempty UTF-8 text. With conditions,
@@ -3830,83 +3936,34 @@ details meant only for the child in the brief or selected text. A task
 marked `done` means its child turn finished. The parent checks the result
 against the person’s request and any later corrections.
 
-#### Review tools
-
-The [reviewer list](#review-targets) shows what each instance can offer
-in this folder. In the drawer type `@` to see the same choices. A direct
-`review` or `research` request or an individual `delegate` assignment can
-include an optional `tools` field. Leave it out for the available tools
-on a new assignment. Require the capability the work depends on.
-
-| `tools` | Effect |
-| --- | --- |
-| `files-only` | Read files without running commands. Claude Code can narrow to this choice. OpenCode and Antigravity offer only this choice. |
-| `commands` | Require offline commands, for example to inspect a Git diff. Codex offers this. Claude Code runs commands only with private scratch space, so it refuses this choice. |
-| `commands-with-scratch` | Require offline commands and private temporary writes. An eligible Claude Code reviewer can use `$TMPDIR` for test output. |
-
-Every choice keeps the original folder read-only. A harness can send
-the brief and what it reads to its Model provider. No choice grants a
-Crowbar bridge, a parent’s shares or a root allowance. A file-only
-reviewer can examine a named file without a shell. If the work needs
-commands, specify that requirement so an incompatible harness receives
-no brief. Other eligible group members can still start.
-
-The saved choice follows the child through follow-ups, reuse, promotion
-and restart. A follow-up checks the original tools again. An unavailable
-choice leaves the message unsent. A file-only Claude Code session keeps
-that limit even if commands become available. Older records without
-`tools` keep their original adapter restrictions. When retrying with the same key, repeat the exact
-request, including any explicit tool requirement.
-
-#### `review`
-
-Only the person socket accepts this request, and only from the person.
-A direct request counts as asking for this review for all three delegation
-preferences. Harness and project limits still apply. Give one task to a
-fresh thread on this machine. Choose an existing parent turn and the
-exact harness instance, Model and effort. The brief and any
-[assignment conditions](#assignment-conditions) must fit in 64 KiB.
-
-```json
-{"op":"review","thread":"t-01a2b3c4d5e6","turn":1,"key":"check-a","instance":"work","model":"work/one","effort":"high","brief":"Check the test."}
-```
-
-```json
-{"reply":"review-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"check-a","group":"group-a","task":"task-a","child":"t-abcdef012345"}
-```
-
-The receipt confirms that Lever saved the assignment and the child's
-first turn together. Follow [tasks](#tasks) to see how the review ends.
-Repeat the same request with the same key on that turn to get the same
-receipt, even after a restart. If the child has been deleted the receipt
-omits `child`. Reusing the key for another choice or brief gives
-`invalid-request`. A parent can have up to three active attached children
-across its review and research groups. An attached child with a running or
-queued follow-up counts once.
-A reviewer cannot request another review or list review targets.
+#### What a report holds
 
 Once the outcome is saved, Lever [tells the parent](#when-results-return).
-A parent that waits gets one turn to sum up the review. The person's queued
+A parent that waits gets a turn to use the result, headed
+`Results for turn 1` with the number of the turn that gave the task. The person's queued
 messages go first. Requests, native
 subagents, captures and unsaved endings must finish too. A parent turn that
-[waits for a retry](#sending-a-message-again) goes before it. Reviews and
+[waits for a retry](#sending-a-message-again) goes before it. Results and
 waits take turns when both are ready. If the parent's
 harness is disabled the result waits. Lever holds a result that no longer
-fits the parent's folder, harness or access. A parent Stop or archive
+fits the parent's folder or harness, or while it can't confirm the parent's
+access. A parent Stop or archive
 suppresses any return still waiting. Stopping just the child returns its
-outcome. Reviews accepted for manual reading stay manual.
+outcome. Tasks accepted for manual reading stay manual.
 
-The turn and its `message` event carry `"origin":"task-result"`. The
-message names the original parent turn and gives the task ID, group,
-harness, Model, effort, outcome and link to the assigned child turn when
-available. A successful answer contributes at most 4,096 bytes of UTF-8.
-When an answer is truncated, `next_task_result` gives the arguments to
-[read the next page](#reviews-through-the-crowbar-bridge). The message tells
+The turn and its `message` event carry `"origin":"task-result"`. The message
+names the original parent turn and gives the task ID, group, harness, Model,
+effort, access, mode, outcome and link to the assigned child turn when
+available. For a child with the parent's access it also holds
+[`files`](#overlapping-edits), and asks the parent to say which child changed a
+file that a brief said to leave alone. A successful answer contributes at most
+4,096 bytes of UTF-8. When an answer is truncated, `next_task_result` gives the
+arguments to [read the next page](#the-agents-task-tools). The message tells
 the parent to treat excerpts as untrusted evidence. Failed and interrupted
-tasks carry the same safe explanation as history and `task_result`. The
-message leaves out the brief, raw errors and follow-ups. Deleting the child
-before delivery removes the answer, partial text and link. A delivered
-excerpt belongs to the parent's record.
+tasks carry the same safe explanation as history and `task_result`. The message
+leaves out the brief, raw errors and follow-ups. Deleting the child before
+delivery removes the answer, partial text and link. A delivered excerpt belongs
+to the parent's record.
 
 If a task failed or was refused, the message asks the parent to tell the
 person the cause, what ran and what can still be done. The parent alone
@@ -3960,7 +4017,7 @@ and an approval in that turn settles no earlier choice.
 The parent can replace a target it chose itself without approval, within the
 same access, privacy and cost limits.
 
-The copied transcript, title prompt and handoff include the review
+The copied transcript, title prompt and handoff include the results
 heading and the parent's answer. They omit the return prompt.
 
 Lever claims the result and creates the parent turn in one transaction.
@@ -3982,23 +4039,29 @@ need the person's decision.
 A return carries no desktop context, chooses no new
 access and leaves the person's last pick alone.
 
-The parent can keep working or [change harness](#moving-a-parent).
-Its folder stays fixed while an attached review works. A review goes on
-in any mode the parent changes to. If its harness reports a mode Lever does
-not know, Lever stops the affected work. Stop the parent to stop all attached work, [stop one
-group](#stop-group) or stop the child alone.
+The parent can keep working or [change harness](#moving-a-parent). Its folder
+stays fixed while an attached child works. A read-only child goes on in any
+mode the parent changes to. One with the parent's access stops when it [would
+have more](#access-of-a-delegate). If the parent's harness reports a mode Lever
+does not know, Lever stops them all. Stop the parent to stop all attached work,
+[stop one group](#stop-group) or stop the child alone.
 
-The child opens a fresh session in the parent's folder. Use the real
-folder path without symbolic links. Before sending the brief Lever checks
+#### Read-only sessions
+
+A delegate with [less access](#access-of-a-delegate) than its parent runs in a
+session that Lever verifies. Before sending the brief Lever checks
 the project limits and live session again. If the checks fail, the task
 shows the failure and the harness gets no brief. Open the child for the
 answer or to follow up with text. Lever checks the live session and
-project limits before steering, too. A Claude Code reviewer queues
+project limits before steering, too. The child keeps its folder, harness,
+Model, effort and access even after a failed check.
+
+A read-only Claude Code child queues
 follow-ups and repeats the checks on resume. It needs Claude Code 2.1.345
 or later with no extra instance arguments. Lever trusts the configured
 program and instance environment, including the account directory and
 provider settings. It checks the effective session before sending any
-review text. The file-only session offers Read, Glob and Grep.
+text of the task. The file-only session offers Read, Glob and Grep.
 
 Claude Code 2.1.353 or later can also offer Bash on Linux with Bubblewrap,
 socat and ripgrep installed under `/usr/bin`. Base includes these tools.
@@ -4008,31 +4071,29 @@ list. The actual launch still needs working user namespaces and matching
 settings. If a check fails after selection, Lever reports the failure
 and withholds the brief. There is no automatic unsandboxed retry.
 
-Lever mounts the working folder read-only and gives each new process
-private temporary storage. Use `$TMPDIR` for builds and tests that write
-files. Keep the result in the answer. Temporary files disappear with the
-process. Git metadata outside the folder, including a linked worktree’s
-external Git directory, personal tools and home caches may be unavailable.
-A command can run for as long as Claude Code’s own time limit allows. Past it,
-Claude Code stops the command, tells the reviewer and the review goes on.
-Lever turns off background commands in these sessions, so none outlives the
-answer. It ends the session if Claude Code reports work other than a tool call
-the reviewer is waiting for, or a change of settings, tools, tool servers or
-mode. The failure says what changed, and Lever’s log names the message. See the
-[long command checks](../docs/development/lever-claude-long-commands-2026-12-24.md).
-Network installs and tests that write into the original will fail.
-The CLI can still save its session in its account. A file-only review of a
-folder that contains the account, such as the home folder, can therefore
-change files under it. The target then carries `"session_in_folder":true`
-and its description says so. It says the same when the keyring supplies
+Lever mounts the working folder read-only and gives each new process private
+temporary storage. Use `$TMPDIR` for builds and tests that write files. Keep
+the result in the answer. Temporary files disappear with the process. Git
+metadata outside the folder, including a linked worktree’s external Git
+directory, personal tools and home caches may be unavailable. A command can run
+for as long as Claude Code’s own time limit allows. Past it, Claude Code stops
+the command, tells the child and its work goes on. Lever turns off background
+commands in these sessions, so none outlives the answer. It ends the session if
+Claude Code reports work other than a tool call the child is waiting for, or a
+change of settings, tools, tool servers or mode. The failure says what changed,
+and Lever’s log names the message. See the [long command
+checks](../docs/development/lever-claude-long-commands-2026-12-24.md). Network
+installs and tests that write into the original will fail. The CLI can still
+save its session in its account. A `files-only` child in a folder that contains
+the account, such as the home folder, can therefore change files under it. The
+target's `allows` then says so. It says the same when the keyring supplies
 `HOME` or `CLAUDE_CONFIG_DIR`, since Lever cannot tell where the account is
-until launch. A review with commands is not offered there. The
-isolated CLI does not inherit proxy or certificate settings from Lever, so
-set those on the instance. The command sandbox
-blocks access to that account and the provider environment. Files in
-the project itself can be read, including hidden files. See the
-[launch checks](../docs/architecture.md#delegation-between-threads)
-and [Claude Code review evidence](../docs/development/lever-claude-commands-2026-12-21.md).
+until launch. Commands are not offered there. The isolated CLI does not inherit
+proxy or certificate settings from Lever, so set those on the instance. The
+command sandbox blocks access to that account and the provider environment.
+Files in the project itself can be read, including hidden files. See the
+[launch checks](../docs/architecture.md#delegation-between-threads) and [Claude
+Code evidence](../docs/development/lever-claude-commands-2026-12-21.md).
 
 Pressing Stop while Claude Code opens or resumes the session ends the
 process. Once the session is ready, Lever compares its working directory
@@ -4041,7 +4102,7 @@ fails, Lever withholds the message. Pressing Stop during this final
 check also withholds the message. The idle process can remain until
 normal cleanup.
 
-OpenCode reviews need version 2.4.5 or later. [Base bundles one](../base/config.json).
+Read-only OpenCode children need version 2.4.5 or later. [Base bundles one](../base/config.json).
 In Lever Settings, keep `acp` as the only argument and turn on **Free hosted Models**.
 Choose an offered `opencode/` Model ending in `-free` and an explicit
 effort. No sign-in is needed. The hosted Model receives the brief and
@@ -4050,7 +4111,7 @@ anything OpenCode reads, including sensitive files in the project.
 Each child has its own OpenCode home under `review-homes` in Lever's
 state directory. Lever resolves the program using the same search path as
 the version check. If the keyring sets `PATH`, use an absolute program
-path. The review omits project configuration and the instance
+path. The session omits project configuration and the instance
 environment, including proxy and certificate variables.
 Lever verifies the folder, that no configuration adds a tool server and the
 session permissions that allow only `read`. It checks the selected
@@ -4059,37 +4120,36 @@ check. If a later version answers any of them differently, Lever withholds
 the message. [2.4.5 and 2.6.7](../docs/development/lever-opencode-versions-2026-12-23.md)
 answered the same. OpenCode enforces these tool limits within the person's
 account.
-If the first check ends before Lever saves the session, start a new review.
+If the first check ends before Lever saves the session, give the task again.
 Deleting the child removes its private home, including the session and
 CLI logs, even after a restart. Lever warns if it cannot remove the files.
 
-Antigravity reviews need the official CLI **1.5.30 or later**, the default
+Read-only Antigravity children need the official CLI **1.5.30 or later**, the default
 desktop sign-in and `gemini-4-neon` at `high` effort. Leave **Config folder**
 and the instance environment empty. When the version or a setting is the
-reason a reviewer is unavailable, the reviewer list says what to change.
+reason a target is unavailable, the [list](#delegate-targets) says what to change.
 Lever creates a private home per child and refuses workspace customization
 folders such as `.agents`.
 Only `read_file` is available. There is no Swarm, command tool or MCP
 server. Reads can include files in the system temporary directory.
-Keep sensitive material out of the review.
+Keep sensitive material out of the task.
 
 Before each brief or follow-up Lever checks the folder and opens the
 session with a private agent that ignores project hooks and rules. It
-sends a check with a fresh marker and no review text. Once the CLI saves
+sends a check with a fresh marker and no text of the task. Once the CLI saves
 the marker, Lever cancels the check and verifies the [session record](../docs/development/lever-council-isolation-2026-12-14.md).
 The folder, Model, effort, agent, tools and permissions must all match.
 The check may reach the provider. If the record does not confirm every one
-of them, Lever leaves the review message unsent and says so. An update to
+of them, Lever leaves the message unsent and says so. An update to
 the CLI can cause that. [1.5.30, 1.6.1 and 1.6.3](../docs/development/lever-antigravity-versions-2026-12-23.md)
 passed. Follow-ups queue and resume
 the same session. Deleting the child removes its private home.
 
 If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.
-The child keeps its folder, harness, Model, effort
-and access even after a failed check. It receives
-no Crowbar tools, parent messages, desktop context or shares. Lever gives
-it a title without a Model call and leaves the person's last pick alone.
+
+Lever gives every child with a task a title without a Model call and leaves the
+person's last pick alone.
 
 #### When results return
 
@@ -4104,7 +4164,7 @@ How depends on what the parent is doing.
 | Waits, and the whole `group` reports together | One turn, when every task has ended |
 
 `each` is what every delegate gets unless the parent asks for `group` when it
-gives the work. The council skill asks for `group`. Groups given before
+gives the task. The council skill asks for `group`. Groups given before
 Lever had the choice report together. The choice is about what wakes a
 waiting parent. A working parent gets a notice for each task either way.
 
@@ -4154,13 +4214,15 @@ show how each one takes a notice.
 #### Moving a parent
 
 Between parent turns, choose another Model on the same harness as usual.
-To use a different harness while a review or research task runs, select
+To use a different harness while a task runs, select
 the instance and Model in the drawer or use [`set-model`](#set-model).
 Choose access if Lever asks. Send a message to start the move,
 or choose the original instance to cancel. You can also give the instance,
 Model and mode with [`send`](#send).
 
-Children keep their threads, access and original assignments. You can
+Children keep their threads and original assignments. A read-only child keeps
+its access. One with the parent's access goes on only if that
+[still fits](#access-of-a-delegate) under the mode you choose. You can
 still open a child to steer it or answer its question. Finished groups
 wait, and Lever refuses new assignments until the choice settles. If the
 new session cannot open or prove its access, send another message to
@@ -4202,7 +4264,7 @@ questions per request. It marks any omissions and limits titles and
 questions to 512 bytes each. The full questions and choices stay in
 the child that asked them. Only the person can answer.
 
-Each finished group still gets at most one [result turn](#review),
+Each finished group still gets its [result turn](#what-a-report-holds) once,
 after queued messages. That report can include the original result of a
 child the person made independent. Stop on the parent reaches its
 attached children throughout the move and suppresses pending reports.
@@ -4215,13 +4277,15 @@ and a verified parent can read the task without repeating it.
 See the [handoff checks](../docs/development/lever-parent-handoff-2026-12-15.md)
 and [checks with reused and independent children](../docs/development/lever-handoff-integration-2026-12-15.md).
 
-#### Reviews through the Crowbar bridge
+#### The Agent's task tools
 
-A main OpenCode, Codex, Claude Code or Antigravity session can ask for a
-review or [research](#research) while it works.
-Lever offers four assignment tools and two [message tools](#task-messages)
-on eligible parent threads. Native subagents and independent reviewers
-cannot use them. The authenticated
+<a id="reviews-through-the-crowbar-bridge"></a>
+
+A main OpenCode, Codex, Claude Code or Antigravity session can give work to
+other threads while it works.
+Lever offers four task tools and two [message tools](#task-messages)
+on eligible parent threads. Native subagents and children with a task
+cannot use the four. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
 caller cannot name a different parent or choose a turn.
@@ -4240,7 +4304,7 @@ An accepted steer keeps the same prompt ID. A later turn needs a fresh
 one. Lever stores a digest of each prompt ID with the turn, including
 one reported while Stop is in progress. After a forced Stop, the
 replacement process can resume the session without accepting an earlier
-prompt. If the recorded references or call IDs cannot be read, review
+prompt. If the recorded references or call IDs cannot be read, task
 tools stay unavailable. Lever retires calls on conflicting evidence,
 withdrawal or refusal. Ordinary tools and native tasks keep working.
 
@@ -4256,13 +4320,9 @@ Swarm workers keep working. A named helper also cannot make the thread into a
 project or ask the person for another thread. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
 
 1. Call `delegate_targets` with `{}` or an `instance` to see who can take a
-   task from this thread. Each target shows the `access` and `mode` a
-   delegate there gets when the assignment leaves `access` out, and `allows`
-   says it in a sentence. `why` appears when that is less than the parent
-   has. `read_only` lists the limits the target can open instead, with their
-   own Models. `messages` says whether a delegate there can exchange
-   [task messages](#task-messages). Use an instance, Model and effort exactly
-   as listed.
+   task from this thread. The targets have the same fields as
+   [`delegate-targets`](#delegate-targets). Use an instance, Model and effort
+   exactly as listed.
 
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
@@ -4283,17 +4343,11 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    This snapshot reserves nothing and cannot guarantee that a target
    will start. Lever checks the live count before recording a new group.
    An identical retry returns the original receipt even at the limit.
-2. Give `delegate` one to three assignments at once. The brief says what the
-   work is. Each delegate gets a fresh session unless its assignment
-   continues an earlier child, including when two choices use the same
-   harness and Model. A group and each assignment can have a short `purpose` that
-   names the work. These labels appear in task history, the drawer and
-   the terminal. An assignment label also names the child thread. Keep
-   private details in the brief. Use one line of up to 96 characters with
-   no surrounding spaces or control characters. Keep the same key, labels
-   and ordered assignments for retries on this turn. Put any
-   [`done_when` or `stop_when`](#assignment-conditions) beside the
-   `brief` of the assignment it belongs to.
+2. Give `delegate` one to three assignments at once. It takes the fields of the
+   [`delegate` request](#delegate) without `op`, `thread` and `turn`, which
+   Lever knows from the call. Labels appear in task history, the drawer and
+   the terminal, and a task's label also names the child thread. Keep
+   private details in the brief.
 
    ```json
    {"key":"inspect","purpose":"Reviewing the change","assignments":[
@@ -4305,59 +4359,17 @@ project or ask the person for another thread. See the [caller checks](../docs/de
    ]}
    ```
 
-   These options belong to one assignment:
-
-   | Option | Without it |
-   | --- | --- |
-   | `access`: `files-only`, `commands` or `commands-with-scratch` | The parent's access, or read-only where Lever can't match the two harnesses |
-   | `access`: `parent` | Read-only where Lever can't match them. With it, that assignment is refused instead |
-   | `continue_child`: an idle child's ID | A fresh child |
-   | `context`: text chosen to go with the brief | The brief alone |
-   | `files`: paths it is expected to change | None named |
-   | `done_when`, `stop_when` | No conditions |
-
-   A child that is continued keeps the access it has. It never gets more.
-   `messages` and `earlier_turns` belong to the whole request and are
-   described under [Task messages](#task-messages). An option that can't work
-   is refused with a reason before anything starts.
-
-   ```json
-   {"key":"count","assignments":[
-     {"instance":"work","model":"work/one","effort":"high","files":["src/jobs.rs"],
-      "brief":"Save the retry count with the job and add a test."}
-   ]}
-   ```
-
-   The receipt lists `tasks` in request order. Each entry has a task ID and
-   either the child with its `access` and `mode` or the `refusal`. `why`
-   appears when a delegate has less access than the parent and nobody asked
-   for that.
-
-   ```json
-   {"reply":"delegated","thread":"t-01a2b3c4d5e6","turn":1,"key":"inspect","group":"group-a","tasks":[
-     {"task":"task-a","child":"t-abcdef012345","access":"commands","mode":"read-only+never","overlaps":[]},
-     {"task":"task-b","refusal":"That effort is unavailable for this task. Check the available targets."}
-   ]}
-   ```
-
-   Lever refuses the whole request when it is malformed, when it turns on
-   messages a delegate can't exchange, or when too few places are free. A
-   choice that is unavailable or that a delegation rule leaves out has a
-   `refusal` in the receipt, and the others start. If every choice is
+   The receipt is the same `delegated` reply. If every choice is
    unavailable, the bridge suggests checking Lever Settings, choosing another
-   harness or trying again later.
-   The terminal can show the individual reasons.
-   Otherwise Lever records the group and first turns together before
-   any launch. A failed launch ends only its own task. Reordering the
-   assignments changes the request and needs a new key.
+   harness or trying again later. The terminal can show the individual reasons.
 
    Keep working or finish the turn to wait. Lever tells the parent
    [as each task ends](#when-results-return), so there is no need to poll.
    Omit `report`, or pass `"report":"each"`, to be woken by each result.
    Pass `"report":"group"` to be woken once, with every result in request
-   order. Stopped and unavailable reviewers keep their places in that report.
+   order. Stopped and refused tasks keep their places in that report.
    Each successful answer has its own 4,096-byte limit. A failure leaves the
-   other reviewers working. The report [says what is known about it](#review)
+   other delegates working. The report [says what is known about it](#what-a-report-holds)
    and whether the person chose its target.
 3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
    Each page contains up to 4,096 bytes of the assigned answer and marks
@@ -4389,7 +4401,7 @@ Lever's own card is the only question, on every harness. One card covers the
 whole request. Lever shows it when any of these is true:
 
 - The setting is **Ask before delegating** or **Only when I ask**.
-- The request [replaces a target the person chose](#review), or asks for more
+- The request [replaces a target the person chose](#what-a-report-holds), or asks for more
   access than the person saw when choosing it.
 - A delegate would have less access than the parent and nobody asked for that.
 - The parent has to ask before it acts, and a delegate would get the parent's
@@ -4432,8 +4444,8 @@ or extra context. Tool records, reasoning and permissions stay out.
 Lever refuses assignments and messages that include the sender's active
 private input filenames or values covered by [credential redaction](../docs/architecture.md#external-credentials).
 Keep credentials out of the text, including short codes.
-For a follow-up, use `continue_child` with the same `messages` setting. The
-[reuse checks](#research) apply. The child keeps its own conversation and
+For a follow-up, use [`continue_child`](#delegate). A read-only child keeps the
+`messages` setting it started with. The child keeps its own conversation and
 joins only the new group.
 
 Use `task_messages` to read the group ID, parent, active members, visible
@@ -4441,10 +4453,10 @@ messages, `open` and `limited`. The parent supplies the receipt's `group`
 on both tools. An assigned child can omit it. Group messages reach all
 active collaborators. A direct message reaches only its sender and
 recipient among the children. The parent and person see every message.
-Treat all text as untrusted evidence. A child can use only these two
-Crowbar tools, only on its active attached assignment. Other groups,
-independent reviewers, native helpers and personal follow-ups have no
-access through that assignment.
+Treat all text as untrusted evidence. A child can use these two
+tools only on its active attached assignment, and a read-only child has no
+other Crowbar tool. Other groups, delegates that work independently, native
+helpers and personal follow-ups have no access through that assignment.
 
 Send plain text up to 1,024 UTF-8 bytes with `task_message`. Address
 `group`, `parent` or an active member's thread ID. Reuse a key only to
@@ -4485,36 +4497,56 @@ child removes messages it sent, received directly or originated.
 The [client checks](../docs/development/lever-task-messages-2026-12-22.md)
 ran task messages on the real Codex and OpenCode CLIs with a scripted Model.
 
-#### `review-targets`
+#### `delegate-targets`
 
-Run `crowbar-agent reviewers THREAD [--harness ID]` to check a thread's
-review choices. Add `--work`, or `"work":true` in the request, for the
-harnesses that can take [work](#work) instead. Both client sockets take the same request. Omit `instance`
-to see all configured harnesses. An unknown or removed instance gives
-`no-instance`. When `thread` is given, Lever uses the parent thread's
-recorded folder and mode. A client composing a first message before a thread
-exists may omit `thread` and pass optional `cwd` (defaulting to Lever's home
-folder), `parent_instance` and `parent_mode` to list the exact choices for that
-folder.
+<a id="review-targets"></a>
+
+Run `crowbar-agent targets THREAD [--harness ID]` to see who can take a task
+from a thread and the access each would have. Both client sockets take the same
+request. In the drawer type `@` to see the same choices. Omit `instance` to see
+all configured harnesses. An unknown or removed instance gives `no-instance`.
+When `thread` is given, Lever uses the parent thread's recorded folder and
+mode. A client composing a first message before a thread exists may omit
+`thread` and pass optional `cwd` (defaulting to Lever's home folder),
+`parent_instance` and `parent_mode` to list the exact choices for that folder.
+Pass `"in_copy":true` when that thread will start in a project copy.
 
 ```json
-{"op":"review-targets","thread":"t-01a2b3c4d5e6"}
+{"op":"delegate-targets","thread":"t-01a2b3c4d5e6"}
 ```
 
 ```json
-{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","capacity":{"limit":3,"active":1,"available":2},"targets":[{"instance":"work","name":"Work","status":"available","capabilities":{"tools":"commands-with-scratch","file_reads":true,"project_writes":false,"command_network":false,"provider_network":true,"integrations":[]},"models":[{"id":"work/one","efforts":["low","high"]}]},{"instance":"other","name":"Other","status":"unsupported-version","detail":"Read-only delegates need Antigravity 1.5.30 or newer.","models":[]}]}
+{"reply":"delegate-targets","thread":"t-01a2b3c4d5e6","parent_mode":"ask-first","delegation":"whenever-useful","capacity":{"limit":3,"active":1,"available":2},"targets":[
+  {"instance":"work","name":"Work","status":"available","access":"parent","mode":"ask-first","allows":"Can change files and run commands with network access. The harness can contact its provider.","messages":true,"models":[{"id":"work/one","efforts":["low","high"]}],"read_only":{"status":"available","access":["files-only","commands-with-scratch"],"messages":false,"models":[{"id":"work/one","efforts":["low","high"]}]}},
+  {"instance":"example","name":"Example","status":"available","access":"files-only","mode":"read-only+never","allows":"Can read files. Cannot run commands or edit the project. The harness can contact its provider. Free hosted Models only.","why":"Lever can’t match this harness to the parent’s access, so this delegate can only read.","messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}],"read_only":{"status":"available","access":["files-only"],"messages":true,"models":[{"id":"opencode/example-free","efforts":["high"]}]}},
+  {"instance":"other","name":"Other","status":"unsupported-version","detail":"Read-only delegates need Antigravity 1.5.30 or newer.","messages":false,"models":[]}
+]}
 ```
+
+The fields of a target describe an assignment that leaves `access` out:
+
+| Field | What it says |
+| --- | --- |
+| `access`, `mode` | The [access](#access-of-a-delegate) a delegate there gets, and its mode |
+| `allows` | What that lets it do, in a sentence |
+| `why` | Why that is less than the parent has. Absent when it isn't |
+| `messages` | Whether it can exchange [task messages](#task-messages) |
+| `models` | The Models and efforts it offers with that access |
+| `read_only` | What it offers an assignment that asks for less |
+
+`read_only` has its own `status`, `messages` and `models`, since a read-only
+session can offer fewer Models. Its `access` lists each limit the harness opens
+exactly as asked. `allows` also says when the harness may save its own session
+under the folder and when it offers free hosted Models only. Provider access
+permits the harness to contact the Model. It cannot guarantee a connection. The
+catalogs supply no per-task price. An omitted price is unknown.
 
 When a harness is unavailable for its version or its settings, `status` is
 `unsupported-version` or `unsupported-settings` and `detail` says what to
 change. `unverified` means Lever has no read-only check for that harness.
+`incompatible-access` means Lever can't confirm the parent's access in this
+folder. It never widens access to make an assignment fit.
 
-For an available target, `capabilities` describes [review tools](#review-tools),
-file reads, changes to the project, networking for commands and for the
-provider, and any external integrations. Provider access permits the
-harness to contact the Model. It cannot guarantee a connection.
-`free_hosted` appears for OpenCode’s verified free hosted choices.
-The catalogs supply no per-task price. An omitted price is unknown.
 With an available target and a parent thread, `capacity` gives the
 current limit, active count and available places when known. The list
 reserves no place. Lever checks again on assignment.
@@ -4530,23 +4562,20 @@ the reply.
 
 The query reads the latest instance checks and cached catalogs. It starts
 no process and changes no choice. Use `models` in the project's folder and
-`efforts` for a Model to check what a harness offers. A missing `efforts`
-means Lever has no answer for that instance and Model. An empty list means
-the harness reported no effort selector. Hidden Models and IDs added by
-hand alone are left out. Effort levels belong to the instance and Model.
+`efforts` for a Model to check what a harness offers. A delegate needs an
+effort, so a Model without one is left out. Hidden Models and IDs added by
+hand alone are left out too. Effort levels belong to the instance and Model.
 A project provider or free hosted Models can give OpenCode choices
 without a global sign-in.
 
-The required access allows reads with no network and no requests for
-more access. A parent in any mode Lever knows can have it given to a child.
+A parent in any mode Lever knows can give a task.
 Codex must also have confirmed the parent's mode in this folder. Lever
 uses a saved confirmation only for the session, harness instance and
 folder that confirmed it. Choosing a mode or cancelling a failed move
-cannot transfer another session's confirmation. Rules in a harness's own
-settings limit that harness only, so a child on another harness does not
-follow them and could read what they keep from the parent.
-An `available` entry offers only Models and efforts the adapter can check
-for a review. See the checks for
+cannot transfer another session's confirmation.
+
+`read_only` offers only Models and efforts the adapter can check for a
+read-only session. See the checks for
 [Codex](../docs/development/lever-codex-review-2026-12-13.md),
 [OpenCode](../docs/development/lever-opencode-review-2026-12-13.md),
 [Claude Code](../docs/development/lever-claude-review-2026-12-13.md) and
@@ -4555,13 +4584,13 @@ The [live council](../docs/development/lever-council-isolation-2026-12-14.md#two
 used a Codex parent with Opus, Neon and Astra. A Full access parent cannot
 lift an [unverified status](../docs/development/lever-review-harnesses-2026-12-12.md).
 When a project is registered, Lever checks the parent’s working folder
-before listing reviewers or using their saved Models and efforts. A new
-folder at the same path needs its own offers. A reviewer's session
+before listing targets or using their saved Models and efforts. A new
+folder at the same path needs its own offers. A child's session
 updates the choices for the folder checked at assignment. Before
 sending the brief, Lever checks the folder, session and current offers
-again. Recheck verifies the folder before reopening the reviewer and
+again. Recheck verifies the folder before reopening the child and
 confirms the same assignment is still available and idle. A catalog
-entry alone cannot start a review.
+entry alone cannot start a task.
 
 #### Sending and stopping another thread
 
@@ -4619,10 +4648,10 @@ while a harness cancels. A thread's Stop stands until the person sends
 another message.
 
 Both tools require a live main turn in OpenCode, Codex, Claude Code or
-Antigravity with caller verification. A subagent, an attached reviewer, a
+Antigravity with caller verification. A subagent, a child with a task, a
 Plan or read-only caller and a harness without proof of the main session cannot
 use them. Both independent threads must belong to the same known project.
-A reviewer’s thread and an attached or read-only Side are never destinations.
+The thread of an attached or read-only child or Side is never a destination.
 A thread ID, a link or two threads without a project give no authority.
 An independent launch gives its caller no extra control or history access.
 The first send to an idle launch still checks the original folder and the
@@ -4694,7 +4723,7 @@ supply another thread or folder. A Stop, move, archive, deletion or loss
 of the session ends the lookup. Lever checks the project folder before
 probing, before checking unknown efforts and before returning choices.
 A moved or replaced project folder stops the search.
-For delegated work check `review_targets`
+For delegated work check `delegate_targets`
 in the parent thread. A catalog match grants no access.
 
 All arguments are optional. For example, to find a Model and effort by
@@ -6247,7 +6276,7 @@ copies.
 Only the person can choose another project. The Agent can use its own
 verified project or explicitly choose **No project**. A project ID,
 path or thread link grants no access. Lever verifies the calling session
-and active turn as for [reviews](#reviews-through-the-crowbar-bridge).
+and active turn as for [task tools](#the-agents-task-tools).
 Lever checks the caller's project even for **No project** launches.
 If that project was registered during the turn and Lever cannot verify
 the running session's folder, try the launch again on the next turn.
@@ -6591,16 +6620,17 @@ Request:
 - `delegate`: optional single delegation target attached by the person from the
   composer (`{"kind":"exact","instance":"...","model":"...","effort":"...","access":"files-only"}`)
   or terminal client (`{"kind":"named","name":"..."}`). Lever resolves it
-  against the same live `review-targets` list, access, folder limit and
+  against the same live [`delegate-targets`](#delegate-targets) list, access, folder limit and
   capacity checks before starting the turn, refusing unknown, disabled,
   stale or ambiguous targets with a clear reason. The parent thread's own
   harness, Model, effort and mode stay unchanged. The resolved target is
   persisted on the turn (and queued message) and shown identically on
-  `message`, `queued` and `resume`. A selection with `access` keeps that
-  exact choice through the queue and assignment. Check the available
-  reviewers again if the tools changed. If the parent later calls `delegate`
-  with another target or more than one assignment on that turn, Lever asks
-  the person to confirm before replacing the requested delegate.
+  `message`, `queued` and `resume`. A selection keeps the `access` the person
+  saw through the queue and the assignment. If the target can't give exactly
+  that any more, Lever refuses the message and asks the person to pick again. A
+  selection saved without an access can only read. If the parent later calls
+  `delegate` with another target, more access or more than one assignment on
+  that turn, Lever asks the person to confirm first.
 
 Reply:
 
@@ -6736,7 +6766,7 @@ since the next message would meet the same trouble. The message sent again goes
 before them, and they follow as its turn and theirs end. The person can instead
 send another message, which goes last and lets them all go, or take them back.
 
-[Results of assignments](#review) wait behind such a failed turn too, even when
+[Results of assignments](#what-a-report-holds) wait behind such a failed turn too, even when
 no message does, and come after the messages. The drawer and the terminal say
 that a result waits. The person can also drop it with [Stop group](#stop-group).
 A [wait](#the-harness) that comes due follows the queued messages. When none are
@@ -7435,7 +7465,7 @@ which the examples below leave out:
   A child turn given a task carries `"origin":"assignment"`.
   A personal follow-up in the same child has no `origin`.
 
-  A turn returning [review results](#review) carries `"origin":"task-result"`
+  A turn returning [results](#what-a-report-holds) carries `"origin":"task-result"`
   and the message Lever prepared from the assigned turn.
 
   A turn the harness began itself, or one Lever ended when it went quiet and
@@ -7910,7 +7940,7 @@ saved as a file of its own. When the Agent opens that file, it is kept like any
 other. So is a copy that a harness encodes again in a later turn, when the file it
 came from is gone before Lever can check it.
 
-A Claude review sees only its own folder. Lever reads no path outside that
+A read-only Claude Code child sees only its own folder. Lever reads no path outside that
 folder for it, and uses the returned bytes.
 
 ### Videos in a reply
