@@ -858,7 +858,8 @@ class Changes(unittest.TestCase):
 
     def test_a_change_to_ci_runs_lab_scripts_workspace_and_boot(self):
         for path, hone in (('.github/workflows/ci.yml', 'true'), ('.github/workflows/classify.py', 'true'),
-                           ('.github/workflows/cache/zstdmt', 'false')):
+                           ('.github/workflows/cache/zstdmt', 'false'),
+                           ('.github/workflows/prune_builds.py', 'false')):
             with self.subTest(path=path):
                 before = self.git('rev-parse', 'HEAD')
                 head = self.commit({path: 'changed'})
