@@ -306,6 +306,7 @@ def transitive_dependents(seeds, rev_deps):
 
 LEVER_SHARES = 3
 DEPOT = "depot-ubuntu-24.04-8"
+DEPOT_SMALL = "depot-ubuntu-24.04-4"
 GITHUB = "ubuntu-24.04"
 
 
@@ -316,13 +317,21 @@ def on_depot(env):
     return env.get("EVENT") != "pull_request" or bool(env.get("REPO")) and env.get("PR_REPO") == env.get("REPO")
 
 
+def depot_runner(leg):
+    """The runner for a leg while Depot is on. Lever's tests wait on each other and on
+    Codex, so eight CPUs would cost twice as much for little. Tests in Crates and Apps
+    need the fine file times of Linux 6.13, and Depot runs 6.12."""
+    if leg in ("Crates", "Apps"):
+        return GITHUB
+    return DEPOT_SMALL if leg.startswith(("Lever", "Codex")) else DEPOT
+
+
 def with_runners(legs, env):
     """Each leg with its runner. Depot runs a pull request's legs. On main it only
     refreshes its own cache, in a leg of its own, and GitHub runs the rest for free."""
     depot = on_depot(env)
     pull_request = env.get("EVENT") == "pull_request"
-    runner = DEPOT if depot and pull_request else GITHUB
-    chosen = [{"suite": leg, "runner": runner} for leg in legs]
+    chosen = [{"suite": leg, "runner": depot_runner(leg) if depot and pull_request else GITHUB} for leg in legs]
     if chosen and depot and not pull_request:
         chosen.append({"suite": "Depot cache", "runner": DEPOT})
     return chosen

@@ -865,7 +865,8 @@ class Changes(unittest.TestCase):
         self.assertLess(job.index('Prepare the Interface cache'), job.index('Save Cargo cache'))
 
     def test_depot_never_runs_a_fork_and_main_uses_it_only_to_refresh_its_cache(self):
-        legs = ['Crates', 'Codex']
+        legs = ['Crates', 'Lever 1 of 3', 'Codex', 'Lint', 'Apps', 'Shell', 'Viewer', 'Desktop']
+        small, large, free_of_charge = classify.DEPOT_SMALL, classify.DEPOT, classify.GITHUB
         ours = {'REPO': 'crowbaros/crowbaros'}
         for switch in ('on', 'off', '', 'true', None):
             for event in ('pull_request', 'push', 'schedule'):
@@ -880,7 +881,8 @@ class Changes(unittest.TestCase):
                         elif event != 'pull_request':
                             self.assertEqual(chosen, [*free, ('Depot cache', classify.DEPOT)])
                         elif source == ours['REPO']:
-                            self.assertEqual(chosen, [(leg, classify.DEPOT) for leg in legs])
+                            self.assertEqual([runner for _, runner in chosen], [
+                                free_of_charge, small, small, large, free_of_charge, large, large, large])
                         else:
                             self.assertEqual(chosen, free)
                         self.assertEqual(classify.with_runners([], env), [])
