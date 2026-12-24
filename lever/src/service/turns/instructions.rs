@@ -200,7 +200,17 @@ impl Service {
         broadcasts
     }
 
-    pub(in crate::service) fn opened_without_instructions(&self, thread: &str) -> bool {
+    pub(in crate::service) fn release_uninstructed_session(&mut self, thread: &str) {
+        if !self.opened_without_instructions(thread) {
+            return;
+        }
+        if let Some(harness) = self.thread_harness_mut(thread) {
+            harness.forget_session(thread);
+        }
+        self.catalog.forget_session_folder(thread);
+    }
+
+    fn opened_without_instructions(&self, thread: &str) -> bool {
         self.pending_actions.has_agent_home()
             && self
                 .thread_harness(thread)

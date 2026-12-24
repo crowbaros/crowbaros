@@ -1334,12 +1334,7 @@ impl Service {
         } else {
             self.note_session_efforts(thread_id, log);
         }
-        if self.opened_without_instructions(thread_id) {
-            if let Some(harness) = self.thread_harness_mut(thread_id) {
-                harness.forget_session(thread_id);
-            }
-            self.catalog.forget_session_folder(thread_id);
-        }
+        self.release_uninstructed_session(thread_id);
 
         let resumed_outcome = self.resume_from_store(thread_id);
         let resumed_reply = resumed_outcome
