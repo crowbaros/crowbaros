@@ -72,7 +72,7 @@ def measure(lever, shell, size, root):
         pass
     history = size == 'history'
     folders, rows = project_timing.fixture('large' if history else size, root)
-    database = root / 'state/lever.sqlite'
+    database = root / 'state' / guest.newest_lever_store(os.listdir(root / 'state'))
     script = project_search.seed_script(str(database), folders, rows, history=history)
     subprocess.run([sys.executable, '-c', script], env=env, check=True)
     with closing(sqlite3.connect(database)) as db:

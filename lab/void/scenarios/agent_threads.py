@@ -475,6 +475,10 @@ class StubModelSession:
         self._cleanup()
         return False
 
+    def lever_store(self):
+        state = f'{self.home}/.local/state/crowbaros/lever'
+        return f"{state}/{guest.newest_lever_store(self.session.run(f'ls {state}').split())}"
+
     @staticmethod
     def control(view, cid):
         return next((c for c in view.get('controls', []) if c['id'] == cid), None)
@@ -2351,7 +2355,7 @@ def _foot_use_step_in_and_stop(stub):
             'rows = conn.execute("SELECT title, detail FROM acts WHERE thread_id = ?", (sys.argv[2],)).fetchall(); '
             'print(json.dumps(rows))'
         )
-        + f' {shlex.quote(f"{stub.home}/.local/state/crowbaros/lever/lever.sqlite")} {shlex.quote(thread_id)}',
+        + f' {shlex.quote(stub.lever_store())} {shlex.quote(thread_id)}',
         check=False,
     ).stdout.strip()
     try:

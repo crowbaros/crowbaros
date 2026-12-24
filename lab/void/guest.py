@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import socket
@@ -224,6 +225,13 @@ def build_base(log_path, build=True):
 
 NOT_EVIDENCE = ("NOT EVIDENCE: --no-build booted the image the last build left, which this run "
                 "did not build from the files as they are now")
+
+
+def newest_lever_store(names):
+    versions = {int(found[1] or 0): name for name in names if (found := re.fullmatch(r'lever(?:-v(\d+))?\.sqlite', name))}
+    if not versions:
+        raise ValueError('Lever has no database in its state folder')
+    return versions[max(versions)]
 
 
 def add_arguments(parser):

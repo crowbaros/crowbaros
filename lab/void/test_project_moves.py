@@ -112,7 +112,8 @@ class ProjectMoves(unittest.TestCase):
             stub.session.python.side_effect = lambda code, person: exec(code, {})
             state = Path(tmp) / '.local/state/crowbaros/lever'
             state.mkdir(parents=True)
-            with closing(sqlite3.connect(state / 'lever.sqlite')) as db:
+            stub.lever_store.return_value = str(state / 'store.sqlite')
+            with closing(sqlite3.connect(state / 'store.sqlite')) as db:
                 db.executescript('''
                     CREATE TABLE threads (id PRIMARY KEY,title,cwd,created_at,updated_at,title_by,harness_instance,model);
                     CREATE TABLE turns (thread_id,turn_number,message,answer,state,created_at,ended_at);

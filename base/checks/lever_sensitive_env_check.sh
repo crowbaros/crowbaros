@@ -279,25 +279,26 @@ else
 fi
 
 python3 -c '
-import os, sys
+import glob, os, sys
 secret = open(sys.argv[1], "rb").read()
 home = sys.argv[2]
 settings = os.path.join(home, ".config/crowbaros/lever.json")
 settings_bytes = open(settings, "rb").read()
 file_has_name = b"CROWBAR_BOOT_SECRET" in settings_bytes
+state = os.path.join(home, ".local/state/crowbaros/lever")
+stores = glob.glob(os.path.join(state, "lever*.sqlite*"))
 leaked = 0
 for path in [
     settings,
-    os.path.join(home, ".local/state/crowbaros/lever/lever.log"),
-    os.path.join(home, ".local/state/crowbaros/lever/lever.sqlite"),
-    os.path.join(home, ".local/state/crowbaros/lever/lever.sqlite-wal"),
+    os.path.join(state, "lever.log"),
     "/var/log/crowbar-lever/current",
+    *stores,
 ]:
     if os.path.isfile(path):
         if secret in open(path, "rb").read():
             leaked += 1
 print("file-has-name", int(file_has_name))
-print("leaked", leaked)
+print("leaked", leaked if stores else "unknown")
 ' "$tmp/secret" "$h"
 
 rm_reply=$(printf '{"op":"remove-instance","id":"boot-secret-acp"}' | lever_req)

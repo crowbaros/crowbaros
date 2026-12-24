@@ -11,10 +11,11 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 import guest
+from scenarios.agent_threads import StubModelSession
 
 
 class GuestFixture(unittest.TestCase):
@@ -365,6 +366,25 @@ class Screendumps(unittest.TestCase):
         self.path.write_bytes(bytes(header))
         with self.assertRaises(ValueError):
             guest.png_pixels(self.path)
+
+
+class LeverStore(unittest.TestCase):
+    def test_the_newest_version_is_taken_whatever_else_the_state_folder_holds(self):
+        names = ['copies', 'lever-v9.sqlite', 'lever-v10.sqlite', 'lever-v10.sqlite-wal', 'lever-v11.sqlite-wal',
+                 'lever-v12.sqlite.bak', 'lever.log', 'lever.sqlite']
+        for order in (names, names[::-1]):
+            self.assertEqual(guest.newest_lever_store(order), 'lever-v10.sqlite')
+        self.assertEqual(guest.newest_lever_store(['lever.log', 'lever.sqlite']), 'lever.sqlite')
+        with self.assertRaises(ValueError):
+            guest.newest_lever_store(['lever.log', 'lever-v9.sqlite-wal'])
+
+    def test_a_scenario_reads_the_store_in_the_persons_state_folder(self):
+        session = Mock()
+        session.person.return_value = ('person', '/home/person')
+        session.run.return_value = 'lever-v9.sqlite\nlever-v10.sqlite\nlever.log\n'
+        state = '/home/person/.local/state/crowbaros/lever'
+        self.assertEqual(StubModelSession(session).lever_store(), state + '/lever-v10.sqlite')
+        session.run.assert_called_once_with('ls ' + state)
 
 
 if __name__ == '__main__':

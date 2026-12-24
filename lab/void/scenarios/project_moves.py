@@ -71,7 +71,7 @@ def seed(stub):
 from pathlib import Path
 Path({source!r}, 'Pages', 'note.txt').write_text('Original manuscript')
 """, stub.person)
-    database = stub.home + '/.local/state/crowbaros/lever/lever.sqlite'
+    database = stub.lever_store()
     rows = [(BOOK, TITLES[BOOK], source + '/Pages', 1700000000)]
     session.wait('Lever is ready', lambda: stub.lever_surface({'op': 'status'}).get('reply') == 'status')
     session.run('sv stop /var/service/crowbar-lever')

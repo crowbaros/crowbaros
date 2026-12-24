@@ -39,7 +39,7 @@ def seed(stub):
     rows = [(ROUTE, TITLES[ROUTE], repo + '/src/ui', 1700000003),
             (BOOK, TITLES[BOOK], root + '/Alias/Chapters', 1700000002),
             (OTHER, TITLES[OTHER], stub.home, 1700000001)]
-    database = stub.home + '/.local/state/crowbaros/lever/lever.sqlite'
+    database = stub.lever_store()
     request = stub.lever_surface
 
     def ready():
