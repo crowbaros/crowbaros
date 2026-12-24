@@ -33,6 +33,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+const NOT_A_HELPERS_PROJECT: &str = "Only the main thread can be made into a project, not a subagent.";
+
 enum Confirmation {
     Secret(Box<secrets::PendingSecret>),
     Thread(thread_request::PendingThread),
@@ -466,6 +468,13 @@ impl Service {
         let Some(HarnessKey::Thread(owner_tid)) = self.mcp.authenticate(auth) else {
             return mcp_error("MCP bridge authentication failed.");
         };
+        if self
+            .thread_harness(&owner_tid)
+            .is_some_and(crate::harness::Harness::requires_session_token)
+            && self.mcp.thread_for_session_token(session) != Some(owner_tid.as_str())
+        {
+            return mcp_error("The tool session has ended.");
+        }
         let desktop = self.desktop_slot(&owner_tid).is_some();
         if desktop && let Err(message) = self.check_desktop_call(&owner_tid, &call) {
             return mcp_error(message);
@@ -519,6 +528,8 @@ impl Service {
         };
         let (thread_id, caller_session_id, is_subagent) = if let Some((caller, _)) = &review {
             (owner_tid, Some(caller.session.clone()), false)
+        } else if tool == mcp::TOOL_MAKE_PROJECT && meta_session == Some(mcp::OTHER_AGENT) {
+            return mcp_error(NOT_A_HELPERS_PROJECT);
         } else if let Some(sid) = meta_session {
             let Some(harness) = self.thread_harness(&owner_tid) else {
                 return mcp_error("No active harness session for this tool call.");
@@ -553,7 +564,7 @@ impl Service {
             return mcp_error("The calling thread is being deleted.");
         }
         if is_subagent && tool == mcp::TOOL_MAKE_PROJECT {
-            return mcp_error("Only the main thread can be made into a project, not a subagent.");
+            return mcp_error(NOT_A_HELPERS_PROJECT);
         }
 
         let caller_session = caller_session_id.as_deref();

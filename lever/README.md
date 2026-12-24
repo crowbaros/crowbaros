@@ -725,7 +725,7 @@ with separate guides for [system actions](../base/desktop/skills/crowbaros/syste
 [delegation](../base/desktop/skills/crowbaros/delegation.md).
 
 The [council skill](../base/desktop/skills/council/SKILL.md) is separate. Say
-“Run the council” in an eligible OpenCode, Codex or Claude Code thread.
+“Run the council” in an eligible OpenCode, Codex, Claude Code or Antigravity thread.
 Name three reviewers in the request or in standing instructions. The skill asks
 for missing choices and checks the [review targets](#review-targets)
 for the current folder. [Eligible harnesses](../docs/development/lever-plan.md#what-works-today)
@@ -3352,8 +3352,8 @@ on the person socket.
 ```
 
 The parent needs confirmed Full access in the same folder. Antigravity's
-Full access does not qualify, so do the work in that thread. A plain
-folder works. The usual [delegation limits](#review), account, Model,
+Full access does not qualify for a desktop task, so do that work in the
+parent. A plain folder works. The usual [delegation limits](#review), account, Model,
 effort and project checks apply. The child must use Codex with verified
 read-only commands, disabled helpers and only Lever’s restricted Crowbar
 bridge. Lever checks the actual tools, thread socket, control group and
@@ -3673,8 +3673,9 @@ and [checks with reused and independent children](../docs/development/lever-hand
 
 #### Reviews through the Crowbar bridge
 
-A main OpenCode, Codex or Claude Code session can ask for a review,
-[research](#research) or a [desktop task](#desktop) while it works.
+A main OpenCode, Codex, Claude Code or Antigravity session can ask for a
+review or [research](#research) while it works. All but Antigravity can also
+ask for a [desktop task](#desktop).
 Lever offers four assignment tools and two [message tools](#task-messages)
 on eligible parent threads. Native subagents and independent reviewers
 cannot use them. The authenticated
@@ -3700,11 +3701,16 @@ prompt. If the recorded references or call IDs cannot be read, review
 tools stay unavailable. Lever retires calls on conflicting evidence,
 withdrawal or refusal. Ordinary tools and native tasks keep working.
 
-Antigravity keeps its ordinary Crowbar tools and Swarm workers. Lever
-withholds assignment and message tools. In the [caller checks](../docs/development/lever-antigravity-caller-2026-12-13.md),
-the coordinator's call carried the expected session ID. No worker call
-reached the tool for comparison. The records used to display a worker's questions
-and report cannot authorize a review.
+Antigravity names the calling conversation, its root and any parent in each
+call's `_meta`. Lever accepts a call only when the conversation is its own
+root, has no parent and is the thread's current session. A native subagent
+names itself and its parent, so Lever refuses it, new or returning. The IDs
+come from the CLI. A Model can put the same names only in the arguments,
+which Lever does not read for this. This needs Antigravity 1.5.30 or later.
+If a version stops naming callers, the thread loses the assignment, message,
+thread and project action tools and is told why. Its other Crowbar tools and
+Swarm workers keep working. A named helper also cannot make the thread into a
+project or ask the person for another thread. See the [caller checks](../docs/development/lever-antigravity-delegates-2026-12-23.md).
 
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available
@@ -3968,7 +3974,9 @@ uses a saved confirmation only for the session, harness instance and
 folder that confirmed it. Choosing a mode or cancelling a failed move
 cannot transfer another session's confirmation. For a harness
 with named modes alone, only Full access passes this comparison.
-Antigravity's does not, since the CLI can still limit the session.
+For Antigravity, Lever provides that mode, and a `deny` rule in the CLI's own
+settings can still keep files from the parent. A reviewer from another harness
+does not follow that rule and could read them.
 An `available` entry offers only Models and efforts the adapter can check
 for a review. See the checks for
 [Codex](../docs/development/lever-codex-review-2026-12-13.md),
@@ -4036,9 +4044,9 @@ The result includes `thread_id`, `link`, `state` and `stopped`. A true
 while a harness cancels. A thread's Stop stands until the person sends
 another message.
 
-Both tools require a live main turn in OpenCode, Codex or Claude Code
-with caller verification. A subagent, an attached reviewer, a Plan or
-read-only caller and a harness without proof of the main session cannot
+Both tools require a live main turn in OpenCode, Codex, Claude Code or
+Antigravity with caller verification. A subagent, an attached reviewer, a
+Plan or read-only caller and a harness without proof of the main session cannot
 use them. Both independent threads must belong to the same known project.
 A reviewer’s thread and an attached or read-only Side are never destinations.
 A thread ID, a link or two threads without a project give no authority.

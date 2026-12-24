@@ -13,7 +13,7 @@ use crate::harness::{
     instance_home_dir,
 };
 use crate::keyring::Keyring;
-use crate::mcp::{MCP_SERVER_NAME, McpServerSpec};
+use crate::mcp::{MCP_SERVER_NAME, McpServerSpec, conversation_meta_key};
 use agent_client_protocol_schema::v1::{
     Error as AcpError, ErrorCode, Implementation, PermissionOption, ToolCallUpdateFields, ToolKind,
 };
@@ -92,13 +92,13 @@ fn spawn_antigravity(
 }
 
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    identifies_review_caller: false,
     review_efforts: &["high"],
     default_accent: KIND.default_accent(),
     builtin_id: Some(ANTIGRAVITY_INSTANCE_ID),
     allow_builtin_suffix: true,
     builtin_instance: Some(builtin_instance),
     isolates_added_config_dir: KIND.isolates_added_config_dir(),
+    identifies_review_caller: true,
     version_args: |instance| instance.enabled.then_some(&[]),
     version_probe_scrub_inherited_env: ANTIGRAVITY_INHERITED_ENV,
     account_probe_needs_keyring: true,
@@ -118,19 +118,27 @@ pub(crate) struct AntigravityDialect {
     store_key: Option<String>,
     folder: Option<PathBuf>,
     worker_links: bool,
+    callers_unnamed: bool,
     server: Option<tools::LeverServer>,
+}
+
+pub(crate) const CALLERS_UNKNOWN: &str = "This Antigravity version does not say which agent made a call, so its threads cannot start or direct other work. Everything else in the thread keeps working.";
+
+/// The oldest CLI seen to tell the main agent's tool calls from a helper's.
+pub(crate) const NAMES_CALLERS: (u64, u64, u64) = (1, 5, 30);
+
+fn server_version(agent: Option<&Implementation>) -> Option<(u64, u64, u64)> {
+    let info = agent.filter(|info| info.name == "Antigravity ACP Server")?;
+    let version = info.version.trim();
+    let version = version.strip_prefix("agy_acp_server_").unwrap_or(version);
+    let version = version.strip_prefix('v').unwrap_or(version);
+    crate::version::parse_semver(version)
 }
 
 /// Whether this is the CLI's own server, in a version that takes a follow-up
 /// during a turn and records its workers.
 fn supported_server(agent: Option<&Implementation>) -> bool {
-    let Some(info) = agent.filter(|info| info.name == "Antigravity ACP Server") else {
-        return false;
-    };
-    let version = info.version.trim();
-    let version = version.strip_prefix("agy_acp_server_").unwrap_or(version);
-    let version = version.strip_prefix('v').unwrap_or(version);
-    crate::version::parse_semver(version).is_some_and(|version| version >= (1, 5, 0))
+    server_version(agent).is_some_and(|version| version >= (1, 5, 0))
 }
 
 fn native_metadata(update: &Value) -> bool {
@@ -188,6 +196,7 @@ impl AcpDialect for AntigravityDialect {
 
     fn on_initialize(&mut self, agent: Option<&Implementation>) {
         self.worker_links = supported_server(agent);
+        self.callers_unnamed = server_version(agent).is_none_or(|version| version < NAMES_CALLERS);
     }
 
     fn worker_caller<'a>(&self, call: &'a str) -> Option<&'a str> {
@@ -255,12 +264,25 @@ impl AcpDialect for AntigravityDialect {
 
     fn enrich_mcp_server(&self, spec: &McpServerSpec) -> McpServerSpec {
         let mut spec = spec.clone();
-        if let Some(server) = &self.server
-            && spec.name == MCP_SERVER_NAME
-        {
-            server.name().clone_into(&mut spec.name);
+        if spec.name == MCP_SERVER_NAME {
+            if let Some(server) = &self.server {
+                server.name().clone_into(&mut spec.name);
+            }
+            spec.env.push(conversation_meta_key("antigravity.google/"));
         }
         spec
+    }
+
+    fn requires_session_token(&self) -> bool {
+        true
+    }
+
+    fn caller_not_named(&mut self) {
+        self.callers_unnamed = true;
+    }
+
+    fn callers_unknown(&self) -> Option<&'static str> {
+        self.callers_unnamed.then_some(CALLERS_UNKNOWN)
     }
 
     fn lever_call<'a>(&self, update: &'a Value) -> Option<acp::LeverCall<'a>> {

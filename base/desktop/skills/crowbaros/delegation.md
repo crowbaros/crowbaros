@@ -60,8 +60,8 @@ blocked it. Never use a terminal command to bypass that decision.
 
 ## Giving work
 
-Only an eligible parent session in OpenCode, Codex or Claude Code can
-give work through Lever.
+Only an eligible parent session in OpenCode, Codex, Claude Code or
+Antigravity can give work through Lever.
 
 Check `review_targets` for the parent's folder. Honor the person's exact
 instance, Model and effort. If access cannot be verified, ask the person
@@ -94,8 +94,8 @@ identical retry in the same turn.
   receipt, the same folder, instance, Model, effort and tools, and a new key.
 - **Desktop tasks.** When the work needs a separate thread to operate an
   app, check `review_targets` with `{"desktop":true}`. The parent needs
-  confirmed Full access. Antigravity's Full access does not qualify, so do
-  the work in this thread. Give one fresh assignment with `"desktop":{}`
+  confirmed Full access. Antigravity's Full access does not qualify for a
+  desktop task, so do that work in this thread. Give one fresh assignment with `"desktop":{}`
   alongside `key`. Omit `research` and `tools`. Use `apps_list` in the parent to include
   the app’s desktop entry ID in the brief. Say what to check and where
   to stop. The child asks the person before opening an app. It

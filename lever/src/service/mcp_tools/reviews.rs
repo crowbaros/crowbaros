@@ -66,11 +66,10 @@ fn bad_request(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::InvalidRequest, message)
 }
 
+pub(super) const STALE_REVIEW: &str = "A review tool needs the live main session and its current turn.";
+
 pub(in super::super) fn stale_review_caller() -> RequestOutcome {
-    error_outcome(
-        ErrorCode::Unauthorized,
-        "A review tool needs the live main session and its current turn.",
-    )
+    error_outcome(ErrorCode::Unauthorized, STALE_REVIEW)
 }
 
 pub(super) fn tool_json(value: &impl Serialize) -> ReplyFrame {
@@ -145,9 +144,9 @@ impl Service {
         call: &McpCall<'_>,
         confirmed: Option<u64>,
     ) -> Result<(Box<MainCaller>, ReviewTool), RequestOutcome> {
-        let caller = self
-            .claim_main_call(thread, call, confirmed)
-            .ok_or_else(stale_review_caller)?;
+        let Some(caller) = self.claim_main_call(thread, call, confirmed) else {
+            return Err(self.not_main(thread, STALE_REVIEW));
+        };
         let turn = caller.turn;
         let args = call.arguments.clone();
         let tool = match call.tool {
