@@ -596,6 +596,26 @@ impl AgentSurface {
         }
     }
 
+    fn follow_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_row
+            .restore_focus
+            .get_or_insert_with(|| cx.on_focus_lost(window, Self::restore_lost_focus));
+    }
+
+    fn restore_lost_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = &self.model.read(cx).agent;
+        let place = Some(self.work_place_focus());
+        if matches!(agent.project().panel, agent::controller::ProjectPanel::Run(_)) {
+            self.focus_composer(window, cx);
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        } else if window.focused(cx).as_ref() == place || window.focus_lost_restore_target(cx).as_ref() == place {
+            let rest = agent.resting_focus();
+            cx.defer_in(window, move |this, w, cx| {
+                this.apply_view_effect(ViewEffect::Focus(rest), Some(w), cx);
+            });
+        }
+    }
+
     fn ends_windows_too_soon(&self, action: &ThreadAction, cx: &App) -> bool {
         matches!(action, ThreadAction::AnswerClosing { thread, revision, end: true }
         if self.closing_notice_shown().is_none_or(|notice| {
@@ -1572,6 +1592,10 @@ impl AgentSurface {
 
     fn more_branches(&self) -> &FocusHandle {
         &self.project_folder_input.branches
+    }
+
+    fn work_place_focus(&self) -> &FocusHandle {
+        &self.project_folder_input.work_place
     }
 
     fn project_review_scroll(&self) -> &ScrollHandle {

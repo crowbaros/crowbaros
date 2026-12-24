@@ -10,6 +10,7 @@ pub(super) struct ProjectFolderInput {
     pub(super) parent: Entity<TextInput>,
     pub(super) review_scroll: ScrollHandle,
     pub(super) branches: FocusHandle,
+    pub(super) work_place: FocusHandle,
     pub(super) note: NoteForm,
     _remote_sub: Subscription,
     _parent_sub: Subscription,
@@ -53,6 +54,7 @@ impl ProjectFolderInput {
             note: NoteForm::new(palette, review_scroll.clone(), AgentSurface::note_typed, cx),
             review_scroll,
             branches: cx.focus_handle().tab_stop(true),
+            work_place: cx.focus_handle(),
             _remote_sub: remote_sub,
             _parent_sub: parent_sub,
         }

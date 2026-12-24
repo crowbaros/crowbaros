@@ -690,13 +690,6 @@ pub(super) fn run_reviewed(surface: &mut AgentSurface, w: &mut Window, cx: &mut 
     cx.notify();
 }
 
-pub(super) fn restore_focus(surface: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>) {
-    if matches!(surface.model.read(cx).agent.project().panel, ProjectPanel::Run(_)) {
-        surface.focus_composer(w, cx);
-        cx.defer_in(w, |_, _, cx| cx.notify());
-    }
-}
-
 pub(super) fn check(surface: &AgentSurface, cx: &App) {
     let _ = surface
         .model

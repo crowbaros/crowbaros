@@ -413,3 +413,74 @@ fn a_folder_lever_could_not_check_is_checked_again_from_the_keyboard(cx: &mut Te
     ));
     assert!(!has(win, Role::Button, "Check again"));
 }
+
+#[gpui::test]
+fn a_focused_control_that_goes_by_itself_leaves_the_keyboard_working(cx: &mut TestAppContext) {
+    let (model, commands) = desk(cx, false);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+    let missing = || AgentEvent::WorkFolder {
+        request: CheckWorkFolder {
+            project: "one".into(),
+            folder: Some("/work/Books".into()),
+            request_id: None,
+        },
+        found: Err("The folder is missing.".into()),
+    };
+    let works = |win: &mut VisualTestContext, gone: &str, next: &str| {
+        assert!(!has(win, Role::Button, gone), "{gone}");
+        win.simulate_keystrokes("enter");
+        model.read_with(win, |m, _| assert!(!m.agent.state().sending(), "{gone}"));
+        focus_button(win, next);
+    };
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Rewrite the ending");
+
+    hear(&view, win, missing());
+    focus_button(win, "Check again");
+    hear(&view, win, AgentEvent::FilesEdited);
+    folder(&view, win, &json!({}));
+    works(win, "Check again", "Choose where to work");
+
+    folder(
+        &view,
+        win,
+        &json!({"writers":[{"thread":"other","title":"Check the notes","files":["two.md"],"count":1}]}),
+    );
+    focus_button(win, "Use a separate copy");
+    folder(&view, win, &json!({}));
+    works(win, "Use a separate copy", "Choose where to work");
+
+    win.simulate_keystrokes("enter");
+    deliver(&view, win, json!({"reply":"project-copies","copies":[]}));
+    folder(&view, win, &json!({"git":{"committed":true,"branches":["edition"]}}));
+    focus_button(win, "Branch edition");
+    folder(&view, win, &json!({"git":{"committed":true,"branches":[]}}));
+    works(win, "Branch edition", "Current work, With edits that are not committed");
+
+    win.simulate_keystrokes("enter");
+    assert_eq!(copies(&commands).len(), 1);
+    focus_button(win, "Cancel copy");
+    made(&view, win, true);
+    works(win, "Cancel copy", "Choose where to work");
+    assert!(copies(&commands).is_empty());
+}
+
+#[gpui::test]
+fn the_keyboard_works_after_the_line_it_was_on_goes(cx: &mut TestAppContext) {
+    let (model, _commands) = desk(cx, false);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
+    let line = |win: &VisualTestContext| model.read_with(win, |m, _| m.agent.render_snapshot().work_place.is_some());
+    win.update(|w, cx| w.focus(&view.read(cx).work_place_focus().clone(), cx));
+    win.run_until_parked();
+    assert!(line(win));
+    model.update(win, |m, cx| {
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::List));
+        cx.notify();
+    });
+    win.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+    win.run_until_parked();
+    assert!(!line(win));
+    win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
+}

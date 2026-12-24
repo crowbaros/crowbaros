@@ -169,6 +169,40 @@ fn listing_a_project_during_a_copy_returns_the_previously_published_work() {
     assert_eq!(handle.spawns(), 0);
 }
 
+#[test]
+fn copies_of_a_project_name_that_two_projects_share_ask_for_the_project_id() {
+    let state = TempDir::new();
+    let root = TempDir::new();
+    let (mut svc, _handle, mut log, _) = build_service(&state, full_capabilities(), None);
+    let mut ask =
+        |op: Value| request(&mut svc, &mut log, 1, &op).unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    let several = "Several projects match. Choose one by its project ID.";
+    for name in ["Books", "My books"] {
+        let folders = ["one", "two"].map(|place| root.0.join(place).join(name));
+        let projects = folders.each_ref().map(|folder| {
+            fs::create_dir_all(folder).unwrap();
+            let saved = ask(json!({"op":"open-project","path":folder}));
+            let listed = ask(json!({"op":"project-copies","project":saved["project"]}));
+            assert_eq!(listed["copies"], json!([]), "{listed}");
+            saved["project"].clone()
+        });
+        let shared = ask(json!({"op":"project-copies","project":name}));
+        assert_eq!(
+            (&shared["code"], &shared["message"]),
+            (&json!("invalid-request"), &json!(several))
+        );
+        assert_eq!(ask(json!({"op":"remove-project","project":projects[0]}))["reply"], "ok");
+        fs::rename(&folders[1], root.0.join("moved")).unwrap();
+        for project in &projects {
+            let listed = ask(json!({"op":"project-copies","project":project}));
+            assert_eq!(listed["copies"], json!([]), "{listed}");
+        }
+        fs::rename(root.0.join("moved"), &folders[1]).unwrap();
+    }
+    let unknown = ask(json!({"op":"project-copies","project":"Maps"}));
+    assert_eq!(unknown["message"], "Choose an existing project.");
+}
+
 fn wait_for_copy_step(svc: &Service) {
     let mut worker = [libc::pollfd {
         fd: *svc.wait_poll_fds().last().unwrap(),

@@ -1233,6 +1233,7 @@ impl Render for AgentSurface {
             .filter(|_| view != View::Form && (!reviewing || available >= p.grow(224.)));
         let shown = waiting.and_then(|row| Some((row.thread.as_str(), row.closing.as_ref()?.revision.as_str())));
         self.follow_closing_notice(shown, window, cx);
+        self.follow_lost_focus(window, cx);
         let mut closing_notice = waiting.and_then(|row| self.closing_notice(&controller, row, thread_width, p, cx));
         let closing_in_thread = closing_notice.take_if(|_| show_thread);
         let main = main.when_some(

@@ -87,8 +87,10 @@ impl Service {
     }
 
     pub(super) fn list_project_copies(&mut self, peer: u64, mut request: ProjectCopies) -> RequestOutcome {
-        if let Ok(found) = self.recorded().launch_project(Some(&request.project), None) {
-            request.project = found.id;
+        match self.recorded().launch_project(Some(&request.project), None) {
+            Ok(found) => request.project = found.id,
+            Err(error @ ProjectError::Ambiguous) => return error_outcome(error.code(), error.message()),
+            Err(_) => {}
         }
         if !copies::valid_id(&request.project)
             || request.id.iter().chain(&request.before).any(|id| !copies::valid_id(id))

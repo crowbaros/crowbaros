@@ -363,6 +363,7 @@ impl AgentSurface {
         };
         let panel = div()
             .id("work-folder-panel")
+            .track_focus(self.work_place_focus())
             .role(Role::Dialog)
             .aria_label("Where to work")
             .w((size.width - px(28.)).min(p.grow(440.)))
@@ -435,7 +436,7 @@ impl AgentSurface {
         short: bool,
         p: Palette,
         cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Stateful<Div>> {
         let place = controller
             .work_place
             .as_ref()
@@ -574,14 +575,18 @@ impl AgentSurface {
                         .tooltip(whole(text.clone()))
                         .flex_1()
                         .min_w(p.interface.line(280.).min(px(280.)))
-                        .max_h(p.interface.line(if short { 34. } else { 68. }))
-                        .overflow_y_scroll()
+                        .text_ellipsis()
+                        .line_clamp(if short { 2 } else { 4 })
                         .child(text),
                 )
                 .children(offer.map(|offer| offer.ml(px(-8.))))
         });
         Some(
             div()
+                .id("work-place-line")
+                .track_focus(self.work_place_focus())
+                .role(Role::Group)
+                .aria_label("Where to work")
                 .w_full()
                 .flex()
                 .flex_col()

@@ -581,9 +581,7 @@ impl Store {
             workspace: row.get(8)?,
         };
         if rows.next()?.is_some() {
-            return Err(ProjectError::Invalid(
-                "Several projects match. Choose one by its project ID.".into(),
-            ));
+            return Err(ProjectError::Ambiguous);
         }
         if !available {
             return Err(unavailable());
