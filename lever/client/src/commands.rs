@@ -1019,6 +1019,7 @@ pub(crate) enum Assignment {
     Desktop,
     Work {
         reuse_child: Option<String>,
+        files: Vec<String>,
     },
     Research {
         context: Option<String>,
@@ -1101,7 +1102,7 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
     let request = match task {
         Assignment::Review => ClientRequest::Review(request),
         Assignment::Desktop => ClientRequest::Desktop(request),
-        Assignment::Work { reuse_child } => ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
+        Assignment::Work { reuse_child, files } => ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
             thread: request.thread,
             turn: request.turn,
             key: request.key,
@@ -1112,6 +1113,7 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
             done_when: request.done_when,
             stop_when: request.stop_when,
             reuse_child: reuse_child.clone(),
+            files: files.clone(),
         }),
         Assignment::Research { context, reuse_child } => {
             ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {

@@ -32,7 +32,15 @@ fn replay_and_identical_item_ids_in_two_sessions_do_not_mix() {
     p.item("child", true, &change("two"), false);
     p.item("child", true, &change("two"), true);
     p.item("child", true, &change("two"), true);
-    assert_eq!(p.events.len(), 3);
+    assert_eq!(p.events.len(), 4);
+    let edited = p.events.iter().filter_map(|event| match event {
+        Event::FilesEdited { paths, .. } => Some(paths.as_slice()),
+        _ => None,
+    });
+    assert_eq!(
+        edited.collect::<Vec<_>>(),
+        [[std::path::PathBuf::from("two")].as_slice()]
+    );
     assert_eq!(p.items.len(), 1);
     assert_eq!(p.items[&("main".into(), "x".into())][0]["path"], "one");
 }

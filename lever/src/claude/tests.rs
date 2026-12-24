@@ -2237,6 +2237,38 @@ impl Pictured {
     }
 }
 
+#[test]
+fn an_edit_is_reported_once_it_succeeds_whoever_made_it() {
+    let mut p = Pictured::new();
+    let edited = |p: &mut Pictured| -> Vec<String> {
+        std::mem::take(&mut p.events)
+            .into_iter()
+            .filter_map(|event| match event {
+                crate::harness::HarnessEvent::FilesEdited { paths, .. } => Some(paths),
+                _ => None,
+            })
+            .flatten()
+            .map(|path| path.display().to_string())
+            .collect()
+    };
+    for (id, tool, key, fails) in [
+        ("a", "Edit", "file_path", false),
+        ("b", "Write", "file_path", false),
+        ("c", "NotebookEdit", "notebook_path", false),
+        ("d", "Edit", "file_path", true),
+        ("e", "Read", "file_path", false),
+    ] {
+        p.call(id, tool, &json!({key:format!("/work/{id}")}), None);
+        assert!(edited(&mut p).is_empty(), "{tool}");
+        p.result(id, &json!("ok"), fails, None);
+        let reported = !fails && tool != "Read";
+        let expected: Vec<_> = reported.then(|| format!("/work/{id}")).into_iter().collect();
+        assert_eq!(edited(&mut p), expected, "{tool}");
+        p.result(id, &json!("ok"), fails, None);
+        assert!(edited(&mut p).is_empty(), "{tool}");
+    }
+}
+
 fn picture(data: &str) -> serde_json::Value {
     json!({"type":"image","source":{"type":"base64","data":data,"media_type":"image/png"}})
 }

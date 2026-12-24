@@ -2044,6 +2044,16 @@ pub(super) fn scene(name: &str) -> Scene {
     }
 }
 
+fn shared(thread: &str, title: &str) -> crowbar_protocol::lever::WorkOverlap {
+    crowbar_protocol::lever::WorkOverlap {
+        thread: thread.into(),
+        title: Some(title.into()),
+        evidence: crowbar_protocol::lever::OverlapEvidence::Reported,
+        files: vec!["worker/store.rs".into()],
+        count: 1,
+    }
+}
+
 fn reviews(name: &str) -> Scene {
     use crowbar_protocol::lever::{
         RecoveryAction, RecoveryState, TaskChild, TaskKind, TaskParent, TaskRecovery, TaskState, TaskSummary,
@@ -2254,6 +2264,11 @@ fn reviews(name: &str) -> Scene {
             }),
             at: None,
             seq: None,
+            overlaps: match id {
+                "restart" if work => vec![shared("tests", "Add a restart test")],
+                "tests" if work => vec![shared("restart", "Save the retry count")],
+                _ => Vec::new(),
+            },
         });
         if failed && status == "failed" {
             let mut work = turn(

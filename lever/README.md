@@ -3329,10 +3329,11 @@ and what it can’t do. Lever enforces those limits.
   or root allowances. It asks for its own.
 - **The same folder.** Lever locks nothing. Its [comparison](#read-changes)
   can't tell who wrote a file, so when a Side turn and a parent turn
-  overlapped, `changes` on the Side turn counts the files in both
-  comparisons as `with_parent`. Until the parent turn has ended there is
-  nothing to compare, so the count is missing and arrives with a later
-  `changes` event.
+  overlapped, `changes` on each turn counts the files in both comparisons as
+  `with_others`. A file that only this turn's harness reported doesn't
+  count. Until both turns have ended there is nothing to compare, so the
+  count is missing and arrives with a later `turn-changes` event. A Side also
+  counts the parent's [work children](#overlapping-edits).
 
 A harness that [can’t prove which session calls](#reviews-through-the-crowbar-bridge)
 can’t send a message. Its first prompt tells Side to say so.
@@ -3572,7 +3573,12 @@ one assignment. The folder needs no Git repository or registered project.
   and, when the person started the turn that gave the work, suggest one.
 - **The same folder.** Lever locks nothing and undoes nothing. The brief tells
   the child to read a file again before editing it and to keep changes it did
-  not make. The parent checks the result before relying on it.
+  not make. The parent checks the result before relying on it. Lever
+  [warns about overlapping edits](#overlapping-edits) in the meantime.
+- **Expected files.** `files` can name up to 32 files or folders the parent
+  expects the child to change, relative to its folder. They restrict
+  nothing. The child is told what they are, and they let Lever warn before
+  either thread has edited anything.
 - **Corrections.** `reuse_child` gives the next step to an idle work child of
   this parent, with its conversation, in the same folder, harness, Model and
   effort. It keeps its own mode as far as the parent allows then, so a
@@ -3588,6 +3594,47 @@ one assignment. The folder needs no Git repository or registered project.
   still can't give work to other threads, message, stop or read them, change
   its project or run the project's actions. In a turn the person starts there
   it can suggest a project note, also before it is independent.
+
+##### Overlapping edits
+
+Lever compares a child doing work with the threads that work beside it: its
+parent, the parent's Side threads and its other work children. It warns when
+their turns ran at the same time and touch the same file. The warning is on
+the child's row in the drawer, in the terminal and in the results the parent
+gets. It never stops, delays or undoes an edit. Stop is beside it.
+
+A task carries its warnings as `overlaps`:
+
+```json
+{"overlaps":[{"thread":"t-abcdef012349","title":"Add a restart test","evidence":"reported","files":["worker/store.rs"],"count":1}]}
+```
+
+`title` is missing when the other thread is the parent. `files` names up to
+eight of `count` files, from the task's folder. A file outside it has its full
+path, and `.` is the folder itself. `evidence` says how Lever knows:
+
+| `evidence` | What Lever knows |
+| --- | --- |
+| `reported` | Both harnesses said they changed the file. |
+| `unattributed` | The [comparison](#read-changes) of both turns holds the file, and neither harness said it changed it. A command, the person or another program did. |
+| `expected` | Both still work, and `files` says one of them would change what the other was also given or has edited. |
+
+The results that return to the parent also hold `files` for each child:
+`expected`, `reported`, `unattributed` for what else differs since the child
+began, all named the same way, and `comparison`, which is `complete`, `partial` or `unavailable`.
+
+- Harnesses report edits made with their own edit tools, by their own helpers
+  too. They don't report what a command changes. Only the comparison
+  shows that, after the turn, and only in a project.
+- When one harness reported a file, Lever lists it as that thread's. If a
+  command in the other thread, or the person, changed the same file, Lever
+  can't tell.
+- An edit the parent made before the child began, or in the turn that got its
+  results, is no overlap. An edit later in the turn that gave the work is one,
+  even if the child has ended.
+- A child made [independent](#promote) is still compared while its assigned turn
+  runs, since it works in the same folder.
+- Two names for one file, through a link, count as two files.
 
 The [work checks](tests/in_process/service_in_process/thread_actions/work.rs)
 use a harness in the test. Two more run the
@@ -6602,7 +6649,8 @@ Lever reads the working files without changing them or the Git index.
 
 A `turn-changes` event carries `thread`, `turn` and a summary such as
 `"changes":{"files":2,"incomplete":false}`. The same summary travels with
-the turn in `resume` and `read-turns`. Zero files means no changes only
+the turn in `resume` and `read-turns`. `with_others` counts the files that a
+[related thread](#overlapping-edits) may have changed instead. Zero files means no changes only
 when the comparison is complete. With `incomplete` set, zero means
 unavailable and a positive count means a partial comparison. Turns
 without a comparison, including imported turns and turns in a managed

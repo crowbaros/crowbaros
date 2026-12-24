@@ -429,6 +429,10 @@ work, the child gets the parent's own access in the same folder, so it can
 edit, test and report without asking again. The parent chooses this for each
 task, and nothing the child reads can choose it. If the parent gets less
 access, the work stops. A child can't pass work on or message other threads.
+When it and another thread change the same file, or are expected to, the
+person and the parent are told which file and which thread. Lever says so when
+it can't tell who made a change. It never holds back, reverts or overwrites an
+edit, least of all the person's.
 
 Read-only work can include running commands and tests. A reviewer can
 inspect a change in Git and write temporary files in private without

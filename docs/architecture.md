@@ -2518,6 +2518,14 @@ from what [Lever supports today](../lever/README.md#review).
   parent checks the folder and gives what remains. Reviews and research
   keep their restricted sessions, and a child never changes from one kind
   to the other.
+- **An overlap is a warning, with its evidence.** Threads that work together
+  share a folder with no lock. [One module](../lever/src/store/turns/overlap.rs)
+  finds the files that a work child and a related thread both touched while
+  both worked. Keep its three sources apart: what the parent expected, what a
+  harness reported, and what differs with nobody to account for it. A harness
+  names each file it finished changing in one event, whatever its own
+  protocol calls that. Never guess an author from the comparison alone, and
+  never hold back or undo a write because of a warning.
 - **Desktop access belongs to one assigned turn.** A [desktop task](../lever/README.md#desktop)
   needs a fresh attached child, confirmed Full access in the parent
   and a verified restricted session in the child. Keep commands read-only.

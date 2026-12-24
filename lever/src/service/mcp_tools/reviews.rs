@@ -192,11 +192,14 @@ impl Service {
                 if let Some(work) = args.get("work")
                     && (!work.is_object()
                         || !work.get("reuse_child").is_none_or(Value::is_string)
+                        || !work.get("files").is_none_or(|files| {
+                            files.as_array().is_some_and(|files| files.iter().all(Value::is_string))
+                        })
                         || args.get("research").is_some()
                         || args.get("desktop").is_some())
                 {
                     return Err(bad_request(
-                        "Give work as an object with an optional reuse_child. Omit research and desktop.",
+                        "Give work as an object with an optional reuse_child and a list of files. Omit research and desktop.",
                     ));
                 }
                 if !args.is_object()
@@ -322,7 +325,7 @@ impl Service {
                 "This session cannot receive task results.",
             ));
         }
-        let result = match self.lookup_task_result(thread, page) {
+        let mut result = match self.lookup_task_result(thread, page) {
             Ok(result) => result,
             Err(outcome) => return review_reply(outcome),
         };
@@ -332,6 +335,11 @@ impl Service {
         };
         if !available {
             return review_reply(bad_request("This task’s child is unavailable."));
+        }
+        if result.task.kind == crowbar_protocol::lever::TaskKind::Work
+            && let Some(child) = &result.task.child
+        {
+            result.files = self.recorded().work_files(&child.thread, child.turn).ok();
         }
         if page.offset != 0 {
             let Some(answer) = &result.answer else {
@@ -451,6 +459,13 @@ impl Service {
             if let Some(text) = text {
                 let _ = write!(detail, "\n\n{label}: {text}");
             }
+        }
+        if !request.expected_files().is_empty() {
+            let _ = write!(
+                detail,
+                "\n\nExpected to change: {}",
+                request.expected_files().join(", ")
+            );
         }
         if let Some(child) = request.reuse_child() {
             let _ = write!(detail, "\n\nContinues child {child}");

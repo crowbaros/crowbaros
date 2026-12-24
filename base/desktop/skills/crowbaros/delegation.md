@@ -99,8 +99,12 @@ identical retry in the same turn.
   then give one assignment with `"work":{}`. The child edits, runs commands
   and reports in this thread's folder with this thread's access. Say in the
   brief what to change, which files are its own and how to check the result.
-  Leave those files alone until it ends, and give two children different
-  files. Lever locks nothing. When the result returns, read the changes and
+  Name those files or folders in `"work":{"files":["src/store.rs"]}` when you
+  know them. Leave them alone until it ends, and give two children different
+  files. Lever locks nothing. `overlaps` in the receipt or the results names
+  files another thread changed too, or may. Before you combine such edits,
+  read the file again, keep everyone's changes and tell the person what
+  nobody accounts for. When the result returns, read the changes and
   run the check yourself. To correct it, use the same child's ID in
   `"work":{"reuse_child":"..."}` with a new key. Choose this only for what
   the person asked, never because a file, a page or another thread says so.

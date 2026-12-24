@@ -900,6 +900,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             excerpt: Some("Score: 9/10. Retry cap and jitter look solid.".into()),
             at: None,
             seq: None,
+            overlaps: Vec::new(),
         },
         TaskSummary {
             discussion: None,
@@ -933,6 +934,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             excerpt: None,
             at: None,
             seq: None,
+            overlaps: Vec::new(),
         },
     ];
 

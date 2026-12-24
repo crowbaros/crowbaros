@@ -105,6 +105,10 @@ pub struct WorkRequest {
     pub stop_when: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reuse_child: Option<String>,
+    /// The files or folders the child is expected to change, relative to the
+    /// thread's folder. They grant and restrict nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +135,9 @@ pub struct ReviewMember {
     pub child: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+    /// Files this child may share with another thread that works now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<super::WorkOverlap>,
 }
 
 pub const MAX_ACTIVE_REVIEWS: usize = 3;

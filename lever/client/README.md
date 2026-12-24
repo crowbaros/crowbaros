@@ -67,7 +67,8 @@ crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
 crowbar-agent desktop THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent work THREAD TURN --harness ID --model MODEL --effort LEVEL
-              [--key KEY] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF
+              [--key KEY] [--reuse-child ID] [--file PATH]...
+              [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent switches [--harness ID] M
                                        # list the switches of Model M and what they cost
@@ -288,6 +289,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   The child edits, tests and reports, and the result comes back to the
   parent. To send a correction to the same child, add `--reuse-child ID`.
+  Name what you expect it to change with `--file PATH`, once for each file or
+  folder. The task's line then warns when another thread
+  [changes or may change the same file](../README.md#overlapping-edits).
   Use `--stop CHILD` to stop it. Files it already changed stay as they are.
 - **[Give a desktop task](../README.md#desktop).** Choose a parent with
   confirmed Full access and an eligible Codex instance, Model and effort.

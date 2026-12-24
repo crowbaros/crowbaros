@@ -991,6 +991,8 @@ mod tests {
                     use crowbar_protocol::lever::TaskKind;
                     let kinds: Vec<_> = state.turns()[1].tasks.iter().map(|task| &task.kind).collect();
                     assert_eq!(kinds, [&TaskKind::Review, &TaskKind::Work, &TaskKind::Work]);
+                    let shared = state.turns()[1].tasks.iter().filter(|task| !task.overlaps.is_empty());
+                    assert_eq!(shared.count(), 2);
                 }
                 "work-child" => {
                     let parent = state.task_parent().unwrap();
