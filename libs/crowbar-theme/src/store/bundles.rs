@@ -3,7 +3,7 @@
 
 use super::{
     AppearanceLock, DesktopChange, LibraryTheme, ThemeOrigin, ThemeStore, WallpaperEdit,
-    backgrounds::is_background_name, revisions::files,
+    backgrounds::is_background_name, library::read_theme, read_bundle_file, revisions::files,
 };
 use crate::{SCHEMA_VERSION, Theme, artwork, builtin, validate_label, validate_name, validate_slug};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -18,7 +18,7 @@ use tempfile::TempDir;
 const MANIFEST: &str = "theme.json";
 const PICTURES: &str = "backgrounds";
 const MAX_PICTURES: usize = 16;
-const MAX_PICTURE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PICTURE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A theme and its new pictures on disk, but not yet in the library.
 pub struct StagedTheme {
@@ -126,7 +126,7 @@ impl StagedTheme {
             if !theme.backgrounds.contains(&name) || added.contains(&name) {
                 return Err(refused("Each added picture must be one of the theme's backgrounds."));
             }
-            if bytes.is_empty() || bytes.len() > MAX_PICTURE_BYTES {
+            if bytes.is_empty() || bytes.len() as u64 > MAX_PICTURE_BYTES {
                 return Err(refused("Choose a picture of at most 64 MiB."));
             }
             if artwork::is_recipe(Path::new(&name)) {
@@ -136,6 +136,9 @@ impl StagedTheme {
             added.push(name);
         }
         files::replace(&folder.join(MANIFEST), &manifest(theme)?)?;
+        if read_theme(folder, &theme.id).is_none_or(|written| written.version() != theme.version()) {
+            return Err(refused("This theme could not be saved as a readable file."));
+        }
         Ok(Self {
             root,
             theme: theme.clone(),
@@ -270,18 +273,25 @@ impl AppearanceLock {
 }
 
 /// Edit a folder the person may keep other files in. The new pictures come first and the
-/// manifest is the one step that changes the theme, so an interruption leaves the old one whole.
+/// manifest is the one step that changes the theme, so an interruption leaves the old one whole
+/// and the same edit can be repeated.
 fn edit_bundle(folder: &Path, ready: &Path, old: &Theme, new: &Theme, pictures: &[String]) -> io::Result<()> {
     let own = folder.join(PICTURES);
-    if pictures.iter().any(|name| own.join(name).symlink_metadata().is_ok()) {
-        return Err(taken(
-            "The theme already has a picture with this filename. Choose another name.",
-        ));
+    let mut missing = Vec::new();
+    for name in pictures {
+        let read = |root: &Path| read_bundle_file(root, Path::new(name), MAX_PICTURE_BYTES).ok();
+        if own.join(name).symlink_metadata().is_err() {
+            missing.push(name);
+        } else if read(&own).is_none() || read(&own) != read(&ready.join(PICTURES)) {
+            return Err(taken(
+                "The theme already has a picture with this filename. Choose another name.",
+            ));
+        }
     }
-    if !pictures.is_empty() {
+    if !missing.is_empty() {
         crowbar_fs::ensure_dir(&own, 0o700)?;
         crowbar_fs::refuse_symlink_ancestors(&own)?;
-        for name in pictures {
+        for name in missing {
             renameat_with(
                 CWD,
                 ready.join(PICTURES).join(name),

@@ -218,7 +218,7 @@ impl AppearanceLock {
             Found::Saved(Source::Earlier(record)) => earlier::keep(&dir, record, &self.current)?,
             Found::Unreadable => {
                 earlier::rename_unreadable(&dir)?;
-                earlier::set_aside(&dir)?;
+                let _ = earlier::set_aside(&dir);
             }
             Found::Nothing => first = Some(first_folder(self.store.config_dir())?),
         }

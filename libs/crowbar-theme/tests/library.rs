@@ -284,6 +284,9 @@ fn saving_never_changes_the_desktop_or_the_other_files_a_person_keeps() {
     next.name = "Pier".into();
     next.colors.accent = 0xffcc11;
     next.backgrounds = vec!["three.png".into(), "two.png".into()];
+    let interrupted = folder.join("backgrounds/three.png");
+    fs::write(&interrupted, "three").unwrap();
+    fs::set_permissions(&interrupted, fs::Permissions::from_mode(0o600)).unwrap();
     let both: [(&str, &[u8]); 2] = [("three.png", b"three"), ("two.png", b"other")];
     let taken = home.save(&next, &both, Some(&version)).err().unwrap();
     assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
@@ -367,6 +370,17 @@ fn a_staged_theme_holds_only_safe_files_it_lists() {
             home.save(&theme(&backgrounds), &pictures, None).is_err(),
             "{backgrounds:?}"
         );
+    }
+    for edit in [
+        (|theme: &mut Theme| theme.name = "  ".into()) as fn(&mut Theme),
+        |theme| theme.author = "é".repeat(100),
+        |theme| theme.credits = Some("a\nb".into()),
+        |theme| theme.id = "../jetty".into(),
+        |theme| theme.schema_version = 2,
+    ] {
+        let mut bad = theme(&[]);
+        edit(&mut bad);
+        assert!(home.save(&bad, &[], None).is_err(), "{bad:?}");
     }
     assert!(home.store.library_theme("jetty").is_none());
     assert!(home.leftovers().is_empty());

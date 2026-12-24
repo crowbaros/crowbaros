@@ -154,6 +154,29 @@ fn a_reset_replaces_a_link_a_folder_or_nothing_without_following_it() {
 }
 
 #[test]
+fn a_reset_works_even_where_the_earlier_files_have_no_place_to_go() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(&root);
+    let bytes = personal(3);
+    store
+        .lock_appearance()
+        .unwrap()
+        .publish(DesktopChange {
+            wallpaper: WallpaperEdit::Personal(&bytes),
+            ..Default::default()
+        })
+        .unwrap();
+    let place = store
+        .appearance_directory()
+        .join(crowbar_theme::store::EARLIER_DIRECTORY);
+    fs::write(&place, b"mine").unwrap();
+    fs::write(store.active_path(), b"broken").unwrap();
+    store.reset_appearance(false).unwrap();
+    assert_nullkeel(&store);
+    assert_eq!(fs::read(place).unwrap(), b"mine");
+}
+
+#[test]
 fn a_reset_interrupted_before_the_new_record_leaves_a_readable_desktop_and_can_run_again() {
     let root = tempfile::tempdir().unwrap();
     let store = store(&root);

@@ -258,7 +258,7 @@ fn scan_theme_dir(dir: &Path) -> Vec<Theme> {
         .collect()
 }
 
-fn read_theme(folder: PathBuf, id: &str) -> Option<Theme> {
+pub(super) fn read_theme(folder: PathBuf, id: &str) -> Option<Theme> {
     let bytes = read_bounded(&folder.join("theme.json"), MAX_JSON_BYTES).ok()?;
     let mut theme = serde_json::from_slice::<Theme>(&bytes).ok()?;
     theme.backgrounds.retain(|name| validate_filename(name).is_ok());

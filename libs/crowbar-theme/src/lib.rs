@@ -330,7 +330,7 @@ pub fn slugify(input: &str) -> String {
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.len() > 128 || name.contains(char::is_control) {
+    if name.trim().is_empty() || name.len() > 128 || name.contains(char::is_control) {
         return Err("Choose a theme name of 1 to 128 bytes, without control characters.".into());
     }
     if name.contains("..") || name.contains(['/', '\\']) {
