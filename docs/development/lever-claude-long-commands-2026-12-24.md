@@ -23,7 +23,7 @@ versions sent the same messages.
 | Two at once | Each sends its own, matched by `tool_use_id` and then `task_id` |
 | Passes its time limit | `task_updated` with `is_backgrounded` true. The command goes on after the answer. |
 | Asked to run in the background | `task_started` with `is_backgrounded` true. The command goes on after the answer, and its end starts a turn nobody asked for. |
-| Stopped with the turn, seen on 2.1.354 | `task_notification` with `status` `stopped` |
+| Stopped with the turn | `task_notification` with `status` `stopped` |
 
 `tool_progress` was a second fault. Lever took its `parent_tool_use_id` for
 a helper, so a command would still have ended the session at 30 seconds.
@@ -41,7 +41,9 @@ Lever now starts these sessions with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`.
 After both of the last two, no process of the command was left while the
 session was still open. Lever still checks task messages, because a version
 that sent them despite the setting would bring the fault back. If one moves
-a command to the background, Lever ends the session and its processes.
+a command to the background, Lever ends the session and its processes. With
+the setting taken out of Lever, 2.1.354 finished the 30-second commands, and
+the one asked to run in the background ended the session with that reason.
 
 ## To repeat
 
