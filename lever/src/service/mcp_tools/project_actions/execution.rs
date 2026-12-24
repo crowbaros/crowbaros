@@ -3,7 +3,7 @@ use super::{
     project_error, refused, respond,
 };
 use super::{label, selected_project, stale};
-use crate::actions::project::Script;
+use crate::actions::project::{Printed, Script};
 use crate::service::wire::{Broadcast, Effects, PROJECTS_SUBSCRIPTION, PeerReply, ok_reply};
 use crowbar_protocol::lever::{
     CopyFolder, Event, ProjectCopy, ProjectScript, ProjectScriptRun, ProjectScriptStatus as Status, RunProjectScript,
@@ -353,13 +353,13 @@ impl Service {
     pub(in crate::service) fn advance_project_scripts(
         &mut self,
         effects: &mut Effects,
-    ) -> Vec<(u64, ProjectScriptRun)> {
+    ) -> Vec<(u64, ProjectScriptRun, Printed)> {
         let mut setup = Vec::new();
-        for (peer_id, run) in self.pending_actions.script_updates() {
+        for (peer_id, run, printed) in self.pending_actions.script_updates() {
             effects.broadcasts.push(progress(&run));
             let Some(active) = self.mcp.project_runs.get(&peer_id) else {
                 if run.setup {
-                    setup.push((peer_id, run));
+                    setup.push((peer_id, run, printed));
                 }
                 continue;
             };
@@ -380,8 +380,9 @@ impl Service {
                     None,
                 )
             } else if bridge {
-                match serde_json::to_string(&run) {
-                    Ok(text) => mcp_result(run.status == Status::Succeeded, text, None),
+                let succeeded = run.status == Status::Succeeded;
+                match serde_json::to_string(&printed.for_agent(run)) {
+                    Ok(text) => mcp_result(succeeded, text, None),
                     Err(_) => mcp_result(false, "Could not return the action’s result.".into(), None),
                 }
             } else {

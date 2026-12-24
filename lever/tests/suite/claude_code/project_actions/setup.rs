@@ -295,7 +295,7 @@ fn a_long_failed_setup_shows_its_end_to_the_person_the_drawer_and_the_agent() {
     let failed = call(&mut person, args);
     assert_eq!(failed["reply"], "error", "{failed}");
     let run = script_event(&mut drawer, "failed");
-    shows_the_end_of_both_streams(&run);
+    shows_the_end_of_both_streams(&run, 32 * 1024);
     let [out, err] = ["stdout", "stderr"].map(|stream| run[stream].as_str().unwrap().trim_end());
     let both = format!("\nStandard output\n{out}\n\nStandard error\n{err}");
     let said = failed["message"].as_str().unwrap();
@@ -320,7 +320,17 @@ fn a_long_failed_setup_shows_its_end_to_the_person_the_drawer_and_the_agent() {
         .unwrap();
     let detail = act["detail"].as_str().unwrap();
     assert!(detail.starts_with("Setup failed."), "{detail}");
-    assert!(detail.ends_with(&both), "{detail}");
+    assert!(detail.len() < 10_000, "{}", detail.len());
+    let (_, streams) = detail.split_once("\nStandard output\n").unwrap();
+    let (out, err) = streams.split_once("\nStandard error\n").unwrap();
+    let left_out = |text: &str| {
+        let marker = text.lines().find(|line| line.starts_with('[')).unwrap();
+        let digits: String = marker.chars().filter(char::is_ascii_digit).collect();
+        digits.parse::<u64>().unwrap()
+    };
+    let run = json!({"stdout":out,"stdout_omitted_bytes":left_out(out),"stdout_truncated":true,
+        "stderr":format!("{err}\n"),"stderr_omitted_bytes":left_out(err),"stderr_truncated":true});
+    shows_the_end_of_both_streams(&run, 5_000);
     assert_eq!(prompts(&dir.0), 0);
 }
 

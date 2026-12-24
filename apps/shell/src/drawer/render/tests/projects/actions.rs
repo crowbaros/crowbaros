@@ -258,7 +258,8 @@ impl Drawer<'_> {
                 let inside = |area: gpui::Bounds<gpui::Pixels>| {
                     area.top() <= last - line + px(0.1) && last <= area.bottom() + px(0.1)
                 };
-                Some(at_end && inside(card) && inside(screen))
+                let whole_line = shown.scroll.bounds().size.height + px(0.1) >= line;
+                Some(at_end && whole_line && inside(card) && inside(screen))
             })
         })
     }
@@ -522,6 +523,16 @@ fn printing(out: usize, err: usize) -> ProjectScriptRun {
     }
 }
 
+fn cut(run: ProjectScriptRun) -> ProjectScriptRun {
+    ProjectScriptRun {
+        stdout_truncated: true,
+        stderr_truncated: true,
+        stdout_omitted_bytes: 999_949_999,
+        stderr_omitted_bytes: 999_949_999,
+        ..run
+    }
+}
+
 #[gpui::test]
 fn the_newest_lines_of_both_streams_show_while_an_action_runs_and_when_it_fails(cx: &mut TestAppContext) {
     for (width, height, text) in [
@@ -529,7 +540,9 @@ fn the_newest_lines_of_both_streams_show_while_an_action_runs_and_when_it_fails(
         (240., 480., 13),
         (360., 420., 13),
         (240., 360., 13),
+        (240., 300., 13),
         (360., 300., 13),
+        (240., 560., 20),
         (360., 400., 20),
         (420., 760., 20),
         (720., 900., 16),
@@ -539,18 +552,20 @@ fn the_newest_lines_of_both_streams_show_while_an_action_runs_and_when_it_fails(
         d.report(printing(1, 0));
         d.view_run(1);
         for (out, err) in [(3, 0), (80, 0), (80, 1), (90, 60), (90, 200), (900, 200)] {
-            d.report(printing(out, err));
-            assert_eq!(
-                d.ends_shown(),
-                [Some(true), (err > 0).then_some(true)],
-                "{width}x{height} at {text}, {out} and {err} lines"
-            );
+            for run in [printing(out, err), cut(printing(out, err))] {
+                d.report(run);
+                assert_eq!(
+                    d.ends_shown(),
+                    [Some(true), (err > 0).then_some(true)],
+                    "{width}x{height} at {text}, {out} and {err} lines"
+                );
+            }
         }
         d.report(ProjectScriptRun {
             status: Status::Failed,
             exit_code: Some(2),
             diagnostic: failed().diagnostic,
-            ..printing(950, 260)
+            ..cut(printing(950, 260))
         });
         assert_eq!(d.ends_shown(), [Some(true); 2], "{width}x{height} at {text}, failed");
         d.keys("escape");
@@ -587,12 +602,27 @@ fn a_short_error_shows_whole_beside_long_output_and_two_long_streams_share_the_r
             (out - err).abs() < 0.2,
             "{width}x{height} at {text}: {out} and {err} lines"
         );
-        d.report(ProjectScriptRun {
+        let later = |out, err| ProjectScriptRun {
             elapsed_ms: 70_000,
-            ..printing(2, 400)
-        });
+            ..printing(out, err)
+        };
+        d.report(later(2, 400));
         let [out, err] = d.output_lines();
         assert!(err > out && (out - 2.).abs() < 0.1, "{out} and {err} lines");
+        for long in ["chapter ".repeat(65), "\u{7b2c}".repeat(500)] {
+            d.report(ProjectScriptRun {
+                stdout: long,
+                ..later(0, 400)
+            });
+            let [out, err] = d.output_lines();
+            assert!(
+                (out - err).abs() < 0.2,
+                "{width}x{height} at {text}, one long line: {out} and {err} lines"
+            );
+            d.report(later(2, 401));
+            let [out, err] = d.output_lines();
+            assert!(err > out && (out - 2.).abs() < 0.1, "{out} and {err} lines");
+        }
         d.win.update(|w, _| w.remove_window());
     }
 }
@@ -715,11 +745,7 @@ fn reading_back_holds_the_text_still_until_the_person_returns_to_the_end(cx: &mu
             d.keys("end");
         }
         assert!(d.says("Page 903"));
-        assert!(has(
-            d.win,
-            Role::Log,
-            "Error output · Not saved · 71.0 KB left out of the middle"
-        ));
+        assert!(has(d.win, Role::Log, "Error output · 71.0 KB left out · Not saved"));
         assert_eq!(d.ends_shown(), [Some(true); 2], "pointer {pointer}");
         d.win.update(|w, _| w.remove_window());
     }
@@ -777,7 +803,7 @@ fn a_lever_that_kept_only_the_start_is_not_said_to_have_left_out_the_middle(cx: 
     }
     d.report(serde_json::from_value(sent).unwrap());
     d.view_run(1);
-    assert!(has(d.win, Role::Log, "Output · Not saved · Only the start is kept"));
+    assert!(has(d.win, Role::Log, "Output · Only the start is kept · Not saved"));
     assert!(has(d.win, Role::Log, "Error output · Not saved"));
 }
 

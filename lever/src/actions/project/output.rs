@@ -1,15 +1,18 @@
+use crowbar_protocol::lever::ProjectScriptRun;
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 
 const OUTPUT_LIMIT: usize = 32 * 1024;
-const START_LIMIT: usize = 8 * 1024;
+const AGENT_LIMIT: usize = 9_500;
+const AGENT_COMMAND_LIMIT: usize = 1_000;
+const START_LIMIT: usize = OUTPUT_LIMIT / 4;
 const MARKER_ROOM: usize = 64;
 const END_LIMIT: usize = OUTPUT_LIMIT - START_LIMIT - MARKER_ROOM;
 const START_KEPT: usize = START_LIMIT + char::MAX_LEN_UTF8;
 const HELD: usize = OUTPUT_LIMIT + OUTPUT_LIMIT / 2;
 const DRAIN_READS: usize = 16;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Output {
     bytes: Vec<u8>,
     dropped: u64,
@@ -55,20 +58,23 @@ impl Output {
         }
     }
 
-    pub(super) fn snapshot(&self) -> (String, u64) {
+    fn within(&self, limit: usize, size: Size) -> (String, u64) {
         if self.dropped == 0 {
             let text = String::from_utf8_lossy(&self.bytes);
-            if text.len() <= OUTPUT_LIMIT {
+            if sized(&text, size) <= limit {
                 return (text.into_owned(), 0);
             }
         }
-        let (first, mut text) = fitting(characters(&self.bytes[..START_KEPT]), START_LIMIT);
+        let start_limit = limit / 4;
+        let end_limit = (limit - start_limit).saturating_sub(MARKER_ROOM);
+        let start = &self.bytes[..START_KEPT.min(self.bytes.len())];
+        let (first, mut text) = fitting(characters(start), start_limit, size);
         let rest = if self.dropped == 0 {
             &self.bytes[first..]
         } else {
             whole_characters(&self.bytes[START_KEPT..])
         };
-        let (last, end) = fitting(characters(rest).rev(), END_LIMIT);
+        let (last, end) = fitting(characters(rest).rev(), end_limit, size);
         let left_out = self.dropped + (self.bytes.len() - first - last) as u64;
         if !text.ends_with('\n') {
             text.push('\n');
@@ -79,6 +85,57 @@ impl Output {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct Printed {
+    pub(super) stdout: Output,
+    pub(super) stderr: Output,
+}
+
+impl Printed {
+    pub(super) fn show(&self, run: &mut ProjectScriptRun) {
+        self.show_within(run, [OUTPUT_LIMIT; 2], char::len_utf8);
+    }
+
+    pub(crate) fn for_agent(&self, mut run: ProjectScriptRun) -> ProjectScriptRun {
+        let command = Output {
+            bytes: run.command.into_bytes(),
+            ..Output::default()
+        };
+        (run.command, _) = command.within(AGENT_COMMAND_LIMIT, encoded);
+        run.stdout.clear();
+        run.stderr.clear();
+        let around = serde_json::to_vec(&run).map_or(AGENT_LIMIT, |json| json.len());
+        let room = AGENT_LIMIT.saturating_sub(around);
+        let [beside_out, beside_err] = [&self.stdout, &self.stderr].map(|output| {
+            let (text, _) = output.within(room, encoded);
+            room - sized(&text, encoded).min(room / 2)
+        });
+        self.show_within(&mut run, [beside_err, beside_out], encoded);
+        run
+    }
+
+    fn show_within(&self, run: &mut ProjectScriptRun, [out, err]: [usize; 2], size: Size) {
+        (run.stdout, run.stdout_omitted_bytes) = self.stdout.within(out, size);
+        (run.stderr, run.stderr_omitted_bytes) = self.stderr.within(err, size);
+        run.stdout_truncated = run.stdout_omitted_bytes > 0;
+        run.stderr_truncated = run.stderr_omitted_bytes > 0;
+    }
+}
+
+type Size = fn(char) -> usize;
+
+fn encoded(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => ch.len_utf8(),
+    }
+}
+
+fn sized(text: &str, size: Size) -> usize {
+    text.chars().map(size).sum()
+}
+
 fn characters(bytes: &[u8]) -> impl DoubleEndedIterator<Item = (usize, char)> {
     bytes.utf8_chunks().collect::<Vec<_>>().into_iter().flat_map(|chunk| {
         let broken = (!chunk.invalid().is_empty()).then_some((chunk.invalid().len(), char::REPLACEMENT_CHARACTER));
@@ -86,11 +143,13 @@ fn characters(bytes: &[u8]) -> impl DoubleEndedIterator<Item = (usize, char)> {
     })
 }
 
-fn fitting(characters: impl Iterator<Item = (usize, char)>, limit: usize) -> (usize, String) {
+fn fitting(characters: impl Iterator<Item = (usize, char)>, limit: usize, size: Size) -> (usize, String) {
     let mut text = String::new();
     let mut taken = 0;
+    let mut used = 0;
     for (bytes, ch) in characters {
-        if text.len() + ch.len_utf8() > limit {
+        used += size(ch);
+        if used > limit {
             break;
         }
         taken += bytes;

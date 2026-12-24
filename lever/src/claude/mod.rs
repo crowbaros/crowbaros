@@ -387,7 +387,7 @@ pub(crate) struct ClaudeHarness {
     next_permission: u64,
 
     emitted_tool_ids: HashSet<String>,
-    tool_titles: HashMap<String, String>,
+    tool_titles: HashMap<String, (String, bool)>,
     picture_calls: HashMap<String, Option<PathBuf>>,
     edit_calls: HashMap<String, PathBuf>,
     pending_plan_writes: HashMap<String, (PathBuf, String)>,

@@ -275,13 +275,13 @@ fn the_person_and_authorized_agent_run_the_same_saved_command_in_its_folder() {
 const LONG_FAILURE: &str = "seq 1 20000; echo 'Chapter nine stopped'; \
      seq 1 30000 >&2; echo 'Missing map.png' >&2; exit 2";
 
-fn shows_the_end_of_both_streams(run: &Value) {
+fn shows_the_end_of_both_streams(run: &Value, limit: usize) {
     for (stream, lines, last) in [
         ("stdout", 20_000, "Chapter nine stopped\n"),
         ("stderr", 30_000, "Missing map.png\n"),
     ] {
         let text = run[stream].as_str().unwrap();
-        assert!(text.len() <= 32 * 1024, "{stream}: {}", text.len());
+        assert!(text.len() <= limit, "{stream}: {}", text.len());
         assert!(text.starts_with("1\n2\n3\n"), "{stream}: {text}");
         assert!(text.ends_with(&format!("\n{lines}\n{last}")), "{stream}: {text}");
         let left_out = run[format!("{stream}_omitted_bytes")].as_u64().unwrap() as usize;
@@ -295,6 +295,12 @@ fn shows_the_end_of_both_streams(run: &Value) {
         );
         assert_eq!(run[format!("{stream}_truncated")], true);
     }
+}
+
+fn agent_sees_the_end_of_both_streams(result: &str) {
+    assert!(result.len() < 10_000, "{}", result.len());
+    let run = serde_json::from_str(result).unwrap_or_else(|err| panic!("{err}: {result}"));
+    shows_the_end_of_both_streams(&run, 5_000);
 }
 
 fn terminal(dir: &Path, lever: &RunningLever, args: &[&str]) -> std::process::Output {
@@ -319,9 +325,9 @@ fn the_end_of_a_long_failed_action_reaches_the_person_the_drawer_the_agent_and_t
     let mut drawer = watch(&lever);
     let reply = call(&mut peer, request);
     assert_eq!(reply["status"], "failed", "{reply}");
-    shows_the_end_of_both_streams(&reply);
+    shows_the_end_of_both_streams(&reply, 32 * 1024);
     let event = script_event(&mut drawer, "failed");
-    shows_the_end_of_both_streams(&event);
+    shows_the_end_of_both_streams(&event, 32 * 1024);
 
     resume(&mut peer, &thread);
     let ran = terminal(&dir.0, &lever, &["--resume", &thread, "Run the action"]);
@@ -331,14 +337,14 @@ fn the_end_of_a_long_failed_action_reaches_the_person_the_drawer_the_agent_and_t
         .find_map(|line| line.split_once(" (failed): "))
         .unwrap_or_else(|| panic!("{said}"));
     assert_eq!(act, "[act] crowbar_run_project_script");
-    shows_the_end_of_both_streams(&serde_json::from_str(shown).unwrap());
+    agent_sees_the_end_of_both_streams(shown);
     assert_eq!(calls(&dir.0), json!([["main", false]]));
     let events = turn_events(&mut peer, &thread, 1);
     let act = events
         .iter()
         .find(|event| event["event"] == "act" && event["state"] == "failed")
         .unwrap();
-    shows_the_end_of_both_streams(&serde_json::from_str(act["detail"].as_str().unwrap()).unwrap());
+    agent_sees_the_end_of_both_streams(act["detail"].as_str().unwrap());
 }
 
 #[test]

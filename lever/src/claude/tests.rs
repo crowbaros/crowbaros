@@ -589,11 +589,12 @@ fn a_thread_action_request_shows_the_harness_arguments_as_words() {
 #[test]
 fn share_tool_results_never_keep_share_payloads_in_act_detail() {
     assert_eq!(
-        format_tool_result_detail("crowbar_read_clipboard", Some(&json!("SECRET_CLIPBOARD")), false),
+        format_tool_result_detail("crowbar_read_clipboard", true, Some(&json!("SECRET_CLIPBOARD")), false),
         None
     );
     let detail = format_tool_result_detail(
         "Bash",
+        false,
         Some(&json!("hello\n<shared-clipboard>\nSECRET\n</shared-clipboard>\nworld")),
         false,
     )
@@ -606,16 +607,26 @@ fn share_tool_results_never_keep_share_payloads_in_act_detail() {
 #[test]
 fn a_failure_lever_reports_is_kept_whole_and_other_output_stays_short() {
     let text = (1..=1000).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
-    let detail = |title, failed| format_tool_result_detail(title, Some(&json!(text)), failed).unwrap();
-    assert_eq!(detail("crowbar_launch_thread", true), text);
-    for (title, failed) in [
-        ("crowbar_launch_thread", false),
-        ("make book", true),
-        ("mcp_other_build", true),
+    let mut p = Pictured::new();
+    let mut detail = |tool: &str, input: serde_json::Value, failed| {
+        p.call(tool, tool, &input, None);
+        p.events.clear();
+        p.result(tool, &json!(text), failed, None);
+        let shown = p.events.drain(..).find_map(|event| match event {
+            crate::harness::HarnessEvent::Act { detail, .. } => detail,
+            _ => None,
+        });
+        shown.unwrap()
+    };
+    assert_eq!(detail("mcp__crowbar__launch_thread", json!({}), true), text);
+    for (tool, input, failed) in [
+        ("mcp__crowbar__list_threads", json!({}), false),
+        ("Bash", json!({"command":"crowbar_check.sh"}), true),
+        ("mcp__other__build", json!({}), true),
     ] {
-        let shown = detail(title, failed);
-        assert_eq!(shown.lines().count(), 400, "{title}");
-        assert!(shown.ends_with("line 399\n… 601 more lines"), "{title}");
+        let shown = detail(tool, input, failed);
+        assert_eq!(shown.lines().count(), 400, "{tool}");
+        assert!(shown.ends_with("line 399\n… 601 more lines"), "{tool}");
     }
 }
 

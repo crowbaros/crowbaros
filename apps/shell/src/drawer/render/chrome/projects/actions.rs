@@ -233,13 +233,16 @@ pub(super) fn title(panel: &ProjectPanel, scripts: &Scripts) -> Option<String> {
 }
 
 fn note(text: String, color: u32, p: Palette) -> Div {
+    small(color, p).child(text)
+}
+
+fn small(color: u32, p: Palette) -> Div {
     div()
         .w_full()
         .flex_none()
         .text_size(p.interface.px(style::SMALL))
         .line_height(p.interface.line(18.))
         .text_color(rgb(color))
-        .child(text)
 }
 
 fn literal(text: String, p: Palette) -> Div {
@@ -257,6 +260,10 @@ fn around_output(p: Palette) -> Pixels {
     p.interface.line(18.) + px(4. + 2. * OUTPUT_INSET)
 }
 
+fn printed_height(scroll: &ScrollHandle) -> Pixels {
+    scroll.bounds().size.height + scroll.max_offset().y
+}
+
 fn output(
     surface: &AgentSurface,
     (id, name): (&'static str, &str),
@@ -272,13 +279,27 @@ fn output(
     let cut = match (shown.truncated, shown.omitted) {
         (false, _) => String::new(),
         (true, 0) => " · Only the start is kept".into(),
-        (true, bytes) => format!(" · {} left out of the middle", crowbar_ui::file_size(bytes)),
+        (true, bytes) => format!(" · {} left out", crowbar_ui::file_size(bytes)),
     };
-    let label = format!("{name} · Not saved{cut}");
+    let label = format!("{name}{cut} · Not saved");
     let line = p.mono.line(LITERAL_LINE);
     let around = around_output(p);
+    let scroll = shown.scroll.clone();
     let lines = line * text.lines().count() as f32;
-    let least = around + lines.min(share - around).max(line);
+    let needs = move |scroll: &ScrollHandle| lines.max(printed_height(scroll)).min(share - around).max(line);
+    let held = needs(&scroll);
+    let log_scroll = scroll.clone();
+    let view = cx.weak_entity();
+    let wrapped = canvas(
+        move |_, _, cx| {
+            if (needs(&log_scroll) - held).abs() > px(0.5) {
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_, (), _, _| {},
+    );
     let log = literal(text.clone(), p)
         .id(id)
         .role(Role::Log)
@@ -292,7 +313,6 @@ fn output(
         })
         .flex_shrink(1.)
         .px(px(8.));
-    let scroll = shown.scroll.clone();
     let end = scroll.clone();
     let to_end = (!at_end(&scroll)).then(|| {
         let says = format!("Jump to the newest {}", name.to_lowercase());
@@ -318,11 +338,15 @@ fn output(
     Some(
         div()
             .w_full()
-            .min_h(least)
+            .min_h(around + held)
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(note(label, p.muted, p))
+            .child(
+                small(p.muted, p)
+                    .text_ellipsis()
+                    .child(style::clipped_text(label.clone().into(), label.into(), p)),
+            )
             .child(
                 div()
                     .relative()
@@ -341,7 +365,8 @@ fn output(
                             }
                         }),
                     )
-                    .children(to_end),
+                    .children(to_end)
+                    .child(wrapped.absolute().size_0()),
             ),
     )
 }

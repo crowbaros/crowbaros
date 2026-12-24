@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 mod output;
 
-use output::Output;
+pub(crate) use output::Printed;
 
 const GROUP_FAILED: &str = "Could not start in the action’s control group. Check the thread and its permissions.";
 const FOLDER_FAILED: &str =
@@ -37,33 +37,25 @@ fn failed(run: &mut ProjectScriptRun, status: Status, diagnostic: impl Into<Stri
     run.diagnostic = Some(diagnostic.into());
 }
 
-fn show(run: &mut ProjectScriptRun, out: &Output, err: &Output) {
-    (run.stdout, run.stdout_omitted_bytes) = out.snapshot();
-    (run.stderr, run.stderr_omitted_bytes) = err.snapshot();
-    run.stdout_truncated = run.stdout_omitted_bytes > 0;
-    run.stderr_truncated = run.stderr_omitted_bytes > 0;
-}
-
 fn collect(
     worker: &mut WorkerChild,
     run: &mut ProjectScriptRun,
+    printed: &mut Printed,
     start: Instant,
     timeout: Duration,
     cancel: &AtomicBool,
-    mut report: impl FnMut(&ProjectScriptRun),
+    mut report: impl FnMut(&ProjectScriptRun, &Printed),
 ) -> io::Result<()> {
     let pipe_error = || io::Error::other("Missing command output.");
     let mut stdout = worker.child().stdout.take().ok_or_else(pipe_error)?;
     let mut stderr = worker.child().stderr.take().ok_or_else(pipe_error)?;
     sys::set_nonblocking(stdout.as_raw_fd())?;
     sys::set_nonblocking(stderr.as_raw_fd())?;
-    let mut out = Output::default();
-    let mut err = Output::default();
     let mut next = start;
     run.status = Status::Running;
     loop {
-        out.read(&mut stdout)?;
-        err.read(&mut stderr)?;
+        printed.stdout.read(&mut stdout)?;
+        printed.stderr.read(&mut stderr)?;
         if cancel.load(Ordering::Acquire) {
             failed(
                 run,
@@ -96,21 +88,25 @@ fn collect(
         }
         if Instant::now() >= next {
             run.elapsed_ms = elapsed(start);
-            show(run, &out, &err);
-            report(run);
+            printed.show(run);
+            report(run, printed);
             next = Instant::now() + Duration::from_millis(250);
         }
-        sys::poll(&mut [out.poll(&stdout), err.poll(&stderr)], 25)?;
+        sys::poll(&mut [printed.stdout.poll(&stdout), printed.stderr.poll(&stderr)], 25)?;
     }
     worker.finish(Duration::ZERO);
-    out.drain(&mut stdout)?;
-    err.drain(&mut stderr)?;
-    show(run, &out, &err);
+    printed.stdout.drain(&mut stdout)?;
+    printed.stderr.drain(&mut stderr)?;
+    printed.show(run);
     Ok(())
 }
 
 impl Script {
-    pub(crate) fn run(self, cancel: &AtomicBool, report: impl FnMut(&ProjectScriptRun)) -> ProjectScriptRun {
+    pub(crate) fn run(
+        self,
+        cancel: &AtomicBool,
+        report: impl FnMut(&ProjectScriptRun, &Printed),
+    ) -> (ProjectScriptRun, Printed) {
         self.run_with_limit(INVOKE_TIMEOUT, cancel, report)
     }
 
@@ -118,10 +114,11 @@ impl Script {
         mut self,
         timeout: Duration,
         cancel: &AtomicBool,
-        report: impl FnMut(&ProjectScriptRun),
-    ) -> ProjectScriptRun {
+        report: impl FnMut(&ProjectScriptRun, &Printed),
+    ) -> (ProjectScriptRun, Printed) {
         let start = Instant::now();
-        if let Err(reason) = self.execute(start, timeout, cancel, report) {
+        let mut printed = Printed::default();
+        if let Err(reason) = self.execute(&mut printed, start, timeout, cancel, report) {
             failed(&mut self.run, Status::Failed, reason);
         }
         if self.run.setup
@@ -130,15 +127,16 @@ impl Script {
             message.push_str(" Setup did not finish. The copy is kept. Review its contents and retry setup there.");
         }
         self.run.elapsed_ms = elapsed(start);
-        self.run
+        (self.run, printed)
     }
 
     fn execute(
         &mut self,
+        printed: &mut Printed,
         start: Instant,
         timeout: Duration,
         cancel: &AtomicBool,
-        report: impl FnMut(&ProjectScriptRun),
+        report: impl FnMut(&ProjectScriptRun, &Printed),
     ) -> Result<(), &'static str> {
         let (mut group, procs) =
             ProjectActionGroup::open(&self.group, self.run.thread_id.is_none()).map_err(|_| GROUP_FAILED)?;
@@ -199,7 +197,7 @@ impl Script {
                 "Could not start the shell in the selected folder. Check the folder and command."
             }
         })?;
-        let result = collect(&mut child, &mut self.run, start, timeout, cancel, report);
+        let result = collect(&mut child, &mut self.run, printed, start, timeout, cancel, report);
         child.finish(Duration::ZERO);
         group
             .finish()

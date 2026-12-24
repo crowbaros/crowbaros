@@ -486,7 +486,12 @@ fn crowbar_tool_detail(input: &Value) -> Option<String> {
 
 /// Extracts sanitized output detail from a Claude Code `tool_result` block
 /// without leaking Share contents or internal IDs.
-pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is_error: bool) -> Option<String> {
+pub(crate) fn format_tool_result_detail(
+    title: &str,
+    from_lever: bool,
+    content: Option<&Value>,
+    is_error: bool,
+) -> Option<String> {
     if crate::fulcrum::share_tool_kind(title).is_some() {
         return None;
     }
@@ -514,7 +519,6 @@ pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is
     if trimmed.is_empty() {
         return None;
     }
-    let from_lever = title.starts_with(TOOL_PREFIX);
     if is_error && from_lever {
         return Some(trimmed.to_string());
     }
