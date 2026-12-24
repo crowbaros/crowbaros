@@ -202,6 +202,34 @@ wire_word! {
 }
 
 wire_word! {
+    /// Why Lever could not start the work of an assignment and may try again.
+    /// Each is known before the prompt leaves Lever and can pass by itself.
+    StartFailure {
+        /// The harness exited by itself before it was ready.
+        Exited => "exited",
+        /// The system had no room for another process.
+        Resources => "resources",
+        /// The harness could not reach its provider to open a session.
+        Unreachable => "unreachable",
+        /// Lever could not check the working folder in time.
+        FolderCheck => "folder-check",
+    }
+}
+
+wire_word! {
+    /// Where the starts of an assignment that did not start at once stand:
+    /// the `state` of a task's `retry`.
+    RetryState {
+        /// Lever tries again by itself after a pause.
+        Waiting => "waiting",
+        /// The newest start is under way, or the prompt was sent.
+        Started => "started",
+        /// The assignment ended and its prompt never left Lever.
+        Unsent => "unsent",
+    }
+}
+
+wire_word! {
     /// Where an act is: the `state` of an act in a turn, in a subagent, and
     /// of an `act` or `subagent-act` event.
     ActState {

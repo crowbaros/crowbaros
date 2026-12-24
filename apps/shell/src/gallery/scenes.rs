@@ -2205,6 +2205,7 @@ fn reviews(name: &str) -> Scene {
             discussion: None,
             tools,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
+            retry: None,
             waiting: row.waiting,
             group_stopped: name == "reviews-stopped",
             return_pending: false,

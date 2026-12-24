@@ -246,6 +246,9 @@ pub struct TaskSummary {
     pub tools: Option<super::harness::ReviewTools>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<TaskRecovery>,
+    /// Present once a start of this assignment failed before its prompt was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<super::TaskRetry>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub waiting: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -466,6 +469,7 @@ impl TaskSummary {
             && (!previous.independent || self.independent || self.child.is_none())
             && if previous.state.is_active() {
                 !(previous.state == TaskState::Working && self.state == TaskState::Starting)
+                    && !(self.state.is_active() && self.starts_behind(previous))
             } else {
                 resumed
                     || self.state == previous.state
@@ -1765,6 +1769,7 @@ mod proofs {
                 ..TaskDiscussion::default()
             })),
             recovery: None,
+            retry: None,
             tools: None,
             waiting: false,
             independent: false,

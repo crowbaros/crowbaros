@@ -6,11 +6,13 @@ mod instructions;
 mod launches;
 mod projects;
 mod recovery;
+mod retries;
 mod reviews;
 mod search;
 mod sides;
 
 pub(crate) use projects::NoteFilter;
+pub(crate) use retries::{MAX_STARTS, NextStart};
 
 use super::Store;
 use super::records::*;
@@ -246,7 +248,11 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             FROM work_overlaps w JOIN turns p ON p.id=w.turn_id
                             WHERE w.task=t.id AND (w.evidence<>'expected' OR t.ended_at IS NULL AND p.state='working')
                             GROUP BY p.thread_id,w.evidence) o)
-                    END AS overlaps,t.cwd AS work_folder";
+                    END AS overlaps,t.cwd AS work_folder,
+                    t.starts,t.start_failure,t.start_waits,
+                    t.state IN ('failed','stopped','interrupted') AND EXISTS (
+                        SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                          AND c.review_admission='initial' AND c.review_source IS NULL) AS never_sent";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -342,6 +348,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             .as_deref()
             .and_then(crowbar_protocol::lever::ReviewTools::parse),
         recovery,
+        retry: retries::summary(r, ended.is_none())?,
         waiting: r.get("waiting_for_person")?,
         independent,
         kind: r.get::<_, String>(16)?.into(),

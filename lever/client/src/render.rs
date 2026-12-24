@@ -1274,6 +1274,7 @@ mod tests {
             discussion: None,
             tools: Some(crowbar_protocol::lever::ReviewTools::Commands),
             recovery: None,
+            retry: None,
             waiting: false,
             group_stopped: false,
             return_pending: false,
