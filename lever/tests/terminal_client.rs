@@ -2123,7 +2123,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert!(
         independent.err.contains(
             "task-a from t-01a2b3c4d5e6 · turn 1 · group-a · the parent’s access\nThis thread will keep the access"
-        ),
+        ) && independent
+            .err
+            .contains("In that case it asks first, and a Codex thread only reads"),
         "{independent:?}"
     );
     assert!(

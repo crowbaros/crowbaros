@@ -1172,8 +1172,10 @@ exercise the choices and verify which prompts reach the harness.
   keeps the records. **Make independent** asks for confirmation, gives
   the thread its own row and lets it keep working when the parent stops.
   It keeps the access it has and follows the ordinary project history
-  rules. If the parent is planning then, pick another mode in the thread
-  to let it do more.
+  rules. If its mode and the parent's [differ in when they ask
+  you](../../lever/README.md#set-mode) so that Lever can't keep to both, it asks
+  first and only reads until you pick another mode. If the parent is planning
+  then, pick another mode in the thread to let it do more.
   See the [scripted drawer check](../../lab/void/README.md#review-side).
 - A thread link in an answer or a quoted passage from a thread shows the
   thread's current title and status. So does a bare `crowbar-thread://`
@@ -1513,8 +1515,10 @@ exercise the choices and verify which prompts reach the harness.
   any unfinished answer. Read what will continue, then choose **Make
   independent** (`confirm-promotion`) or **Cancel** (`cancel-promotion`). The
   [independent thread](../../lever/README.md#promote) gets its own row
-  and keeps the access it has. **Open source** returns to the turn
-  that asked. The original task can still return its result once.
+  and keeps the access it has, unless Lever [can't compare its mode with the
+  parent's or keep to both](../../lever/README.md#access-of-a-delegate). In
+  that case it asks first, and a Codex thread only reads, until you pick another
+  mode. **Open source** returns to the turn that asked. The original task can still return its result once.
   **Stop thread** reaches this branch. Stopping the former parent leaves
   the branch running. Super+Escape still stops everything.
 - **Show evidence** opens the [local comparison](../../lever/README.md#task-evidence)

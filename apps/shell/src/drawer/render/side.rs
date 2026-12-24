@@ -139,7 +139,7 @@ impl AgentSurface {
             .gap_x(px(10.));
         if controller.confirm_promotion {
             let thread = state.thread()?;
-            let message = "Make this Side independent? It will appear in Threads and keep working when the parent stops. It keeps its current access. Other threads can find it where history access allows.";
+            let message = "Make this Side independent? It will appear in Threads and keep working when the parent stops. It keeps its current access, unless Lever can’t keep to both its mode and the parent’s. In that case it asks first and only reads until you pick another mode. Other threads can find it where history access allows.";
             let cancel = self.evidence_action(ThreadAction::CancelPromotion, "Cancel".into(), true, p, cx);
             let confirm = self.evidence_action(
                 ThreadAction::ConfirmPromotion(thread.into()),

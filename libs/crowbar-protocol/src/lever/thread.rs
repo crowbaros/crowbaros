@@ -73,7 +73,8 @@ pub struct TaskParent {
 impl TaskParent {
     pub fn promotion_explanation(&self) -> &'static str {
         if !self.access.limited() {
-            "This thread will keep the access it has now, and the parent’s access will no longer limit it. \
+            "This thread will keep the access it has now, unless Lever can’t compare it with the parent’s access or keep to both. \
+             In that case it asks first, and a Codex thread only reads, until you pick another mode. The parent’s access will no longer limit it. \
              Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
         } else {
             PROMOTION_EXPLANATION

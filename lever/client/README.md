@@ -218,8 +218,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **[Make a thread independent](../README.md#promote).** Run
   `crowbar-agent promote CHILD` with the child ID from `tasks`. Check the
   source and type `yes` to confirm. Any other answer or Ctrl-D cancels.
-  A child with its parent's access keeps the access it has, and a read-only
-  child stays read-only. The question says which. Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
+  A child with its parent's access keeps the access it has, unless Lever
+  [can't compare its mode with the parent's or keep to both](../README.md#access-of-a-delegate).
+  In that case it asks first, and a Codex child only reads, until you pick
+  another mode. A read-only child stays read-only. The question says which applies.
+  Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
   prevent a pending return to that parent. It leaves the branch running.
   The original task keeps its answer. `tasks` shows the source and marks
   the child independent. `--list` marks it independent too.

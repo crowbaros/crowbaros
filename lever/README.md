@@ -3527,7 +3527,9 @@ commands and leaves the parent and siblings alone. After confirmation,
 `promote-side` takes the Side’s `thread` and expected `parent` IDs. It
 keeps the origin and running session, removes the Stop link and restores
 [ordinary visibility](#who-can-read-a-thread). The thread keeps the access
-the parent allows at that moment and is no longer limited by it. A Side
+the parent allows at that moment and is no longer limited by it. If the two
+modes [differ in when they ask the person](#set-mode) so that none keeps to
+both, it only reads and still asks until the person picks another mode. A Side
 made independent while its parent plans stays limited until the person picks
 another mode.
 The parent receives neither the history nor an automatic answer.
@@ -3563,7 +3565,9 @@ of three active children. A Stop already saved for the task still stands.
 
 Promotion starts no turn and grants no access. The child keeps its folder,
 harness, Model and effort. A child with its parent's access keeps the access it
-has, unless its mode and its parent's [can't both hold](#access-of-a-delegate).
+has, unless Lever [can't compare its mode with its parent's or keep to
+both](#access-of-a-delegate). In that case it asks first, and a Codex child
+only reads, until the person picks another mode.
 A read-only child keeps its [read-only session](#read-only-sessions). Text
 follow-ups to a read-only child still require the person and the same session
 and project checks. They stay in the independent thread.

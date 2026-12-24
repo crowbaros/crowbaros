@@ -2419,6 +2419,25 @@ fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattac
 }
 
 #[test]
+fn the_question_before_independence_says_when_a_child_keeps_its_access_and_when_it_gets_less() {
+    for access in DelegateAccess::ALL {
+        let source: TaskParent = serde_json::from_value(json!({
+            "thread":"parent","turn":1,"group":"check","task":"test","access":access
+        }))
+        .unwrap();
+        let said = source.promotion_explanation();
+        let ordinary = access == DelegateAccess::Parent;
+        assert_eq!(said.contains("same read-only access"), !ordinary, "{access:?}: {said}");
+        for promise in [
+            "keep the access it has now, unless Lever can’t compare it with the parent’s access or keep to both",
+            "In that case it asks first, and a Codex thread only reads, until you pick another mode",
+        ] {
+            assert_eq!(said.contains(promise), ordinary, "{access:?}: {said}");
+        }
+    }
+}
+
+#[test]
 fn what_lever_learns_of_a_task_after_it_ended_reaches_the_person() {
     let ended: TaskSummary = serde_json::from_value(json!({
         "id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,"access":"parent",

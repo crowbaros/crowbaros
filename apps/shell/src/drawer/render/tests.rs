@@ -5539,7 +5539,7 @@ fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &
             "assignment",
             "parent",
             "ask-first",
-            "This thread will keep the access it has now",
+            "This thread will keep the access it has now, unless Lever can’t compare it with the parent’s access or keep to both. In that case it asks first",
             "Ask first",
             "Has its parent’s access: Ask first.",
         ),
