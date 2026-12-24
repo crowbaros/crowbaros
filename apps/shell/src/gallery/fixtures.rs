@@ -2057,16 +2057,29 @@ pub(super) fn project_actions() -> (
         setup: false,
         status: ProjectScriptStatus::Running,
         elapsed_ms: 74_000,
-        stdout: (1..=14).map(|n| format!("Reading chapters/{n:02}.md\n")).collect(),
-        stderr: String::new(),
+        stdout: (1..=64).map(|n| format!("Reading chapters/{n:02}.md\n")).collect(),
+        stderr: (2..=30)
+            .step_by(2)
+            .map(|n| format!("chapters/{n:02}.md: this chapter has no summary\n"))
+            .collect(),
         stdout_truncated: false,
         stderr_truncated: false,
+        stdout_omitted_bytes: 0,
+        stderr_omitted_bytes: 0,
         exit_code: None,
         signal: None,
         diagnostic: None,
     };
+    let pages = |from: u32, to: u32| {
+        (from..=to)
+            .map(|n| format!("Typesetting page {n} of 612\n"))
+            .collect::<String>()
+    };
     let failed = ProjectScriptRun {
         status: ProjectScriptStatus::Failed,
+        stdout: format!("{}[1,204,388 bytes left out here]\n{}", pages(1, 40), pages(480, 540)),
+        stdout_truncated: true,
+        stdout_omitted_bytes: 1_204_388,
         stderr: "chapters/09.md:41: missing figure harbor-map.png\nError producing PDF.\n".into(),
         exit_code: Some(43),
         diagnostic: Some("The command failed (exit status: 43). Check its output before retrying.".into()),

@@ -1,6 +1,7 @@
 use super::super::project_actions::{progress, supported};
 use super::request::{copy_detail, detail_text, project_error};
 use super::{CHANGED, LaunchChoice, PendingLaunch, RequestOutcome, Service, Stage, refused, respond};
+use crate::actions::project::Printed;
 use crate::project::actions::CopySetup;
 use crowbar_protocol::lever::{LaunchWorkspace, ProjectScript, ProjectScriptRun, ProjectScriptStatus};
 use std::collections::VecDeque;
@@ -193,7 +194,12 @@ impl Service {
         })
     }
 
-    pub(in crate::service) fn launch_setup_update(&mut self, peer: u64, run: ProjectScriptRun) -> RequestOutcome {
+    pub(in crate::service) fn launch_setup_update(
+        &mut self,
+        peer: u64,
+        run: ProjectScriptRun,
+        printed: &Printed,
+    ) -> RequestOutcome {
         let Some(launch) = self.mcp.launches.get(&peer) else {
             return RequestOutcome::default();
         };
@@ -231,6 +237,7 @@ impl Service {
                 .save_copy_setup(copy, Some(&setup.saved), &finished, None)
                 .map_err(project_error)?;
             if run.status != ProjectScriptStatus::Succeeded {
+                let run = if bridge { printed.for_agent(run) } else { run };
                 return Err(refused(&format!(
                     "Setup failed. The copy is kept and no message was sent.\nAction    {}\nRun in    {}\n{}\nStandard output\n{}\nStandard error\n{}",
                     run.name,

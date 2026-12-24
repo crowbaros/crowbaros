@@ -1,13 +1,18 @@
+use super::super::super::controls::scroll_panel;
 use super::*;
 use crate::agent::types::{SavedAction, plain_output};
 use crate::agent::{AgentEffect, AgentState, FocusTarget};
 use crate::drawer::review_gate::{Reading, Sheet, View, rested};
+use crate::drawer::run_output::{Place, Shown, at_end};
 use crate::model::{ActionRun, Scripts, run_action, stop_action};
 use crowbar_protocol::lever::ProjectScriptStatus;
 use std::sync::Arc;
 
 pub(super) const TIGHT_BELOW: f32 = 360.;
+pub(super) const TIGHT_RUN_BELOW: f32 = 440.;
 const LITERAL_LINE: f32 = 18.;
+const STREAM_GAP: f32 = 6.;
+const OUTPUT_INSET: f32 = 6.;
 
 fn review(action: &Arc<SavedAction>, copy: Option<&str>) -> ThreadAction {
     ThreadAction::ReviewAction {
@@ -228,13 +233,16 @@ pub(super) fn title(panel: &ProjectPanel, scripts: &Scripts) -> Option<String> {
 }
 
 fn note(text: String, color: u32, p: Palette) -> Div {
+    small(color, p).child(text)
+}
+
+fn small(color: u32, p: Palette) -> Div {
     div()
         .w_full()
         .flex_none()
         .text_size(p.interface.px(style::SMALL))
         .line_height(p.interface.line(18.))
         .text_color(rgb(color))
-        .child(text)
 }
 
 fn literal(text: String, p: Palette) -> Div {
@@ -248,33 +256,117 @@ fn literal(text: String, p: Palette) -> Div {
         .child(text)
 }
 
-fn output(id: &'static str, label: &str, text: &str, truncated: bool, p: Palette) -> Option<Stateful<Div>> {
-    let text = plain_output(text);
+fn around_output(p: Palette) -> Pixels {
+    p.interface.line(18.) + px(4. + 2. * OUTPUT_INSET)
+}
+
+fn printed_height(scroll: &ScrollHandle) -> Pixels {
+    scroll.bounds().size.height + scroll.max_offset().y
+}
+
+fn output(
+    surface: &AgentSurface,
+    (id, name): (&'static str, &str),
+    shown: &Shown<'_>,
+    share: Pixels,
+    p: Palette,
+    cx: &Context<AgentSurface>,
+) -> Option<Div> {
+    let text = plain_output(shown.text);
     if text.is_empty() {
         return None;
     }
-    let label = if truncated {
-        format!("{label} · Only the first 32 KB is kept")
-    } else {
-        label.to_owned()
+    let cut = match (shown.truncated, shown.omitted) {
+        (false, _) => String::new(),
+        (true, 0) => " · Only the start is kept".into(),
+        (true, bytes) => format!(" · {} left out", crowbar_ui::file_size(bytes)),
     };
+    let label = format!("{name}{cut} · Not saved");
+    let line = p.mono.line(LITERAL_LINE);
+    let around = around_output(p);
+    let scroll = shown.scroll.clone();
+    let lines = line * text.lines().count() as f32;
+    let needs = move |scroll: &ScrollHandle| lines.max(printed_height(scroll)).min(share - around).max(line);
+    let held = needs(&scroll);
+    let log_scroll = scroll.clone();
+    let view = cx.weak_entity();
+    let wrapped = canvas(
+        move |_, _, cx| {
+            if (needs(&log_scroll) - held).abs() > px(0.5) {
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_, (), _, _| {},
+    );
+    let log = literal(text.clone(), p)
+        .id(id)
+        .role(Role::Log)
+        .aria_label(label.clone())
+        .aria_value(text)
+        .overflow_y_scroll()
+        .on_key_down(|event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "enter" {
+                cx.stop_propagation();
+            }
+        })
+        .flex_shrink(1.)
+        .px(px(8.));
+    let end = scroll.clone();
+    let to_end = (!at_end(&scroll)).then(|| {
+        let says = format!("Jump to the newest {}", name.to_lowercase());
+        let button = style::icon_button((id, 0_usize), "chevron-down", says, true, p)
+            .bg(rgb(p.elevated()))
+            .border_color(rgb(p.line))
+            .block_mouse_except_scroll()
+            .child(tracked(&surface.frame, format!("{id}-newest"), false));
+        div()
+            .absolute()
+            .bottom(px(OUTPUT_INSET))
+            .right(px(14.))
+            .child(activate_button(
+                style::keep_focus(button),
+                move |this, w, cx| {
+                    end.set_offset(point(px(0.), -end.max_offset().y));
+                    this.focus_composer(w, cx);
+                    cx.notify();
+                },
+                cx,
+            ))
+    });
     Some(
         div()
-            .id(id)
-            .role(Role::Group)
-            .aria_label(format!("{label}\n{text}"))
             .w_full()
-            .flex_none()
+            .min_h(around + held)
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(note(label, p.muted, p))
             .child(
-                literal(text, p)
-                    .px(px(8.))
-                    .py(px(6.))
+                small(p.muted, p)
+                    .text_ellipsis()
+                    .child(style::clipped_text(label.clone().into(), label.into(), p)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .py(px(OUTPUT_INSET))
                     .rounded(px(style::RADIUS_S))
-                    .bg(rgb(style::block_fill(p))),
+                    .bg(rgb(style::block_fill(p)))
+                    .child(
+                        scroll_panel(log, scroll.clone(), line, p, None).on_scroll(move |_, _, cx| {
+                            let (offset, max) = (scroll.offset().y, scroll.max_offset().y);
+                            if max > px(0.) && offset <= px(0.) && offset >= -max {
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
+                    .children(to_end)
+                    .child(wrapped.absolute().size_0()),
             ),
     )
 }
@@ -342,21 +434,21 @@ pub(super) fn summary(
                 Some(format!("Folder · {}", run.cwd)),
                 Some(format!("Command · {}", run.command)),
             ];
+            let [out, err] = surface.project_row.output.shown();
+            let place = Place {
+                sheet: sheet(surface, w, cx),
+                diagnostic: entry.diagnostic().map(str::to_owned),
+            };
+            let height = surface
+                .project_row
+                .output
+                .height(&place, summary_height(room) - px(2. * CARD_INSET));
+            let share = (height - px(STREAM_GAP)) / 2.;
+            let least = (around_output(p) + p.mono.line(LITERAL_LINE)) * 2. + px(STREAM_GAP);
             let streams = [
-                output(
-                    "action-output",
-                    "Output · Not saved",
-                    &run.stdout,
-                    run.stdout_truncated,
-                    p,
-                ),
-                output(
-                    "action-errors",
-                    "Error output · Not saved",
-                    &run.stderr,
-                    run.stderr_truncated,
-                    p,
-                ),
+                out.and_then(|out| output(surface, ("action-output", "Output"), &out, share, p, cx))
+                    .map(|out| out.flex_shrink(1000.)),
+                err.and_then(|err| output(surface, ("action-errors", "Error output"), &err, share, p, cx)),
             ];
             let quiet = streams.iter().all(Option::is_none).then(|| {
                 let says = match (run.status.finished(), run.stdout.is_empty() && run.stderr.is_empty()) {
@@ -373,9 +465,20 @@ pub(super) fn summary(
                 summary_card("project-action-output", Vec::new(), room, p)
                     .aria_label(lines.iter().flatten().cloned().collect::<Vec<_>>().join("\n"))
                     .children(lines.into_iter().flatten().map(|line| literal(line, p)))
-                    .children(streams.into_iter().flatten())
-                    .children(quiet)
-                    .children(diagnostic(entry, p).filter(|_| tight)),
+                    .children(diagnostic(entry, p).filter(|_| tight))
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .flex_none()
+                            .max_h(height)
+                            .flex()
+                            .flex_col()
+                            .gap(px(STREAM_GAP))
+                            .children(streams.into_iter().flatten())
+                            .children(quiet)
+                            .child(fitted(surface, place, height, least, cx)),
+                    ),
             )
         }
         _ => None,
@@ -481,6 +584,31 @@ pub(super) fn press(surface: &mut AgentSurface, w: &Window, cx: &Context<AgentSu
     row.stops = row.opened.is_some_and(|since| rested(since, now));
 }
 
+fn fitted(
+    surface: &AgentSurface,
+    place: Place,
+    height: Pixels,
+    least: Pixels,
+    cx: &Context<AgentSurface>,
+) -> Canvas<()> {
+    let card = surface.project_review_scroll().clone();
+    let view = cx.weak_entity();
+    canvas(
+        move |_, _, cx| {
+            let room = (card.bounds().size.height - px(2. * CARD_INSET)).max(least);
+            if card.max_offset().y > px(0.) && room < height {
+                let _ = view.update(cx, |this, _| this.project_row.output.fit(place, room));
+                cx.defer(move |cx| {
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_0()
+}
+
 fn measured(surface: &AgentSurface, w: &Window, cx: &Context<AgentSurface>) -> Canvas<()> {
     let sheet = sheet(surface, w, cx);
     let line = w.pixel_snap(sheet.faces[0].line(LITERAL_LINE));
@@ -519,13 +647,6 @@ fn measured(surface: &AgentSurface, w: &Window, cx: &Context<AgentSurface>) -> C
     .size_full()
 }
 
-pub(super) fn follow_output(surface: &AgentSurface) {
-    let scroll = surface.project_review_scroll();
-    if scroll.max_offset().y + scroll.offset().y <= px(8.) {
-        scroll.scroll_to_bottom();
-    }
-}
-
 pub(super) fn run_reviewed(surface: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>) {
     let ProjectPanel::Action { action, copy } = surface.model.read(cx).agent.project().panel.clone() else {
         return;
@@ -545,6 +666,13 @@ pub(super) fn run_reviewed(surface: &mut AgentSurface, w: &mut Window, cx: &mut 
         }
     }
     cx.notify();
+}
+
+pub(super) fn restore_focus(surface: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>) {
+    if matches!(surface.model.read(cx).agent.project().panel, ProjectPanel::Run(_)) {
+        surface.focus_composer(w, cx);
+        cx.defer_in(w, |_, _, cx| cx.notify());
+    }
 }
 
 pub(super) fn check(surface: &AgentSurface, cx: &App) {

@@ -632,6 +632,22 @@ fn callback(ctx: &StubCtx<'_>, event: &str, mut input: Value) -> Option<Value> {
     )
 }
 
+fn shortened_failure(text: String) -> String {
+    const KEPT: usize = 5_000;
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() <= 2 * KEPT {
+        return text;
+    }
+    let part = String::from_utf16_lossy;
+    let (start, end) = (&units[..KEPT], &units[units.len() - KEPT..]);
+    let cut = units.len() - 2 * KEPT;
+    format!(
+        "{}\n\n... [{cut} characters truncated] ...\n\n{}",
+        part(start),
+        part(end)
+    )
+}
+
 fn run_mcp_tool_call(servers: &Value, server: &str, tool: &str, arguments: &Value, id: &str) -> Result<String, String> {
     let entry = servers
         .get("mcpServers")
@@ -997,7 +1013,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     let servers = lock.lock().unwrap().mcp_servers.clone();
                     match run_mcp_tool_call(&servers, server, tool, &arguments, id) {
                         Ok(t) => (t, false),
-                        Err(e) => (e, true),
+                        Err(e) => (shortened_failure(e), true),
                     }
                 } else {
                     ("Refused MCP call.".to_string(), true)

@@ -228,8 +228,8 @@ impl Service {
         }
         effects.replies.extend(replies);
         effects.replies.extend(self.pending_actions.drain_capability_replies());
-        for (peer, run) in self.advance_project_scripts(&mut effects) {
-            let outcome = self.launch_setup_update(peer, run);
+        for (peer, run, printed) in self.advance_project_scripts(&mut effects) {
+            let outcome = self.launch_setup_update(peer, run, &printed);
             effects.push_outcome(Some(peer), outcome);
         }
         for completion in self.advance_copies(log) {

@@ -2,7 +2,7 @@
 use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
 use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
-use crate::drawer::{ProjectCursor, review_gate::Reading};
+use crate::drawer::{ProjectCursor, review_gate::Reading, run_output::stay_at_end};
 use crowbar_protocol::lever::{ProjectSummary, ThreadSummary};
 use std::collections::HashMap;
 
@@ -17,6 +17,7 @@ use new_folder::FieldNote;
 
 pub(in crate::drawer::render) use actions::action_notice;
 
+const CARD_INSET: f32 = 6.;
 const OPEN_TERMINAL: &str = "Open terminal here";
 
 enum Pick {
@@ -45,6 +46,10 @@ fn action(glyph: &'static str, name: &str, detail: &str, action: ThreadAction) -
     }
 }
 
+fn summary_height(room: Pixels) -> Pixels {
+    (room / 2.).clamp(px(120.), px(420.))
+}
+
 /// `room` is the height of the drawer, which the review can fill halfway
 /// before it scrolls.
 fn summary_card(id: &'static str, lines: Vec<String>, room: Pixels, p: Palette) -> Stateful<Div> {
@@ -53,11 +58,11 @@ fn summary_card(id: &'static str, lines: Vec<String>, room: Pixels, p: Palette) 
         .role(Role::Group)
         .aria_label(lines.join("\n"))
         .w_full()
-        .max_h((room / 2.).clamp(px(120.), px(420.)))
+        .max_h(summary_height(room))
         .min_h_0()
         .overflow_y_scroll()
         .px(px(14.))
-        .py(px(6.))
+        .py(px(CARD_INSET))
         .flex()
         .flex_col()
         .gap(px(6.))
@@ -768,6 +773,11 @@ impl AgentSurface {
     ) -> Div {
         let state = &controller.state;
         let proj = &controller.project;
+        if matches!(proj.panel, ProjectPanel::Run(_)) {
+            self.project_row
+                .restore_focus
+                .get_or_insert_with(|| cx.on_focus_lost(window, actions::restore_focus));
+        }
         let home = proj.browse_home.as_deref();
         let step = self.project_step;
         let query = self.project_search.read(cx).text().to_string();
@@ -839,7 +849,11 @@ impl AgentSurface {
                 ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. } | ProjectPanel::Action { .. }
             );
         let acting = matches!(proj.panel, ProjectPanel::Action { .. } | ProjectPanel::Run(_));
-        let tight = acting && style::shorter_than(window, actions::TIGHT_BELOW, p);
+        let short = match proj.panel {
+            ProjectPanel::Run(_) => actions::TIGHT_RUN_BELOW,
+            _ => actions::TIGHT_BELOW,
+        };
+        let tight = acting && style::shorter_than(window, short, p);
         if acting {
             let now = cx.background_executor().now();
             self.project_row.opened.get_or_insert(now);
@@ -915,8 +929,11 @@ impl AgentSurface {
                 let mut multiple_folders = false;
                 let room = window.viewport_size().height;
                 let mut folder_names = HashMap::new();
-                if matches!(proj.panel, ProjectPanel::Run(_)) {
-                    actions::follow_output(self);
+                if let ProjectPanel::Run(key) = proj.panel {
+                    stay_at_end(self.project_review_scroll());
+                    if let Some(entry) = self.model.read(cx).scripts.run(key) {
+                        self.project_row.output.follow(key, &entry.run);
+                    }
                 }
                 let scripts = &self.model.read(cx).scripts;
                 card = card.children(actions::progress(proj, scripts, tight, p));

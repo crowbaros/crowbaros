@@ -226,6 +226,8 @@ impl Scripts {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_omitted_bytes: 0,
+            stderr_omitted_bytes: 0,
             exit_code: None,
             signal: None,
             diagnostic: None,
