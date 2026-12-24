@@ -1713,7 +1713,6 @@ dependencies = [
 name = "crowbar-theme"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "crowbar-fs",
  "crowbar-theme",
  "image",

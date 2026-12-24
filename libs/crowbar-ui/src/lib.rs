@@ -49,7 +49,7 @@ pub use text_buffer::{OverflowPolicy, TextBuffer, TextBufferMode};
 pub use text_input::{TextInput, TextInputEvent, TextInputStyle, bind_text_input_keys};
 pub use theme::{
     ThemeWatcher, UiPalette, load_user_active_theme, spawn_theme_watcher, spawn_theme_watcher_with, wallpaper_label,
-    watch_user_palette, watch_user_theme, watch_user_wallpaper, with_app_theme, with_user_theme,
+    watch_user_palette, watch_user_theme, watch_user_wallpaper, with_user_theme,
 };
 #[cfg(feature = "gpui-component")]
 pub use theme::{sync_component_theme, watch_component_theme};

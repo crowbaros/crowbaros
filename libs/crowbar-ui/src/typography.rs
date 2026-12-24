@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{FONT_MONO, FONT_UI};
-use crowbar_theme::typography::{Pairing, ResolvedFonts, TextSize, Typography, Weight};
+use crowbar_theme::typography::{Pairing, TextSize, Typography, Weight};
 use gpui::{App, Font, FontId, FontWeight, Pixels, TextSystem, font, px};
 use std::sync::Arc;
 
@@ -73,8 +73,9 @@ impl FontBook {
         cx.try_global::<Self>().cloned().unwrap_or_default()
     }
 
-    pub fn resolve(&self, fonts: Typography) -> ResolvedFonts {
-        fonts.resolve(|name| self.0.iter().any(|family| family.name == name))
+    /// The fonts to draw, with the bundled family wherever the chosen one is not usable here.
+    pub fn shown(&self, fonts: Typography) -> Typography {
+        fonts.shown(|name| self.0.iter().any(|family| family.name == name))
     }
 
     pub fn weight_note(&self, name: &str) -> Option<&'static str> {

@@ -11,10 +11,8 @@ pub use wallpaper::{wallpaper_label, watch_user_wallpaper};
 pub use crowbar_theme::ThemeSubscription as ThemeWatcher;
 use crowbar_theme::{
     ActiveTheme, Theme, ThemeColors, ThemeStore,
-    accessibility::{ContrastMode, DisplayColors},
-    applications::Application,
-    contrast_ratio, mix,
-    preferences::AppearancePreferences,
+    accessibility::{ContrastMode, DisplayColors, display_colors},
+    contrast_ratio,
     store::WatchHandle,
     style::{StyleSettings, SurfaceStyle},
 };
@@ -47,9 +45,9 @@ pub struct UiPalette {
 }
 
 impl UiPalette {
-    pub fn with_fonts(mut self, fonts: crowbar_theme::typography::ResolvedFonts) -> Self {
-        let interface = fonts.interface.value;
-        let mono = fonts.monospace.value;
+    pub fn with_fonts(mut self, fonts: crowbar_theme::typography::Typography) -> Self {
+        let interface = fonts.interface;
+        let mono = fonts.monospace;
         self.interface = crate::Typeface {
             family: interface.family.name(),
             weight: interface.weight,
@@ -93,39 +91,8 @@ impl UiPalette {
         gpui::px(self.room.grow(designed))
     }
 
-    /// Resolve a translucent desktop against the lightest and darkest possible backdrops.
     pub fn surface_style(self, settings: StyleSettings) -> SurfaceStyle {
-        let style = self.contrast.surface_style(settings, true);
-        if style.opacity.value == 100 {
-            return style;
-        }
-        let alpha = f64::from(style.opacity.value) / 100.;
-        let readable = [0, 0xffffff].into_iter().all(|backdrop| {
-            let surface = mix(backdrop, self.canvas, alpha);
-            contrast_ratio(self.text, surface) >= 4.5
-                && contrast_ratio(self.muted, surface) >= 4.5
-                && contrast_ratio(self.focus, surface) >= 4.5
-                && contrast_ratio(self.accent, surface) >= 3.
-        });
-        if readable { style } else { settings.resolve(false) }
-    }
-
-    /// A control edge over the actual material on any wallpaper.
-    pub fn surface_edge(self, style: SurfaceStyle) -> u32 {
-        let alpha = f64::from(style.opacity.value) / 100.;
-        if [0, 0xffffff]
-            .into_iter()
-            .all(|bg| contrast_ratio(self.line, mix(bg, self.canvas, alpha)) >= 3.)
-        {
-            self.line
-        } else {
-            self.muted
-        }
-    }
-
-    /// The desktop background fill, leaving foreground labels and icons opaque.
-    pub fn surface_fill(self, style: SurfaceStyle) -> gpui::Hsla {
-        gpui::Hsla::from(gpui::rgb(self.canvas)).opacity(f32::from(style.opacity.value) / 100.)
+        self.contrast.surface_style(settings)
     }
 
     /// Derive a [`UiPalette`] directly from a [`ThemeColors`] struct and dark/light flag.
@@ -169,33 +136,19 @@ impl UiPalette {
     }
 
     pub fn from_book(active: &ActiveTheme, fonts: &crate::FontBook) -> Self {
-        let colors = if active.studio && active.contrast != ContrastMode::High {
-            Self::studio_neutral()
-        } else {
-            Self {
-                contrast: active.contrast,
-                ..Self::from_colors(&active.colors, active.studio || active.appearance.is_dark())
-            }
+        let colors = Self {
+            contrast: active.contrast,
+            ..Self::from_colors(&active.colors, active.appearance.is_dark())
         };
         colors
-            .with_fonts(fonts.resolve(active.typography))
+            .with_fonts(fonts.shown(active.typography))
             .with_text_size(active.text_size)
-            .with_icons(active.icons.resolve(active.studio))
+            .with_icons(active.icons)
     }
 
     /// Derive a [`UiPalette`] from a [`Theme`] bundle.
     pub fn from_theme(theme: &Theme) -> Self {
-        Self::from_display(&AppearancePreferences::default().display_colors(
-            theme.appearance,
-            &theme.colors,
-            Default::default(),
-        ))
-    }
-
-    /// CrowbarOS neutral palette with muted status and terminal hues used when Studio Mode is enabled.
-    pub fn studio_neutral() -> Self {
-        let neutral = ThemeColors::studio_neutral();
-        Self::from_colors(&neutral, true)
+        Self::from_display(&display_colors(theme.appearance, &theme.colors))
     }
 
     /// High-contrast foreground color for text/borders drawn on top of [`Self::danger`].
@@ -242,30 +195,26 @@ struct UserTheme {
 impl gpui::Global for UserTheme {}
 
 impl UserTheme {
-    fn prepare(
-        watcher: Result<ThemeWatcher, String>,
-        app: Option<Application>,
-    ) -> (Self, async_channel::Receiver<ActiveTheme>) {
+    fn prepare(watcher: Result<ThemeWatcher, String>) -> (Self, async_channel::Receiver<ActiveTheme>) {
         let socket = crowbar_protocol::launcher::trial_socket(|| {
             watcher.as_ref().is_ok_and(|w| w.store().uses_account_config())
         });
-        Self::prepare_with_socket(watcher, socket, app)
+        Self::prepare_with_socket(watcher, socket)
     }
 
     fn prepare_with_socket(
         watcher: Result<ThemeWatcher, String>,
         socket: Option<std::path::PathBuf>,
-        app: Option<Application>,
     ) -> (Self, async_channel::Receiver<ActiveTheme>) {
         let (tx, rx) = async_channel::bounded(1);
         let (changes, wallpapers) = async_channel::bounded(1);
         let (active, watch, trials) = match watcher {
             Ok(watcher) => {
                 let store = watcher.store().clone();
-                let saved = trials::Saved::resolve(&store, watcher.saved(), app);
+                let saved = trials::Saved::resolve(&store, watcher.saved());
                 let initial = saved.active.clone();
                 let _ = changes.force_send(watcher.wallpaper_status());
-                let shared = trials::Shared::new(app, saved, tx);
+                let shared = trials::Shared::new(saved, tx);
                 let trials = socket.and_then(|path| shared.clone().follow(store.clone(), path).ok());
                 let watch = watcher.spawn_with_choice(move |saved| {
                     let _ = changes.force_send(
@@ -273,17 +222,11 @@ impl UserTheme {
                             .as_ref()
                             .map(crowbar_theme::store::SavedAppearance::wallpaper_status),
                     );
-                    shared.saved(trials::Saved::resolve(&store, saved.as_ref(), app))
+                    shared.saved(trials::Saved::resolve(&store, saved.as_ref()))
                 });
                 (initial, watch.map_err(|error| error.to_string()), trials)
             }
-            Err(error) => {
-                let active = ThemeStore::for_user().map_or_else(
-                    |_| ActiveTheme::fallback(),
-                    |store| trials::Saved::resolve(&store, store.display_appearance().ok().as_ref(), app).active,
-                );
-                (active, Err(error), None)
-            }
+            Err(error) => (load_user_active_theme(), Err(error), None),
         };
         if let Err(error) = &watch {
             eprintln!("Could not watch the saved appearance: {error}");
@@ -320,20 +263,7 @@ impl UserTheme {
 
 /// Prepare the initial theme before GPUI runs and share one subscription across the app's views.
 pub fn with_user_theme(start: impl FnOnce(&mut gpui::App) + 'static) -> impl FnOnce(&mut gpui::App) {
-    start_with_theme(None, start)
-}
-
-/// Share one app-specific palette across all views, following desktop trials only when requested.
-pub fn with_app_theme(app: Application, start: impl FnOnce(&mut gpui::App) + 'static) -> impl FnOnce(&mut gpui::App) {
-    start_with_theme(Some(app), start)
-}
-
-fn start_with_theme(
-    app: Option<Application>,
-    start: impl FnOnce(&mut gpui::App) + 'static,
-) -> impl FnOnce(&mut gpui::App) {
-    let watcher = ThemeWatcher::for_user();
-    let (theme, changes) = UserTheme::prepare(watcher, app);
+    let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user());
     move |cx| {
         theme.install(changes, cx);
         start(cx);
@@ -351,7 +281,7 @@ where
 
 fn ensure_theme(cx: &mut gpui::App) {
     if !cx.has_global::<UserTheme>() {
-        let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user(), None);
+        let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user());
         theme.install(changes, cx);
     }
 }
@@ -481,7 +411,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_theme::{Appearance, SCHEMA_VERSION, builtin};
+    use crowbar_theme::{Appearance, builtin};
     use std::{
         fs,
         path::PathBuf,
@@ -519,31 +449,17 @@ mod tests {
         }
     }
 
-    fn make_active(theme: Theme, studio: bool) -> ActiveTheme {
+    fn active(theme: &Theme) -> ActiveTheme {
         ActiveTheme {
-            schema_version: SCHEMA_VERSION,
-            theme_id: theme.id,
-            theme_name: theme.name,
-            appearance: theme.appearance,
-            studio,
-            background: theme.backgrounds.first().cloned(),
-            background_path: None,
-            background_revision: None,
-            colors: theme.colors,
-            contrast: Default::default(),
-            visuals: Default::default(),
-            typography: Default::default(),
-            text_size: Default::default(),
-            icons: Default::default(),
-            cursor: Default::default(),
             generation: 1,
+            ..ActiveTheme::from_theme(theme, None)
         }
     }
 
     #[test]
-    fn palette_from_active_handles_dark_light_warm_paper_and_studio_override() {
+    fn palette_from_active_follows_the_tone_and_colors_of_its_theme() {
         let dark_theme = builtin::nullkeel_dark();
-        let dark = UiPalette::from_active(&make_active(dark_theme.clone(), false));
+        let dark = UiPalette::from_active(&active(&dark_theme));
         assert!(dark.is_dark);
         assert_eq!(dark.canvas, 0x080d12);
         assert_eq!(dark.surface, 0x17212b);
@@ -558,70 +474,47 @@ mod tests {
         assert_eq!(dark.warning, dark_theme.colors.warning);
         assert_eq!(dark.success, dark_theme.colors.success);
 
-        let light = UiPalette::from_active(&make_active(builtin::nullkeel_light(), false));
+        let light = UiPalette::from_active(&active(&builtin::nullkeel_light()));
         assert!(!light.is_dark);
         assert_eq!(light.canvas, 0xf4f7f9);
         assert_eq!(light.surface, 0xeaf0f3);
         assert_eq!(light.text, 0x080d12);
         assert_eq!(light.focus, 0x003c48);
 
-        let paper = UiPalette::from_active(&make_active(builtin::warm_paper(), false));
+        let paper = UiPalette::from_active(&active(&builtin::warm_paper()));
         assert!(!paper.is_dark);
         assert_eq!(paper.canvas, 0xf7f2e8);
         assert_eq!(paper.surface, 0xeae3d7);
         assert_eq!(paper.focus, 0x243934);
 
-        let studio = UiPalette::from_active(&make_active(builtin::nullkeel_light(), true));
-        let neutral = ThemeColors::studio_neutral();
-        assert!(studio.is_dark);
-        assert_eq!(studio, UiPalette::from_colors(&neutral, true));
-        assert_eq!(studio.canvas, 0x111111);
-        assert_eq!(studio.surface, 0x212121);
-        assert_eq!(studio.accent, 0xe5e5e5);
-        assert_eq!(studio.on_accent, 0x111111);
-        assert_eq!(studio.focus, 0xe5e5e5);
+        let high = UiPalette::from_active(&active(&builtin::high_contrast_dark()));
+        assert!(high.is_dark);
+        assert_eq!(high.contrast, ContrastMode::High);
+        assert_eq!(high.surface_style(StyleSettings::default()).frame_border, 2);
     }
 
     #[test]
-    fn desktop_fills_keep_the_installed_palettes_and_studio_readable_over_wallpaper() {
-        use crowbar_theme::style::Opacity;
-
+    fn desktop_surfaces_keep_every_installed_palette_readable() {
         let temp = TempStore::new("materials");
         let system = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme");
         let themes = ThemeStore::new(temp.root.join("config"), system).list_themes();
         assert!(themes.len() > crowbar_theme::BUILTIN_THEME_IDS.len());
-        let installed = themes.iter().map(|t| (t.id.as_str(), UiPalette::from_theme(t)));
-        for (id, palette) in installed.chain([("studio", UiPalette::studio_neutral())]) {
-            assert_eq!(palette.contrast, ContrastMode::Standard, "{id}");
+        for theme in &themes {
+            let (id, palette) = (&theme.id, UiPalette::from_theme(theme));
+            assert_ne!(palette.contrast, ContrastMode::Adjusted, "{id}");
             for ground in [palette.canvas, palette.surface, palette.surface_elevated] {
                 let selected = crowbar_theme::color::selection_background(ground, palette.inks.selection);
                 assert!(contrast_ratio(crate::compact::signal(palette), selected) >= 4.5, "{id}");
             }
-            for (opacity, requested) in [(Opacity::Glass, 90), (Opacity::Tinted, 96), (Opacity::Opaque, 100)] {
-                let style = palette.surface_style(StyleSettings {
-                    opacity,
-                    ..Default::default()
-                });
-                assert_eq!(style.opacity.choice, requested);
-                assert!(style.opacity.value == requested || style.opacity.value == 100);
-                let fill = palette.surface_fill(style);
-                assert!((fill.a - f32::from(style.opacity.value) / 100.).abs() < 0.001);
-                for backdrop in [0, 0xffffff] {
-                    let surface = mix(backdrop, palette.canvas, f64::from(style.opacity.value) / 100.);
-                    for (ink, minimum) in [
-                        (palette.text, 4.5),
-                        (palette.muted, 4.5),
-                        (palette.focus, 4.5),
-                        (palette.accent, 3.),
-                        (palette.surface_edge(style), 3.),
-                    ] {
-                        let ratio = contrast_ratio(ink, surface);
-                        assert!(
-                            ratio >= minimum,
-                            "{id}: {opacity:?} {ink:06x} on {surface:06x} is {ratio}"
-                        );
-                    }
-                }
+            for (ink, minimum) in [
+                (palette.text, 4.5),
+                (palette.muted, 4.5),
+                (palette.focus, 4.5),
+                (palette.accent, 3.),
+                (palette.line, 3.),
+            ] {
+                let ratio = contrast_ratio(ink, palette.canvas);
+                assert!(ratio >= minimum, "{id}: {ink:06x} is {ratio}");
             }
         }
     }
@@ -659,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn theme_watcher_detects_creation_switch_and_studio_changes() {
+    fn theme_watcher_detects_creation_switches_undo_and_removal() {
         let fx = TempStore::new("watcher");
         let mut watcher = ThemeWatcher::new(fx.store.clone()).unwrap();
 
@@ -668,30 +561,29 @@ mod tests {
         assert_eq!(watcher.current().theme_id, "nullkeel-dark");
         assert!(!fx.store.appearance_directory().exists());
 
-        fx.store.apply_theme("tokyo-night", None, Some(false)).unwrap();
+        fx.store.apply_theme("tokyo-night", None).unwrap();
         let changed = watcher
             .drain()
             .unwrap()
             .expect("watcher must detect initial theme write");
         assert_eq!(changed.theme_id, "tokyo-night");
         assert_eq!(changed.appearance, Appearance::Dark);
-        assert!(!changed.studio);
         assert_eq!(watcher.revision(), Some(1));
         assert!(watcher.drain().unwrap().is_none());
 
-        fx.store.apply_theme("catppuccin-mocha", None, Some(false)).unwrap();
+        fx.store.apply_theme("catppuccin-mocha", None).unwrap();
         let next = watcher.drain().unwrap().expect("watcher must detect theme switch");
         assert_eq!(next.theme_id, "catppuccin-mocha");
         assert_eq!(UiPalette::from_active(&next).canvas, 0x1e1e2e);
         assert!(watcher.drain().unwrap().is_none());
 
-        fx.store.apply_theme("catppuccin-mocha", None, Some(true)).unwrap();
-        let studio = watcher.drain().unwrap().expect("watcher must detect studio toggle");
-        assert!(studio.studio);
-        assert_eq!(UiPalette::from_active(&studio), UiPalette::studio_neutral());
+        fx.store.lock_appearance().unwrap().undo().unwrap();
+        let undone = watcher.drain().unwrap().expect("watcher must detect an Undo");
+        assert_eq!(undone.theme_id, "tokyo-night");
+        assert_eq!(watcher.revision(), Some(3));
 
         assert!(watcher.drain().unwrap().is_none());
-        assert_eq!(watcher.current(), studio);
+        assert_eq!(watcher.current(), undone);
         fs::remove_dir_all(fx.store.appearance_directory()).unwrap();
         let fallback = watcher
             .drain()
@@ -701,7 +593,7 @@ mod tests {
         assert_eq!(watcher.revision(), Some(0));
         assert!(watcher.drain().unwrap().is_none());
 
-        fx.store.apply_theme("nord", None, Some(false)).unwrap();
+        fx.store.apply_theme("nord", None).unwrap();
         assert_eq!(watcher.drain().unwrap().unwrap().theme_id, "nord");
         assert!(watcher.drain().unwrap().is_none());
         assert_eq!(watcher.current().theme_id, "nord");
@@ -710,10 +602,10 @@ mod tests {
     #[test]
     fn duplicate_events_and_older_revisions_do_not_redraw_the_app() {
         let fx = TempStore::new("duplicate");
-        fx.store.apply_theme("tokyo-night", None, None).unwrap();
+        fx.store.apply_theme("tokyo-night", None).unwrap();
         let path = fx.store.active_path();
         let stale = fs::read(&path).unwrap();
-        fx.store.apply_theme("warm-paper", None, None).unwrap();
+        fx.store.apply_theme("warm-paper", None).unwrap();
         let mut watcher = ThemeWatcher::new(fx.store.clone()).unwrap();
         let current = fs::read(&path).unwrap();
         fs::write(&path, &current).unwrap();
@@ -731,8 +623,8 @@ mod tests {
     fn app_views_share_the_initial_snapshot_and_receive_only_the_latest_pending_palette(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
 
-        let light = make_active(builtin::nullkeel_light(), false);
-        let studio = make_active(builtin::warm_paper(), true);
+        let light = active(&builtin::nullkeel_light());
+        let mono = active(&builtin::nullkeel_mono());
         let (tx, rx) = async_channel::bounded(1);
         let initial = UserTheme {
             active: ActiveTheme::fallback(),
@@ -754,22 +646,23 @@ mod tests {
             assert_eq!(a.read(cx), &[first]);
             assert_eq!(b.read(cx), &[first]);
         });
-        tx.force_send(make_active(builtin::warm_paper(), false)).unwrap();
-        tx.force_send(studio.clone()).unwrap();
+        tx.force_send(active(&builtin::warm_paper())).unwrap();
+        tx.force_send(mono.clone()).unwrap();
         cx.run_until_parked();
-        let expected = [first, UiPalette::studio_neutral()];
+        let second = UiPalette::from_theme(&builtin::nullkeel_mono());
+        let expected = [first, second];
         cx.update(|cx| {
             assert_eq!(a.read(cx), &expected);
             assert_eq!(b.read(cx), &expected);
         });
         drop(a);
-        tx.force_send(studio).unwrap();
+        tx.force_send(mono).unwrap();
         cx.run_until_parked();
         cx.update(|cx| assert_eq!(b.read(cx), &expected));
         tx.force_send(light).unwrap();
         cx.run_until_parked();
-        cx.update(|cx| assert_eq!(b.read(cx), &[first, UiPalette::studio_neutral(), first]));
-        let mut changed = make_active(builtin::nullkeel_light(), true);
+        cx.update(|cx| assert_eq!(b.read(cx), &[first, second, first]));
+        let mut changed = active(&builtin::nullkeel_mono());
         crowbar_theme::typography::FontEdits {
             pairing: Some(crowbar_theme::typography::Pairing::Traditional),
             monospace_weight: Some(crowbar_theme::typography::Weight::Bold),
@@ -781,7 +674,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             let last = *b.read(cx).last().unwrap();
-            assert_eq!(last.canvas, UiPalette::studio_neutral().canvas);
+            assert_eq!(last.canvas, second.canvas);
             assert_eq!(last.interface.family, crate::FONT_UI);
             assert_eq!(last.interface.px(13.), gpui::px(15.));
             assert_eq!(last.mono.family, crate::FONT_MONO);
@@ -839,14 +732,14 @@ mod tests {
     #[test]
     fn theme_watcher_detects_a_new_revision_with_the_same_timestamp() {
         let fx = TempStore::new("appearance-watch");
-        fx.store.apply_theme("nullkeel-light", None, Some(false)).unwrap();
+        fx.store.apply_theme("nullkeel-light", None).unwrap();
         let mut watcher = ThemeWatcher::new(fx.store.clone()).unwrap();
         assert_eq!(UiPalette::from_active(&watcher.current()).canvas, 0xf4f7f9);
         assert!(watcher.drain().unwrap().is_none());
 
         let head = fx.store.active_path();
         let mtime = head.metadata().unwrap().modified().unwrap();
-        fx.store.apply_theme("warm-paper", None, Some(false)).unwrap();
+        fx.store.apply_theme("warm-paper", None).unwrap();
         fs::File::open(head).unwrap().set_modified(mtime).unwrap();
         let paper = watcher
             .drain()
@@ -864,19 +757,14 @@ mod tests {
 
         cx.update(|cx| {
             gpui_component::init(cx);
-            let prefs = AppearancePreferences {
-                high_contrast: true,
-                ..Default::default()
-            };
-            for design in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
+            for (design, strong) in [
+                (builtin::nullkeel_dark(), builtin::high_contrast_dark()),
+                (builtin::nullkeel_light(), builtin::high_contrast_light()),
+            ] {
                 let normal = UiPalette::from_theme(&design);
                 sync_component_theme(normal, cx);
                 let shadow = Theme::global(cx).shadow;
-                let high = UiPalette::from_display(&prefs.display_colors(
-                    design.appearance,
-                    &design.colors,
-                    Default::default(),
-                ));
+                let high = UiPalette::from_theme(&strong);
                 sync_component_theme(high, cx);
                 let theme = Theme::global(cx);
                 assert_eq!(theme.colors.input, rgb(high.line).into());
@@ -971,7 +859,7 @@ mod tests {
             }
             .apply(&mut fonts);
             let larger = crowbar_theme::typography::TextSize::new(15).unwrap();
-            sync_component_theme(light.with_fonts(fonts.requested()).with_text_size(larger), cx);
+            sync_component_theme(light.with_fonts(fonts).with_text_size(larger), cx);
             let theme = Theme::global(cx);
             assert_eq!(theme.font_family.as_ref(), "Inter");
             assert_eq!(theme.mono_font_family.as_ref(), "JetBrains Mono");
