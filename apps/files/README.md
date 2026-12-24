@@ -1,9 +1,7 @@
 # Files
 
 Files (`crowbaros-files`) is the default file manager in CrowbarOS.
-It reads folders on demand and follows the desktop theme, Studio Mode
-and [high contrast](../studio-settings/README.md#high-contrast-and-reduced-motion)
-while open.
+It reads folders on demand and follows the desktop theme while open.
 
 Choose **Ask Agent** from a file or folder's context menu or press
 Ctrl+Shift+A. Check the selected paths and choose a project, draft or
@@ -129,7 +127,7 @@ existing file, Studio refuses the name and leaves that file alone.
   whose items are on screen keeps the whole menu while it reloads. Search
   results have **View** and **Show hidden files**, and Recents and Trash have
   **View**.
-- **Create theme…** starts an unsaved [Theme Studio draft](../theme-studio/README.md#start-a-draft)
+- **Create theme…** starts an unsaved theme in [Theme Studio](../theme-studio/README.md)
   from one picture. Use the context menu or Ctrl+Shift+P. You can also drag
   the picture into an open editor to replace its selected image. In a narrow
   list, Files makes room for names by hiding dates first, then sizes. The
@@ -207,8 +205,7 @@ keeps their names at full contrast.
 | --- | --- |
 | ![Bars mark Artwork and Drafts. The keyboard outline surrounds Drafts.](docs/assets/contrast-range.webp) | ![Scissors mark Artwork and Drafts. The keyboard outline surrounds Reference.](docs/assets/contrast-grid.webp) |
 
-[One Dark with Glass](docs/assets/glass-rows.webp) ·
-[The same list during a high contrast light preview](docs/assets/contrast-rows.webp)
+[The same list in High Contrast Light](docs/assets/contrast-rows.webp)
 
 Documents, Downloads, Music, Pictures and Videos have distinct folder
 symbols. A video file keeps a play symbol without a folder tab. You can
@@ -263,7 +260,7 @@ Pass an optional path or `file://` URI to open directly at that location:
 | Ctrl+P | Pin or unpin folder |
 | Ctrl+H | Show or hide hidden files |
 | Ctrl+I | Toggle inspector pane |
-| Ctrl+Shift+P | Start a Theme Studio draft with the selected picture |
+| Ctrl+Shift+P | Start a theme in Theme Studio with the selected picture |
 | Ctrl+Shift+W | Pin one previewed picture as wallpaper, or show the inspector to check it |
 | Ctrl+Alt+W | Follow theme wallpaper |
 | Ctrl+Alt+N, Tab | Split pane, switch active pane |
