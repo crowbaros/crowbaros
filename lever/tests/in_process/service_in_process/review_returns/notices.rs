@@ -970,7 +970,7 @@ fn every_order_of_endings_notices_reads_and_turns_brings_each_result_exactly_onc
     let orders = orders();
     assert!(orders.len() > 100, "{}", orders.len());
     std::thread::scope(|threads| {
-        for part in orders.chunks(orders.len().div_ceil(6)) {
+        for part in orders.chunks(orders.len().div_ceil(2)) {
             threads.spawn(move || {
                 for order in part {
                     replay("each", order);
