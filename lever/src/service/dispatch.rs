@@ -4,8 +4,8 @@
 
 mod search;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
-use super::delegation::{EvidenceOp, TargetsQuery};
-use super::instances::TargetList;
+use super::delegation::TargetsQuery;
+use super::instances::{EvidenceOp, TargetList};
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
 use super::wire::{self, error_outcome, guidance_refused, refusal_about};

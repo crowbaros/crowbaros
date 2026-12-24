@@ -6,10 +6,10 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, PERSON_SWITCHES, StartRequest, turned_off};
 use super::decode::SendRequest;
-use super::delegation::EvidenceOp;
 use super::delegation::{DelegateCheck, ReviewDelivery, ReviewPlans, ReviewRequester};
 use super::instances::{
-    AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders,
+    AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, EvidenceOp, ProjectCheck, ProjectResult,
+    ReviewFolders,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};

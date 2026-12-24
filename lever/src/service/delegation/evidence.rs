@@ -1,4 +1,4 @@
-use super::super::instances::ProjectCheck;
+use super::super::instances::{EvidenceOp, ProjectCheck};
 use super::super::record::ReadOnlyLink;
 use super::super::wire::RequestOutcome;
 use super::{Service, refused, storage};
@@ -11,12 +11,6 @@ const INDEPENDENT: &str =
     "This thread is independent, so there is no parent to check it against. Send it a message instead.";
 const CHANGED_FILES: &str =
     "This thread changed files itself, so its answer can’t be compared with the folder. Send it a message instead.";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::service) enum EvidenceOp {
-    Review,
-    Task,
-}
 
 fn reply(thread: String, evidence: Option<ReviewEvidence>, op: EvidenceOp) -> RequestOutcome {
     let evidence = evidence.map(Box::new);

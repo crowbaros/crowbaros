@@ -26,7 +26,6 @@ use crowbar_protocol::lever::{
 use std::fmt::Write as _;
 
 pub(super) use card::{Card, Proposal};
-pub(super) use evidence::EvidenceOp;
 pub(super) use plan::ReviewPlans;
 pub(super) use targets::{TargetsQuery, takes_work};
 

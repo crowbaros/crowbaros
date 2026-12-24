@@ -9,7 +9,6 @@ pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, LaunchCopyJoin};
 
 use super::super::decode::{DiscussionCall, MainCaller, SendRequest, first_copy};
-use super::super::delegation::EvidenceOp;
 use super::super::proposed::Proposed;
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
@@ -242,6 +241,12 @@ pub(in super::super) enum TargetList {
     Delegates,
     Reviews,
     Work,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum EvidenceOp {
+    Review,
+    Task,
 }
 
 pub(in super::super) enum ProjectCheck {
