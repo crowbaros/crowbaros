@@ -1,3 +1,4 @@
+mod access;
 mod catalogs;
 mod discussion;
 mod forks;
@@ -1596,6 +1597,7 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
                 harness_name: Some("Claude Code"),
                 model: Some("claude-sonnet-4"),
                 mode: Some("plan"),
+                mode_named: false,
                 effort: Some("high"),
             },
             11,
@@ -1731,6 +1733,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
                 target_mode: "ask-first",
                 target_effort: None,
                 mode_tightened: true,
+                mode_named: false,
                 task_handoff: true,
                 pre_move_harness_name: Some("Claude Code"),
                 pre_move_kind: Some(HarnessKind::ClaudeCode),
@@ -1791,6 +1794,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
                 target_mode: "ask-first",
                 target_effort: Some("medium"),
                 mode_tightened: true,
+                mode_named: false,
                 task_handoff: false,
                 pre_move_harness_name: Some("OpenCode"),
                 pre_move_kind: Some(HarnessKind::OpenCode),
@@ -2902,6 +2906,7 @@ fn pending_move_cancellation_only_restores_the_original_access_confirmation() {
         target_mode: "ask-first",
         target_effort: None,
         mode_tightened: true,
+        mode_named: false,
         task_handoff: false,
         pre_move_harness_name: Some("Codex"),
         pre_move_kind: Some(crowbar_protocol::lever::HarnessKind::Codex),
@@ -2935,6 +2940,7 @@ fn switching_instances_before_a_session_opens_drops_the_previous_access_confirma
                 harness_name: Some("Other"),
                 model: None,
                 mode: Some("unrestricted"),
+                mode_named: false,
                 effort: None,
             },
             12,
@@ -2959,6 +2965,7 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
                 target_mode: "read-only+never",
                 target_effort: None,
                 mode_tightened: false,
+                mode_named: false,
                 task_handoff: false,
                 pre_move_harness_name: Some("Codex"),
                 pre_move_kind: Some(crowbar_protocol::lever::HarnessKind::Codex),

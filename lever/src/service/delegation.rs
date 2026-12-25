@@ -20,8 +20,8 @@ use crate::store::{
     CheckedFolder, DelegateGroup, DelegatePlan, GroupStop, TaskEvidence, TaskFiles, TaskResult, TaskReturn, ThreadMeta,
 };
 use crowbar_protocol::lever::{
-    AccessMode, AskSide, DelegateCapacity, DelegateStatus, DelegateTarget, ErrorCode, MAX_ACTIVE_DELEGATES,
-    ProjectDelegation, Reply, SendDelegate, TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
+    AskSide, DelegateCapacity, DelegateStatus, DelegateTarget, ErrorCode, MAX_ACTIVE_DELEGATES, ProjectDelegation,
+    Reply, SendDelegate, TaskState, TaskSummary, TurnDelegate, resolve_delegate_target,
 };
 use std::fmt::Write as _;
 
@@ -74,7 +74,6 @@ pub(super) struct SidePlan {
     pub(super) harness_name: String,
     pub(super) catalog_folder: Option<FolderFingerprint>,
     pub(super) mode: String,
-    pub(super) access: Option<String>,
 }
 
 pub(super) enum TaskDelivery {
@@ -473,12 +472,6 @@ impl Service {
             .ok_or_else(|| refused("Side needs a verified parent folder."))?;
         let directory = self.delegate_directory(Some(&source.thread), &source.cwd, result)?;
         let mode = self.access_now(&source.thread, &parent.mode);
-        let access = self
-            .recorded()
-            .access_config(&source.thread)
-            .map_err(storage)?
-            .filter(|_| AccessMode::parse(&mode).is_some())
-            .map(|(baseline, _)| format!("{baseline}/{mode}"));
         let plan = SidePlan {
             parent_turn,
             harness_name: self
@@ -486,7 +479,6 @@ impl Service {
                 .map_or_default(|instance| instance.name.clone()),
             catalog_folder: directory.folders.map(FolderFingerprint::checked),
             mode,
-            access,
         };
         Ok((plan, folder.clone()))
     }

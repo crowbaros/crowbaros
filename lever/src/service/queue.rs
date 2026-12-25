@@ -332,7 +332,7 @@ impl Service {
 
     pub(super) fn keep_named_mode(&mut self, thread_id: &str, wanted: &Wanted<'_>, log: &mut Log) {
         if wanted.mode.is_some()
-            && let Err(err) = self.record().keep_chosen_mode(thread_id)
+            && let Err(err) = self.record().mode_named(thread_id)
         {
             store_failed(log, &err);
         }

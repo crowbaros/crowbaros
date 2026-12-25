@@ -25,7 +25,7 @@ use crate::store::{
     DelegatePlan, DiscussionPage, DiscussionScope, DiscussionSeat, FinishedTask, GroupStop, LeftAct, NewNotice,
     NewQueuedTurn, NewRequest, NewTaskMessage, NewThread, NewThreadMove, NewVideo, PendingMoveUpdate, PostResult,
     PrerequisiteResult, PriorMessage, ProjectStop, QueuedRecord, RequestRecord, RunningTasks, Said, SameSessionTarget,
-    SideLink, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResult,
+    SavedAccess, SideLink, Speaker, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResult,
     TaskResultPage, TaskReturn, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, TurnRecord,
     UntoldTask, VideoSource, ViewedFiles, WaitRecord, WaitingTask,
 };
@@ -566,6 +566,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
         self.store.access_config(thread_id)
+    }
+
+    pub(super) fn saved_access(&self, thread: &str) -> Result<SavedAccess, String> {
+        self.store.saved_access(thread)
     }
 
     pub(super) fn source_access(&self, thread: &str, cwd: &str) -> Result<bool, String> {
@@ -1498,14 +1502,6 @@ impl<'a> Recorded<'a> {
         )
     }
 
-    pub(super) fn person_chose(&self, thread: &str, mode: &str) -> Result<bool, String> {
-        self.store.person_chose(thread, mode)
-    }
-
-    pub(super) fn fork_source(&self, thread: &str) -> Result<Option<String>, String> {
-        self.store.fork_source(thread)
-    }
-
     pub(super) fn is_fork(&self, thread: &str) -> bool {
         self.store.is_fork(thread).unwrap_or(true)
     }
@@ -2122,8 +2118,8 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn keep_chosen_mode(&mut self, thread: &str) -> Result<(), String> {
-        self.store.keep_chosen_mode(thread)
+    pub(super) fn mode_named(&mut self, thread: &str) -> Result<(), String> {
+        self.store.mode_named(thread)
     }
 
     pub(super) fn set_planning(&mut self, thread: &str, session: Option<&str>) -> Result<(), String> {

@@ -401,15 +401,19 @@ Harness instances are never passed on Lever's command line.
   prompt. A policy that cannot be verified, such as extra writable roots or
   a custom permission profile, may require continuing directly in Codex.
   Finish private questions there too. Lever records ordinary answers.
-  A thread, Side, fork or delegate keeps the access it began with while
-  Codex allows at least as much by default as it did then. Codex can raise
-  its own default: it marks a repository as trusted when a session that may
-  write there begins. That neither widens a thread nor makes the person
-  choose again. If the default becomes stricter, a delegate stops before its
-  brief is sent, and any other thread goes on with the stricter access or,
-  where the two can't be compared, asks the person to choose. A mode the
-  person then picks in that thread holds from its next message. An access that
-  Codex's requirements rule out is never used.
+  A thread, Side, fork or delegate keeps its access while Codex allows at
+  least as much by default as it did at the thread's last message. One that
+  has had no message yet goes by the default at the last message of the thread
+  it came from, and nothing that happens to that thread later changes this.
+  Codex can raise its own default: it marks a repository as trusted when a
+  session that may write there begins. That neither widens a thread nor makes
+  the person choose again. If the default becomes stricter, a delegate stops
+  before its brief is sent, and any other thread goes on with the stricter
+  access or, where the two can't be compared, asks the person to choose. A
+  mode the person picks in a thread holds for its next message whatever the
+  default is. Once Codex has confirmed it, the thread follows the same rule
+  as any other. Moving to another instance or harness starts afresh. An
+  access that Codex's requirements rule out is never used.
 - **Terminal sessions.** Enabled instances list top-level Codex CLI sessions
   for the current account. Opening one reads its history without loading it
   for work. Close a competing writer and choose access before continuing.
@@ -3742,8 +3746,8 @@ names those tasks:
 ```
 
 `why` appears when a delegate has less access than its parent and nobody asked
-for that, when a continued child kept its own access and that was less, and when
-the Agent asked for less than the person chose for the target. `overlaps` names files the child may
+for that, when a continued child has less access than this thread, and when the
+Agent asked for less than the person chose for the target. `overlaps` names files the child may
 [share with another thread](#overlapping-edits).
 
 The receipt confirms that Lever saved the assignments and each child's first
@@ -4019,11 +4023,12 @@ drawer and `crowbar-agent tasks` say it in a sentence each:
 
 A task without `changes` can still have changed files. Lever compares folders
 only inside a project, and skips ignored, generated and sensitive files. The
-lists can change after the task has ended: a harness can report an edit in a
-later turn of its own, once background work ends. A new [`task` event](#tasks)
-says so. A comparison reads the folder just after a turn of the child ends. An
-edit another thread makes after that accounts for nothing the comparison
-already held.
+lists can change after the task has ended: the child's harness can report an
+edit in a later turn of its own, once background work ends. The file is then
+the child's. A new [`task` event](#tasks) says so. A comparison reads the
+folder just after a turn of the child ends. An edit another thread reports
+after that accounts for nothing the comparison already held. Lever can't tell
+when an edit in a late report was made, so the file stays `unattributed`.
 
 ##### Overlapping edits
 

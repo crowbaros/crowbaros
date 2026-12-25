@@ -64,6 +64,7 @@ pub struct TurnAttachments<'a> {
         &'a crowbar_protocol::lever::ThreadLaunch,
         crate::project::FolderFingerprint,
     )>,
+    pub(crate) access: Option<&'a super::SavedAccess>,
 }
 
 pub(crate) struct NewSteer<'a> {
@@ -161,7 +162,7 @@ impl Store {
             )
             .map_err(|e| format!("could not set thread mode: {e}"))?;
         if from_person {
-            self.keep_chosen_mode(thread)
+            self.mode_named(thread)
         } else {
             self.forget_side_choice(thread)
         }
@@ -219,6 +220,9 @@ impl Store {
         }
         if let Some(thread) = new_thread {
             self.create_thread(thread_id, &thread, now)?;
+        }
+        if let Some(access) = attachments.access {
+            self.save_access(thread_id, access)?;
         }
         if let Some((receipt, folder)) = attachments.copy {
             self.claim_copy(receipt, folder)

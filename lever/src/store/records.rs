@@ -1,11 +1,11 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
 use crate::attachments::PictureFile;
-use crate::harness::LIMITED_ACCESS;
+use crate::harness::{GIVEN, LIMITED_ACCESS};
 use crowbar_protocol::lever::{
-    ActState, Assignment, CompactionState, DelegateAccess, DelegateRequest, DocumentAttachmentWire, HarnessKind,
-    ImageAttachmentWire, NotePlace, PendingMoveWire, QueuedState, RequestQuestion, RequestState, ShareAudit,
-    ShareRequestWire, SubagentState, Switches, TaskChild, TaskOverlap, TaskParent, TaskReport, TaskSummary,
+    AccessMode, ActState, Assignment, CompactionState, DelegateAccess, DelegateRequest, DocumentAttachmentWire,
+    HarnessKind, ImageAttachmentWire, NotePlace, PendingMoveWire, QueuedState, RequestQuestion, RequestState,
+    ShareAudit, ShareRequestWire, SubagentState, Switches, TaskChild, TaskOverlap, TaskParent, TaskReport, TaskSummary,
     ThreadMoveWire, ThreadState, TurnDelegate, TurnOrigin, TurnState,
 };
 use std::borrow::Cow;
@@ -697,6 +697,8 @@ pub struct PendingMoveUpdate<'a> {
     pub target_mode: &'a str,
     pub target_effort: Option<&'a str>,
     pub mode_tightened: bool,
+    /// Whether the person named the mode for the new harness.
+    pub mode_named: bool,
     pub task_handoff: bool,
     pub pre_move_harness_name: Option<&'a str>,
     pub pre_move_kind: Option<HarnessKind>,
@@ -713,6 +715,8 @@ pub struct SameSessionTarget<'a> {
     pub harness_name: Option<&'a str>,
     pub model: Option<&'a str>,
     pub mode: Option<&'a str>,
+    /// Whether the person named the mode for the new harness.
+    pub mode_named: bool,
     pub effort: Option<&'a str>,
 }
 
@@ -999,6 +1003,32 @@ pub enum ThreadProject {
     Matched(Vec<String>),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SavedAccess {
+    pub(crate) named: bool,
+    pub(crate) baseline: Option<String>,
+}
+
+impl SavedAccess {
+    pub(crate) fn begun(baseline: Option<&str>) -> Self {
+        Self {
+            named: baseline.is_none(),
+            baseline: baseline.map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn next_request(&self, mode: &str, names_mode: bool) -> Option<String> {
+        if names_mode {
+            return Some(format!("choose:{mode}"));
+        }
+        AccessMode::parse(mode)?;
+        if self.named {
+            return Some(format!("{GIVEN}{mode}"));
+        }
+        Some(format!("{}/{mode}", self.baseline.as_ref()?))
+    }
+}
+
 /// A thread's first turn: what Lever keeps of the thread as it begins.
 pub struct NewThread<'a> {
     pub project: Option<&'a ThreadProject>,
@@ -1212,7 +1242,6 @@ impl LaunchProject {
 pub(crate) struct LaunchFolder {
     pub(crate) saved: crate::project::SavedFolder,
     pub(crate) first: bool,
-    pub(crate) project_baseline: Option<String>,
     pub(crate) access_matches: bool,
     pub(crate) configured_access: bool,
 }

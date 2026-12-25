@@ -1,6 +1,6 @@
 use super::limits::{limited, ordinary, task};
 use super::*;
-use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan, FinishedTask, TaskResultPage};
+use crate::store::{CheckedFolder, DelegateGroup, DelegatePlan, FinishedTask, SavedAccess, TaskResultPage};
 use crowbar_protocol::lever::{
     DelegateAccess, DelegateOutcome, DelegateReceipt, RecoverTasks, RecoveryAction, RecoveryState, TaskReport,
     TaskState, TaskSummary,
@@ -944,12 +944,19 @@ fn a_task_starts_with_the_brief_and_the_access_that_were_approved_or_not_at_all(
     assert!(store.begin_waiting(id, &started("late", PARENT), 32).unwrap().is_none());
     store
         .conn
-        .execute("UPDATE threads SET waits_stopped=0 WHERE id='parent'", [])
+        .execute(
+            "UPDATE threads SET waits_stopped=0,baseline='workspace-write',baseline_instance=?1 WHERE id='parent'",
+            [&waiting.assignment.instance],
+        )
         .unwrap();
     let (parent, task) = store.begin_waiting(id, &started("late", PARENT), 33).unwrap().unwrap();
     assert_eq!((parent.as_str(), task.id.as_str(), task.started), ("parent", id, 33));
     assert_eq!((task.at, task.seq, task.position), (tasks[1].at, tasks[1].seq, 1));
     assert_eq!((tasks[1].why.as_deref(), task.why.as_deref()), (Some(LESS), Some(LESS)));
+    assert_eq!(
+        store.saved_access("late").unwrap(),
+        SavedAccess::begun(Some("workspace-write"))
+    );
     let turn = &store.get_thread("late").unwrap().unwrap().turns[0];
     assert_eq!(turn.message, message);
     let saved = "SELECT done_when,assignment_start,mode,(SELECT files FROM tasks WHERE child_thread='late')

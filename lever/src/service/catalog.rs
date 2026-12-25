@@ -2050,6 +2050,7 @@ impl Service {
                 target_mode: &new_mode,
                 target_effort: reconciled_effort.as_deref(),
                 mode_tightened,
+                mode_named: requested_mode.is_some(),
                 task_handoff: self.recorded().needs_task_handoff(thread_id).map_err(|err| {
                     store_failed(log, &err);
                     error_outcome(ErrorCode::StorageError, &err)
@@ -2123,6 +2124,7 @@ impl Service {
                 harness_name: Some(target_name),
                 model,
                 mode: Some(&new_mode),
+                mode_named: requested_mode.is_some(),
                 effort: reconciled_effort.as_deref(),
             };
             if let Err(err) = self.record().set_thread_target_same_session(thread_id, &target) {

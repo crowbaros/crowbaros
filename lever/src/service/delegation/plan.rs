@@ -21,7 +21,7 @@ const CANNOT_EXCHANGE: &str =
     "This harness can’t exchange messages with read-only access. Give it the parent’s access or leave messages off.";
 const CALLER_UNPROVEN: &str = "This harness can’t prove which session is calling, so it can’t exchange messages.";
 pub(super) const UNVERIFIED: &str = "The folder or sign-in could not be verified. Check the assignment again.";
-const KEPT_ITS_ACCESS: &str = "This child kept its own access, which was less than this thread’s.";
+const HAS_LESS: &str = "This child has less access than this thread.";
 const ASKED_FOR_LESS: &str = "The Agent asked for less access than was chosen for this target.";
 const KEEPS_ITS_MESSAGES: &str = "This child can’t change how it exchanges messages. Start a fresh one.";
 
@@ -282,7 +282,7 @@ impl Service {
         let gets = given.access();
         let less = match &given {
             _ if chosen.is_some_and(|chosen| chosen.exceeds(gets)) => Some(ASKED_FOR_LESS),
-            Given::Parent(mode) if !same_access(&giving.mode, mode) => Some(KEPT_ITS_ACCESS),
+            Given::Parent(mode) if !same_access(&giving.mode, mode) => Some(HAS_LESS),
             _ => None,
         };
         Ok(Proposed::Start {

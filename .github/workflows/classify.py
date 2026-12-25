@@ -329,7 +329,7 @@ def rust_legs(outputs):
     if not packages:
         return []
     lever = [f"Lever {share} of {LEVER_SHARES}" for share in range(1, LEVER_SHARES + 1)]
-    return ["Crates", *([*lever, "Codex oldest", "Codex newest"] if "crowbar-lever" in packages else [])]
+    return ["Lint", "Crates", *([*lever, "Codex oldest", "Codex newest"] if "crowbar-lever" in packages else [])]
 
 
 def interface_legs(outputs, event):

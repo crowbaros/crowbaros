@@ -595,8 +595,8 @@ fn each_child_is_told_its_own_files_and_what_nobody_accounts_for_and_never_anoth
 }
 
 #[test]
-fn a_file_the_harness_reports_in_a_later_turn_of_its_own_is_that_childs_for_every_child() {
-    for two_ends in [14, 30] {
+fn a_late_report_is_its_childs_own_and_accounts_for_the_file_only_where_the_folder_is_read_after_it() {
+    for (two_ends, known) in [(14, false), (30, true)] {
         let family = Family::new("changes-later");
         family.give("one", &[]);
         family.give("two", &[]);
@@ -609,13 +609,15 @@ fn a_file_the_harness_reports_in_a_later_turn_of_its_own_is_that_childs_for_ever
         assert_eq!(family.store.create_turn("one", "", None, harness, 16).unwrap(), 2);
         let mut told = family.edits("one", 2, "a.md", 17);
         told.sort();
-        assert_eq!(told, [("one".to_owned(), 1), ("two".to_owned(), 1)], "{two_ends}");
-        assert_eq!(family.store.tasks_beside("one", 2).unwrap(), told);
-        for child in ["one", "two"] {
-            assert!(family.warnings(child).is_empty(), "{child} {two_ends}");
+        let both = [("one".to_owned(), 1), ("two".to_owned(), 1)];
+        assert_eq!(told, both[..if known { 2 } else { 1 }], "{two_ends}");
+        assert_eq!(family.store.tasks_beside("one", 2).unwrap(), both);
+        for (child, known) in [("one", true), ("two", known)] {
+            assert_eq!(family.warnings(child).is_empty(), known, "{child} {two_ends}");
+            let expected = if known { vec![] } else { vec!["a.md"] };
             assert_eq!(
                 family.files(child)["unattributed"],
-                serde_json::json!([]),
+                serde_json::json!(expected),
                 "{child} {two_ends}"
             );
         }
@@ -674,7 +676,7 @@ fn a_file_another_thread_edits_again_after_a_child_began_is_not_held_against_the
 
 #[test]
 fn another_threads_edit_accounts_for_a_file_only_when_made_while_the_child_worked() {
-    for editor in ["parent", "two"] {
+    for (editor, own_turns) in [("parent", false), ("two", false), ("two", true)] {
         for made in 0..16 {
             let [before, during, between, during_next] = [1, 2, 4, 8].map(|bit| made & bit != 0);
             for next in [None, Some("b.md"), Some("a.md")] {
@@ -682,12 +684,31 @@ fn another_threads_edit_accounts_for_a_file_only_when_made_while_the_child_worke
                 if skipped {
                     continue;
                 }
-                let case = format!("{editor} {made} {next:?}");
+                let case = format!("{editor} {own_turns} {made} {next:?}");
                 let family = Family::new("changes-when");
                 family.store.create_turn("parent", "Go on", None, None, 6).unwrap();
                 family.give("two", &[]);
-                let turn = if editor == "parent" { 2 } else { 1 };
-                let edits = |made: bool, at| made.then(|| family.edits(editor, turn, "a.md", at));
+                let edits = |made: bool, at| {
+                    if !made {
+                        return;
+                    }
+                    let (mut turn, ..) = family.store.latest_turn(editor).unwrap().unwrap();
+                    if own_turns {
+                        family
+                            .store
+                            .finish_turn(editor, turn, &TurnState::Done, None, at)
+                            .unwrap();
+                        let harness = Some(TurnOrigin::Harness);
+                        turn = family.store.create_turn(editor, "", None, harness, at).unwrap();
+                    }
+                    family.edits(editor, turn, "a.md", at);
+                    if own_turns {
+                        family
+                            .store
+                            .finish_turn(editor, turn, &TurnState::Done, None, at)
+                            .unwrap();
+                    }
+                };
                 let told = || {
                     let (_, task) = family.store.task_for_child("quiet").unwrap().unwrap();
                     (family.files("quiet")["unattributed"].clone(), task.changes)
@@ -724,7 +745,7 @@ fn another_threads_edit_accounts_for_a_file_only_when_made_while_the_child_worke
                 family.compares("two", &["a.md"]);
                 assert_eq!(told().0, last.0, "{case}");
                 let warned = family.warnings("quiet");
-                let doubted = unattributed.contains(&"a.md");
+                let doubted = unattributed.contains(&"a.md") && !own_turns;
                 assert_eq!(warned.len(), usize::from(doubted), "{case} {warned:?}");
                 family.close();
             }

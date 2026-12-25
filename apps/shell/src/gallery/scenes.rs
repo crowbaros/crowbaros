@@ -2380,7 +2380,7 @@ fn delegates(name: &str) -> Scene {
             access,
             mode: row.mode.clone().unwrap_or_default(),
             why: (name == "delegates-editing" && id == "restart")
-                .then(|| "This child kept its own access, which was less than this thread’s.".into()),
+                .then(|| "This child has less access than this thread.".into()),
             changes: work
                 .then(|| match id {
                     "restart" => TaskChanges {

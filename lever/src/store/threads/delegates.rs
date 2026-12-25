@@ -867,6 +867,9 @@ impl Store {
             self.set_thread_effort(child, Some(&choice.effort), now)?;
         }
         let turn = self.create_turn(child, message, None, Some(TurnOrigin::Assignment), now)? as i64;
+        if matches!(plan, DelegatePlan::Parent { .. }) {
+            self.inherit_access(child, parent)?;
+        }
         self.record_assignment(
             child,
             turn,
