@@ -110,6 +110,7 @@ EMBEDDED_READERS = {
     b"base/desktop/monitor-status-run": ("crowbar-protocol",),
     b"base/desktop/skills/crowbaros/system.md": ("crowbar-actions",),
     b"base/desktop/spelling/SHA256SUMS": ("crowbar-spelling",),
+    b"base/desktop/thread-profile.sh": ("crowbar-actions",),
     b"base/system/04-crowbar-snapshots.sh": ("crowbar-helpers",),
 }
 

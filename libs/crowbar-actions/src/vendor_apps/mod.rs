@@ -110,7 +110,8 @@ pub struct VendorAppsAddWebsiteArgs {
     pub icon: Option<PathBuf>,
 }
 
-/// One vendor app entry returned by `vendor-apps list`.
+/// One vendor app entry returned by `vendor-apps list`. What it has none of is
+/// left out, so that a long list is still short.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VendorAppSummary {
@@ -119,24 +120,33 @@ pub struct VendorAppSummary {
     pub title: String,
     pub description: String,
     pub kind: AppKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<Group>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates_itself: Option<bool>,
     pub needs_root: bool,
     /// `shipped` or `person`, `missing` for an installed app with no recipe,
     /// or `refused` for one whose recipe cannot be used.
     pub source: String,
     pub replaces_shipped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     /// The page a web app opens at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     /// The ID of its launcher entry, which it has or gets on install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
     pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_error: Option<String>,
 }
 
@@ -384,6 +394,8 @@ pub enum VendorAppCheckStatus {
     UpToDate,
     /// The app keeps itself up to date, so it was not looked up.
     UpdatesItself,
+    /// It is a website, which has no release.
+    NothingToUpdate,
     /// Its vendor could not be reached: offline, or its server down.
     Unreachable,
     /// Its latest release was found and could not be used: its recipe is gone

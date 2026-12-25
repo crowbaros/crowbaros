@@ -240,7 +240,8 @@ fn arguments_after_program(exec: &str) -> Result<&str, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_actions::apps::{check_address, matches_app_id, parse_desktop_entry_with, site};
+    use crate::website::address_of;
+    use crowbar_actions::apps::{matches_app_id, parse_desktop_entry_with, site};
     use proptest::prelude::*;
 
     fn exec_words(exec: &str) -> Vec<String> {
@@ -267,8 +268,7 @@ mod tests {
             title in "[!-~é“](.{0,20}[!-~é”])?",
             description in "[!-~é“](.{0,40}[!-~é”])?",
         ) {
-            let web = WebApp { address: format!("https://notes.example.org{path}") };
-            prop_assume!(check_address(&web.address).is_ok());
+            let web = WebApp { address: address_of(&format!("https://notes.example.org{path}")).unwrap() };
             let text = format!(
                 "description = {description:?}\n[app]\nname = {title:?}\n[web]\naddress = {:?}\n",
                 web.address,

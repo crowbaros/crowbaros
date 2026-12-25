@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use url::Url;
+
 /// The icon a web app's launcher entry names when it has none of its own.
 /// CrowbarOS ships no picture of that name: whoever draws the entry draws its
 /// own symbol for a website.
@@ -9,8 +11,9 @@ const MAX_ADDRESS_BYTES: usize = 1024;
 const NEVER_IN_AN_ADDRESS: &[u8] = b"\"`$\\<>|^{}";
 
 /// Checks the `https` address of a page before it is given to a browser or
-/// written to a file: ASCII with nothing that needs escaping, a host with no
-/// account before it, whole percent codes, and no `.` or `..` in its path.
+/// written to a file: ASCII with nothing that needs escaping, whole percent
+/// codes, a host with no account before it, and all of it written as a browser
+/// writes it, so that what is read here is what is opened.
 pub fn check_address(address: &str) -> Result<(), String> {
     let refused = |why: &str| Err(format!("{address:?} is not a page's address: {why}"));
     if address.len() > MAX_ADDRESS_BYTES {
@@ -22,14 +25,18 @@ pub fn check_address(address: &str) -> Result<(), String> {
     {
         return refused("it holds a space or a character that has to be percent-encoded");
     }
-    let Some(rest) = address.strip_prefix("https://") else {
+    if !address.starts_with("https://") {
         return refused("it must start with `https://`");
+    }
+    let page = match Url::parse(address) {
+        Ok(page) => page,
+        Err(why) => return refused(&format!("{why}")),
     };
-    let (authority, after) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
-    if authority.contains('@') {
+    if !page.username().is_empty() || page.password().is_some() {
         return refused("it names an account before its host");
     }
-    if authority.split(':').next().is_none_or(str::is_empty) {
+    let host = page.host_str().unwrap_or_default();
+    if !host.bytes().any(|b| b.is_ascii_alphanumeric()) {
         return refused("it names no host");
     }
     if address.split('%').skip(1).any(|code| {
@@ -40,9 +47,8 @@ pub fn check_address(address: &str) -> Result<(), String> {
     }) {
         return refused("a `%` in it does not begin a percent code");
     }
-    let path = after.split(['?', '#']).next().unwrap_or_default();
-    if path.split('/').any(|part| part == "." || part == "..") {
-        return refused("its path holds `.` or `..`");
+    if page.as_str() != address {
+        return refused(&format!("a browser writes it {page}"));
     }
     Ok(())
 }
@@ -104,24 +110,37 @@ mod tests {
         for (address, why) in [
             ("http://example.org", "`https://`"),
             ("example.org", "`https://`"),
-            ("https://", "no host"),
-            ("https://:443/", "no host"),
-            ("https:///path", "no host"),
+            ("https://", "empty host"),
+            ("https://:443/", "empty host"),
+            ("https:///path", "a browser writes it https://path/"),
+            ("https://[::]/", "no host"),
+            ("https://-/", "no host"),
+            ("https://[foo]/", "invalid IPv6 address"),
+            ("https://example.org:x/", "invalid port"),
+            ("https://1.2.3/", "a browser writes it https://1.2.0.3/"),
+            ("https://example.org", "a browser writes it https://example.org/"),
+            ("https://@example.org/", "a browser writes it https://example.org/"),
+            ("https://example.org:443/", "a browser writes it https://example.org/"),
             ("https://someone@example.org/", "an account"),
             ("https://example.org/a b", "percent-encoded"),
             ("https://exämple.org/", "percent-encoded"),
             ("https://example.org/$(true)", "percent-encoded"),
             ("https://example.org/100%", "percent code"),
             ("https://example.org/%2", "percent code"),
-            ("https://example.org/a/../b", "`..`"),
-            ("https://example.org/./b", "`..`"),
+            (
+                "https://example.org/a/../b",
+                "a browser writes it https://example.org/b",
+            ),
+            ("https://example.org/%2e/b", "a browser writes it https://example.org/b"),
         ] {
             let error = check_address(address).unwrap_err();
             assert!(error.contains(why), "{address}: {error}");
         }
         assert!(check_address(&format!("https://example.org/{}", "a".repeat(1024))).is_err());
         for address in [
-            "https://example.org",
+            "https://example.org/",
+            "https://[2001:db8::1]/",
+            "https://192.0.2.1:8443/",
             "https://example.org:8443/a/b..c/?next=../x#./y",
             "https://en.example.org/wiki/Special:Search?q=%20a&b=@c",
         ] {
@@ -134,7 +153,7 @@ mod tests {
         fn an_address_taken_holds_nothing_a_desktop_entry_or_a_shell_in_double_quotes_reads(
             rest in "[ -~]{0,40}",
         ) {
-            let address = format!("https://example.org{rest}");
+            let address = format!("https://example.org/{rest}");
             if check_address(&address).is_ok() {
                 prop_assert!(!address.contains(['"', '`', '$', '\\', ' ']));
             }

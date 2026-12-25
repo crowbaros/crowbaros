@@ -67,45 +67,28 @@ fn source_schema() -> Value {
 fn vendor_app_summary_schema() -> Value {
     json!({
         "type": "object",
+        "description": "What an app has none of is left out, such as the version of one that is not installed.",
         "properties": {
             "name": { "type": "string" },
             "title": { "type": "string" },
             "description": { "type": "string" },
             "kind": { "type": "string", "enum": ["download", "web"] },
-            "group": group_or_null_schema(),
-            "maker": { "type": ["string", "null"] },
-            "format": { "type": ["string", "null"], "enum": ["tarball", "appimage", "binary", "deb", null] },
-            "updates_itself": { "type": ["boolean", "null"] },
+            "group": { "type": "string", "enum": group_names() },
+            "maker": { "type": "string" },
+            "format": { "type": "string", "enum": ["tarball", "appimage", "binary", "deb"] },
+            "updates_itself": { "type": "boolean" },
             "needs_root": { "type": "boolean" },
             "source": source_schema(),
             "replaces_shipped": { "type": "boolean" },
-            "recipe_path": { "type": ["string", "null"] },
-            "origin": { "type": ["string", "null"] },
-            "address": { "type": "string", "description": "The page a web app opens at. Only a web app has one." },
-            "entry": { "type": ["string", "null"] },
+            "recipe_path": { "type": "string" },
+            "origin": { "type": "string" },
+            "address": { "type": "string", "description": "The page a web app opens at." },
+            "entry": { "type": "string" },
             "installed": { "type": "boolean" },
-            "version": { "type": ["string", "null"] },
-            "version_error": { "type": ["string", "null"] }
+            "version": { "type": "string" },
+            "version_error": { "type": "string" }
         },
-        "required": [
-            "name",
-            "title",
-            "description",
-            "kind",
-            "group",
-            "maker",
-            "format",
-            "updates_itself",
-            "needs_root",
-            "source",
-            "replaces_shipped",
-            "recipe_path",
-            "origin",
-            "entry",
-            "installed",
-            "version",
-            "version_error"
-        ],
+        "required": ["name", "title", "description", "kind", "needs_root", "source", "replaces_shipped", "installed"],
         "additionalProperties": false
     })
 }
@@ -461,7 +444,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "List known vendor-app recipes and which are installed.".to_string(),
-            description: format!("List every vendor-app recipe CrowbarOS ships ({}) or the person created (~/{}/recipes) — such as antigravity-cli, claude-code, codex, google-chrome, and t3-code — with its name for people (title), what it is, its group and maker, the launcher entry it has or gets (entry, for apps start), whether it is installed and its reported version. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.", crate::vendor_apps::recipe::SHIPPED_RECIPES_DIR, crowbar_fs::PERSON_CONFIG_DIR),
+            description: format!("List every vendor-app recipe CrowbarOS ships ({}) or the person created (~/{}/recipes) — such as antigravity-cli, claude-code, codex, google-chrome, and t3-code — with its name for people (title), what it is, its group and maker, the launcher entry it has or gets (entry, for apps start), whether it is installed and its reported version. What an app has none of is left out of its entry in the list. Runs as the person with no root and no ask. Check this before installing a vendor app; if no recipe exists yet, create one with vendor-apps save.", crate::vendor_apps::recipe::SHIPPED_RECIPES_DIR, crowbar_fs::PERSON_CONFIG_DIR),
             mutates: false,
             needs_root: false,
             input_schema: empty_input_schema(),
@@ -681,7 +664,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Update vendor apps that do not update themselves. Recipes may require acts as root.".to_string(),
-            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask once the release is downloaded and checked: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
+            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped, and a web app has nothing to update. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask once the release is downloaded and checked: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -706,7 +689,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                                 "name": { "type": "string" },
                                 "status": {
                                     "type": "string",
-                                    "enum": ["updated", "up_to_date", "updates_itself", "skipped", "failed"]
+                                    "enum": ["updated", "up_to_date", "updates_itself", "nothing_to_update", "skipped", "failed"]
                                 },
                                 "release": { "type": ["string", "null"] },
                                 "version": { "type": ["string", "null"] },
@@ -751,7 +734,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Check installed vendor apps for newer releases, installing nothing.".to_string(),
-            description: "Look up the latest release of each installed vendor app (or only the recipes listed in 'names') the way 'vendor-apps update' does, and install nothing: no release file is downloaded and no root act runs. Each result says whether a release is available, the app is up to date, it updates itself (and was not looked up), its vendor could not be reached, or the release found could not be used. An app with a release available lists its own processes running now.".to_string(),
+            description: "Look up the latest release of each installed vendor app (or only the recipes listed in 'names') the way 'vendor-apps update' does, and install nothing: no release file is downloaded and no root act runs. Each result says whether a release is available, the app is up to date, it updates itself (and was not looked up), it is a website with nothing to update (only when named), its vendor could not be reached, or the release found could not be used. An app with a release available lists its own processes running now.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({

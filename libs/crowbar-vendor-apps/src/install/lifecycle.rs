@@ -108,6 +108,12 @@ pub(crate) fn check_apps(
             download: None,
         };
         match look_up(cx, name, record) {
+            Ok(Lookup::NothingToUpdate) => item(
+                VendorAppCheckStatus::NothingToUpdate,
+                None,
+                None,
+                Some(nothing_to_update(name)),
+            ),
             Ok(Lookup::UpdatesItself { version }) => item(
                 VendorAppCheckStatus::UpdatesItself,
                 None,
@@ -145,9 +151,10 @@ pub(super) fn running_now(cx: &Context, found: &Found, record: &Record) -> Vec<V
     leftovers::running_from(&folders)
 }
 
-/// The installed apps' records, or the named ones', each of which must be installed.
+/// The records of the installed apps that have releases, or the named ones', each of which must be installed.
 fn chosen(mut installed: BTreeMap<String, Record>, names: &[String]) -> Result<BTreeMap<String, Record>, ActionError> {
     if names.is_empty() {
+        installed.retain(|_, record| record.web.is_none());
         return Ok(installed);
     }
     let mut chosen = BTreeMap::new();
@@ -185,6 +192,7 @@ impl From<Missed> for ActionError {
 
 /// What looking up an installed app's latest release found.
 pub(super) enum Lookup {
+    NothingToUpdate,
     UpdatesItself {
         version: Option<String>,
     },
@@ -219,7 +227,7 @@ impl Newer {
 /// installed. Only the release's metadata and published checksums are read.
 pub(super) fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> {
     if record.web.is_some() {
-        return Ok(Lookup::UpdatesItself { version: None });
+        return Ok(Lookup::NothingToUpdate);
     }
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
         return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
@@ -300,6 +308,10 @@ pub(super) fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Looku
     })))
 }
 
+fn nothing_to_update(name: &str) -> String {
+    format!("{name} is a website, so there is nothing to update.")
+}
+
 fn update_one(
     cx: &Context,
     root_helper_socket: &Path,
@@ -309,6 +321,18 @@ fn update_one(
 ) -> Result<VendorAppUpdateItem, ActionError> {
     out.step(StepName::Look);
     let (found, machine, release, reported) = match look_up(cx, name, record)? {
+        Lookup::NothingToUpdate => {
+            let msg = nothing_to_update(name);
+            out.out_line(&msg);
+            return Ok(VendorAppUpdateItem {
+                name: name.to_string(),
+                status: "nothing_to_update".to_string(),
+                release: None,
+                version: None,
+                message: Some(msg),
+                root_acts_ran: 0,
+            });
+        }
         Lookup::UpdatesItself { version } => {
             let msg = format!("{name} updates itself, so it is left to.");
             out.out_line(&msg);

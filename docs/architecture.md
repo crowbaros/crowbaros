@@ -990,7 +990,9 @@ that takes no other program's word for who is asking.
   browser puts the site in the app ID of the window, after its own name and
   before its profile's, and `matches_app_id` compares the sites alone, so the
   dock finds the entry whichever browser it is. Nothing of a web app runs outside
-  the browser, and CrowbarOS keeps none of its data.
+  the browser, and CrowbarOS keeps none of its data. In a thread it opens only in
+  a browser that gives the thread a profile of its own, so a thread never has the
+  person's sign-ins through one.
 - **Reading a website for its name and icon reaches the public internet alone.**
   An address can come from a page the Agent read, so it must not lead this
   machine to something on the person's own network. Each request, after each
@@ -998,8 +1000,9 @@ that takes no other program's word for who is asking.
   addresses that were checked. No proxy is used, since one would look the name up
   itself. A site on a private network can still be an app: it is not read, and
   its name comes from its address. No script runs. An icon is drawn into a PNG
-  of our own, and an SVG that reuses parts of itself, or has dashes, filters or
-  masks, is not drawn, since a small one can cost more than the machine has.
+  of our own from the site's PNG or ICO. A site's SVG is never drawn. One of a
+  hundred bytes can take minutes, or more memory than the machine has, and only
+  drawing it would tell.
 
 ### Which thread is asking
 

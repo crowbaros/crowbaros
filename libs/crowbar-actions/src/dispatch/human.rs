@@ -912,6 +912,9 @@ fn format_vendor_app_check(res: &VendorAppCheckResult) -> String {
                 },
                 (VendorAppCheckStatus::UpToDate, _) => format!("{name} is up to date."),
                 (VendorAppCheckStatus::UpdatesItself, _) => format!("{name} updates itself."),
+                (VendorAppCheckStatus::NothingToUpdate, _) => {
+                    format!("{name} is a website, so there is nothing to update.")
+                }
                 (VendorAppCheckStatus::Unreachable, _) => format!(
                     "{name}: its vendor could not be reached: {}",
                     printable(item.message.as_deref().unwrap_or("no answer"))

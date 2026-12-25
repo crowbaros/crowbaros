@@ -11,6 +11,7 @@ use std::io::Cursor;
 #[derive(Clone, Debug)]
 enum Served {
     Body(Vec<u8>),
+    Page(&'static str, Vec<u8>),
     Moved(String),
 }
 
@@ -40,12 +41,17 @@ impl Reader for Web {
     fn get(&self, url: &Url, _: &str, most: u64, _: Duration) -> Result<Answer, String> {
         self.asked.borrow_mut().push(url.clone());
         match self.pages.get(url.as_str()) {
-            Some(Served::Body(body)) => Ok(Answer {
+            Some(served @ (Served::Body(body) | Served::Page(_, body))) => Ok(Answer {
                 location: None,
+                kind: match served {
+                    Served::Page(kind, _) => (*kind).to_string(),
+                    _ => String::new(),
+                },
                 body: body.iter().copied().take(most as usize + 1).collect(),
             }),
             Some(Served::Moved(to)) => Ok(Answer {
                 location: Some(to.clone()),
+                kind: "text/html".into(),
                 body: Vec::new(),
             }),
             None => Err("It answered with HTTP status 404.".into()),
@@ -53,6 +59,8 @@ impl Reader for Web {
     }
 }
 
+const SVG: &str =
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
 
@@ -65,7 +73,7 @@ fn picture(edge: u32, color: [u8; 4], format: ImageFormat) -> Served {
 }
 
 fn page(html: &str) -> Served {
-    Served::Body(html.as_bytes().to_vec())
+    Served::Page("text/html; charset=utf-8", html.as_bytes().to_vec())
 }
 
 fn color(icon: Option<Vec<u8>>) -> Option<[u8; 4]> {
@@ -84,7 +92,7 @@ fn a_site_s_name_is_its_shortest_own_one_and_its_icon_the_largest_that_is_not_cu
                 "<!-- <title>Not this</title> --><script>'<title>Nor this</title>'</script>\
                  <LINK rel='shortcut icon' href=/small.png sizes=16x16>\
                  <link rel=manifest href='site.json?a=1&amp;b=2'>\
-                 <meta property=og:site_name content='Example Notes'>\
+                 <META Property=OG:Site_Name content='Example Notes'>\
                  <title>\n Write it down &ndash; Notes </title><svg><title>Menu</title></svg>",
             ),
         ),
@@ -120,7 +128,7 @@ fn a_site_s_name_is_its_shortest_own_one_and_its_icon_the_largest_that_is_not_cu
 fn a_name_comes_from_the_next_place_that_has_one_a_person_can_read_and_last_from_the_address() {
     for (html, name) in [
         (
-            "<meta name=application-name content=Linear><title>Linear – Plan</title>",
+            "<meta name=Application-Name content=Linear><title>Linear – Plan</title>",
             "Linear",
         ),
         ("<meta name=apple-mobile-web-app-title content=' A&amp;B '>", "A&B"),
@@ -150,6 +158,10 @@ fn a_name_comes_from_the_next_place_that_has_one_a_person_can_read_and_last_from
         ("https://192.168.1.5/", "192.168.1.5"),
         ("https://[fd00::1]/", "[fd00::1]"),
         ("https://nas/", "Nas"),
+        (
+            "https://accounts.google.com.xn--mller-kva.evil.example/",
+            "…s.google.com.xn--mller-kva.evil.example",
+        ),
         ("https://www.abc.example/", "Abc"),
         ("https://www.svt.se/", "Svt"),
         ("https://app.any.do/", "Any"),
@@ -218,12 +230,6 @@ fn nothing_is_taken_from_a_sign_in_page_or_another_owner_s_that_a_site_leads_to(
 #[test]
 fn an_icon_is_told_by_its_bytes_and_one_that_cannot_be_drawn_safely_gives_way() {
     let at = "https://notes.example/";
-    let svg = |inside: &str| {
-        page(&format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">{inside}</svg>"#
-        ))
-    };
-    let shape = r#"<rect width="8" height="8" fill="red"/>"#;
     let with = |icon: Served| {
         let web = Web::of(&[
             (at, page("<link rel=icon href=/logo.ico>")),
@@ -235,11 +241,7 @@ fn an_icon_is_told_by_its_bytes_and_one_that_cannot_be_drawn_safely_gives_way() 
         ]);
         color(look_up(&web, at).icon)
     };
-    for drawn in [
-        picture(64, RED, ImageFormat::Png),
-        picture(48, RED, ImageFormat::Ico),
-        svg(shape),
-    ] {
+    for drawn in [picture(64, RED, ImageFormat::Png), picture(48, RED, ImageFormat::Ico)] {
         assert_eq!(with(drawn), Some(RED));
     }
     let Served::Body(mut padded) = picture(64, RED, ImageFormat::Png) else {
@@ -250,15 +252,67 @@ fn an_icon_is_told_by_its_bytes_and_one_that_cannot_be_drawn_safely_gives_way() 
         picture(1025, RED, ImageFormat::Png),
         Served::Body(padded),
         page("<!doctype html><title>Not found</title>"),
-        svg(""),
-        svg(&format!(r##"<g id="a">{shape}</g><use href="#a"/>"##)),
-        svg(&format!(r#"{shape}<image href="file:///etc/passwd"/>"#)),
-        svg(&format!("{shape}{}", " ".repeat(256 << 10))),
+        page(SVG),
         Served::Moved("http://notes.example/logo.png".into()),
         Served::Moved("/logo.ico".into()),
     ] {
         let shown = format!("{refused:.60?}");
         assert_eq!(with(refused), Some(GREEN), "{shown}");
+    }
+}
+
+#[test]
+fn a_site_s_svg_is_passed_over_for_its_next_icon_before_it_is_asked_for() {
+    let at = "https://notes.example/";
+    let web = Web::of(&[
+        (
+            at,
+            page(
+                "<link rel=icon href=/icon.SVG sizes=any><link rel=icon type='image/svg+xml' href=/icon>\
+                 <link rel='shortcut icon' href=/any.ico sizes=any><link rel=apple-touch-icon href=/logo.svg.png>\
+                 <link rel=manifest href=/m>",
+            ),
+        ),
+        (
+            "https://notes.example/m",
+            page(r#"{"icons": [{"src": "m", "type": "image/svg+xml", "sizes": "512x512"}, {"src": "m.svg?1"}]}"#),
+        ),
+        ("https://notes.example/any.ico", picture(32, RED, ImageFormat::Ico)),
+        (
+            "https://notes.example/logo.svg.png",
+            picture(180, GREEN, ImageFormat::Png),
+        ),
+    ]);
+    assert_eq!(color(look_up(&web, at).icon), Some(GREEN));
+    assert_eq!(
+        web.asked(),
+        [at, "https://notes.example/m", "https://notes.example/logo.svg.png"]
+    );
+}
+
+#[test]
+fn only_an_answer_that_says_it_is_a_page_is_read_as_one() {
+    let at = "https://notes.example/";
+    for (kind, name) in [
+        ("text/html", "Mine"),
+        ("Text/HTML;charset=utf-8", "Mine"),
+        ("application/xhtml+xml", "Mine"),
+        ("text/plain", "Notes"),
+        ("application/pdf", "Notes"),
+        ("image/svg+xml", "Notes"),
+        ("text/html-sandboxed", "Notes"),
+        ("", "Notes"),
+    ] {
+        let web = Web::of(&[
+            (at, Served::Page(kind, b"<title>Mine</title>".to_vec())),
+            (
+                "https://notes.example/favicon.ico",
+                picture(32, GREEN, ImageFormat::Ico),
+            ),
+        ]);
+        let site = look_up(&web, at);
+        assert_eq!((site.name.as_str(), site.unread), (name, None), "{kind}");
+        assert_eq!(color(site.icon), Some(GREEN), "{kind}");
     }
 }
 
@@ -351,6 +405,9 @@ fn what_a_person_types_becomes_the_address_a_browser_makes_of_it_or_is_refused_i
         ("discord", "“discord” isn't a website's address."),
         ("two words", "isn't a website's address"),
         ("https://", "isn't a website's address"),
+        ("https://[::]/", "isn't a website's address"),
+        ("https://-.-/", "isn't a website's address"),
+        ("https://[foo]/", "isn't a website's address"),
         ("javascript:alert(1)", "isn't a website's address"),
         ("file:///etc/passwd", "isn't a website's address"),
         ("ftp://example.org", "isn't a website's address"),
@@ -391,7 +448,7 @@ proptest! {
         pages in prop::collection::btree_map(
             "https://(notes|a|b|c)\\.example/[a-c]?",
             prop_oneof![
-                3 => prop::collection::vec(said(), 0..6).prop_map(|said| Served::Body(said.concat().into_bytes())),
+                3 => prop::collection::vec(said(), 0..6).prop_map(|said| page(&said.concat())),
                 1 => link().prop_map(Served::Moved),
             ],
             0..12,

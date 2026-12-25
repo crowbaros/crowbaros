@@ -182,8 +182,14 @@ fn a_web_app_of_the_catalog_is_installed_opens_in_the_browser_of_that_moment_and
     fs::remove_file(person.home(".config/mimeapps.list")).unwrap();
 
     for act in ["update", "check"] {
+        assert_eq!(person.json(&["vendor-apps", act])["results"], json!([]));
         let looked = person.json(&["vendor-apps", act, "figma"]);
-        assert_eq!(looked["results"][0]["status"], "updates_itself", "{looked}");
+        assert_eq!(looked["results"][0]["status"], "nothing_to_update", "{looked}");
+        let said = String::from_utf8(person.crowbar(&["vendor-apps", act, "figma"]).stdout).unwrap();
+        assert!(
+            said.contains("figma is a website, so there is nothing to update."),
+            "{said}"
+        );
     }
     person.json(&["vendor-apps", "install", "figma"]);
 
@@ -445,4 +451,130 @@ fn a_web_app_with_no_browser_for_it_or_an_address_that_is_none_says_so_and_start
         person.refused(args);
     }
     assert!(!person.home("opened").exists());
+}
+
+#[test]
+fn a_thread_opens_a_web_app_only_in_a_browser_that_gives_it_a_profile_of_its_own() {
+    let person = Person::new("web-thread");
+    let opened_by = |thread: Option<&str>| {
+        let mut command = person.command(&["web-app", "https://example.org/"]);
+        command.envs(thread.map(|thread| ("CROWBAR_THREAD_ID", thread)));
+        let out = command.output().unwrap();
+        let opened = fs::read_to_string(person.home("opened")).ok();
+        if opened.is_some() {
+            fs::remove_file(person.home("opened")).unwrap();
+        }
+        assert_eq!(out.status.success(), opened.is_some());
+        opened.and_then(|opened| opened.lines().next().map(str::to_string))
+    };
+    person.browser("vivaldi-stable");
+    person.default_browser("vivaldi-stable");
+    assert_eq!(opened_by(None).as_deref(), Some("vivaldi-stable"));
+    assert_eq!(opened_by(Some("")).as_deref(), Some("vivaldi-stable"));
+    assert_eq!(opened_by(Some("t-1")), None);
+    person.browser("microsoft-edge");
+    assert_eq!(opened_by(None).as_deref(), Some("vivaldi-stable"));
+    assert_eq!(opened_by(Some("t-1")).as_deref(), Some("microsoft-edge"));
+}
+
+#[test]
+fn a_file_that_was_there_before_a_website_was_added_is_there_after_it_is_removed() {
+    let person = Person::new("web-in-the-way");
+    let picture = person.picture();
+    let args = [
+        "vendor-apps",
+        "add-website",
+        "notes.example.org",
+        "--name",
+        "Notes",
+        "--icon",
+        &picture,
+    ];
+    for there in [
+        format!("{RECIPES}/website-notes.example.org.svg"),
+        format!("{ICONS}/website-notes.example.org-2.png"),
+    ] {
+        let path = person.home(&there);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "mine").unwrap();
+    }
+    let before = person.files();
+    let name = person.json(&args)["name"].as_str().unwrap().to_string();
+    assert_eq!(name, "website-notes.example.org-3");
+    person.json(&["vendor-apps", "remove", &name]);
+    assert_eq!(person.files(), before);
+}
+
+#[test]
+fn a_recipe_s_address_is_one_a_browser_opens_as_it_is_written() {
+    let person = Person::new("web-recipe");
+    let save = |address: &str| {
+        let recipe = json!({"description": "Notes", "app": {"name": "Notes"}, "web": {"address": address}});
+        let input = json!({"name": "notes", "recipe": recipe}).to_string();
+        let out = person.crowbar(&["vendor-apps", "save", "--input", &input]);
+        (out.status.success(), String::from_utf8(out.stderr).unwrap())
+    };
+    for (address, why) in [
+        ("https://[foo]/", "invalid IPv6 address"),
+        ("https://example.org:99999/", "invalid port"),
+        ("https://[::]/", "no host"),
+        ("https://Example.org", "a browser writes it https://example.org/"),
+    ] {
+        let (is_saved, said) = save(address);
+        assert!(!is_saved && said.contains(why), "{address}: {said}");
+    }
+    for address in ["https://[2001:db8::1]:8443/a", "https://example.org/"] {
+        let (is_saved, said) = save(address);
+        assert!(is_saved, "{address}: {said}");
+    }
+}
+
+#[test]
+fn a_website_s_host_is_always_told_by_its_end_and_never_by_what_comes_before_that() {
+    let person = Person::new("web-long-host");
+    let picture = person.picture();
+    let host = format!("accounts.google.com.{}evil.example", "a.".repeat(40));
+    let add = [
+        "vendor-apps",
+        "add-website",
+        &host,
+        "--name",
+        "Google",
+        "--icon",
+        &picture,
+    ];
+    let done = person.json(&add);
+    let name = done["name"].as_str().unwrap();
+    assert!(name.ends_with(".evil.example"), "{name}");
+    let said = person.listed(name)["description"].as_str().unwrap().to_string();
+    assert!(
+        said.starts_with("Website at \u{2026}") && said.ends_with(".evil.example"),
+        "{said}"
+    );
+    assert!(said.chars().count() <= 80);
+    assert!(
+        person
+            .refused(&["vendor-apps", "add-website", "https://[::]/"])
+            .contains("isn't a website's address")
+    );
+}
+
+#[test]
+fn an_icon_whose_drawing_breaks_is_refused_and_never_ends_the_command() {
+    let person = Person::new("web-broken-icon");
+    let picture = person.home("broken.svg");
+    let svg =
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1e-30 1e-30"><path stroke="red" d="M0 0L9 9"/></svg>"#;
+    fs::write(&picture, svg).unwrap();
+    let args = [
+        "vendor-apps",
+        "add-website",
+        "notes.example.org",
+        "--name",
+        "Notes",
+        "--icon",
+    ];
+    let out = person.crowbar(&[&args[..], &[picture.to_str().unwrap()]].concat());
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success() && said.contains("can't be the icon"), "{said}");
 }

@@ -59,11 +59,14 @@ impl Reader for Online {
             .call()
             .map_err(|e| in_words(&e))?;
         let code = response.status().as_u16();
-        let location = response.headers().get("location").and_then(|to| to.to_str().ok());
+        let header = |name: &str| response.headers().get(name).and_then(|said| said.to_str().ok());
+        let location = header("location");
+        let kind = header("content-type").unwrap_or_default().to_string();
         match (code, location) {
             (301 | 302 | 303 | 307 | 308, Some(location)) => {
                 return Ok(Answer {
                     location: Some(location.to_string()),
+                    kind,
                     body: Vec::new(),
                 });
             }
@@ -77,7 +80,11 @@ impl Reader for Online {
             .take(most + 1)
             .read_to_end(&mut body)
             .map_err(|_| "Its answer broke off.".to_string())?;
-        Ok(Answer { location: None, body })
+        Ok(Answer {
+            location: None,
+            kind,
+            body,
+        })
     }
 }
 
@@ -387,9 +394,9 @@ mod tests {
             let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
             let got = Online::through(DefaultResolver::default(), false).get(&url, "*/*", 4, Duration::from_secs(5));
             assert_eq!(came.load(Ordering::SeqCst), 1);
-            got.map(|answer| (answer.location, String::from_utf8(answer.body).unwrap()))
+            got.map(|answer| (answer.location, answer.kind, String::from_utf8(answer.body).unwrap()))
         };
-        let body = |body: &str| Ok((None, body.to_string()));
+        let body = |body: &str| Ok((None, String::new(), body.to_string()));
         assert_eq!(get("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabc"), body("abc"));
         assert_eq!(
             get("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabcdefgh"),
@@ -397,7 +404,11 @@ mod tests {
         );
         assert_eq!(
             get("HTTP/1.1 302 Found\r\nLocation: /next\r\nConnection: close\r\n\r\n"),
-            Ok((Some("/next".into()), String::new()))
+            Ok((Some("/next".into()), String::new(), String::new()))
+        );
+        assert_eq!(
+            get("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\na"),
+            Ok((None, "text/html".into(), "a".into()))
         );
         let not_found = "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n";
         assert_eq!(get(not_found), Err("It answered with HTTP status 404.".into()));

@@ -215,8 +215,8 @@ conventions:
        and the person's own in `~/.config/crowbaros/recipes`, plus any
        installed app whose recipe is missing or refused), with its name for people, group,
        maker, launcher entry, installed status and reported version
-       (`crowbar vendor-apps list`). The JSON answer for forty apps is under
-       24,000 bytes, which every harness gives its Model whole when an action
+       (`crowbar vendor-apps list`). The JSON answer leaves out what
+       an app has none of, and for forty-five apps is under 24,000 bytes, which every harness gives its Model whole when an action
        succeeds. A test holds it there.
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
        vendor app's recipe details, what people are told about it, TOML source,
@@ -1879,8 +1879,8 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   `crowbar_actions::vendor_apps`.
 
 - **Web apps.** `apps::check_address` says which address may be written to a
-  launcher entry, and `apps::site` what a Chromium browser puts of it in the app
-  ID of the window. `apps::matches_app_id` compares two of those by their sites, so
+  launcher entry, by the parser that reads what a person types, and `apps::site`
+  what a Chromium browser puts of it in the app ID of the window. `apps::matches_app_id` compares two of those by their sites, so
   a web app's window belongs to its entry in any browser and profile, and
   `apps::web_app_host` names the site where only the window is known. An entry with
   no icon of its own names `apps::WEBSITE_ICON`, for which the shell and Studio
@@ -1889,7 +1889,10 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   action, which becomes the browser through `apps::open_web_app`. Five browsers
   built on Chromium are known by the program and launcher entry they share a name
   with: Chromium, Google Chrome, Brave, Microsoft Edge and Vivaldi. An unknown one
-  as the default means Chromium.
+  as the default means Chromium. For a thread Vivaldi is left out: only the other
+  four have a start script that gives a thread a profile of its own, and a test
+  holds that list to
+  [`thread-profile.sh`](../../base/desktop/thread-profile.sh).
 
 ## Parity rules (extending for new pages and apps)
 

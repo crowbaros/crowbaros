@@ -1,4 +1,4 @@
-use crowbar_actions::apps::{MAX_ICON_SOURCE_EDGE, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, draw_icon_at, is_plain_svg};
+use crowbar_actions::apps::{MAX_ICON_SOURCE_EDGE, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, draw_icon_at};
 use crowbar_actions::vendor_apps::catalog::CatalogApp;
 use image::{ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
 use std::io::Cursor;
@@ -17,8 +17,6 @@ pub(super) fn from_site(bytes: &[u8]) -> Option<Vec<u8>> {
         draw_icon_at(bytes, false, EDGE)
     } else if bytes.starts_with(ICO) {
         draw_icon_at(&largest_of(bytes)?, false, EDGE)
-    } else if bytes.len() as u64 <= MAX_SVG_ICON_BYTES && is_plain_svg(bytes) {
-        draw_icon_at(bytes, true, EDGE)
     } else {
         None
     }?;

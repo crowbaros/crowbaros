@@ -508,9 +508,11 @@ address = "https://discord.com/app"
 
 - **The address** starts with `https://` and is ASCII, at most 1,024 bytes,
   written as a browser writes it. It holds no space, control character or any of
-  `` " ` $ \ < > | ^ { } ``, no user name, no `%` that begins no percent code, and
-  no `.` or `..` in its path. So nothing in it but `%` needs an escape in a
-  launcher entry.
+  `` " ` $ \ < > | ^ { } ``, no user name and no `%` that begins no percent code.
+  So nothing in it but `%` needs an escape in a launcher entry. One that a browser
+  would change, such as `https://example.org` with no `/` after it, is refused,
+  and the refusal gives it as the browser writes it. `app.homepage` keeps the same
+  rule.
 - **Installing it** writes `~/.local/share/applications/<name>.desktop` and one
   icon, and the record that lets it be removed. The entry runs
   `crowbar web-app "<address>"`, which opens the default browser when that is
@@ -518,7 +520,8 @@ address = "https://discord.com/app"
 - **The icon** is the file beside the recipe. Where there is none, the website is
   read for its own ([how](#what-is-read-from-a-website)). An icon with `app.plate`
   is put on its light plate, since the launcher and the dock have none.
-- **Updates.** There is nothing to update, and `update` and `check` say so.
+- **Updates.** There is nothing to update. `update` and `check` pass it over, and
+  say so of one they are given by name.
 - **Removing it** takes the entry, the icon and the record, and a recipe of the
   person's own with its icon, which holds nothing else. The browser keeps the
   site's data and sign-in, and the command says so.
@@ -532,9 +535,12 @@ address cannot hold is percent-encoded. `http://` is refused.
 
 The recipe is saved among the person's own, named for the host:
 `website-calendar.google.com`, and `website-calendar.google.com-2` for a second
-page there. A person's launcher entry takes the place of the system's of the same
-name, and `website-` keeps an address such as `https://chromium/` from taking the
-place of an installed app. The description is `Website at calendar.google.com`.
+page there. Where any file that an app of that name would write or remove is there
+already, the next number is taken. A person's launcher entry takes the place of
+the system's of the same name, and `website-` keeps an address such as
+`https://chromium/` from taking the place of an installed app. The description is `Website at calendar.google.com`,
+since the name can be the site's own words. A host too long for it loses its
+beginning, never its end, which says whose it is.
 The recipe is written with the app's files, once nothing can stop the install, so
 a failure, or a stop partway, leaves none.
 
@@ -550,6 +556,7 @@ With `--name` and `--icon`, nothing. Otherwise its page, once:
   run. Each request goes only to a host whose every address is on the public
   internet. One on a private network, on this machine or in the same IPv6 network
   as this machine is not read. Its app takes its name from the address.
+- **What.** Only an answer whose type is HTML is read as a page.
 - **How much.** 512 KiB of the page, 256 KiB of its manifest, 1 MiB for each icon
   and at most 6 icons, within 45 seconds.
 - **The name** is the first of these with 1 to 40 characters and none that is
@@ -557,12 +564,15 @@ With `--name` and `--icon`, nothing. Otherwise its page, once:
   `apple-mobile-web-app-title`, `og:site_name` and the shortest part of the title.
   Else it comes from the host: `calendar.google.com` is Google Calendar.
 - **The icon** is the largest one the manifest or the page names, one made to be
-  cut to a shape last, then `/favicon.ico`. A PNG, an ICO or an SVG is told by its
-  bytes. An SVG of nothing but up to 1,000 plain shapes is drawn, and no other:
-  one with dashes, filters or masks, or whose outlines and layers would take long
-  to draw, gives way to the next icon. With none that can be used, the entry names
-  `applications-internet`, and CrowbarOS draws its symbol for a website.
-  What is kept is a PNG drawn here, 256 pixels a side.
+  cut to a shape last, then `/favicon.ico`. A PNG or an ICO is told by its bytes,
+  and nothing else is drawn. A site's SVG is passed over, since one of a hundred
+  bytes can take minutes to draw, and only drawing it would tell. A site that has
+  one nearly always has a PNG or an ICO too. With none that can be
+  used, the entry names `applications-internet`, and CrowbarOS draws its symbol
+  for a website. What is kept is a PNG drawn here, 256 pixels a side.
+- **An icon given with `--icon`**, or beside a recipe, may be an SVG. Its drawing
+  has no limit of time, so give none that you do not trust. One that breaks the
+  drawing is refused.
 - **A page that is not its own.** A website often leads to a sign-in page, or to
   another owner's site. Nothing is taken from such a page. A page is its own when
   one of the two hosts is below the other, as `www.example.org` is below

@@ -140,8 +140,20 @@ impl Home {
         let Some(dir) = beneath::dir(&self.home, &recipes_folder(), false)? else {
             return Ok(());
         };
-        for extension in ["toml", "svg", "png"] {
-            dir.remove_file(format!("{name}.{extension}").as_ref())?;
+        let recipe = format!("{name}.toml");
+        if dir
+            .kind(recipe.as_ref())
+            .is_some_and(|kind| kind != beneath::Kind::File)
+        {
+            return Err(format!(
+                "{} is not a file of its own, so it is left as it is",
+                self.show(&self.recipes().join(recipe))
+            ));
+        }
+        for file in [recipe, format!("{name}.svg"), format!("{name}.png")] {
+            if dir.kind(file.as_ref()) == Some(beneath::Kind::File) {
+                dir.remove_file(file.as_ref())?;
+            }
         }
         Ok(())
     }
@@ -567,6 +579,27 @@ mod tests {
         assert_eq!(home.recipes(), Path::new("/home/alex/.config/crowbaros/recipes"));
         assert_eq!(home.show(&home.bin().join("codex")), "~/.local/bin/codex");
         assert_eq!(home.show(Path::new("/usr/share")), "/usr/share");
+    }
+
+    #[test]
+    fn a_recipe_is_removed_with_its_icons_and_a_link_in_the_place_of_one_stays() {
+        let dir = TempDir::new().unwrap();
+        let home = Home::at(dir.path());
+        let theirs = dir.path().join("theirs");
+        fs::write(&theirs, "theirs").unwrap();
+        fs::create_dir_all(home.recipes()).unwrap();
+        let at = |file: &str| home.recipes().join(file);
+        for file in ["notes.toml", "notes.png"] {
+            fs::write(at(file), "ours").unwrap();
+        }
+        for link in ["notes.svg", "linked.toml"] {
+            std::os::unix::fs::symlink(&theirs, at(link)).unwrap();
+        }
+        home.remove_recipe("notes").unwrap();
+        assert!(!at("notes.toml").exists() && !at("notes.png").exists());
+        assert!(at("notes.svg").is_symlink());
+        assert!(home.remove_recipe("linked").unwrap_err().contains("is left as it is"));
+        assert!(at("linked.toml").is_symlink());
     }
 
     #[test]

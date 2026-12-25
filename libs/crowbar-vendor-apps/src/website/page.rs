@@ -48,11 +48,14 @@ impl Page {
             let Some(source) = text(icon, "src").and_then(|src| at.join(&src).ok()) else {
                 continue;
             };
+            if is_svg(text(icon, "type").as_deref(), &source) {
+                continue;
+            }
             let purpose = text(icon, "purpose").unwrap_or_else(|| "any".into());
             let has = |word: &str| purpose.split_ascii_whitespace().any(|named| named == word);
             if has("any") || has("maskable") {
                 self.icons.push(Icon {
-                    edge: edge(text(icon, "sizes").as_deref(), &source, PLAIN_ICON_EDGE),
+                    edge: edge(text(icon, "sizes").as_deref(), PLAIN_ICON_EDGE),
                     at: source,
                     is_cut_to_a_shape: !has("any"),
                 });
@@ -65,15 +68,16 @@ fn text(of: &Value, key: &str) -> Option<String> {
     of.get(key)?.as_str().map(str::to_string)
 }
 
-fn edge(sizes: Option<&str>, at: &Url, otherwise: u32) -> u32 {
-    let sizes = sizes.unwrap_or_default().to_ascii_lowercase();
-    let is_any = sizes.split_ascii_whitespace().any(|size| size == "any");
-    if is_any || at.path().ends_with(".svg") {
-        return DRAWN_EDGE;
-    }
+fn is_svg(kind: Option<&str>, at: &Url) -> bool {
+    kind.is_some_and(|kind| kind.to_ascii_lowercase().contains("svg"))
+        || at.path().to_ascii_lowercase().ends_with(".svg")
+}
+
+fn edge(sizes: Option<&str>, otherwise: u32) -> u32 {
+    let sizes = sizes.unwrap_or_default();
     sizes
         .split_ascii_whitespace()
-        .filter_map(|size| size.split('x').next()?.parse().ok())
+        .filter_map(|size| size.split(['x', 'X']).next()?.parse().ok())
         .max()
         .unwrap_or(otherwise)
 }
@@ -100,6 +104,7 @@ pub(super) fn read(at: &Url, html: &str) -> Page {
                     .get("name")
                     .or_else(|| tag.get("property"))
                     .unwrap_or_default()
+                    .to_ascii_lowercase()
                     .as_str()
                 {
                     "application-name" => 0,
@@ -135,9 +140,9 @@ pub(super) fn read(at: &Url, html: &str) -> Page {
         } else {
             continue;
         };
-        if page.icons.len() < MOST_ICONS_READ {
+        if page.icons.len() < MOST_ICONS_READ && !is_svg(link.get("type").as_deref(), &at) {
             page.icons.push(Icon {
-                edge: edge(link.get("sizes").as_deref(), &at, otherwise),
+                edge: edge(link.get("sizes").as_deref(), otherwise),
                 at,
                 is_cut_to_a_shape: false,
             });

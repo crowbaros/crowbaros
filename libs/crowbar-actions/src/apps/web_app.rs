@@ -2,36 +2,41 @@
 
 use super::{FolderApps, check_address, current_locale, is_executable};
 use crate::error::ActionError;
+use crate::root_helper::thread_id_from_env;
 use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
-fn chromium_browsers() -> [Command; 5] {
-    [
+fn chromium_browsers(is_thread: bool) -> Vec<Command> {
+    let mut browsers = vec![
         Command::new("chromium"),
         Command::new("google-chrome"),
         Command::new("brave-browser"),
         Command::new("microsoft-edge"),
-        Command::new("vivaldi-stable"),
-    ]
+    ];
+    if !is_thread {
+        browsers.push(Command::new("vivaldi-stable"));
+    }
+    browsers
 }
 
-fn browser_for_web_apps(default: Option<&str>, runs: impl Fn(&str) -> bool) -> Option<Command> {
+fn browser_for_web_apps(is_thread: bool, default: Option<&str>, runs: impl Fn(&str) -> bool) -> Option<Command> {
     let is_there = |browser: &Command| browser.get_program().to_str().is_some_and(&runs);
     let is_default = |browser: &Command| {
         default
             .and_then(|id| id.strip_suffix(".desktop"))
             .is_some_and(|name| browser.get_program() == OsStr::new(name))
     };
-    let mut installed: Vec<Command> = chromium_browsers().into_iter().filter(is_there).collect();
+    let mut installed: Vec<Command> = chromium_browsers(is_thread).into_iter().filter(is_there).collect();
     let chosen = installed.iter().position(is_default).unwrap_or_default();
     (chosen < installed.len()).then(|| installed.swap_remove(chosen))
 }
 
 /// Opens the web app at `address` in a window of its own, in place of this
 /// process: in the person's default browser when that is built on Chromium,
-/// and otherwise in Chromium, or in the next such browser that is installed.
-/// It returns only when it cannot.
+/// and otherwise in Chromium, or in the next such browser that is installed. For
+/// a thread it takes only a browser that gives the thread a profile of its own,
+/// never one with the person's sign-ins. It returns only when it cannot.
 pub fn open_web_app(address: &str) -> ActionError {
     if let Err(refused) = check_address(address) {
         return ActionError::invalid_input(refused);
@@ -41,10 +46,14 @@ pub fn open_web_app(address: &str) -> ActionError {
         Ok(apps) => apps.browser(&path, &current_locale()).ok(),
         Err(unseen) => return unseen,
     };
-    let Some(mut browser) = browser_for_web_apps(default.as_ref().map(|entry| entry.id.as_str()), is_executable) else {
-        return ActionError::unavailable(
-            "No browser that opens web apps is installed. Install Chromium from Software.",
-        );
+    let is_thread = thread_id_from_env().is_some();
+    let default = default.as_ref().map(|entry| entry.id.as_str());
+    let Some(mut browser) = browser_for_web_apps(is_thread, default, is_executable) else {
+        return ActionError::unavailable(if is_thread {
+            "No browser that opens web apps in a profile of a thread's own is installed. Install Chromium from Software."
+        } else {
+            "No browser that opens web apps is installed. Install Chromium from Software."
+        });
     };
     let failed = browser.arg(format!("--app={address}")).exec();
     let name = browser.get_program().display();
@@ -54,20 +63,59 @@ pub fn open_web_app(address: &str) -> ActionError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vendor_apps::recipe::Places;
     use proptest::prelude::*;
+
+    const THREAD_PROFILE: &str = include_str!("../../../../base/desktop/thread-profile.sh");
+
+    #[test]
+    fn a_thread_is_given_the_browsers_whose_settings_its_start_script_keeps_it_from_and_no_other() {
+        let (_, persons) = THREAD_PROFILE.split_once("for persons in ").unwrap();
+        let (persons, _) = persons.split_once("; do").unwrap();
+        let kept: Vec<&str> = persons
+            .split('"')
+            .filter_map(|word| word.strip_prefix("$config/"))
+            .collect();
+        let recipes = Places {
+            person: "/nonexistent".into(),
+            shipped: concat!(env!("CARGO_MANIFEST_DIR"), "/recipes").into(),
+        };
+        let has_a_profile_for_threads = |browser: &str| match recipes.find(browser).unwrap() {
+            Some(found) => {
+                let recipe = found.download().unwrap();
+                let folders = recipe.remove.as_ref().map_or(&[][..], |removal| &removal.keeps[..]);
+                let mut settings = folders.iter().filter_map(|folder| folder.strip_prefix(".config/"));
+                recipe.start.is_some() && settings.any(|folder| kept.contains(&folder))
+            }
+            None => kept.contains(&browser),
+        };
+        let programs = |is_thread: bool| -> Vec<String> {
+            let browsers = chromium_browsers(is_thread);
+            browsers
+                .iter()
+                .map(|browser| browser.get_program().to_str().unwrap().to_string())
+                .collect()
+        };
+        let mut separated = programs(false);
+        separated.retain(|browser| has_a_profile_for_threads(browser));
+        assert_eq!(programs(true), separated);
+        assert_eq!(separated.len(), kept.len(), "{kept:?}");
+    }
 
     proptest! {
         #[test]
         fn a_web_app_opens_in_the_default_browser_where_that_is_built_on_chromium_and_else_in_the_first_installed(
             there in prop::collection::btree_set(0usize..5, 0..5),
             default in prop::option::of(0usize..7),
+            is_thread in any::<bool>(),
         ) {
             let known = ["chromium", "google-chrome", "brave-browser", "microsoft-edge", "vivaldi-stable", "firefox", "zen"];
             let installed: Vec<&str> = there.iter().map(|at| known[*at]).collect();
             let default = default.map(|at| known[at]);
             let entry = default.map(|name| format!("{name}.desktop"));
-            let chosen = browser_for_web_apps(entry.as_deref(), |name| installed.contains(&name));
-            let wanted = default.filter(|name| installed.contains(name)).or(installed.first().copied());
+            let chosen = browser_for_web_apps(is_thread, entry.as_deref(), |name| installed.contains(&name));
+            let usable: Vec<&str> = installed.iter().copied().filter(|name| !(is_thread && *name == "vivaldi-stable")).collect();
+            let wanted = default.filter(|name| usable.contains(name)).or(usable.first().copied());
             prop_assert_eq!(chosen.as_ref().and_then(|browser| browser.get_program().to_str()), wanted);
         }
     }

@@ -5,7 +5,6 @@ use crowbar_protocol::launcher::ICON_EDGE;
 use crowbar_ui::render_image_from_rgba;
 use gpui::{App, Asset, ImageCacheError, RenderImage};
 use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -31,8 +30,7 @@ async fn drawn(name: String) -> Result<Arc<RenderImage>, ImageCacheError> {
 
 fn drawn_within(limit: Duration, draw: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     let began = Instant::now();
-    let pixels = catch_unwind(AssertUnwindSafe(draw)).ok().flatten();
-    pixels.filter(|_| began.elapsed() <= limit)
+    draw().filter(|_| began.elapsed() <= limit)
 }
 
 #[cfg(test)]
@@ -40,10 +38,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_icon_that_is_slow_to_draw_or_breaks_the_drawing_is_none() {
+    fn an_icon_that_is_slow_to_draw_is_none() {
         let soon = Duration::from_secs(60);
         assert_eq!(drawn_within(soon, || Some(vec![1])), Some(vec![1]));
-        assert_eq!(drawn_within(soon, || panic!("broken")), None);
         assert_eq!(drawn_within(Duration::ZERO, || Some(vec![1])), None);
     }
 }

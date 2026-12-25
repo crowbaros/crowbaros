@@ -18,6 +18,7 @@ const ICON_FOLDER: &str = "hicolor/256x256/apps";
 const NAMED_FOR_A_WEBSITE: &str = "website-";
 const MOST_AT_ONE_HOST: usize = 99;
 const LONGEST_HOST: usize = 53;
+const LONGEST_SHOWN_HOST: usize = 69;
 
 pub(super) fn install(
     cx: &Context,
@@ -97,7 +98,7 @@ fn put_in_place(
         journal.commit(&mut record)
     };
     put().map_err(ActionError::io)?;
-    let title = &found.entry.app.name;
+    let title = label(cx, name);
     out.out_line(&format!("{title} opens in a window of its own and is in the launcher."));
     Ok(VendorAppInstallResult {
         name: name.clone(),
@@ -198,12 +199,7 @@ pub(crate) fn add_website(
 }
 
 fn description(host: &str) -> String {
-    let long = format!("Website at {host}");
-    if long.chars().count() <= 80 {
-        long
-    } else {
-        "Website".into()
-    }
+    format!("Website at {}", website::end_of_host(host, LONGEST_SHOWN_HOST))
 }
 
 fn free_name(cx: &Context, host: &str) -> Result<String, ActionError> {
@@ -214,10 +210,15 @@ fn free_name(cx: &Context, host: &str) -> Result<String, ActionError> {
     let from = plain.len().saturating_sub(LONGEST_HOST);
     let plain = format!("{NAMED_FOR_A_WEBSITE}{}", plain[from..].trim_matches(['.', '-']));
     let is_free = |name: &String| {
-        cx.places.file(name).is_none()
-            && is_nothing(&cx.home.recipes().join(format!("{name}.png")))
-            && is_nothing(&cx.home.app(name))
-            && is_nothing(&cx.home.applications().join(format!("{name}.desktop")))
+        let recipe = |extension: &str| cx.home.recipes().join(format!("{name}.{extension}"));
+        let its_own = [
+            recipe("svg"),
+            recipe("png"),
+            cx.home.app(name),
+            cx.home.applications().join(format!("{name}.desktop")),
+            cx.home.icons().join(ICON_FOLDER).join(format!("{name}.png")),
+        ];
+        cx.places.file(name).is_none() && !journal::kept(&cx.home, name) && its_own.iter().all(|path| is_nothing(path))
     };
     std::iter::once(plain.clone())
         .chain((2..=MOST_AT_ONE_HOST).map(|nth| format!("{plain}-{nth}")))
@@ -238,23 +239,49 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tempfile::TempDir;
 
-    #[test]
-    fn nothing_of_a_website_is_written_before_the_install_is_said_to_begin_and_can_no_longer_be_stopped() {
-        let dir = TempDir::new().unwrap();
-        let picture = dir.path().join("icon.svg");
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
-        std::fs::write(&picture, svg).unwrap();
+    fn context(dir: &TempDir) -> Context {
         let home = Home::at(dir.path());
-        let recipes = home.recipes();
-        let cx = Context {
+        Context {
             places: Places {
-                person: recipes.clone(),
+                person: home.recipes(),
                 shipped: dir.path().join("shipped"),
             },
             home,
             arch: "x86_64",
             musl: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_name_is_free_only_where_nothing_an_app_of_it_would_write_or_remove_is_there() {
+        for there in [
+            ".config/crowbaros/recipes/website-a.example.toml",
+            ".config/crowbaros/recipes/website-a.example.svg",
+            ".config/crowbaros/recipes/website-a.example.png",
+            "shipped/website-a.example.toml",
+            ".local/share/crowbaros/apps/website-a.example/x",
+            ".local/share/crowbaros/apps/.journal-website-a.example.json",
+            ".local/share/applications/website-a.example.desktop",
+            ".local/share/icons/hicolor/256x256/apps/website-a.example.png",
+        ] {
+            let dir = TempDir::new().unwrap();
+            let cx = context(&dir);
+            assert_eq!(free_name(&cx, "a.example").unwrap(), "website-a.example");
+            let path = dir.path().join(there);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "mine").unwrap();
+            assert_eq!(free_name(&cx, "a.example").unwrap(), "website-a.example-2", "{there}");
+        }
+    }
+
+    #[test]
+    fn nothing_of_a_website_is_written_before_the_install_is_said_to_begin_and_can_no_longer_be_stopped() {
+        let dir = TempDir::new().unwrap();
+        let cx = context(&dir);
+        let recipes = cx.home.recipes();
+        let picture = dir.path().join("icon.svg");
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#;
+        std::fs::write(&picture, svg).unwrap();
         let args = VendorAppsAddWebsiteArgs {
             address: "notes.example.org".into(),
             name: Some("Notes".into()),

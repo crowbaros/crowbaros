@@ -21,7 +21,17 @@ const ICON_BYTES: u64 = 1 << 20;
 
 pub(crate) struct Answer {
     pub(crate) location: Option<String>,
+    pub(crate) kind: String,
     pub(crate) body: Vec<u8>,
+}
+
+impl Answer {
+    fn is_page(&self) -> bool {
+        let kind = self.kind.split(';').next().unwrap_or_default().trim();
+        ["text/html", "application/xhtml+xml"]
+            .iter()
+            .any(|page| kind.eq_ignore_ascii_case(page))
+    }
 }
 
 pub(crate) trait Reader {
@@ -115,8 +125,8 @@ pub(crate) fn look_up(reader: &dyn Reader, address: &str) -> Found {
         PAGE_BYTES,
         page_patience(),
     ) {
-        Ok((at, body)) if is_its_own(&asked, &at) => {
-            let mut page = page::read(&at, &String::from_utf8_lossy(&body));
+        Ok((at, answer)) if is_its_own(&asked, &at) && answer.is_page() => {
+            let mut page = page::read(&at, &String::from_utf8_lossy(&answer.body));
             if let Some(manifest) = page.manifest.take() {
                 page.add_manifest(&manifest, read_manifest(reader, &manifest));
             }
@@ -145,31 +155,25 @@ fn part_patience() -> Duration {
     Duration::from_secs(8)
 }
 
-fn follow(
-    reader: &dyn Reader,
-    from: &Url,
-    accept: &str,
-    most: u64,
-    within: Duration,
-) -> Result<(Url, Vec<u8>), String> {
+fn follow(reader: &dyn Reader, from: &Url, accept: &str, most: u64, within: Duration) -> Result<(Url, Answer), String> {
     let mut at = from.clone();
     for _ in 0..=MOST_REDIRECTS {
         if at.scheme() != "https" || !at.username().is_empty() || at.password().is_some() {
             return Err("It leads to an address that isn't https.".into());
         }
         let answer = reader.get(&at, accept, most, within)?;
-        match answer.location {
+        match &answer.location {
             Some(location) => {
-                at = at.join(&location).map_err(|_| "It leads to no address.".to_string())?;
+                at = at.join(location).map_err(|_| "It leads to no address.".to_string())?;
             }
-            None => return Ok((at, answer.body)),
+            None => return Ok((at, answer)),
         }
     }
     Err("It leads from one address to the next without end.".into())
 }
 
 fn whole(reader: &dyn Reader, from: &Url, accept: &str, most: u64) -> Option<Vec<u8>> {
-    let (_, body) = follow(reader, from, accept, most, part_patience()).ok()?;
+    let (_, Answer { body, .. }) = follow(reader, from, accept, most, part_patience()).ok()?;
     (body.len() as u64 <= most).then_some(body)
 }
 
@@ -189,7 +193,7 @@ fn first_icon(reader: &dyn Reader, mut icons: Vec<page::Icon>, favicon: Option<U
     tried.extend(favicon.filter(|favicon| !tried.contains(favicon)));
     tried
         .iter()
-        .find_map(|at| icon::from_site(&whole(reader, at, "image/png,image/svg+xml,image/x-icon", ICON_BYTES)?))
+        .find_map(|at| icon::from_site(&whole(reader, at, "image/png,image/x-icon", ICON_BYTES)?))
 }
 
 const SIGN_IN: &[&str] = &["accounts", "auth", "login", "signin", "sso"];
@@ -226,6 +230,14 @@ fn usable_name(name: &str) -> Option<String> {
     is_shown_whole.then_some(name)
 }
 
+pub(crate) fn end_of_host(host: &str, most: usize) -> String {
+    let before = host.chars().count().saturating_sub(most);
+    if before == 0 {
+        return host.to_string();
+    }
+    std::iter::once('…').chain(host.chars().skip(before + 1)).collect()
+}
+
 fn name_of_host(asked: &Url) -> String {
     let host = asked.host_str().unwrap_or_default();
     let is_plain = matches!(asked.host(), Some(Host::Domain(_))) && !host.contains("xn--");
@@ -243,5 +255,5 @@ fn name_of_host(asked: &Url) -> String {
     } else {
         String::new()
     };
-    usable_name(&App::named_for(&words).name).unwrap_or_else(|| host.chars().take(40).collect())
+    usable_name(&App::named_for(&words).name).unwrap_or_else(|| end_of_host(host, 40))
 }
