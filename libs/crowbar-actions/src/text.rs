@@ -18,3 +18,37 @@ pub fn printable(text: &str) -> String {
         })
         .collect()
 }
+
+/// A size as a person reads it: `504 MB`, `12 KB`, `310 bytes`.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} bytes");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 999.5 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if value < 9.95 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_shown_as_a_person_reads_it() {
+        assert_eq!(size(310), "310 bytes");
+        assert_eq!(size(12_400), "12 KB");
+        assert_eq!(size(1_500), "1.5 KB");
+        assert_eq!(size(504_000_000), "504 MB");
+        assert_eq!(size(999_999), "1.0 MB");
+        assert_eq!(size(2_300_000_000), "2.3 GB");
+    }
+}

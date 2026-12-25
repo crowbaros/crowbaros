@@ -428,6 +428,39 @@ impl StandInUpdate {
 }
 
 #[test]
+fn an_install_marks_what_it_was_asked_for_as_chosen_and_a_mark_that_fails_does_not_fail_it() {
+    let act = ResolvedAct::Software(SoftwareAct::Install {
+        packages: vec!["tree".into(), "nss".into()],
+        sync: false,
+    });
+    let words = |command: &str| -> Vec<String> { command.split(' ').map(str::to_string).collect() };
+    assert_eq!(
+        act.commands(),
+        [
+            ("/usr/bin/xbps-install".to_string(), words("-y -- tree nss")),
+            ("/usr/bin/xbps-pkgdb".to_string(), words("-m manual -- tree nss")),
+        ]
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let stand_in = |name: &str, program: &str| {
+        let link = dir.path().join(name);
+        std::os::unix::fs::symlink(program, &link).unwrap();
+        (link.to_string_lossy().into_owned(), Vec::new())
+    };
+    let good = stand_in("xbps-install", "/bin/true");
+    let bad = stand_in("not-installed", "/bin/false");
+    let mark = stand_in("xbps-pkgdb", "/bin/false");
+    let runs = |install: &(String, Vec<String>)| {
+        run_root_act_within(&act, &[install.clone(), mark.clone()], &|| false, &mut |_, _| {}, None)
+    };
+    assert_eq!(
+        runs(&good).unwrap(),
+        serde_json::json!({ "action": "install", "packages": ["tree", "nss"], "exit_code": 0 })
+    );
+    assert!(runs(&bad).unwrap_err().1.contains("not-installed exited with"));
+}
+
+#[test]
 fn an_update_installs_everything_whether_or_not_xbps_itself_has_an_update() {
     for (version, xbps_said) in [
         ("1.0_1", "xbps-2.0_1: updated successfully."),

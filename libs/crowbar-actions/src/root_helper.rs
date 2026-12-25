@@ -845,7 +845,10 @@ mod tests {
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
             framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
             let _request: RootRequest = framed.read_frame_before(deadline).unwrap();
-            let offered = RootReply::YourTurn { restart: Vec::new() };
+            let offered = RootReply::YourTurn {
+                restart: Vec::new(),
+                packages: Vec::new(),
+            };
             framed.write_frame_before(&offered, deadline).unwrap();
             framed.read_frame_bytes_before(deadline).is_err()
         });

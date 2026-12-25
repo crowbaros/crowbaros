@@ -64,6 +64,8 @@ pub(super) struct CoreAct {
     pub(super) copy: String,
 }
 
+pub(super) const XBPS_PKGDB: &str = "/usr/bin/xbps-pkgdb";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SoftwareAct {
     Install { packages: Vec<String>, sync: bool },
@@ -118,7 +120,11 @@ impl ResolvedAct {
                 args.push(if *sync { "-Sy".into() } else { "-y".into() });
                 args.push("--".into());
                 args.extend(packages.iter().cloned());
-                ("/usr/bin/xbps-install", args)
+                let chosen = ["-m", "manual", "--"].map(String::from).into_iter();
+                return vec![
+                    ("/usr/bin/xbps-install".into(), args),
+                    (XBPS_PKGDB.into(), chosen.chain(packages.iter().cloned()).collect()),
+                ];
             }
             Self::Command { program, args, .. } => return vec![(program.clone(), args.clone())],
             Self::Software(SoftwareAct::Remove { packages }) => {

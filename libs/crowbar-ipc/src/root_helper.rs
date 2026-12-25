@@ -404,6 +404,9 @@ pub enum RootReply {
         /// Why the machine has to restart as things are now, for a caller that
         /// never hears how the update ended.
         restart: Vec<RestartReason>,
+        /// The unused packages the ask showed. The caller answers which of
+        /// them an app uses.
+        packages: Vec<String>,
     },
     Ok {
         result: Value,
@@ -752,6 +755,7 @@ mod tests {
             },
             RootReply::YourTurn {
                 restart: vec![RestartReason::Kernel],
+                packages: vec!["libmid".into()],
             },
             RootReply::Ok {
                 result: json!({"snapshots": [], "pending": null}),
@@ -1087,6 +1091,7 @@ mod tests {
             rows: vec![
                 ActRow::machine("Packages", package),
                 ActRow::machine("Command", format!("/usr/bin/xbps-install -y -- {package}")),
+                ActRow::machine("Then", format!("/usr/bin/xbps-pkgdb -m manual -- {package}")),
             ],
         };
         let restart = ActWords {
@@ -1126,6 +1131,7 @@ mod tests {
                         ActRow::machine("For", "spotify"),
                         ActRow::machine("Packages", "nss"),
                         ActRow::machine("Command", "/usr/bin/xbps-install -y -- nss"),
+                        ActRow::machine("Then", "/usr/bin/xbps-pkgdb -m manual -- nss"),
                     ],
                 },
                 ActWords {

@@ -316,12 +316,17 @@ mod tests {
     fn a_turn_is_answered_with_what_stays_and_nothing_else() {
         let (ours, mut helper) = pair();
         states_version(&mut helper, PROTOCOL_VERSION);
-        write_frame(&mut helper, &json!({ "reply": "your_turn", "restart": ["kernel"] })).unwrap();
+        write_frame(
+            &mut helper,
+            &json!({ "reply": "your_turn", "restart": ["kernel"], "packages": ["nss"] }),
+        )
+        .unwrap();
         let mut exchange = Exchange::begin(ours, &install(), soon()).unwrap();
         assert_eq!(
             exchange.next_reply().unwrap(),
             RootReply::YourTurn {
-                restart: vec![RestartReason::Kernel]
+                restart: vec![RestartReason::Kernel],
+                packages: vec!["nss".into()],
             }
         );
         let turn = UpdateTurn::GoOn {

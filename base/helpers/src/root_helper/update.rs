@@ -17,6 +17,8 @@ use crowbar_ipc::root_helper::{
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+pub(super) type TakeTurn<'a> = &'a mut dyn FnMut(Vec<RestartReason>, Vec<String>) -> Result<BTreeSet<String>, String>;
+
 const FREE_SECONDS_TRIED: u64 = 60;
 const SNAPSHOT_SENTENCE: &str =
     "A read-only snapshot of the system files. Your home is not in it. If it cannot be made, nothing is updated.";
@@ -136,7 +138,7 @@ impl UpdatePlan {
         caller_closed: &dyn Fn() -> bool,
         backend: &dyn Backend,
         emit: &mut dyn FnMut(RootReply),
-        take_turn: &mut dyn FnMut(Vec<RestartReason>) -> Option<BTreeSet<String>>,
+        take_turn: TakeTurn<'_>,
     ) -> (RootReply, String) {
         let mut answer = UpdateAnswer::default();
         if let Some(snapshot) = &self.snapshot {
@@ -202,10 +204,16 @@ impl UpdatePlan {
         }
         if answer.system.as_ref().is_some_and(|system| system.ok)
             && let Some(clean_up) = &self.clean_up
-            && let Some(keep) = take_turn(backend.restart_reasons())
-            && !caller_closed()
         {
-            answer.clean_up = Some(clean_up.run(&keep, backend, emit));
+            let turn = take_turn(backend.restart_reasons(), clean_up.goes.names_of_packages());
+            answer.clean_up = Some(match turn {
+                Ok(_) if caller_closed() => CleanedUp::none("The caller went.".into()),
+                Ok(keep) => clean_up.run(&keep, backend, emit),
+                Err(why) => {
+                    emit(ended(UpdateStep::CleanUp, None, Some(&why)));
+                    CleanedUp::none(why)
+                }
+            });
         }
         answer.restart = backend.restart_reasons();
         let outcome = outcome(&answer);

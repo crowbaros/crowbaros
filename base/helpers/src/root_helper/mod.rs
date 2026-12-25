@@ -297,12 +297,17 @@ struct SystemTools {
     root: PathBuf,
 }
 
-fn printed(program: &str, output: io::Result<Output>) -> Result<String, String> {
+const XBPS_FOUND_NOTHING: i32 = 2;
+
+fn printed(program: &str, output: io::Result<Output>) -> Result<Option<String>, String> {
     let output = output.map_err(|e| format!("{program} did not start: {e}"))?;
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        return Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()));
     }
     let said = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() == Some(XBPS_FOUND_NOTHING) && said.trim().is_empty() {
+        return Ok(None);
+    }
     Err(format!("{program} ({}): {}", output.status, said.trim()))
 }
 
@@ -319,13 +324,14 @@ impl SystemTools {
 }
 
 impl Tools for SystemTools {
-    fn query(&self, args: &[&str]) -> Result<String, String> {
+    fn query(&self, args: &[&str]) -> Result<Option<String>, String> {
         printed("xbps-query", self.in_root(Command::new("/usr/bin/xbps-query"), args))
     }
 
     fn would_remove(&self, packages: &[&str]) -> Result<String, String> {
         let args = [&["-n", "--"], packages].concat();
-        printed("xbps-remove", self.in_root(Command::new("/usr/bin/xbps-remove"), &args))
+        let printed = printed("xbps-remove", self.in_root(Command::new("/usr/bin/xbps-remove"), &args))?;
+        printed.ok_or_else(|| "xbps-remove found none of them".to_string())
     }
 
     fn run(

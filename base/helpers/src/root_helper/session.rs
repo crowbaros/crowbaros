@@ -2,7 +2,7 @@ use super::acts::{ResolvedAct, against_the_system, refused_before_ask, sanitize_
 use super::exec::run_approved_plan;
 use super::fulcrum::{AskOutcome, ask_fulcrum_waiting_for_thread, is_protocol_refusal};
 use super::plan::ResolvedPlan;
-use super::update::UpdatePlan;
+use super::update::{TakeTurn, UpdatePlan};
 use super::{
     AtomicSlot, AuditEvent, Backend, MAX_BATCH_ACTS, MAX_FULCRUM_ACT_BYTES, MAX_FULCRUM_FRAME, MAX_THREAD_ACTS,
     REPLY_TIMEOUT, REQUEST_TIMEOUT, result_value,
@@ -15,12 +15,10 @@ use crowbar_ipc::peer::PeerCred;
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
     AskAct, AskRefusal, CallerIdentity, CleanUpRequest, FulcrumAskRequest, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME,
-    PROTOCOL_VERSION, RestartReason, RootAct, RootAction, RootErrorCode, RootReply, RootRequest, UpdateTurn,
-    password_from_frame,
+    PROTOCOL_VERSION, RootAct, RootAction, RootErrorCode, RootReply, RootRequest, UpdateTurn, password_from_frame,
 };
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
 use std::io;
 #[cfg(test)]
 use std::os::unix::net::UnixListener;
@@ -88,7 +86,7 @@ struct CallerLink<'a> {
     /// Sends the caller [`RootReply::Password`] for this exact act, saying
     /// whether the last password was wrong, and takes its answer.
     take_password: &'a mut dyn FnMut(&str, bool) -> Taken,
-    take_turn: &'a mut dyn FnMut(Vec<RestartReason>) -> Option<BTreeSet<String>>,
+    take_turn: TakeTurn<'a>,
 }
 
 /// Answers a read-only query that takes no arguments, with no ask.
@@ -611,7 +609,7 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
     let caller_closed = || probe_stream.as_ref().is_some_and(FramedStream::is_peer_closed);
     let framed = RefCell::new(framed);
     let client_broken = Cell::new(false);
-    let mut emit = |frame: RootReply| {
+    let send = |frame: RootReply| {
         if client_broken.get() || matches!(&frame, RootReply::Output { text, .. } if text.is_empty()) {
             return;
         }
@@ -624,6 +622,7 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
             client_broken.set(true);
         }
     };
+    let mut emit = send;
     let account = backend.person_account();
     let mut take_password = |act: &str, wrong: bool| -> Taken {
         let mut framed = framed.borrow_mut();
@@ -643,18 +642,19 @@ pub(super) fn serve_connection(stream: UnixStream, cred: PeerCred, expected_uid:
             Err(_) => Taken::Gone,
         }
     };
-    let mut take_turn = |restart| {
+    let mut take_turn = |restart, packages| {
+        send(RootReply::YourTurn { restart, packages });
         if client_broken.get() {
-            return None;
+            return Err("The caller went.".to_string());
         }
-        let mut framed = framed.borrow_mut();
-        framed
-            .write_frame_before(&RootReply::YourTurn { restart }, Instant::now() + REPLY_TIMEOUT)
-            .ok()?;
-        let UpdateTurn::GoOn { keep } = framed.read_frame_before(Instant::now() + TURN_TIMEOUT).ok()?;
+        let turn = framed.borrow_mut().read_frame_before(Instant::now() + TURN_TIMEOUT);
+        let UpdateTurn::GoOn { keep } = turn.map_err(|e| match e {
+            FrameError::TimedOut => "The apps were not in place within two hours.".to_string(),
+            e => format!("The caller did not say that the apps are in place: {e}"),
+        })?;
         let keep = CleanUpRequest { keep };
-        keep.check().ok()?;
-        Some(keep.keep.into_iter().collect())
+        keep.check()?;
+        Ok(keep.keep.into_iter().collect())
     };
     let mut link = CallerLink {
         off_desktop,

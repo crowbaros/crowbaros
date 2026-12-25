@@ -910,8 +910,12 @@ that takes no other program's word for who is asking.
   downloads. The root helper alone decides what may go, from files root owns,
   and shows it in the ask. XBPS knows nothing of CrowbarOS's own programs, so
   the root helper looks for each package's programs and libraries by name in
-  `/usr/local` and `/etc`, and keeps a package it finds there. That keeps too
-  much on purpose: a name can be in a file by chance. The apps in the person's
+  `/usr/local`, `/etc` and `/opt`, and keeps a package it finds there. That keeps
+  too much on purpose: a name can be in a file by chance. A package that holds
+  anything found by its place and not by a name, such as firmware, a font, a
+  driver or a plugin, always stays, and so does every package of a kernel that
+  stays. What someone installs by name is marked as chosen, so it is never
+  unused. The apps in the person's
   home are the caller's to read, so the caller names the packages they use. It
   can only add to what stays. Because an app's new release may use other
   packages, the clean-up waits for the caller to put the apps in place and say
@@ -3526,8 +3530,8 @@ the programs a crate starts is
   CrowbarOS drives from outside, keeping who may spell it (`spelled_by`)
   apart from who starts it (`started_by`). Entries with `spelled_by` are held
   wherever a string spells them as a whole word: `xbps-query`,
-  `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
-  `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `mimetype`, `net.connman.iwd`, and `org.bluez`
+  `xbps-install`, `xbps-remove`, `xbps-pkgdb`, and `/var/db/xbps`
+  (`crowbar-actions` and `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `mimetype`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `fc-list` and `fc-scan` (`crowbar-theme`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
   (`crowbar-actions` to read and trim, `base/recorder` to record); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,

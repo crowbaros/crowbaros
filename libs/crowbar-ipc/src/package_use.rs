@@ -7,10 +7,17 @@
 //! system's files and the vendor-app installer in the apps'. Both look here, so
 //! they agree on what a use is.
 //!
+//! Only a package of programs and libraries can be told to be unused that way.
+//! A font, a driver, a plugin or a module of Python's is found by its place, and
+//! no file names it, so a package that holds anything else is never one of them
+//! ([`PackageFiles::is_used_by_name`]).
+//!
 //! A use is the name of one of the package's programs or libraries anywhere in
-//! a file. That finds a library a program links to, one it opens while it runs,
-//! and a program it starts, in a binary and in a script alike. It can find too
-//! much, never too little of those.
+//! a file, whole or in the two halves a compiler can make of a short one. That
+//! finds a library a program links to, one it opens while it runs, and a
+//! program it starts, in a binary and in a script alike. It finds many a name
+//! that is there by chance. It misses a name a program puts together while it
+//! runs.
 
 use crate::root_helper::is_valid_xbps_package_name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +29,21 @@ use std::path::{Path, PathBuf};
 
 const READ_AT_ONCE: usize = 256 * 1024;
 const QUERIES_AT_ONCE: usize = 8;
-const PROGRAM_FOLDERS: [&str; 3] = ["/usr/bin/", "/usr/sbin/", "/usr/libexec/"];
+const PROGRAM_FOLDERS: [&str; 3] = ["/bin/", "/sbin/", "/libexec/"];
+const LIBRARY_FOLDERS: [&str; 3] = ["/usr/lib", "/usr/lib32", "/usr/lib64"];
+const NAMED_IN_PARTS: [&str; 7] = ["fsck.", "git-", "libGLX_", "libnss_", "mkfs.", "mount.", "umount."];
+const FOR_PEOPLE_TO_READ: [&str; 8] = [
+    "/usr/share/bash-completion/",
+    "/usr/share/doc/",
+    "/usr/share/fish/",
+    "/usr/share/info/",
+    "/usr/share/licenses/",
+    "/usr/share/locale/",
+    "/usr/share/man/",
+    "/usr/share/zsh/",
+];
+const FOUND_BY_CHANCE: usize = 3;
+const NEAR: usize = 64;
 
 /// The name and the version of a package from `<name>-<version>`, or `None`
 /// when that is no package's.
@@ -37,12 +58,20 @@ pub fn split_package(identifier: &str) -> Option<(&str, &str)> {
 pub struct PackageFiles {
     paths: BTreeSet<String>,
     names: BTreeSet<String>,
+    is_found_by_place: bool,
+}
+
+#[derive(PartialEq, Eq)]
+enum FoundBy {
+    Name,
+    Place,
+    People,
 }
 
 impl PackageFiles {
     /// Reads what `xbps-query -f` and `xbps-query -p alternatives` print for
-    /// one package. A program also goes by the name of each alternative that
-    /// leads to it: Void's `awk` is a link to `gawk`'s program.
+    /// one package. An alternative is a link to one of its files under another
+    /// name: Void's `awk` is a link to `gawk`'s program.
     pub fn parse(files: &str, alternatives: &str) -> Self {
         let paths: BTreeSet<String> = files
             .lines()
@@ -50,19 +79,37 @@ impl PackageFiles {
             .filter(|path| path.starts_with('/'))
             .map(str::to_string)
             .collect();
-        let names = paths
-            .iter()
-            .filter(|path| is_a_program(path) || is_a_library(path))
-            .map(String::as_str)
-            .chain(alternatives.lines().filter_map(|line| {
-                let (link, target) = line.trim().split_once(":/")?;
-                is_a_program(&format!("/{target}")).then_some(link)
-            }))
-            .map(last_part)
-            .filter(|name| !name.is_empty())
-            .map(str::to_string)
-            .collect();
-        Self { paths, names }
+        let links = alternatives.lines().filter_map(|line| {
+            let (link, target) = line.trim().split_once(":/")?;
+            let folder = target.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let link = if link.starts_with('/') {
+                link.to_string()
+            } else {
+                format!("/{folder}/{link}")
+            };
+            Some([link, format!("/{target}")])
+        });
+        let mut names = BTreeSet::new();
+        let mut is_found_by_place = false;
+        for path in paths.iter().cloned().chain(links.flatten()) {
+            match found_by(&path) {
+                FoundBy::Name => {
+                    names.insert(last_part(&path).to_string());
+                }
+                FoundBy::Place => is_found_by_place = true,
+                FoundBy::People => {}
+            }
+        }
+        Self {
+            paths,
+            names,
+            is_found_by_place,
+        }
+    }
+
+    /// The path of each of its files and links.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.paths.iter().map(String::as_str)
     }
 
     /// Whether the file or link at `path` is the package's own.
@@ -70,39 +117,48 @@ impl PackageFiles {
         self.paths.contains(path)
     }
 
-    /// Whether anything in `folder` is the package's own.
-    pub fn holds_beneath(&self, folder: &str) -> bool {
-        let folder = format!("{}/", folder.trim_end_matches('/'));
-        self.paths
-            .range(folder.clone()..)
-            .next()
-            .is_some_and(|path| path.starts_with(&folder))
+    /// Whether whatever uses the package has to name it. It holds a program or
+    /// a library then, and nothing else but what people read. Of any other
+    /// package it cannot be told that nothing uses it.
+    pub fn is_used_by_name(&self) -> bool {
+        !self.names.is_empty() && !self.is_found_by_place
     }
 }
 
-fn is_a_program(path: &str) -> bool {
-    PROGRAM_FOLDERS.iter().any(|folder| path.starts_with(folder))
-}
-
-fn is_a_library(path: &str) -> bool {
-    path.starts_with("/usr/lib") && last_part(path).contains(".so")
+fn found_by(path: &str) -> FoundBy {
+    let (folder, name) = path.rsplit_once('/').unwrap_or_default();
+    let is_a_program = PROGRAM_FOLDERS.iter().any(|folder| path.contains(folder));
+    let is_a_library = LIBRARY_FOLDERS.contains(&folder) && (name.ends_with(".so") || name.contains(".so."));
+    if is_a_program || is_a_library {
+        if name.is_empty() || NAMED_IN_PARTS.iter().any(|part| name.starts_with(part)) {
+            return FoundBy::Place;
+        }
+        return FoundBy::Name;
+    }
+    if FOR_PEOPLE_TO_READ.iter().any(|folder| path.starts_with(folder)) {
+        return FoundBy::People;
+    }
+    FoundBy::Place
 }
 
 fn last_part(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
-/// Reads the files of each of `packages`, by name. `query` answers what
-/// `xbps-query` prints for the arguments it is given, and is asked for a few
+/// Answers what `xbps-query` prints for the arguments it is given, or `None`
+/// when it finds nothing, which it says of a package with no files and of one
+/// that is not there.
+pub type Query<'a, E> = &'a (dyn Fn(&[&str]) -> Result<Option<String>, E> + Sync);
+
+/// Reads the files of each of `packages`, by name. `query` is asked for a few
 /// packages at a time.
-pub fn read_packages<E: Send>(
-    packages: &[String],
-    query: &(dyn Fn(&[&str]) -> Result<String, E> + Sync),
-) -> Result<BTreeMap<String, PackageFiles>, E> {
+pub fn read_packages<E: Send>(packages: &[String], query: Query<'_, E>) -> Result<BTreeMap<String, PackageFiles>, E> {
     let read = |package: &String| {
         let files = query(&["-f", package])?;
         let alternatives = query(&["-p", "alternatives", package])?;
-        Ok((package.clone(), PackageFiles::parse(&files, &alternatives)))
+        let read = files.zip(alternatives);
+        let files = read.map_or_default(|(files, alternatives)| PackageFiles::parse(&files, &alternatives));
+        Ok((package.clone(), files))
     };
     std::thread::scope(|scope| {
         let parts: Vec<_> = packages
@@ -118,13 +174,14 @@ pub fn read_packages<E: Send>(
 }
 
 /// A search of files for the names of packages, which keeps the packages that
-/// were named. A name of one letter is in almost any file, so it counts as
-/// found from the start.
+/// were named. A name of three letters or fewer is in almost any file, so it
+/// counts as found from the start.
 pub struct UseSearch<'a> {
     packages: Vec<(&'a str, &'a PackageFiles)>,
     is_used: Vec<bool>,
     names: Vec<(&'a [u8], usize)>,
     starts: Vec<u32>,
+    followed: BTreeSet<PathBuf>,
 }
 
 impl<'a> UseSearch<'a> {
@@ -142,14 +199,15 @@ impl<'a> UseSearch<'a> {
             packages,
             names,
             starts: Vec::new(),
+            followed: BTreeSet::new(),
         };
-        let one_letter = search
+        let by_chance = search
             .names
             .iter()
-            .filter(|(name, _)| name.len() == 1)
+            .filter(|(name, _)| name.len() <= FOUND_BY_CHANCE)
             .map(|(_, package)| *package)
             .collect();
-        search.found(one_letter);
+        search.found(by_chance);
         search
     }
 
@@ -168,7 +226,8 @@ impl<'a> UseSearch<'a> {
     pub fn read(&mut self, path: &str, mut file: impl Read) -> io::Result<()> {
         let longest = self.names.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
         let own: Vec<bool> = self.packages.iter().map(|(_, files)| files.holds(path)).collect();
-        let mut bytes = vec![0; READ_AT_ONCE + longest];
+        let carried = longest.max(NEAR + 2 * size_of::<u64>());
+        let mut bytes = vec![0; READ_AT_ONCE + carried];
         let mut len = 0;
         while !self.names.is_empty() {
             match file.read(&mut bytes[len..]) {
@@ -178,7 +237,7 @@ impl<'a> UseSearch<'a> {
                 Err(e) => return Err(e),
             }
             self.scan(&bytes[..len], &own);
-            let kept = len.min(longest.saturating_sub(1));
+            let kept = len.min(carried);
             bytes.copy_within(len - kept..len, 0);
             len = kept;
         }
@@ -187,8 +246,9 @@ impl<'a> UseSearch<'a> {
 
     /// Searches the file at `path`, or every file beneath it when it is a
     /// folder, but for `except`. The paths are those of a system whose root is
-    /// `root`. A link is read as the path it holds and never followed. A path
-    /// that is not there, or went meanwhile, is passed over.
+    /// `root`. A link is read as the path it holds, and then as the file it
+    /// leads to, once for all the links to it. A folder it leads to is not
+    /// searched. A path that is not there, or went meanwhile, is passed over.
     pub fn tree(&mut self, root: &Path, path: &Path, except: &[&str]) -> io::Result<()> {
         let mut left = vec![path.to_path_buf()];
         while let Some(path) = left.pop() {
@@ -200,7 +260,7 @@ impl<'a> UseSearch<'a> {
                 continue;
             }
             let real = root.join(path.strip_prefix("/").unwrap_or(&path));
-            match self.entry(&real, &shown) {
+            match self.entry(root, &real, &shown) {
                 Ok(within) => left.extend(within.into_iter().map(|name| path.join(name))),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(io::Error::new(e.kind(), format!("{shown}: {e}"))),
@@ -209,7 +269,7 @@ impl<'a> UseSearch<'a> {
         Ok(())
     }
 
-    fn entry(&mut self, real: &Path, shown: &str) -> io::Result<Vec<PathBuf>> {
+    fn entry(&mut self, root: &Path, real: &Path, shown: &str) -> io::Result<Vec<PathBuf>> {
         let kind = fs::symlink_metadata(real)?.file_type();
         if kind.is_dir() {
             return fs::read_dir(real)?
@@ -218,14 +278,24 @@ impl<'a> UseSearch<'a> {
         }
         if kind.is_symlink() {
             self.read(shown, fs::read_link(real)?.as_os_str().as_bytes())?;
+            if let Some(file) = leads_to(real)?
+                && self.followed.insert(file.clone())
+            {
+                let shown = file.strip_prefix(root).unwrap_or(&file);
+                self.file(&file, &Path::new("/").join(shown).to_string_lossy())?;
+            }
         } else if kind.is_file() {
-            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(real)?;
-            self.read(shown, file)?;
+            self.file(real, shown)?;
         }
         Ok(Vec::new())
+    }
+
+    fn file(&mut self, real: &Path, shown: &str) -> io::Result<()> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(real)?;
+        self.read(shown, file)
     }
 
     fn scan(&mut self, bytes: &[u8], own: &[bool]) {
@@ -240,7 +310,7 @@ impl<'a> UseSearch<'a> {
             found.extend(
                 self.names[from as usize..to as usize]
                     .iter()
-                    .filter(|(name, package)| !own[*package] && bytes[at..].starts_with(name))
+                    .filter(|(name, package)| !own[*package] && is_named(name, bytes, at))
                     .map(|(_, package)| *package),
             );
         }
@@ -268,6 +338,32 @@ impl<'a> UseSearch<'a> {
     }
 }
 
+fn is_named(name: &[u8], bytes: &[u8], at: usize) -> bool {
+    let rest = &bytes[at..];
+    let half = match name.len() {
+        0..=4 => return rest.starts_with(name),
+        5..=7 => size_of::<u32>(),
+        _ => size_of::<u64>(),
+    };
+    rest.starts_with(&name[..half]) && {
+        let last = &name[name.len() - half..];
+        let around = &bytes[at.saturating_sub(NEAR)..bytes.len().min(at + NEAR + half)];
+        rest.starts_with(name) || around.windows(half).any(|part| part == last)
+    }
+}
+
+fn leads_to(link: &Path) -> io::Result<Option<PathBuf>> {
+    let is_broken = |e: &io::Error| {
+        matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+            || e.raw_os_error() == Some(libc::ELOOP)
+    };
+    let led = fs::canonicalize(link).and_then(|file| Ok(fs::metadata(&file)?.is_file().then_some(file)));
+    match led {
+        Err(e) if is_broken(&e) => Ok(None),
+        led => led,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,14 +387,59 @@ mod tests {
     #[test]
     fn a_package_goes_by_its_programs_its_libraries_and_the_alternatives_that_lead_to_them() {
         let gawk = PackageFiles::parse(
-            "/etc/profile.d/gawk.sh\n/usr/bin/gawk\n/usr/lib/gawk/fork.so\n/usr/share/man/man1/gawk.1\n/usr/lib/libz.so.1 -> /usr/lib/libz.so.1.4\n",
-            "alternatives:\n  awk:\n  \tawk:/usr/bin/gawk\n  \t/usr/bin/nawk:/usr/bin/gawk\n  \tawk.1:/usr/share/man/man1/gawk.1\n",
+            "/usr/bin/gawk\n/usr/lib/llvm/22/bin/clang\n/usr/share/man/man1/gawk.1\n/usr/lib/libz.so.1 -> /usr/lib/libz.so.1.4\n",
+            "alternatives:\n  awk:\n  \tawk:/usr/bin/gawk\n  \t/usr/bin/nawk:/usr/bin/gawk\n  \tawk.1:/usr/share/man/man1/gawk.1\n  \tlibblas.so.3:/usr/lib/libopenblas.so.0\n  \t/usr/bin/psql:/usr/lib/psql17/bin/psql17\n",
         );
-        assert_eq!(gawk.names, named(&["awk", "fork.so", "gawk", "libz.so.1", "nawk"]));
-        assert!(gawk.holds("/usr/lib/libz.so.1") && gawk.holds("/etc/profile.d/gawk.sh"));
-        assert!(!gawk.holds("/usr/lib/libz.so.1.4"));
-        assert!(gawk.holds_beneath("/etc/profile.d") && gawk.holds_beneath("/etc/profile.d/"));
-        assert!(!gawk.holds_beneath("/etc/profile"));
+        let names = [
+            "awk",
+            "clang",
+            "gawk",
+            "libblas.so.3",
+            "libopenblas.so.0",
+            "libz.so.1",
+            "nawk",
+            "psql",
+            "psql17",
+        ];
+        assert_eq!(gawk.names, named(&names));
+        assert!(gawk.is_used_by_name());
+        assert!(gawk.holds("/usr/lib/libz.so.1") && !gawk.holds("/usr/lib/libz.so.1.4"));
+    }
+
+    #[test]
+    fn a_package_with_a_file_that_is_found_by_its_place_or_with_none_to_name_is_not_used_by_name() {
+        let tool = "/usr/bin/tool\n/usr/lib/libtool.so.1\n";
+        let read = "/usr/share/man/man1/tool.1\n/usr/share/doc/tool/README\n/usr/share/locale/nl/LC_MESSAGES/tool.mo\n";
+        assert!(PackageFiles::parse(&format!("{tool}{read}"), "").is_used_by_name());
+        for nothing_to_name in ["", read] {
+            assert!(!PackageFiles::parse(nothing_to_name, "").is_used_by_name());
+        }
+        for by_place in [
+            "/etc/tool.conf",
+            "/usr/bin/fsck.tool",
+            "/usr/bin/git-tool",
+            "/usr/lib/firmware/tool.bin",
+            "/usr/lib/gbm/libtool.so",
+            "/usr/lib/libGLX_tool.so.0",
+            "/usr/lib/libnss_tool.so.2",
+            "/usr/lib/tool.so.d/x",
+            "/usr/share/tool/data",
+            "/var/lib/tool",
+        ] {
+            assert!(
+                !PackageFiles::parse(&format!("{tool}{by_place}\n"), "").is_used_by_name(),
+                "{by_place}"
+            );
+        }
+        for alternative in [
+            "/etc/kernel.d/post-install/20-tool:/usr/libexec/tool",
+            "tool:/etc/sv/tool",
+        ] {
+            assert!(
+                !PackageFiles::parse(tool, alternative).is_used_by_name(),
+                "{alternative}"
+            );
+        }
     }
 
     #[test]
@@ -318,8 +459,9 @@ mod tests {
         let all: Vec<String> = (0..20).map(|n| format!("p{n}")).collect();
         let query = |args: &[&str]| match args {
             ["-f", "p7"] => Err("p7 is broken"),
-            ["-f", name] => Ok(format!("/usr/bin/{name}\n")),
-            ["-p", "alternatives", name] => Ok(format!("  \tlink-{name}:/usr/bin/{name}\n")),
+            ["-f", "p5"] | ["-p", "alternatives", "p6"] => Ok(None),
+            ["-f", name] => Ok(Some(format!("/usr/bin/{name}\n"))),
+            ["-p", "alternatives", name] => Ok(Some(format!("  \tlink-{name}:/usr/bin/{name}\n"))),
             _ => panic!("{args:?}"),
         };
         assert_eq!(read_packages(&all, &query), Err("p7 is broken"));
@@ -327,30 +469,41 @@ mod tests {
         let read = read_packages(&rest, &query).unwrap();
         assert!(read.keys().eq(rest.iter().collect::<BTreeSet<_>>()));
         assert_eq!(read["p3"].names, named(&["link-p3", "p3"]));
+        assert_eq!([&read["p5"], &read["p6"]], [&PackageFiles::default(); 2]);
         assert_eq!(read_packages(&[], &query), Ok(BTreeMap::new()));
     }
 
     #[test]
-    fn a_tree_is_searched_through_its_links_but_not_beyond_them() {
+    fn a_tree_is_searched_with_the_files_its_links_lead_to_and_no_other_folder() {
         let root = tempfile::tempdir().unwrap();
         let at = |path: &str| root.path().join(path);
-        for folder in ["etc/sub", "usr/local/bin", "elsewhere"] {
+        for folder in ["etc/sub", "usr/local/bin", "elsewhere", "srv/app", "usr/bin"] {
             fs::create_dir_all(at(folder)).unwrap();
         }
         fs::write(at("usr/local/bin/program"), b"\x7fELF\0libused.so.1\0").unwrap();
         fs::write(at("etc/ld.so.cache"), "libcached.so.1").unwrap();
-        fs::write(at("etc/sub/own.conf"), "own other").unwrap();
+        fs::write(at("etc/sub/own.conf"), "itself other").unwrap();
         fs::write(at("elsewhere/file"), "beyond").unwrap();
         symlink("/usr/bin/linked", at("etc/link")).unwrap();
         symlink("../elsewhere", at("etc/out")).unwrap();
         symlink("nowhere", at("etc/broken")).unwrap();
+        symlink("round", at("etc/round")).unwrap();
+        symlink("ld.so.cache/x", at("etc/through-a-file")).unwrap();
+        fs::write(at("srv/app/program"), "starts farther").unwrap();
+        fs::write(at("usr/bin/another"), "others").unwrap();
+        for link in ["one", "two"] {
+            symlink("../../../srv/app/program", at("usr/local/bin").join(link)).unwrap();
+        }
+        symlink("../bin/another", at("usr/local/name")).unwrap();
         let all = packages(&[
             ("used", &["/usr/lib/libused.so.1"]),
             ("cached", &["/usr/lib/libcached.so.1"]),
-            ("own", &["/usr/bin/own", "/etc/sub/own.conf"]),
+            ("itself", &["/usr/bin/itself", "/etc/sub/own.conf"]),
             ("other", &["/usr/bin/other"]),
             ("linked", &["/usr/bin/linked"]),
             ("beyond", &["/usr/bin/beyond"]),
+            ("farther", &["/usr/bin/farther"]),
+            ("others", &["/usr/bin/others"]),
         ]);
         let mut search = UseSearch::new(&all);
         for path in ["/usr/local", "/etc", "/not/there"] {
@@ -358,7 +511,7 @@ mod tests {
                 .tree(root.path(), Path::new(path), &["/etc/ld.so.cache"])
                 .unwrap();
         }
-        assert_eq!(search.used(), named(&["linked", "other", "used"]));
+        assert_eq!(search.used(), named(&["farther", "linked", "other", "others", "used"]));
     }
 
     #[test]
@@ -383,11 +536,30 @@ mod tests {
         }
     }
 
+    fn holds_its_halves(text: &str, name: &str) -> bool {
+        let half = match name.len() {
+            0..=4 => return false,
+            5..=7 => 4,
+            _ => 8,
+        };
+        let starts =
+            |part: &str| -> Vec<usize> { (0..text.len()).filter(|at| text[*at..].starts_with(part)).collect() };
+        let (firsts, lasts) = (starts(&name[..half]), starts(&name[name.len() - half..]));
+        firsts
+            .iter()
+            .any(|first| lasts.iter().any(|last| first.abs_diff(*last) <= NEAR))
+    }
+
+    fn some_text() -> impl Strategy<Value = String> {
+        let parts = prop_oneof!["[ab]{1,12}", "z{0,70}"];
+        prop::collection::vec(parts, 0..6).prop_map(|parts| parts.concat())
+    }
+
     proptest! {
         #[test]
-        fn a_package_is_used_exactly_when_a_file_that_is_not_its_own_holds_one_of_its_names(
-            all in prop::collection::btree_map("[p-r]", prop::collection::btree_set("[abc]{1,4}", 1..4), 1..4),
-            files in prop::collection::vec("[abcz]{0,24}", 0..4),
+        fn a_package_is_used_exactly_when_a_file_that_is_not_its_own_holds_one_of_its_names_or_its_two_halves(
+            all in prop::collection::btree_map("[p-r]", prop::collection::btree_set("[ab]{2,12}", 1..4), 1..4),
+            files in prop::collection::vec(some_text(), 0..4),
             owner in prop::option::of("[p-r]"),
             piece in 1..9_usize,
         ) {
@@ -409,9 +581,10 @@ mod tests {
                 .iter()
                 .filter(|(package, names)| {
                     names.iter().any(|name| {
-                        name.len() == 1
+                        name.len() <= FOUND_BY_CHANCE
                             || files.iter().enumerate().any(|(index, text)| {
-                                text.contains(name.as_str()) && !(index == 0 && owner.as_ref() == Some(*package))
+                                (text.contains(name.as_str()) || holds_its_halves(text, name))
+                                    && !(index == 0 && owner.as_ref() == Some(*package))
                             })
                     })
                 })
@@ -422,14 +595,33 @@ mod tests {
     }
 
     #[test]
-    fn a_name_across_two_reads_of_a_large_file_is_found() {
+    fn a_name_across_two_reads_of_a_large_file_is_found_whole_and_in_its_halves() {
         let all = packages(&[("tool", &["/usr/bin/a-long-name"])]);
-        for before in [READ_AT_ONCE - 5, READ_AT_ONCE, READ_AT_ONCE + 5, 3 * READ_AT_ONCE - 1] {
-            let mut text = vec![b'-'; before];
-            text.extend_from_slice(b"a-long-name");
+        let far_apart = ["ong-name".as_bytes(), &[b'-'; NEAR - 8], b"a-long-n"].concat();
+        for name in [&b"a-long-name"[..], &far_apart] {
+            for before in READ_AT_ONCE - far_apart.len()..READ_AT_ONCE + 2 {
+                let mut text = vec![b'-'; before];
+                text.extend_from_slice(name);
+                let mut search = UseSearch::new(&all);
+                search.read("/x", &text[..]).unwrap();
+                assert_eq!(search.used(), named(&["tool"]), "{before}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_a_compiler_put_in_its_instructions_in_two_halves_is_found() {
+        let eight = |half: &[u8]| [b"\x48\xb8", half, b"\x48\x89\x07"].concat();
+        let four = |half: &[u8], at: u8| [b"\x81\x7f", &[at][..], half, b"\x75\x0a"].concat();
+        for (name, code) in [
+            ("dbus-send", [eight(b"dbus-sen"), eight(b"bus-send")].concat()),
+            ("pw-metadata", [eight(b"metadata"), eight(b"pw-metad")].concat()),
+            ("vkpurge", [four(b"vkpu", 0), four(b"urge", 3)].concat()),
+        ] {
+            let all = packages(&[("tool", &[&format!("/usr/bin/{name}")])]);
             let mut search = UseSearch::new(&all);
-            search.read("/x", &text[..]).unwrap();
-            assert_eq!(search.used(), named(&["tool"]), "{before}");
+            search.read("/x", &code[..]).unwrap();
+            assert_eq!(search.used(), named(&["tool"]), "{name}");
         }
     }
 }

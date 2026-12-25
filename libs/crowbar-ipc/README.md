@@ -71,7 +71,8 @@ both, [the layers](../../docs/architecture.md)).
   `NO_LOGIN_UID`), which the root helper reads to tell an act off the desktop.
 - **`package_use`**: Whether a program XBPS knows nothing of uses a Void package.
   `PackageFiles` holds a package's files and the names of its programs and
-  libraries, and `UseSearch` finds those names in other files. The root helper
+  libraries, and says whether whatever uses it has to name it. `UseSearch` finds
+  those names in other files. The root helper
   searches the system's files with it and the vendor-app installer the apps', so
   both decide alike which packages an update may remove.
 - **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`), `SO_PEERPIDFD`

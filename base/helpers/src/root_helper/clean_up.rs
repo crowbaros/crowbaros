@@ -4,17 +4,17 @@
 //! It is worked out twice, for the ask and again once the apps are in place,
 //! and the second time only among what the ask showed.
 
-use crate::boot_kernel::{self, Kernels};
+use crate::boot_kernel;
 use crate::sys;
 use crowbar_ipc::package_use::{PackageFiles, UseSearch, read_packages, split_package};
-use crowbar_ipc::root_helper::{ActRow, ActWords, CleanedUp, OutputStream, SERVICE_DIR};
+use crowbar_ipc::root_helper::{ActRow, ActWords, CleanedUp, OutputStream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-const FOLDERS_OF_OTHER_PROGRAMS: [&str; 2] = ["/usr/local", "/etc"];
+const FOLDERS_OF_OTHER_PROGRAMS: [&str; 3] = ["/usr/local", "/etc", "/opt"];
 const CACHE_OF_EVERY_INSTALLED_LIBRARY: &str = "/etc/ld.so.cache";
 const DOWNLOADS: &str = "var/cache/xbps";
 const LOCK_OF_XBPS: &str = "var/db/xbps/lock";
@@ -55,13 +55,17 @@ impl Leftovers {
         }
     }
 
+    pub(super) fn names_of_packages(&self) -> Vec<String> {
+        self.packages.iter().map(|package| package.name.clone()).collect()
+    }
+
     fn names(&self, package: &str) -> bool {
         self.packages.iter().any(|unused| unused.name == package)
     }
 }
 
 pub(super) trait Tools: Sync {
-    fn query(&self, args: &[&str]) -> Result<String, String>;
+    fn query(&self, args: &[&str]) -> Result<Option<String>, String>;
     fn would_remove(&self, packages: &[&str]) -> Result<String, String>;
     fn run(
         &self,
@@ -77,73 +81,77 @@ pub(super) struct CleanUp<'a> {
 }
 
 impl CleanUp<'_> {
+    fn query(&self, args: &[&str]) -> Result<String, String> {
+        let found = self.tools.query(args)?;
+        found.ok_or_else(|| format!("xbps-query {} found nothing", args.join(" ")))
+    }
+
     pub(super) fn leftovers(&self, keep: &BTreeSet<String>, asked: Option<&Leftovers>) -> Leftovers {
         let mut found = Leftovers::default();
-        let Kernels { old, stay } = match boot_kernel::kernels(self.root) {
-            Ok(kernels) => kernels,
-            Err(e) => {
-                found.problems.push(format!(
-                    "Which kernels are old could not be told, so no kernel and no package was removed: {e}"
-                ));
+        let old =
+            boot_kernel::old_kernels(self.root).map_err(|e| format!("Which kernels are old could not be told: {e}"));
+        let known = old.and_then(|old| Ok((old, self.kernels_of_packages()?)));
+        let (mut old, owners) = match known {
+            Ok(known) => known,
+            Err(why) => {
+                found
+                    .problems
+                    .push(format!("No kernel and no package was removed. {why}"));
                 return found;
             }
         };
-        match self.unused(&stay, keep, asked) {
+        old.retain(|version| asked.is_none_or(|asked| asked.kernels.contains(version)));
+        match self.unused(&old, &owners, keep, asked) {
             Ok(unused) => found.packages = unused,
             Err(why) => found.problems.push(format!(
                 "Which packages nothing uses could not be told, so none was removed: {why}"
             )),
         }
-        match self.kernels_of_packages() {
-            Ok(owners) => {
-                found.kernels = old
-                    .into_iter()
-                    .filter(|version| owners.get(version).is_none_or(|package| found.names(package)))
-                    .filter(|version| asked.is_none_or(|asked| asked.kernels.contains(version)))
-                    .collect();
-            }
-            Err(why) => found.problems.push(format!(
-                "Which kernels a package still holds could not be told, so none was removed: {why}"
-            )),
-        }
+        old.retain(|version| owners.get(version).is_none_or(|package| found.names(package)));
+        found.kernels = old;
         found
     }
 
     fn unused(
         &self,
-        kernels: &BTreeSet<String>,
+        old: &[String],
+        owners: &BTreeMap<String, String>,
         keep: &BTreeSet<String>,
         asked: Option<&Leftovers>,
     ) -> Result<Vec<UnusedPackage>, String> {
-        let not_needed = self.tools.query(&["-O"])?;
+        let not_needed = self.query(&["-O"])?;
         let versions: BTreeMap<&str, &str> = not_needed
             .lines()
             .filter_map(split_package)
-            .filter(|(name, version)| {
-                !keep.contains(*name) && !kernels.contains(*version) && asked.is_none_or(|asked| asked.names(name))
-            })
+            .filter(|(name, _)| !keep.contains(*name) && asked.is_none_or(|asked| asked.names(name)))
             .collect();
         if versions.is_empty() {
             return Ok(Vec::new());
         }
         let names: Vec<String> = versions.keys().map(ToString::to_string).collect();
-        let files = read_packages(&names, &|args: &[&str]| self.tools.query(args))?;
-        let mut used = self.with_a_service_on(&files)?;
+        let mut files = read_packages(&names, &|args: &[&str]| self.tools.query(args))?;
+        let of_old_kernels: BTreeMap<String, &String> = files
+            .iter()
+            .filter_map(|(name, files)| Some((name.clone(), kernel_of(files, old)?)))
+            .collect();
+        files.retain(|name, files| files.is_used_by_name() && !of_old_kernels.contains_key(name));
         let mut search = UseSearch::new(&files);
         for folder in FOLDERS_OF_OTHER_PROGRAMS {
             search
                 .tree(self.root, Path::new(folder), &[CACHE_OF_EVERY_INSTALLED_LIBRARY])
                 .map_err(|e| e.to_string())?;
         }
-        used.extend(search.used());
+        let used = search.used();
+        let unnamed = files.keys().filter(|name| !used.contains(*name));
         let mut goes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for name in names.into_iter().filter(|name| !used.contains(name)) {
-            let needed_by = self.tools.query(&["-X", &name])?;
+        for name in unnamed.chain(of_old_kernels.keys()) {
+            let needed_by = self.query(&["-X", name])?;
             let needed_by = needed_by
                 .lines()
-                .map(|line| split_package(line).map_or(line, |(name, _)| name).to_string())
-                .collect();
-            goes.insert(name, needed_by);
+                .map(|line| split_package(line).map_or(line, |(name, _)| name));
+            let kernels_own = of_old_kernels.get(name).and_then(|version| owners.get(*version));
+            let needed_by = needed_by.chain(kernels_own.map(String::as_str));
+            goes.insert(name.clone(), needed_by.map(str::to_string).collect());
         }
         while let Some(needed) = goes
             .iter()
@@ -164,6 +172,7 @@ impl CleanUp<'_> {
                 let (name, _) = split_package(line.split_whitespace().next()?)?;
                 Some((name, line.split_whitespace().nth_back(1)?.parse().ok()?))
             })
+            .filter(|(name, _)| !of_old_kernels.contains_key(*name))
             .collect();
         Ok(goes
             .into_keys()
@@ -175,31 +184,16 @@ impl CleanUp<'_> {
             .collect())
     }
 
-    fn with_a_service_on(&self, files: &BTreeMap<String, PackageFiles>) -> Result<BTreeSet<String>, String> {
-        let failed = |e: io::Error| format!("{SERVICE_DIR}: {e}");
-        let mut on = Vec::new();
-        for entry in fs::read_dir(self.root.join(SERVICE_DIR.trim_start_matches('/'))).map_err(failed)? {
-            let link = entry.map_err(failed)?.path();
-            let service = fs::read_link(&link).unwrap_or(link);
-            on.extend(service.file_name().map(|name| name.to_string_lossy().into_owned()));
-        }
-        Ok(files
-            .iter()
-            .filter(|(_, files)| on.iter().any(|name| files.holds_beneath(&format!("/etc/sv/{name}"))))
-            .map(|(name, _)| name.clone())
-            .collect())
-    }
-
     fn kernels_of_packages(&self) -> Result<BTreeMap<String, String>, String> {
-        let owned = self.tools.query(&["-o", "/boot/vmlinuz-*"])?;
-        Ok(owned
+        let owner = |line: &str| {
+            let (package, path) = line.split_once(": ")?;
+            let version = path.strip_prefix("/boot/vmlinuz-")?.split_whitespace().next()?;
+            Some((version.to_string(), split_package(package)?.0.to_string()))
+        };
+        self.query(&["-o", "/boot/vmlinuz-*"])?
             .lines()
-            .filter_map(|line| {
-                let (package, path) = line.split_once(": ")?;
-                let version = path.strip_prefix("/boot/vmlinuz-")?.split_whitespace().next()?;
-                Some((version.to_string(), split_package(package)?.0.to_string()))
-            })
-            .collect())
+            .map(|line| owner(line).ok_or_else(|| format!("xbps-query says of a kernel: {line}")))
+            .collect()
     }
 
     pub(super) fn clear(&self, goes: &Leftovers, on_output: &mut dyn FnMut(OutputStream, &str)) -> CleanedUp {
@@ -231,7 +225,7 @@ impl CleanUp<'_> {
         let names = goes.packages.iter().map(|package| package.name.clone());
         let args = ["-y", "--"].map(String::from).into_iter().chain(names).collect();
         let ran = self.tools.run("/usr/bin/xbps-remove", args, on_output);
-        let there = self.tools.query(&["-l"]);
+        let there = self.query(&["-l"]);
         for package in &goes.packages {
             let identifier = format!("{}-{}", package.name, package.version);
             let is_gone = match &there {
@@ -244,10 +238,7 @@ impl CleanUp<'_> {
                 continue;
             }
             done.packages.push(package.name.clone());
-            let leaves_its_kernel = self.has_kernel(&package.version);
-            if !leaves_its_kernel {
-                done.bytes += package.bytes;
-            }
+            done.bytes += package.bytes;
         }
         if let Err(why) = ran {
             done.problems.push(why);
@@ -267,7 +258,7 @@ impl CleanUp<'_> {
         done: &mut CleanedUp,
         on_output: &mut dyn FnMut(OutputStream, &str),
     ) {
-        let old = boot_kernel::kernels(self.root).map_or_default(|kernels| kernels.old);
+        let old = boot_kernel::old_kernels(self.root).unwrap_or_default();
         goes.retain(|(version, _)| old.contains(version));
         if goes.is_empty() {
             return;
@@ -359,6 +350,16 @@ fn kernel_files(version: &str) -> [String; 8] {
         format!("usr/src/kernel-headers-{version}"),
         format!("usr/lib/debug/usr/lib/modules/{version}"),
     ]
+}
+
+fn kernel_of<'a>(package: &PackageFiles, kernels: &'a [String]) -> Option<&'a String> {
+    package.paths().next()?;
+    kernels.iter().find(|version| {
+        let parts = kernel_files(version).map(|part| format!("/{part}"));
+        package
+            .paths()
+            .all(|path| parts.iter().any(|part| Path::new(path).starts_with(part)))
+    })
 }
 
 fn held(path: &Path) -> u64 {

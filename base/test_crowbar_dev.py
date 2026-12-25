@@ -364,6 +364,18 @@ class RestartPartitioningAndSnapshots(unittest.TestCase):
         root = inspect.getsource(crowbar_dev.run_apply_root)
         self.assertLess(root.index("ensure_service_groups()"), root.index("install-desktop.sh"))
 
+    def test_the_packages_it_installs_are_marked_as_chosen(self):
+        with patch.object(crowbar_dev.subprocess, "run") as run:
+            crowbar_dev.install_packages(["tree", "nss"])
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [["xbps-install", "-Sy", "tree", "nss"], ["xbps-pkgdb", "-m", "manual", "tree", "nss"]],
+        )
+        for installs in (crowbar_dev.run_apply_root, crowbar_dev.run_setup_root):
+            source = inspect.getsource(installs)
+            self.assertIn("install_packages(packages)", source)
+            self.assertNotIn("xbps-install", source)
+
     def test_needs_snapshot_only_for_disruptive_or_system_changes(self):
         self.assertFalse(crowbar_dev.needs_snapshot({"crowbaros-shell": "apps/shell"}, ["assets", "skills"]))
         self.assertFalse(crowbar_dev.needs_snapshot({"crowbaros-editor": "apps/editor"}, []))

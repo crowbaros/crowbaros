@@ -6,9 +6,9 @@ use super::clean_up::{StandIn, named};
 use super::{FakeBackend, NOW, PERSON_UID, exchange_pair, patience, person_cred};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    ActRow, ActWords, AppPackages, AskAct, BatchWords, CleanUpRequest, CleanedUp, MAX_REPLY_FRAME, OutputStream,
-    PROTOCOL_VERSION, RestartReason, RootAct, RootErrorCode, RootReply, RootRequest, UpdateAnswer, UpdatePart,
-    UpdateRequest, UpdateStep, UpdateStepState, update_snapshot_label,
+    ActRow, ActWords, AppPackages, AskAct, BatchWords, CleanUpRequest, CleanedUp, MAX_KEPT_PACKAGES, MAX_REPLY_FRAME,
+    OutputStream, PROTOCOL_VERSION, RestartReason, RootAct, RootErrorCode, RootReply, RootRequest, UpdateAnswer,
+    UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, update_snapshot_label,
 };
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
@@ -214,6 +214,7 @@ fn an_update_is_one_ask_and_tells_each_part_as_it_goes() {
                         ActRow::machine("For", "spotify"),
                         ActRow::machine("Packages", "libspotify"),
                         command("Command", "/usr/bin/xbps-install -y -- libspotify"),
+                        command("Then", "/usr/bin/xbps-pkgdb -m manual -- libspotify"),
                     ],
                 },
             ],
@@ -452,7 +453,8 @@ fn an_update_cleans_up_once_the_apps_are_in_place_and_removes_no_more_than_it_as
         [
             step(UpdateStep::System, UpdateStepState::Done, None, None),
             RootReply::YourTurn {
-                restart: vec![RestartReason::Kernel]
+                restart: vec![RestartReason::Kernel],
+                packages: vec!["libone".into(), "libtwo".into()],
             },
             step(UpdateStep::CleanUp, UpdateStepState::Begins, None, None),
             step(UpdateStep::CleanUp, UpdateStepState::Done, None, None),
@@ -472,33 +474,41 @@ type Turn = fn(FramedStream) -> Option<FramedStream>;
 
 #[test]
 fn nothing_is_cleaned_up_unless_the_caller_goes_on() {
-    let garbled: [(&str, Turn); 4] = [
-        ("it goes", |_| None),
-        ("it asks for something else", |mut client| {
+    let garbled: [(&str, &str, Turn); 5] = [
+        ("it goes", "did not say", |_| None),
+        ("it asks for something else", "did not say", |mut client| {
             client
                 .write_frame_before(&json!({ "op": "go_on", "keep": [], "remove": ["nss"] }), patience())
                 .unwrap();
             Some(client)
         }),
-        ("it names what is no package", |client| Some(goes_on(client, &["-R"]))),
-        ("it goes once it said so", |client| {
+        ("it names what is no package", "Invalid XBPS package name", |client| {
+            Some(goes_on(client, &["-R"]))
+        }),
+        ("it names too many", "at most 512", |client| {
+            let many: Vec<String> = (0..=MAX_KEPT_PACKAGES).map(|n| format!("p{n}")).collect();
+            Some(goes_on(client, &many.iter().map(String::as_str).collect::<Vec<_>>()))
+        }),
+        ("it goes once it said so", "", |client| {
             let running = hold_acts();
             drop(goes_on(client, &[]));
             drop(running);
             None
         }),
     ];
-    for (why, turn) in garbled {
+    for (why, said, turn) in garbled {
         let mut backend = person();
         backend.system = Some(aged());
         let frames = frames_with_a_turn(&backend, &[], turn);
         if let Some(RootReply::Ok { .. }) = frames.last() {
-            assert_eq!(answer(&frames).clean_up, None, "{why}");
+            let cleaned = answer(&frames).clean_up.unwrap();
+            assert_eq!(cleaned, CleanedUp::none(cleaned.problems[0].clone()), "{why}");
+            assert!(cleaned.problems[0].contains(said), "{why}: {cleaned:?}");
         }
         let system = backend.system.as_ref().unwrap();
         assert_eq!(system.ran(), [""; 0], "{why}");
         assert!(system.at("var/cache/xbps/mesa-2_1.x86_64.xbps").exists(), "{why}");
-        assert_eq!(backend.events()[0].outcome, "ok", "{why}");
+        assert_eq!(backend.events()[0].outcome, "ok:clean_up_problems=1", "{why}");
     }
 }
 
@@ -523,7 +533,7 @@ fn a_clean_up_that_removes_nothing_says_why() {
     let [why] = cleaned.problems.as_slice() else {
         panic!("one reason: {:?}", cleaned.problems);
     };
-    assert!(why.starts_with("Which kernels are old could not be told"), "{why}");
+    assert!(why.contains("Which kernels are old could not be told"), "{why}");
     assert_eq!(
         cleaned,
         CleanedUp {

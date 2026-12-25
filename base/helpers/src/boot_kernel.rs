@@ -7,7 +7,6 @@
 //! helper runs it after every software act.
 
 use crate::snapshots::boot_version;
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -292,31 +291,19 @@ fn kernels_in(root: &Path) -> io::Result<Vec<String>> {
     Ok(versions)
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Kernels {
-    pub(crate) old: Vec<String>,
-    pub(crate) stay: BTreeSet<String>,
-}
-
-pub(crate) fn kernels(root: &Path) -> io::Result<Kernels> {
+pub(crate) fn old_kernels(root: &Path) -> io::Result<Vec<String>> {
     let there = kernels_in(root)?;
     let running = fs::read_to_string(root.join("proc/sys/kernel/osrelease"))?;
     let running = running.trim();
-    let old = match boots(root)? {
+    match boots(root)? {
         Some((menus, menus_lacks)) if menus_lacks.is_empty() => {
             let nvidia = nvidia_installed(root, &menus)?;
             old_among(&there, running, &menus, &|version| {
                 Ok(lacks(root, version, nvidia)?.is_empty())
-            })?
+            })
         }
-        _ => Vec::new(),
-    };
-    let stay = there
-        .into_iter()
-        .chain([running.to_string()])
-        .filter(|version| !old.contains(version))
-        .collect();
-    Ok(Kernels { old, stay })
+        _ => Ok(Vec::new()),
+    }
 }
 
 fn old_among(
@@ -418,6 +405,7 @@ const HOOK_NOTE: &str = "The boot menu moves to a newer kernel only once the upd
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use std::collections::BTreeSet;
     use tempfile::TempDir;
 
     const MENU_TEXT: &str = "menuentry \"CrowbarOS base (Void Linux, kernel 6.18.9_1)\" {\n    linux $crowbar_path/boot/vmlinuz-6.18.9_1 root=LABEL=crowbaros-root rw nvidia-drm.modeset=1\n    initrd $crowbar_path/boot/initramfs-6.18.9_1.img\n}\n";
@@ -722,7 +710,7 @@ mod tests {
     }
 
     fn old(root: &Root) -> Vec<String> {
-        kernels(root.0.path()).unwrap().old
+        old_kernels(root.0.path()).unwrap()
     }
 
     #[test]
@@ -786,10 +774,10 @@ mod tests {
 
         let unreadable = full();
         fs::write(unreadable.path(MENU), "menuentry {}\n").unwrap();
-        assert!(kernels(unreadable.0.path()).is_err());
+        assert!(old_kernels(unreadable.0.path()).is_err());
         let unknown = full();
         fs::remove_file(unknown.path("proc/sys/kernel/osrelease")).unwrap();
-        assert!(kernels(unknown.0.path()).is_err());
+        assert!(old_kernels(unknown.0.path()).is_err());
     }
 
     proptest! {

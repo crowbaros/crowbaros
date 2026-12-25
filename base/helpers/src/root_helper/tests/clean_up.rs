@@ -25,6 +25,7 @@ pub(in crate::root_helper) struct StandIn {
     root: TempDir,
     packages: Mutex<BTreeMap<String, Package>>,
     refuses_to_remove: bool,
+    hides_the_owners: bool,
     ran: Mutex<Vec<String>>,
 }
 
@@ -36,6 +37,7 @@ impl StandIn {
             root: tempfile::tempdir().unwrap(),
             packages: Mutex::default(),
             refuses_to_remove: false,
+            hides_the_owners: false,
             ran: Mutex::default(),
         };
         for folder in [
@@ -153,19 +155,23 @@ impl StandIn {
 }
 
 impl Tools for StandIn {
-    fn query(&self, args: &[&str]) -> Result<String, String> {
+    fn query(&self, args: &[&str]) -> Result<Option<String>, String> {
         let not_needed = self.not_needed();
         let package = |name: &str| self.packages.lock().unwrap().get(name).cloned().unwrap();
-        Ok(match args {
+        Ok(Some(match args {
             ["-O"] => self.identifiers(|name, _| not_needed.contains(name)),
             ["-l"] => self
                 .identifiers(|_, _| true)
                 .lines()
                 .map(|identifier| format!("ii {identifier}   Something\n"))
                 .collect(),
+            ["-f", name] if package(name).files.is_empty() => return Ok(None),
             ["-f", name] => package(name).files.join("\n"),
             ["-p", "alternatives", name] => package(name).alternatives.join("\n"),
             ["-X", name] => self.identifiers(|_, package| package.needs.iter().any(|need| need == name)),
+            ["-o", "/boot/vmlinuz-*"] if self.hides_the_owners => {
+                return Err("xbps-query (exit status: 1): ERROR".into());
+            }
             ["-o", "/boot/vmlinuz-*"] => self
                 .packages
                 .lock()
@@ -177,7 +183,7 @@ impl Tools for StandIn {
                 })
                 .collect(),
             _ => panic!("no such query: {args:?}"),
-        })
+        }))
     }
 
     fn would_remove(&self, packages: &[&str]) -> Result<String, String> {
@@ -213,9 +219,13 @@ impl Tools for StandIn {
                     return Err("xbps-remove (exit status: 19)".into());
                 }
                 let mut packages = self.packages.lock().unwrap();
-                for package in names.iter().filter_map(|name| packages.get(name)) {
-                    let initramfs = self.at(&format!("boot/initramfs-{}.img", package.version));
-                    if package.files.iter().any(|file| file.starts_with("/boot/vmlinuz-")) && initramfs.exists() {
+                let files = names
+                    .iter()
+                    .filter_map(|name| packages.get(name))
+                    .flat_map(|package| &package.files);
+                for version in files.filter_map(|file| file.strip_prefix("/boot/vmlinuz-")) {
+                    let initramfs = self.at(&format!("boot/initramfs-{version}.img"));
+                    if initramfs.exists() {
                         fs::remove_file(initramfs).unwrap();
                     }
                 }
@@ -223,7 +233,7 @@ impl Tools for StandIn {
             }
             ("/usr/bin/vkpurge", [rm, versions @ ..]) => {
                 assert_eq!(rm, "rm");
-                let owned = self.query(&["-o", "/boot/vmlinuz-*"]).unwrap();
+                let owned = self.query(&["-o", "/boot/vmlinuz-*"]).unwrap().unwrap();
                 let running = fs::read_to_string(self.at("proc/sys/kernel/osrelease")).unwrap();
                 for version in versions {
                     if version != running.trim() && !owned.contains(&format!("/boot/vmlinuz-{version} ")) {
@@ -259,7 +269,7 @@ fn a_library_only_a_crowbaros_program_needs_stays_with_what_it_needs_and_an_unus
     system.package(
         "libunused",
         "1.0_1",
-        &["/usr/lib/libunused.so.1", "/etc/libunused.conf"],
+        &["/usr/lib/libunused.so.1", "/usr/share/doc/libunused/README"],
         &["libbelow"],
         false,
     );
@@ -273,7 +283,6 @@ fn a_library_only_a_crowbaros_program_needs_stays_with_what_it_needs_and_an_unus
     system.write("usr/local/bin/crowbar", "\u{7f}ELF libused.so.1 libc.so.6");
     system.write("etc/sv/crowbar/run", "#!/bin/sh\nawk '{ print }'\n");
     system.write("etc/ld.so.cache", "libunused.so.1 libbelow.so.1 libused.so.1");
-    system.write("etc/libunused.conf", "for libunused.so.1");
 
     let goes = system.leftovers(&[]);
     assert_eq!(packages_in(&goes), named(&["libbelow", "libunused"]));
@@ -293,14 +302,155 @@ fn a_library_only_a_crowbaros_program_needs_stays_with_what_it_needs_and_an_unus
 }
 
 #[test]
-fn a_package_whose_service_is_on_stays_until_it_is_off() {
+fn a_package_goes_only_when_all_it_holds_is_found_by_name() {
     let system = StandIn::new();
-    system.unneeded("daemon", &["/etc/sv/daemond/run", "/usr/share/doc/daemon"]);
-    system.write("etc/sv/daemond/run", "exec daemon");
-    symlink("/etc/sv/daemond", system.at("var/service/daemond")).unwrap();
-    assert!(system.leftovers(&[]).packages.is_empty());
-    fs::remove_file(system.at("var/service/daemond")).unwrap();
-    assert_eq!(packages_in(&system.leftovers(&[])), named(&["daemon"]));
+    let stay: [(&str, &[&str]); 34] = [
+        ("base-minimal", &[]),
+        ("linux", &[]),
+        ("linux-firmware-amd", &["/usr/lib/firmware/amdgpu/dcn_3_5_dmcub.bin"]),
+        ("linux-firmware-intel", &["/usr/lib/firmware/i915/adlp_dmc.bin"]),
+        (
+            "sof-firmware",
+            &["/usr/lib/firmware/intel/sof/sof-tgl.ri", "/usr/bin/sof-logger"],
+        ),
+        ("noto-fonts-ttf", &["/usr/share/fonts/noto/NotoSans-Regular.ttf"]),
+        (
+            "ca-certificates",
+            &[
+                "/usr/share/ca-certificates/mozilla/ISRG_Root_X1.crt",
+                "/usr/bin/update-ca-certificates",
+            ],
+        ),
+        ("tzdata", &["/usr/share/zoneinfo/Europe/Amsterdam", "/usr/bin/tzselect"]),
+        (
+            "shared-mime-info",
+            &[
+                "/usr/share/mime/packages/freedesktop.org.xml",
+                "/usr/bin/update-mime-database",
+            ],
+        ),
+        ("hicolor-icon-theme", &["/usr/share/icons/hicolor/index.theme"]),
+        ("mesa", &["/usr/lib/libgallium-25.so", "/usr/lib/gbm/dri_gbm.so"]),
+        (
+            "mesa-vulkan-radeon",
+            &[
+                "/usr/lib/libvulkan_radeon.so",
+                "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+            ],
+        ),
+        (
+            "mesa-libEGL",
+            &[
+                "/usr/lib/libEGL_mesa.so.0",
+                "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+            ],
+        ),
+        ("mesa-libGL", &["/usr/lib/libGLX_mesa.so.0"]),
+        ("mesa-vaapi", &["/usr/lib/dri/radeonsi_drv_video.so"]),
+        ("mesa-vdpau", &["/usr/lib/vdpau/libvdpau_radeonsi.so"]),
+        (
+            "nvidia-dkms",
+            &["/usr/src/nvidia-620.85.02/dkms.conf", "/usr/lib/modprobe.d/nvidia.conf"],
+        ),
+        (
+            "python3-gobject",
+            &[
+                "/usr/lib/python3.14/site-packages/gi/__init__.py",
+                "/usr/lib/libpyg.so.0",
+            ],
+        ),
+        ("perl-URI", &["/usr/share/perl5/vendor_perl/URI.pm"]),
+        (
+            "gtk4",
+            &["/usr/lib/libgtk-4.so.1", "/usr/lib/girepository-1.0/Gtk-4.0.typelib"],
+        ),
+        (
+            "gst-plugins-base1",
+            &["/usr/bin/gst-play-1.0", "/usr/lib/gstreamer-1.0/libgstplayback.so"],
+        ),
+        (
+            "libpipewire",
+            &[
+                "/usr/lib/libpipewire-0.3.so.0",
+                "/usr/lib/pipewire-0.3/libpipewire-module-access.so",
+            ],
+        ),
+        ("alsa-pipewire", &["/usr/lib/alsa-lib/libasound_module_pcm_pipewire.so"]),
+        (
+            "gdk-pixbuf",
+            &[
+                "/usr/lib/libgdk_pixbuf-2.0.so.0",
+                "/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-gif.so",
+            ],
+        ),
+        (
+            "gvfs",
+            &[
+                "/usr/libexec/gvfsd",
+                "/usr/share/dbus-1/services/org.gtk.vfs.Daemon.service",
+            ],
+        ),
+        (
+            "xdg-desktop-portal-gtk",
+            &[
+                "/usr/libexec/xdg-desktop-portal-gtk",
+                "/usr/share/xdg-desktop-portal/portals/gtk.portal",
+            ],
+        ),
+        (
+            "libwacom",
+            &["/usr/lib/libwacom.so.9", "/usr/lib/udev/rules.d/65-libwacom.rules"],
+        ),
+        ("libsane", &["/usr/lib/libsane.so.1", "/usr/lib/sane/libsane-epson2.so"]),
+        ("nss-mdns", &["/usr/lib/libnss_mdns_minimal.so.2"]),
+        ("ntfs-3g", &["/usr/bin/ntfs-3g", "/usr/bin/mount.ntfs-3g"]),
+        ("dosfstools", &["/usr/bin/fsck.fat", "/usr/bin/mkfs.fat"]),
+        ("pam-u2f", &["/usr/bin/pamu2fcfg", "/usr/lib/security/pam_u2f.so"]),
+        ("daemon", &["/usr/bin/daemond", "/etc/sv/daemond/run"]),
+        (
+            "gsettings-desktop-schemas",
+            &["/usr/share/glib-2.0/schemas/org.gnome.desktop.interface.gschema.xml"],
+        ),
+    ];
+    for (name, files) in stay {
+        system.unneeded(name, files);
+    }
+    system.unneeded(
+        "libplain",
+        &["/usr/lib/libplain.so.1", "/usr/share/licenses/libplain/LICENSE"],
+    );
+    system.unneeded(
+        "plain-tool",
+        &["/usr/bin/plain-tool", "/usr/share/man/man1/plain-tool.1"],
+    );
+    let goes = system.leftovers(&[]);
+    assert_eq!(packages_in(&goes), named(&["libplain", "plain-tool"]));
+    assert!(goes.problems.is_empty());
+}
+
+#[test]
+fn a_package_stays_for_a_use_by_another_name_through_a_link_or_in_opt() {
+    let system = StandIn::new();
+    for folder in ["opt/vendor", "srv"] {
+        fs::create_dir_all(system.at(folder)).unwrap();
+    }
+    for name in ["postgresql", "openblas", "in-opt", "through-a-link", "unused"] {
+        system.unneeded(name, &[&format!("/usr/lib/{name}-17/bin/{name}-real")]);
+    }
+    let alternative = |name: &str, link: &str| {
+        system.packages.lock().unwrap().get_mut(name).unwrap().alternatives = vec![link.into()];
+    };
+    alternative(
+        "postgresql",
+        "  \t/usr/bin/psql:/usr/lib/postgresql-17/bin/postgresql-real",
+    );
+    alternative("openblas", "  \tlibblas.so.3:/usr/lib/libopenblas.so.0");
+    system.write("usr/local/bin/backup", "#!/bin/sh\nexec psql\n");
+    system.write("usr/local/bin/solve", "\u{7f}ELF libblas.so.3");
+    system.write("opt/vendor/app", "in-opt-real");
+    system.write("srv/program", "through-a-link-real");
+    symlink("../../../srv/program", system.at("usr/local/bin/program")).unwrap();
+    assert_eq!(packages_in(&system.leftovers(&[])), named(&["unused"]));
 }
 
 #[test]
@@ -341,11 +491,9 @@ fn what_cannot_be_told_keeps_every_package_and_says_so() {
         }
     };
     let gone = |path: &'static str| move |system: &StandIn| fs::remove_file(system.at(path)).unwrap();
-    let no_services = |system: &StandIn| fs::remove_dir(system.at("var/service")).unwrap();
-    let cases: [(Spoil<'_>, &str, &[&str]); 4] = [
-        (&no_services, "/var/service", &["6.18.60_1"]),
+    let cases: [(Spoil<'_>, &str, &[&str]); 3] = [
         (&closed("usr/local", 0), "/usr/local", &["6.18.60_1"]),
-        (&gone("proc/sys/kernel/osrelease"), "no kernel and no package", &[]),
+        (&gone("proc/sys/kernel/osrelease"), "No kernel and no package", &[]),
         (&gone("boot/grub/crowbar-system.cfg"), "", &[]),
     ];
     for (spoil, why, kernels) in cases {
@@ -354,7 +502,6 @@ fn what_cannot_be_told_keeps_every_package_and_says_so() {
         }
         let system = StandIn::new();
         system.unneeded("nss", &["/usr/lib/libnss3.so"]);
-        system.package("linux6.18", "6.18.60_1", &[], &[], false);
         system.kernel("6.18.60_1");
         system.kernel("6.18.61_1");
         spoil(&system);
@@ -370,6 +517,19 @@ fn what_cannot_be_told_keeps_every_package_and_says_so() {
         assert_eq!(system.clears(&goes).problems, goes.problems);
         closed("usr/local", 0o755)(&system);
     }
+
+    let mut system = StandIn::new();
+    system.unneeded("nss", &["/usr/lib/libnss3.so"]);
+    system.kernel("6.18.60_1");
+    system.kernel("6.18.61_1");
+    system.hides_the_owners = true;
+    let goes = system.leftovers(&[]);
+    assert!(goes.packages.is_empty() && goes.kernels.is_empty());
+    assert!(
+        goes.problems[0].starts_with("No kernel and no package"),
+        "{:?}",
+        goes.problems
+    );
 }
 
 fn kernel_package(system: &StandIn, name: &str, version: &str, is_chosen: bool) {
@@ -385,18 +545,22 @@ fn a_kernel_goes_with_its_package_and_one_that_stays_keeps_its_own() {
     kernel_package(&system, "linux6.12", "6.12.30_1", false);
     kernel_package(&system, "linux6.18", "6.18.70_1", false);
     kernel_package(&system, "linux6.19", "6.19.1_1", true);
-    system.package("linux6.18-headers", "6.18.70_1", &["/usr/src/x"], &[], false);
+    for (name, version) in [("linux6.12-headers", "6.12.30_1"), ("linux6.18-headers", "6.18.70_1")] {
+        let file = format!("/usr/src/kernel-headers-{version}/Makefile");
+        system.write(&file, "0123456789");
+        system.package(name, version, &[&file], &[], false);
+    }
 
     let goes = system.leftovers(&[]);
     assert_eq!(goes.kernels, ["6.12.30_1", "6.18.60_1"]);
-    assert_eq!(packages_in(&goes), named(&["linux6.12"]));
+    assert_eq!(packages_in(&goes), named(&["linux6.12", "linux6.12-headers"]));
     let cleaned = system.clears(&goes);
     assert_eq!(cleaned.kernels, ["6.12.30_1", "6.18.60_1"]);
-    assert_eq!(cleaned.bytes, 6 * 10, "a kernel and its package count once");
+    assert_eq!(cleaned.bytes, 7 * 10, "a kernel and its package count once");
     assert_eq!(
         system.ran(),
         [
-            "/usr/bin/xbps-remove -y -- linux6.12",
+            "/usr/bin/xbps-remove -y -- linux6.12 linux6.12-headers",
             "/usr/bin/vkpurge rm 6.12.30_1 6.18.60_1"
         ]
     );
@@ -413,16 +577,47 @@ fn a_kernel_goes_with_its_package_and_one_that_stays_keeps_its_own() {
     kernel_package(&system, "linux6.12", "6.12.31_1", false);
     let goes = system.clean_up().leftovers(&BTreeSet::new(), Some(&asked));
     let cleaned = system.clears(&goes);
-    assert_eq!(cleaned.packages, ["linux6.12"]);
+    assert!(cleaned.packages.is_empty(), "it is of a kernel no ask showed");
     assert_eq!(cleaned.kernels, ["6.12.30_1"]);
-    assert_eq!(cleaned.bytes, 3 * 10, "what the package leaves behind held nothing yet");
     assert!(system.at("boot/vmlinuz-6.12.31_1").exists(), "no ask showed it");
 
     let system = StandIn::new();
     system.kernel("6.12.30_1");
     system.kernel("6.18.69_1");
     kernel_package(&system, "linux6.12", "6.12.30_1", true);
+    system.package(
+        "linux6.12-headers",
+        "6.12.30_1",
+        &["/usr/src/kernel-headers-6.12.30_1/Makefile"],
+        &[],
+        false,
+    );
     assert_eq!(system.leftovers(&[]), Leftovers::default());
+}
+
+#[test]
+fn a_package_of_a_kernel_that_stays_stays_whatever_its_version_is_called() {
+    let mainline = "6.19.0-rc3_1";
+    for (running, boots) in [(mainline, mainline), ("6.18.70_1", mainline), (mainline, "6.18.70_1")] {
+        let system = StandIn::new();
+        system.kernel(mainline);
+        for version in ["6.18.60_1", "6.18.69_1"] {
+            system.kernel(version);
+        }
+        let holds = |name: &str, files: &[&str]| system.package(name, "6.19rc3_1", files, &[], false);
+        holds("linux-mainline", &[&format!("/boot/vmlinuz-{mainline}")]);
+        holds(
+            "linux-mainline-headers",
+            &[&format!("/usr/src/kernel-headers-{mainline}/Makefile")],
+        );
+        system.runs(running);
+        system.boots(boots);
+        let goes = system.leftovers(&[]);
+        assert!(goes.packages.is_empty(), "{running} {boots}: {goes:?}");
+        assert!(!goes.kernels.contains(&mainline.to_string()));
+        system.clears(&goes);
+        assert!(system.at(&format!("boot/initramfs-{mainline}.img")).exists());
+    }
 }
 
 #[test]
@@ -563,9 +758,12 @@ fn xbps_itself_agrees_on_what_goes() {
     let (root, repo) = (system.root.path().to_str().unwrap(), tempfile::tempdir().unwrap());
     let built = |name: &str, file: &str, more: &[&str]| {
         let tree = repo.path().join(name);
-        let path = tree.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, vec![b'-'; 5000]).unwrap();
+        fs::create_dir_all(&tree).unwrap();
+        if !file.is_empty() {
+            let path = tree.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, vec![b'-'; 5000]).unwrap();
+        }
         let identifier = format!("{name}-1.0_1");
         let output = Command::new("/usr/bin/xbps-create")
             .current_dir(repo.path())
@@ -593,10 +791,20 @@ fn xbps_itself_agrees_on_what_goes() {
             &["--alternatives", "tool:tool:/usr/bin/tool-real"],
         ),
         built("linux6.12", "boot/vmlinuz-6.12.30_1", &["--preserve"]),
+        built("firmware", "usr/lib/firmware/card.bin", &[]),
+        built("metapackage", "", &[]),
     ];
     let archives: Vec<&str> = archives.iter().map(String::as_str).collect();
     runs("/usr/bin/xbps-rindex", &[&["-a"][..], &archives].concat());
-    let names = ["base", "libused", "libunused", "tool", "linux6.12"];
+    let names = [
+        "base",
+        "libused",
+        "libunused",
+        "tool",
+        "linux6.12",
+        "firmware",
+        "metapackage",
+    ];
     let repo_path = repo.path().to_str().unwrap();
     runs(
         "/usr/bin/xbps-install",
@@ -609,6 +817,8 @@ fn xbps_itself_agrees_on_what_goes() {
     system.write("usr/local/bin/crowbar", "libused.so.1");
     system.write("usr/local/bin/script", "#!/bin/sh\nexec tool\n");
     system.write("etc/ld.so.cache", "libunused.so.1 libbelow.so.1");
+    system.write("boot/initramfs-6.12.30_1.img", "0123456789");
+    system.kernel("6.18.69_1");
 
     let tools = SystemTools { root: root.into() };
     let clean_up = CleanUp {
@@ -627,7 +837,7 @@ fn xbps_itself_agrees_on_what_goes() {
         [
             ("libbelow", "1.0_1", 5000),
             ("libunused", "1.0_1", 5000),
-            ("linux6.12", "1.0_1", 5000)
+            ("linux6.12", "1.0_1", 0)
         ]
     );
     let removed = tools.would_remove(&["libused", "libdeep"]);
@@ -643,14 +853,22 @@ fn xbps_itself_agrees_on_what_goes() {
         "/usr/bin/xbps-remove",
         &[&["-r", root, "-y", "--"][..], &names].concat(),
     );
-    let there = tools.query(&["-l"]).unwrap();
+    let there = tools.query(&["-l"]).unwrap().unwrap();
     let there: BTreeSet<&str> = there
         .lines()
         .filter_map(|line| Some(split_package(line.split_whitespace().nth(1)?)?.0))
         .collect();
     assert_eq!(
         there,
-        BTreeSet::from(["base", "libdeep", "libneeded", "libused", "tool"])
+        BTreeSet::from([
+            "base",
+            "firmware",
+            "libdeep",
+            "libneeded",
+            "libused",
+            "metapackage",
+            "tool"
+        ])
     );
     assert!(
         system.at("boot/vmlinuz-6.12.30_1").exists(),

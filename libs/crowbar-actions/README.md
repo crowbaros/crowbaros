@@ -182,7 +182,8 @@ conventions:
        (`crowbar software show <package>`).
      - `software install` (`mutates: true`, `needs_root: true`) — installs one
        or more Void packages through Base's root helper behind Fulcrum's ask
-       (`crowbar software install <pkg>... [--sync true|false]`), streaming
+       (`crowbar software install <pkg>... [--sync true|false]`), marks them as
+       chosen, so that no clean-up takes them for unused, streaming
        XBPS output directly from the root helper to stdout/stderr in human mode
        or returning a typed JSON result in `--json` mode.
      - `software remove` (`mutates: true`, `needs_root: true`) — recursively
@@ -1287,7 +1288,7 @@ is one act for the person's button and the Agent:
    packages XBPS calls unneeded an installed app uses, before the ask and again
    now that the new releases are there, and has those kept. If an app cannot be
    read, every such package stays. `cleaned` in the result says what went, how
-   much it held and what could not be removed.
+   much it held and what could not be removed, also why when no clean-up ran.
 
 When only vendor apps have updates and none needs a Void package, there is no
 ask and no snapshot: an app is in the home, which no snapshot holds.

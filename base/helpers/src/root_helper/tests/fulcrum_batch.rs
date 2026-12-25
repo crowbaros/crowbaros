@@ -41,6 +41,7 @@ fn exact_fulcrum_yes_runs_software_install_and_streams_output() {
                 rows: vec![
                     ActRow::machine("Packages", "ripgrep"),
                     ActRow::machine("Command", "/usr/bin/xbps-install -y -- ripgrep"),
+                    ActRow::machine("Then", "/usr/bin/xbps-pkgdb -m manual -- ripgrep"),
                 ],
             })
         );

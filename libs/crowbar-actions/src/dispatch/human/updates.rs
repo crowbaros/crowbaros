@@ -3,9 +3,10 @@
 use crate::describe::ActionId;
 use crate::job::{JobState, Step, StepName, StepState};
 use crate::software::updates::{
-    CleanedUp, FailedKind, UpdateOutcome, UpdateReport, UpdateResult, Updated, UpdatedKind, UpdatesFound,
-    cleaned_words, listed,
+    CleanedUp, FailedKind, HELD_BY_A_SNAPSHOT, UpdateOutcome, UpdateReport, UpdateResult, Updated, UpdatedKind,
+    UpdatesFound, cleaned_words, listed,
 };
+use crate::text::size;
 use crate::vendor_apps::VendorAppCheckStatus;
 use crowbar_ipc::root_helper::RestartReason;
 use serde_json::Value;
@@ -156,15 +157,14 @@ fn restart(reasons: &[RestartReason]) -> Option<String> {
     (!what.is_empty()).then(|| format!("Restart to use {}: crowbar power restart", listed(&what)))
 }
 
-fn cleaned_up(cleaned: &CleanedUp) -> impl Iterator<Item = String> {
+fn cleaned_up(cleaned: &CleanedUp, has_snapshot: bool) -> impl Iterator<Item = String> {
     let went = cleaned_words(cleaned).map(|what| {
-        let (size, unit) = match cleaned.bytes as f64 / 1e6 {
-            megabytes if megabytes < 1000.0 => (megabytes, "MB"),
-            megabytes => (megabytes / 1000.0, "GB"),
-        };
-        format!(
-            "Cleaned up {size:.1} {unit}: {what}. Files a snapshot still holds free their space once that snapshot goes."
-        )
+        let went = format!("Cleaned up {}: {what}.", size(cleaned.bytes));
+        if has_snapshot {
+            format!("{went} {HELD_BY_A_SNAPSHOT}")
+        } else {
+            went
+        }
     });
     went.into_iter().chain(
         cleaned
@@ -220,7 +220,12 @@ fn finished(result: &UpdateResult, snapshot: Option<&str>) -> String {
             .iter()
             .map(|app| format!("Close and open {app} again to use its new version.")),
     );
-    lines.extend(result.cleaned.iter().flat_map(cleaned_up));
+    lines.extend(
+        result
+            .cleaned
+            .iter()
+            .flat_map(|cleaned| cleaned_up(cleaned, snapshot.is_some())),
+    );
     lines.extend(restart(&result.restart));
     if let Some(label) = snapshot {
         lines.push(format!(

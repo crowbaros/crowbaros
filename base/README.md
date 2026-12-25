@@ -266,10 +266,10 @@ to keep one image.
 - **A package CrowbarOS needs has to be found.** An update of everything also
   removes [packages nothing uses](helpers/README.md#what-an-update-cleans-up).
   It never removes one that `config.json` lists, since the build installs
-  those by name. A package that came only as another's dependency stays while a
-  file in `/usr/local` or `/etc` names one of its programs or libraries. So a
-  package a CrowbarOS program needs and no file names, such as a font, a
-  plugin or a Python module, has to be in `config.json`.
+  those by name. A package that came only as another's dependency goes when it
+  holds only programs and libraries and no file in `/usr/local`, `/etc` or
+  `/opt` names one of them. So a package a CrowbarOS program uses by a name it
+  puts together while it runs has to be in `config.json`.
 - **The compiler stays in the image.** DKMS, the kernel headers, and GCC are
   installed with the driver, so the image is larger by them. They are what a
   kernel update needs to build the module again.

@@ -1,15 +1,17 @@
 use super::ready::ReadyUpdates;
 use super::run::Machine;
 use super::*;
+use crate::describe::ActionId;
+use crate::dispatch::format_human;
 use crate::error::ErrorKind;
 use crate::job::{OnProgress, Progress, StepName, StepState};
 use crate::vendor_apps::*;
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::package_use::PackageFiles;
 use crowbar_ipc::root_helper::{
-    AppPackages, AppPackagesPart, CleanUpRequest, MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode,
-    RootReply, RootRequest, Snapshot, SnapshotInventory, UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep,
-    UpdateStepState,
+    AppPackages, AppPackagesPart, CleanUpRequest, MAX_KEPT_PACKAGES, MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct,
+    RootErrorCode, RootReply, RootRequest, Snapshot, SnapshotInventory, UpdateAnswer, UpdatePart, UpdateRequest,
+    UpdateStep, UpdateStepState,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -239,7 +241,7 @@ enum Says {
     WaitFor(fn(&Job<UpdateResult>) -> bool),
     WaitForThe(&'static str),
     PutsAFolderInTheWay,
-    YourTurn,
+    YourTurn(Vec<&'static str>),
     HangUp,
 }
 
@@ -436,13 +438,16 @@ impl Rig {
                             std::thread::sleep(Duration::from_millis(2));
                         }
                     }
-                    Says::YourTurn => {
+                    Says::YourTurn(packages) => {
                         let offered = RootReply::YourTurn {
                             restart: vec![RestartReason::Kernel],
+                            packages: packages.iter().map(ToString::to_string).collect(),
                         };
                         framed.write_frame_before(&offered, soon).unwrap();
-                        let went = framed.read_frame_before(soon).unwrap();
-                        self.gone_on.lock().unwrap().push(went);
+                        match framed.read_frame_before(soon) {
+                            Ok(went) => self.gone_on.lock().unwrap().push(went),
+                            Err(_) => break,
+                        }
                     }
                     Says::WaitFor(is_so) => {
                         while !UpdateReport::read(&self.jobs).unwrap().job.as_ref().is_some_and(is_so) {
@@ -1003,7 +1008,7 @@ fn cleaned() -> CleanedUp {
 
 fn takes_a_turn() -> [Says; 3] {
     [
-        Says::YourTurn,
+        Says::YourTurn(vec!["libmid", "libnew"]),
         step(UpdateStep::CleanUp, UpdateStepState::Begins),
         Says::WaitFor(|job| job.step(StepName::CleanUp).unwrap().state == StepState::Running),
     ]
@@ -1025,10 +1030,10 @@ fn cleans_up(rig: &mut Rig) {
 fn what_an_app_uses_is_looked_up_before_the_ask_and_again_once_its_new_release_is_in_place() {
     let mut rig = Rig::new();
     rig.vendors.apps = vec![("zoom", Goes::Well, vec![])];
-    rig.vendors.uses = vec!["nss", "libnew"];
+    rig.vendors.uses = vec!["nss", "libnew", "orphaned-by-the-update"];
     rig.unneeded = Mutex::new(VecDeque::from([
         Ok(vec!["libmid", "nss"]),
-        Ok(vec!["libmid", "libnew"]),
+        Ok(vec!["libmid", "libnew", "nss", "orphaned-by-the-update"]),
     ]));
     cleans_up(&mut rig);
     let (report, asked) = rig.update(false);
@@ -1036,7 +1041,7 @@ fn what_an_app_uses_is_looked_up_before_the_ask_and_again_once_its_new_release_i
     assert_eq!(the_update_asked(&asked).clean_up.unwrap().keep, ["nss"]);
     assert_eq!(
         *rig.gone_on.lock().unwrap(),
-        [json!({ "op": "go_on", "keep": ["libnew", "nss"] })]
+        [json!({ "op": "go_on", "keep": ["libnew"] })]
     );
     assert_eq!(
         rig.did(),
@@ -1056,23 +1061,29 @@ fn what_an_app_uses_is_looked_up_before_the_ask_and_again_once_its_new_release_i
 fn what_cannot_be_looked_up_keeps_every_package() {
     let broken = || ActionError::unavailable("xbps-query failed");
     for (apps_unreadable, second, keep) in [
-        (true, Ok(vec!["libmid"]), "libmid nss"),
-        (false, Err(broken()), "libmid nss"),
+        (true, Ok(vec!["libmid"]), "libmid"),
+        (false, Err(broken()), "libmid libnew"),
     ] {
         let mut rig = Rig::new();
         rig.vendors.apps_unreadable = apps_unreadable;
         rig.unneeded = Mutex::new(VecDeque::from([Ok(vec!["libmid", "nss"]), second]));
         cleans_up(&mut rig);
-        rig.update(false).0.unwrap();
+        let report = rig.update(false).0.unwrap();
         let keep: Vec<&str> = keep.split(' ').collect();
         assert_eq!(*rig.gone_on.lock().unwrap(), [json!({ "op": "go_on", "keep": keep })]);
         assert!(rig.jobs.log(JobKind::Update).contains("could not be told"));
+        let problems = &report.result().unwrap().cleaned.as_ref().unwrap().problems;
+        assert!(problems[0].contains("so no package was removed"), "{problems:?}");
     }
 
     let mut rig = Rig::new();
     rig.unneeded = Mutex::new(VecDeque::from([Err(broken())]));
     let (report, asked) = rig.update(false);
-    assert_eq!(report.unwrap().result().unwrap().cleaned, None);
+    let why = "What no package needs could not be told, so nothing was cleaned up: xbps-query failed";
+    assert_eq!(
+        report.unwrap().result().unwrap().cleaned,
+        Some(CleanedUp::none(why.into()))
+    );
     assert_eq!(the_update_asked(&asked).clean_up, None);
     assert!(rig.states().contains(&(StepName::CleanUp, StepState::Skipped)));
 
@@ -1081,6 +1092,63 @@ fn what_cannot_be_looked_up_keeps_every_package() {
     rig.unneeded = Mutex::new(VecDeque::from([Ok(vec!["nss"])]));
     let (_, asked) = rig.update(false);
     assert_eq!(the_update_asked(&asked).clean_up.unwrap().keep, ["nss"]);
+}
+
+#[test]
+fn a_clean_up_that_would_keep_more_than_a_request_can_name_is_not_begun_and_says_so() {
+    let many: Vec<&str> = (0..=MAX_KEPT_PACKAGES).map(|n| &*format!("lib{n}").leak()).collect();
+    let too_many = Some(CleanedUp::none(
+        "More packages would have to stay than one request can name, so nothing was cleaned up.".into(),
+    ));
+
+    let mut rig = Rig::new();
+    rig.vendors.uses = many.clone();
+    rig.unneeded = Mutex::new(VecDeque::from([Ok(many.clone())]));
+    let (report, asked) = rig.update(false);
+    assert_eq!(the_update_asked(&asked).clean_up, None);
+    assert_eq!(report.unwrap().result().unwrap().cleaned, too_many);
+
+    let mut rig = Rig::new();
+    rig.vendors.uses = many.clone();
+    rig.unneeded = Mutex::new(VecDeque::from([Ok(Vec::new()), Ok(many.clone())]));
+    rig.says.pop();
+    rig.says.push(Says::YourTurn(many));
+    let (report, _) = rig.update(false);
+    let report = report.unwrap();
+    let result = report.result().unwrap();
+    assert_eq!(result.outcome, UpdateOutcome::Updated);
+    assert_eq!(result.cleaned, too_many);
+    assert!(rig.gone_on.lock().unwrap().is_empty());
+}
+
+#[test]
+fn what_a_snapshot_holds_is_spoken_of_only_when_one_was_made() {
+    for without_snapshot in [false, true] {
+        let mut rig = Rig::new();
+        rig.unneeded = Mutex::new(VecDeque::from([Ok(vec!["libmid"]), Ok(vec!["libmid"])]));
+        cleans_up(&mut rig);
+        if without_snapshot {
+            rig.says.retain(|said| match said {
+                Says::Word(RootReply::Step { step, .. }) => *step != UpdateStep::Snapshot,
+                Says::WaitFor(_) => false,
+                _ => true,
+            });
+        }
+        let report = rig.update(without_snapshot).0.unwrap();
+        let log = rig.jobs.log(JobKind::Update);
+        assert_eq!(
+            log.contains("free their space once that snapshot goes"),
+            !without_snapshot,
+            "{log}"
+        );
+        assert_eq!(report.result().unwrap().cleaned, Some(cleaned()));
+        let shown = format_human(ActionId::SoftwareProgress, &json!(report));
+        assert!(
+            shown.contains("Cleaned up 1.1 GB: an old kernel, a package nothing used and old downloads."),
+            "{shown}"
+        );
+        assert_eq!(shown.contains("once that snapshot goes"), !without_snapshot, "{shown}");
+    }
 }
 
 #[test]
@@ -1141,7 +1209,7 @@ fn a_restart_the_update_needs_is_kept_before_the_clean_up_beside_one_nobody_answ
         }));
         rig.update(false).0.unwrap();
         rig.says = made_a_snapshot();
-        rig.says.push(Says::YourTurn);
+        rig.says.push(Says::YourTurn(Vec::new()));
         rig.says.push(Says::WaitFor(|job| {
             job.ended_cleaning_up() && job.restart_on_offer() == [RestartReason::GraphicsDriver, RestartReason::Kernel]
         }));

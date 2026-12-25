@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 /// The longest `software progress` waits, in seconds: less than Lever gives an
 /// action.
 pub const MAX_PROGRESS_WAIT: u64 = 150;
+pub(crate) const HELD_BY_A_SNAPSHOT: &str = "Files a snapshot still holds free their space once that snapshot goes.";
 const ANSWER_WITHIN: Duration = Duration::from_secs(150);
 const LIST_AGAIN_FOR: Duration = Duration::from_secs(5);
 

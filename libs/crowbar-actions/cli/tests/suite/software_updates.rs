@@ -48,7 +48,7 @@ impl Machine {
         machine.program(
             "xbps-query",
             "at=$(dirname \"$0\")\ncase \"$1\" in\n  -l) cat \"$at/installed\" ;;\n  -O) cat \"$at/unneeded\" ;;\n  \
-             -f) echo \"/usr/lib/$2.so.2\" ;;\n  -p) ;;\n  *) exit 2 ;;\nesac",
+             -f) [ $2 = metapackage ] && exit 2; echo \"/usr/lib/$2.so.2\" ;;\n  -p) ;;\n  *) exit 2 ;;\nesac",
         );
         fs::write(machine.dir.0.join("bin/unneeded"), "").unwrap();
         machine.program(
@@ -428,7 +428,7 @@ fn an_update_cleans_up_all_but_what_the_apps_use_before_and_after_it() {
     machine.publish_using("good", "2.0", "libnew.so.2");
     fs::write(
         machine.dir.0.join("bin/unneeded"),
-        "libold-1_1\nlibnew-1_1\nlibgone-1_1\n",
+        "libold-1_1\nlibnew-1_1\nlibgone-1_1\nmetapackage-1_1\n",
     )
     .unwrap();
     let (tell, turns) = channel();
@@ -439,7 +439,10 @@ fn an_update_cleans_up_all_but_what_the_apps_use_before_and_after_it() {
             framed,
             &[
                 step(UpdateStep::System, UpdateStepState::Done, None),
-                RootReply::YourTurn { restart: Vec::new() },
+                RootReply::YourTurn {
+                    restart: Vec::new(),
+                    packages: vec!["libgone".into(), "libnew".into()],
+                },
             ],
         );
         let turn: Value = framed
@@ -473,15 +476,12 @@ fn an_update_cleans_up_all_but_what_the_apps_use_before_and_after_it() {
         panic!("the update is one act: {asked:?}");
     };
     assert_eq!(args["clean_up"], json!({ "keep": ["libold"] }));
-    assert_eq!(
-        turns.recv().unwrap(),
-        json!({ "op": "go_on", "keep": ["libnew", "libold"] })
-    );
+    assert_eq!(turns.recv().unwrap(), json!({ "op": "go_on", "keep": ["libnew"] }));
     assert_eq!(machine.version("good"), "good 2.0");
     assert_eq!(report["job"]["result"]["cleaned"]["packages"], json!(["libgone"]));
     let told = String::from_utf8(machine.run(&["software", "progress"]).stdout).unwrap();
     assert!(
-        told.contains("Cleaned up 430.0 MB: an old kernel, a package nothing used and old downloads."),
+        told.contains("Cleaned up 430 MB: an old kernel, a package nothing used and old downloads."),
         "{told}"
     );
     assert!(
@@ -619,7 +619,10 @@ fn an_update_killed_in_its_clean_up_says_what_was_done_and_offers_its_restart() 
         let restart = vec![RestartReason::Kernel];
         let turn = [
             step(UpdateStep::System, UpdateStepState::Done, None),
-            RootReply::YourTurn { restart },
+            RootReply::YourTurn {
+                restart,
+                packages: Vec::new(),
+            },
         ];
         says(framed, &turn);
         let _: Value = framed.read_frame_before(soon).unwrap();

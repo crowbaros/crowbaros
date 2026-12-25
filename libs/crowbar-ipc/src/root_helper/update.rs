@@ -209,6 +209,16 @@ pub struct CleanedUp {
     pub problems: Vec<String>,
 }
 
+impl CleanedUp {
+    /// A clean-up that removed nothing, and why.
+    pub fn none(why: String) -> Self {
+        Self {
+            problems: vec![why],
+            ..Self::default()
+        }
+    }
+}
+
 /// Why the machine has to restart before all of an update is in use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

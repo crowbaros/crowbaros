@@ -53,6 +53,11 @@
             "label": "Command",
             "value": "/usr/bin/xbps-install -y -- nss",
             "machine": true
+          },
+          {
+            "label": "Then",
+            "value": "/usr/bin/xbps-pkgdb -m manual -- nss",
+            "machine": true
           }
         ]
       },

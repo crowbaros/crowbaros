@@ -99,9 +99,9 @@ The decisions settled here:
        `internal`).
      - `{"reply":"step","step":"...","state":"..."}` — where a
        [whole update](#a-whole-update) is. No other act sends it.
-     - `{"reply":"your_turn","restart":[...]}` — the caller of a whole update
-       puts the apps in place, and answers with `{"op":"go_on","keep":[...]}`.
-       No other act sends it.
+     - `{"reply":"your_turn","restart":[...],"packages":[...]}` — the caller of
+       a whole update puts the apps in place, and answers with
+       `{"op":"go_on","keep":[...]}`. No other act sends it.
      - `{"reply":"password","act":"...","account":"...","wrong":false}` —
        the person's own act takes their password (see "Off the desktop"
        below): `act` is the exact act in the words an ask would show, as
@@ -407,9 +407,10 @@ updated, and **Install packages for apps** when they are not.
 4. **Each app's packages**, one `software install` for each app.
 5. **The caller's turn**, when a `clean_up` was asked for and part 3 went well.
    The helper lets go of the act lock, sends `your_turn` and waits up to two
-   hours for `go_on`. A caller that goes or says anything else gets no clean-up.
-   `your_turn` already has the reasons to restart, for a caller that never hears
-   the answer.
+   hours for `go_on`. A caller that goes or says anything else gets no clean-up,
+   and the answer's `clean_up` says why in `problems`. `your_turn` has the unused
+   packages the ask showed, so the caller need answer for no others, and the
+   reasons to restart, for a caller that never hears the answer.
 6. **[The clean-up](#what-an-update-cleans-up)**, with the act lock held again.
 
 A part of 3 or 4 that fails is named in the answer, and the next still runs.
@@ -453,21 +454,50 @@ what the ask showed, so a clean-up removes that or less.
 
 1. XBPS says that it was installed only as a dependency and that nothing
    installed needs it (`xbps-query -O`).
-2. No file under `/usr/local` or `/etc` names one of its programs or libraries,
-   but for its own files and `/etc/ld.so.cache`, which names every installed
-   library. A program also goes by its alternatives' names, as Void's `awk` is
-   a link to `gawk`. A link counts by the path it holds.
-3. No service of its own is on in `/var/service`.
+2. Whatever uses it has to name it: it holds programs or libraries, and
+   nothing else but manuals, licenses, translations and the like. Of any other
+   package it cannot be told that nothing uses it.
+3. No file under `/usr/local`, `/etc` or `/opt` names one of its programs or
+   libraries, but for its own files and `/etc/ld.so.cache`, which names every
+   installed library. A program or a library also goes by its alternatives'
+   names, as Void's `awk` is a link to `gawk`. A link counts by the path it
+   holds and by the file it leads to.
 4. The caller did not name it in `keep`, in the request or in `go_on`.
-5. Its version is not that of a kernel that stays. Removing a kernel's package
-   leaves the kernel, but deletes its initramfs and its NVIDIA modules.
-6. Every package that needs it goes too.
+5. Every package that needs it goes too.
 
-`crowbar_ipc::package_use` has the names and the search, which vendor apps are
-searched with as well. A name found by chance keeps its package, and small tools
-with short names mostly stay for that reason. When any of this cannot be read,
+So these always stay:
+
+| What a package holds | How it is found |
+| --- | --- |
+| Nothing: `linux`, `base-minimal` | It is what keeps the packages it needs |
+| `/usr/lib/firmware`, `/usr/lib/modules`, `/usr/src` | By the kernel and DKMS |
+| `/usr/lib/<folder>/`: Python and Perl modules, typelibs, and the plugins of GStreamer, PipeWire, GTK, GBM, VA-API, VDPAU, PAM | By its folder |
+| `/usr/share`: fonts, icons, time zones, certificates, MIME types, D-Bus and portal files, the lists of Vulkan and EGL drivers | By its folder |
+| `/etc` and `/var`: settings and services | By its folder |
+| `mount.*`, `umount.*`, `fsck.*`, `mkfs.*`, `git-*`, `libnss_*`, `libGLX_*` | By a name put together from parts |
+
+The exception is a package that holds nothing but files of an old kernel that
+goes, such as its image, modules or headers. It goes with that kernel, and
+headers only together with the package that holds the kernel. A package of a
+kernel that stays always stays: removing it would leave the kernel, but delete
+its initramfs and its NVIDIA modules. The helper reads which package owns each
+`/boot/vmlinuz-*` first, and when it cannot, no kernel and no package goes.
+
+`crowbar_ipc::package_use` has these kinds, the names and the search, which
+vendor apps are searched with as well. A compiler can put a short text in a
+program in two halves, so a name's first and last bytes close together count
+too. A name found by chance keeps its package, and one of three letters or
+fewer always counts as found. A name that a program puts together while it runs
+is not found, so a package CrowbarOS uses that way has to be in
+[`config.json`](../README.md). When any of this cannot be read,
 no package goes. `xbps-remove -y -- <names>` removes these packages and no
 others, and XBPS refuses the list when it would break an installed package.
+
+A package someone asked for by name is no dependency: after a `software
+install` the helper marks each package it was given as chosen (`xbps-pkgdb -m
+manual`), which `xbps-install` leaves undone for one that is already there. The
+ask shows that command too. If the mark fails, the install still counts as done
+and XBPS's words are in the output.
 
 **An old kernel** is one in `/boot` older than the running one, but for the
 newest of those that can boot the desktop and the one the boot menu names
@@ -475,7 +505,7 @@ newest of those that can boot the desktop and the one the boot menu names
 NVIDIA's module is missing, is no way back. When none of them can boot, the
 newest stays. When the running kernel or the menu cannot be read, or the menu's
 kernel is not ready, none is old. A kernel that an installed package holds stays
-with it. Each goes with Void's `vkpurge rm`, which runs the kernel hooks. The
+with it, unless that package goes too. Each goes with Void's `vkpurge rm`, which runs the kernel hooks. The
 packages go first, and the boot menu is settled at the end.
 
 **Downloads** are the package files in `/var/cache/xbps`, the installed

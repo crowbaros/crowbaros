@@ -179,16 +179,19 @@ pub fn installed_versions() -> Result<HashMap<String, String>, ActionError> {
     parse_installed(&list)
 }
 
-/// The packages that were installed only for others and that no package needs
-/// now, each with its files. XBPS knows nothing of the programs it did not
-/// install, so one of these may still be in use.
+/// The packages that were installed only for others, that no package needs now
+/// and that whatever uses them has to name, each with its files. XBPS knows
+/// nothing of the programs it did not install, so one of these may still be in
+/// use.
 pub fn unneeded_packages() -> Result<BTreeMap<String, PackageFiles>, ActionError> {
-    let query = |args: &[&str]| run_xbps_ok(Path::new(XBPS_QUERY_NAME), args);
-    let names: Vec<String> = query(&["-O"])?
+    let xbps_query = Path::new(XBPS_QUERY_NAME);
+    let names: Vec<String> = run_xbps_ok(xbps_query, &["-O"])?
         .lines()
         .map(|id| split_pkgver(id).map(|(name, _)| name.to_string()))
         .collect::<Result<_, _>>()?;
-    read_packages(&names, &query)
+    let mut unneeded = read_packages(&names, &|args: &[&str]| run_xbps_optional(xbps_query, args))?;
+    unneeded.retain(|_, files| files.is_used_by_name());
+    Ok(unneeded)
 }
 
 /// Parses `xbps-query -Rs` / `-MRs` output, joining each match with the local
