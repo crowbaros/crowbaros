@@ -222,22 +222,56 @@ fn what_is_ready_is_listed_apps_first_under_one_button(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn updates_found_after_a_result_are_listed_unless_it_waits_for_a_restart(cx: &mut TestAppContext) {
+fn updates_found_after_a_result_are_listed_once_it_has_nothing_left_to_tell(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let finished_at = result(UpdateOutcome::Updated).finished_at;
-    for (checked_at, restart, of_another_boot, listed) in [
-        (finished_at - 1, None, false, false),
-        (finished_at + 1, None, false, true),
-        (finished_at + 1, Some(RestartReason::Kernel), false, false),
-        (finished_at + 1, Some(RestartReason::Kernel), true, true),
+    let done = || result(UpdateOutcome::Updated);
+    let kernel = || UpdateResult {
+        restart: vec![RestartReason::Kernel],
+        ..done()
+    };
+    let reopen = || UpdateResult {
+        reopen: vec!["Zoom".into()],
+        ..done()
+    };
+    let failed_app = || UpdateResult {
+        failed: vec![NotUpdated {
+            kind: FailedKind::App,
+            name: "zoom".into(),
+            label: Some("Zoom".into()),
+            message: "The file does not match.".into(),
+        }],
+        ..done()
+    };
+    let no_snapshot = || UpdateResult {
+        no_snapshot: Some(NoSnapshot {
+            reason: NoSnapshotReason::Failed,
+            message: "No snapshot.".into(),
+            free: None,
+            needed: None,
+        }),
+        ..result(UpdateOutcome::NoSnapshot)
+    };
+    for (what, last, found_later, of_another_boot, listed) in [
+        ("older look", done(), false, false, false),
+        ("nothing to tell", done(), true, false, true),
+        ("restart", kernel(), true, false, false),
+        ("restarted since", kernel(), true, true, true),
+        ("reopen", reopen(), true, false, false),
+        ("reopened since", reopen(), true, true, true),
+        ("failed app", failed_app(), true, false, false),
+        ("failed app before", failed_app(), true, true, false),
+        ("failed", result(UpdateOutcome::Failed), true, false, false),
+        ("no snapshot", no_snapshot(), true, true, false),
     ] {
-        let mut done = result(UpdateOutcome::Updated);
-        done.restart = restart.into_iter().collect();
-        let mut last = job(Some(done));
+        let finished_at = last.finished_at;
+        let mut last = job(Some(last));
         if of_another_boot {
             last.boot = "before".into();
         }
-        let ready = ReadyUpdates { checked_at, ..ready() };
+        let ready = ReadyUpdates {
+            checked_at: if found_later { finished_at + 1 } else { finished_at - 1 },
+            ..ready()
+        };
         let mut page = Screen::open(cx);
         let write = |file: &str, bytes: Vec<u8>| std::fs::write(page.folder.path().join(file), bytes).unwrap();
         write("update.json", serde_json::to_vec(&last).unwrap());
@@ -245,11 +279,41 @@ fn updates_found_after_a_result_are_listed_unless_it_waits_for_a_restart(cx: &mu
         page.set(|app, cx| {
             app.open(cx);
             assert_eq!(app.said, None);
+            assert_eq!(app.title() == "Updates", listed, "{what}");
+            assert_eq!(app.report.job.as_ref().unwrap().seen, listed, "{what}");
         });
         let tree = assert_window_tree(page.win);
-        let heading = if listed { "Updates" } else { "Nothing was updated" };
-        tree.assert_visible(Role::Heading, heading);
-        assert_eq!(tree.find(Role::Button, "Update everything").is_some(), listed);
+        assert_eq!(tree.find(Role::Heading, "Updates").is_some(), listed, "{what}");
+        let lists_mesa = tree.find(Role::Group, "mesa · 26.2.8_1 → 26.2.8_2").is_some();
+        assert_eq!(lists_mesa, listed, "{what}");
+    }
+}
+
+#[gpui::test]
+fn updates_found_after_an_update_without_a_result_do_not_take_its_restart_offer_away(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    for (called_off, title) in [(true, "Updates"), (false, "The update stopped partway")] {
+        let mut last = job(None);
+        last.can_stop = called_off;
+        last.update = Some(UpdateNotes {
+            restart: vec![RestartReason::Kernel],
+            ..UpdateNotes::default()
+        });
+        let ready = ReadyUpdates {
+            checked_at: last.started_at + 1,
+            ..ready()
+        };
+        let mut page = Screen::open(cx);
+        let write = |file: &str, bytes: Vec<u8>| std::fs::write(page.folder.path().join(file), bytes).unwrap();
+        write("update.json", serde_json::to_vec(&last).unwrap());
+        write("ready.json", serde_json::to_vec(&ready).unwrap());
+        page.set(|app, cx| {
+            app.open(cx);
+            assert!(!app.report.job.as_ref().unwrap().seen, "{title}");
+        });
+        let tree = assert_window_tree(page.win);
+        tree.assert_visible(Role::Heading, title);
+        tree.assert_visible(Role::Heading, "Restart to finish");
     }
 }
 

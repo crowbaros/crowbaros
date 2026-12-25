@@ -17,7 +17,7 @@ use crowbar_actions::software::{self, updates};
 use crowbar_actions::vendor_apps::catalog::Machine;
 use crowbar_protocol::describe::CROWBAR_PROGRAM;
 use network::Routes;
-use plan::Plan;
+use plan::{INTERVAL, Plan, RETRY};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,7 @@ struct Service {
     jobs: Jobs,
     machine: Machine,
     installed: fn() -> Result<HashMap<String, String>, ActionError>,
+    uptime: fn() -> u64,
     plan: Plan,
     changed: bool,
 }
@@ -48,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         jobs,
         machine,
         installed: software::installed_versions,
+        uptime: updates::uptime,
         plan: Plan::default(),
         changed: true,
     };
@@ -73,12 +75,17 @@ impl Service {
         if UpdateReport::read(&self.jobs).is_ok_and(|update| update.state.is_under_way()) {
             return;
         }
-        if self.plan.is_due(now, ReadyUpdates::read(&self.jobs).complete_at) {
+        let complete_at = ReadyUpdates::read(&self.jobs).complete_at;
+        if self.plan.is_due(now, complete_at, (self.uptime)()) {
             match check(crowbar) {
-                Ok(()) => self.plan.checked(),
+                Ok(None) => self.plan.checked(),
+                Ok(Some(missed)) => {
+                    eprintln!("a part of the update check failed: {missed}");
+                    self.plan.check_failed(now, INTERVAL);
+                }
                 Err(error) => {
                     eprintln!("the update check failed: {error}");
-                    self.plan.check_failed(now);
+                    self.plan.check_failed(now, RETRY);
                 }
             }
         }
@@ -99,7 +106,7 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-fn check(crowbar: &Path) -> Result<(), String> {
+fn check(crowbar: &Path) -> Result<Option<String>, String> {
     let mut child = Command::new(crowbar)
         .args(["software", "check", "--json"])
         .stdin(Stdio::null())
@@ -136,7 +143,7 @@ fn check(crowbar: &Path) -> Result<(), String> {
     }
     let found: UpdatesFound =
         serde_json::from_slice(&stdout).map_err(|e| format!("its answer could not be read: {e}"))?;
-    found.out_of_reach().map_or(Ok(()), Err)
+    Ok(found.out_of_reach())
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ mod run;
 mod tests;
 mod watch;
 
-pub use ready::ReadyUpdates;
+pub use ready::{ReadyUpdates, uptime};
 pub use watch::{InstalledWatcher, UpdatesWatcher};
 
 use super::PendingPackage;

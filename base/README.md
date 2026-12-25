@@ -1027,10 +1027,12 @@ anything waits.
 
 The service looks at its schedule once a minute against the wall clock, so a
 check that came due while the machine slept or was off runs soon after it wakes
-or the person logs in. A look by Software or at a terminal counts as well. A
-check that Void did not answer, or none of the vendors it asked, shows nothing
-new and is tried again after 1 minute, then 2, 4 and 8, and every 15 minutes
-after that. What the side that did answer has is kept. When the machine's
+or the person logs in. It also runs soon after the machine starts, since that may
+be on a snapshot from before an update. A look by Software or at a terminal
+counts as well. A check that reached neither Void nor a vendor shows nothing new
+and is tried again after 1 minute, then 2, 4 and 8, and every 15 minutes after
+that. When only one side answered, what it has is kept, and the wait goes on
+doubling up to 6 hours, since each check fetches Void's whole index. When the machine's
 default routes change, as when the network is back, a check that failed is tried
 again within a minute. While an update of everything runs, no check is made.
 

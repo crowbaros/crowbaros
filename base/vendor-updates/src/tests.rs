@@ -41,6 +41,7 @@ impl Rig {
                 home: home.path().into(),
             },
             installed: mesa_as_it_was,
+            uptime: || u64::MAX,
             plan: Plan::default(),
             changed: true,
         };
@@ -68,7 +69,11 @@ impl Rig {
 
     fn a_look_finds(&self, checked_at: u64, packages: &Value, apps: &Value, problems: &Value) {
         let found = json!({"checked_at": checked_at, "packages": packages, "apps": apps, "problems": problems});
-        let complete_at = if *problems == json!([]) { checked_at } else { 0 };
+        let is_whole = serde_json::from_value::<UpdatesFound>(found.clone())
+            .unwrap()
+            .out_of_reach()
+            .is_none();
+        let complete_at = if is_whole { checked_at } else { 0 };
         self.keep(checked_at, complete_at, packages, apps, ".next");
         let ready = self.service.jobs.folder().join("ready.json");
         self.another_process_writes_the_command(&format!("cp '{0}.next' '{0}'\necho '{found}'", ready.display()));
@@ -135,6 +140,21 @@ fn a_look_somebody_else_took_puts_the_next_check_off() {
 }
 
 #[test]
+fn a_start_of_the_machine_since_the_last_check_makes_one_soon() {
+    let mut rig = Rig::new();
+    rig.keep(START, START, &json!([]), &json!([]), "");
+    rig.a_look_finds(START + 900, &json!([mesa()]), &json!([]), &json!([]));
+    rig.service.uptime = || 1000;
+    rig.look(START + 900);
+    assert_eq!((rig.asked().len(), rig.ready()), (0, 0));
+    rig.service.uptime = || 300;
+    rig.look(START + 900);
+    rig.service.uptime = || 360;
+    rig.look(START + 960);
+    assert_eq!((rig.asked().len(), rig.ready()), (1, 1));
+}
+
+#[test]
 fn a_check_that_did_not_reach_both_sides_is_made_again() {
     let unreachable = json!([{"name": "zoom", "label": "Zoom", "status": "unreachable", "message": "offline"}]);
     let no_void = json!([{"source": "void", "message": "503"}]);
@@ -152,6 +172,20 @@ fn a_check_that_did_not_reach_both_sides_is_made_again() {
         rig.look_on("2", START + FIRST_RETRY + 1);
         assert_eq!(rig.asked().len(), 3);
     }
+}
+
+#[test]
+fn a_side_that_never_answers_does_not_have_the_other_asked_all_day() {
+    let gone = json!([{"name": "zoom", "label": "Zoom", "status": "unreachable", "message": "404"}]);
+    let mut rig = Rig::new();
+    rig.a_look_finds(START, &json!([mesa()]), &gone, &json!([]));
+    let day = 24 * 60;
+    for minute in 0..day {
+        rig.look(START + minute * 60);
+    }
+    assert_eq!(rig.asked().len(), 12);
+    rig.look_on("2", START + day * 60);
+    assert_eq!(rig.asked().len(), 13);
 }
 
 #[test]

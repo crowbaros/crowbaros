@@ -3708,7 +3708,7 @@ esac
         let socket = backlight.path().join("shell.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let server = test_shell_server(&home, &backlight, 1);
-        let accept = accept_shell_connections(Arc::clone(&server), listener, 2, FakeRunner::new);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 3, FakeRunner::new);
         let connect = || {
             wait_until(
                 || {
@@ -3749,6 +3749,21 @@ esac
         assert_eq!(next(&mut events), said(1));
         drop(events);
         assert_eq!(next(&mut connect()), said(1));
+
+        let aside = home.path().join("aside");
+        crate::sys::tests::mkfifo(&aside);
+        std::fs::rename(&aside, &file).unwrap();
+        let mut events = connect();
+        assert_eq!(next(&mut events), said(0));
+        let one_app = kept(json!([]), json!([app]));
+        keep(&one_app);
+        assert_eq!(next(&mut events), said(1));
+        std::fs::write(&aside, format!("{one_app}{}", " ".repeat(9 << 20))).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        assert_eq!(next(&mut events), said(0));
+        keep(&one_app);
+        assert_eq!(next(&mut events), said(1));
+        drop(events);
         accept.join().unwrap();
     }
 

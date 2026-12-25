@@ -1321,10 +1321,15 @@ says nothing of what the update left, so it is dropped. A time in the file that
 is yet to come, from a clock that was wrong, counts as none. `complete_at` is
 when the last look began that both Void and the vendors answered, from which
 Base's [update check](../../base/README.md#the-update-check) counts its 6 hours.
-`UpdatesWatcher` follows how many updates wait. `InstalledWatcher` hears when
-one may have been made by another program, and `updates::leave_what_waits` then
-takes out each package that is no longer at its `from` and each app installed
-again or removed since the look.
+`UpdatesWatcher` follows how many updates wait.
+
+Two parties take out what no longer waits. An update of everything, and Packages
+when it updates one app, take out what they brought up to date as they end, and
+`settled_at` then drops a look that was under way. For every other program,
+`InstalledWatcher` hears when an update may have been made, and
+`updates::leave_what_waits`, which Base's update check calls, takes out each
+package that is no longer at its `from` and each app installed again or removed
+since the look.
 
 ### Jobs
 

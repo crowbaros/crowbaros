@@ -13,14 +13,15 @@ pub(crate) const RETRY: u64 = 15 * 60;
 pub(crate) struct Plan {
     failed: Option<u64>,
     failures: u32,
+    longest: u64,
     routes: Routes,
 }
 
 impl Plan {
-    pub(crate) fn is_due(&self, now: u64, checked: u64) -> bool {
+    pub(crate) fn is_due(&self, now: u64, checked: u64, up: u64) -> bool {
         match self.failed {
-            Some(failed) => !waited(now, failed, patience(self.failures)),
-            None => !waited(now, checked, INTERVAL),
+            Some(failed) => !waits(now, failed, self.patience()),
+            None => !waits(now, checked, INTERVAL.min(up)),
         }
     }
 
@@ -38,23 +39,28 @@ impl Plan {
         self.failures = 0;
     }
 
-    pub(crate) fn check_failed(&mut self, now: u64) {
-        let fresh = self.failed.is_none_or(|failed| !waited(now, failed, 2 * RETRY));
-        self.failures = if fresh { 1 } else { self.failures.saturating_add(1) };
+    pub(crate) fn check_failed(&mut self, now: u64, longest: u64) {
+        let in_a_row = |failed| waits(now, failed, self.patience() + RETRY);
+        self.failures = if self.failed.is_some_and(in_a_row) {
+            self.failures.saturating_add(1)
+        } else {
+            1
+        };
         self.failed = Some(now);
+        self.longest = longest;
+    }
+
+    fn patience(&self) -> u64 {
+        match self.failures.checked_sub(1) {
+            Some(doubled) => FIRST_RETRY
+                .saturating_mul(1u64.checked_shl(doubled).unwrap_or(u64::MAX))
+                .min(self.longest),
+            None => 0,
+        }
     }
 }
 
-fn patience(failures: u32) -> u64 {
-    match failures.checked_sub(1) {
-        Some(doubled) => FIRST_RETRY
-            .saturating_mul(1u64.checked_shl(doubled).unwrap_or(u64::MAX))
-            .min(RETRY),
-        None => 0,
-    }
-}
-
-fn waited(now: u64, since: u64, wait: u64) -> bool {
+fn waits(now: u64, since: u64, wait: u64) -> bool {
     now >= since && now - since < wait
 }
 
@@ -73,20 +79,36 @@ mod tests {
     }
 
     #[test]
-    fn a_check_that_keeps_failing_waits_twice_as_long_each_time_up_to_a_quarter_of_an_hour() {
-        let mut plan = Plan::default();
-        plan.on_network(routes(1));
-        let mut now = 1_000_000_000;
-        let mut waits = Vec::new();
-        for _ in 0..7 {
-            plan.check_failed(now);
-            let wait = (0..).find(|wait| plan.is_due(now + wait, now)).unwrap();
-            waits.push(wait / 60);
-            now += wait;
+    fn a_check_that_keeps_failing_waits_twice_as_long_each_time_up_to_the_longest_it_may() {
+        for (longest, expected) in [
+            (RETRY, [1, 2, 4, 8, 15, 15, 15, 15, 15, 15, 15]),
+            (INTERVAL, [1, 2, 4, 8, 16, 32, 64, 128, 256, 360, 360]),
+        ] {
+            let mut plan = Plan::default();
+            plan.on_network(routes(1));
+            let mut now = 1_000_000_000;
+            let mut waited = Vec::new();
+            for _ in expected {
+                plan.check_failed(now, longest);
+                let wait = (0..).find(|wait| plan.is_due(now + wait, now, u64::MAX)).unwrap();
+                waited.push(wait / 60);
+                now += wait;
+            }
+            assert_eq!(waited, expected);
+            now += 2 * RETRY;
+            plan.check_failed(now, longest);
+            assert!(plan.is_due(now + FIRST_RETRY, 0, u64::MAX));
         }
-        assert_eq!(waits, [1, 2, 4, 8, 15, 15, 15]);
-        plan.check_failed(now + 2 * RETRY);
-        assert!(plan.is_due(now + 2 * RETRY + FIRST_RETRY, 0));
+    }
+
+    #[test]
+    fn a_start_of_the_machine_since_the_last_check_makes_one_due() {
+        let mut plan = Plan::default();
+        let now = 1_000_000_000;
+        assert!(!plan.is_due(now, now - 600, 601));
+        assert!(plan.is_due(now, now - 600, 599));
+        plan.check_failed(now, RETRY);
+        assert!(!plan.is_due(now + FIRST_RETRY - 1, now - 600, 599));
     }
 
     #[test]
@@ -95,18 +117,18 @@ mod tests {
         plan.on_network(routes(1));
         let now = 1_000_000_000;
         for failed in 0..5 {
-            plan.check_failed(now + failed);
+            plan.check_failed(now + failed, RETRY);
         }
         let now = now + LOOK;
-        assert!(!plan.is_due(now, 0));
+        assert!(!plan.is_due(now, 0, u64::MAX));
         plan.on_network(routes(1));
-        assert!(!plan.is_due(now, 0));
+        assert!(!plan.is_due(now, 0, u64::MAX));
         plan.on_network(routes(0));
-        assert!(!plan.is_due(now, 0));
+        assert!(!plan.is_due(now, 0, u64::MAX));
         plan.on_network(routes(1));
-        assert!(plan.is_due(now, now));
-        plan.check_failed(now);
-        assert!(!plan.is_due(now, 0) && plan.is_due(now + FIRST_RETRY, 0));
+        assert!(plan.is_due(now, now, u64::MAX));
+        plan.check_failed(now, RETRY);
+        assert!(!plan.is_due(now, 0, u64::MAX) && plan.is_due(now + FIRST_RETRY, 0, u64::MAX));
     }
 
     #[test]
@@ -114,42 +136,44 @@ mod tests {
         let mut plan = Plan::default();
         plan.checked();
         plan.on_network(routes(2));
-        assert!(!plan.is_due(INTERVAL - 1, 0));
-        assert!(plan.is_due(INTERVAL, 0));
+        assert!(!plan.is_due(INTERVAL - 1, 0, u64::MAX));
+        assert!(plan.is_due(INTERVAL, 0, u64::MAX));
     }
 
     proptest! {
         #[test]
         fn a_check_is_never_held_off_longer_than_it_may_be_nor_made_more_than_once_a_minute(
-            looks in prop::collection::vec((0u64..2 * INTERVAL, prop::bool::weighted(0.2), 0u8..3, any::<bool>()), 1..80),
+            looks in prop::collection::vec(
+                (0u64..2 * INTERVAL, prop::bool::weighted(0.2), 0u8..3, prop::sample::select(vec![None, Some(RETRY), Some(INTERVAL)])),
+                1..80,
+            ),
         ) {
             let mut plan = Plan::default();
             let mut now = 1_000_000_000u64;
             let mut checked = 0;
-            let mut last: Option<(u64, bool)> = None;
-            for (moved, back, gateway, reached) in looks {
+            let mut last: Option<(u64, Option<u64>)> = None;
+            for (moved, back, gateway, failed) in looks {
                 now = if back { now - moved } else { now + LOOK.max(moved / 40) };
                 plan.on_network(routes(gateway));
-                let due = plan.is_due(now, checked);
-                if let Some((at, went_well)) = last {
-                    let longest = if went_well { INTERVAL } else { RETRY };
-                    if now < at || now - at >= longest {
+                let due = plan.is_due(now, checked, u64::MAX);
+                if let Some((at, failed)) = last {
+                    if now < at || now - at >= failed.unwrap_or(INTERVAL) {
                         prop_assert!(due);
-                    } else if went_well {
+                    } else if failed.is_none() {
                         prop_assert!(!due);
                     }
                 } else {
                     prop_assert!(due);
                 }
                 if due {
-                    if reached {
+                    if let Some(longest) = failed {
+                        plan.check_failed(now, longest);
+                    } else {
                         plan.checked();
                         checked = now;
-                    } else {
-                        plan.check_failed(now);
                     }
-                    prop_assert!(!plan.is_due(now, checked));
-                    last = Some((now, reached));
+                    prop_assert!(!plan.is_due(now, checked, u64::MAX));
+                    last = Some((now, failed));
                 }
             }
         }

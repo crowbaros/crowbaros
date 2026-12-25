@@ -14,6 +14,14 @@ pub(super) const FILE: &str = "ready.json";
 const LOCK: &str = "ready.lock";
 const LOOK_AGAIN_AFTER: u64 = 10 * 60;
 
+/// How long ago the machine started, in seconds, its sleep included.
+pub fn uptime() -> u64 {
+    fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|up| up.split('.').next()?.parse().ok())
+        .unwrap_or(u64::MAX)
+}
+
 /// The updates that wait, as the last look and the last update left them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadyUpdates {
@@ -39,11 +47,7 @@ impl ReadyUpdates {
     /// 10 minutes old or of a time yet to come, or the machine has started
     /// since, perhaps on a snapshot from before an update.
     pub fn is_old(&self) -> bool {
-        let up = fs::read_to_string("/proc/uptime")
-            .ok()
-            .and_then(|up| up.split('.').next()?.parse().ok())
-            .unwrap_or(u64::MAX);
-        self.is_old_at(now(), up)
+        self.is_old_at(now(), uptime())
     }
 
     pub(super) fn is_old_at(&self, now: u64, up: u64) -> bool {

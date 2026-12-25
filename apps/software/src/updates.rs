@@ -205,7 +205,7 @@ impl Updates {
         if let Err(error) = self.follow_updates(cx) {
             self.say(error.message);
         }
-        if self.has_found_more_since_the_result() {
+        if self.the_result_gives_way() {
             self.leave_the_result(cx);
         }
         if self.ready.is_old() && matches!(self.view(), View::List) {
@@ -215,12 +215,16 @@ impl Updates {
         cx.notify();
     }
 
-    fn has_found_more_since_the_result(&self) -> bool {
+    fn the_result_gives_way(&self) -> bool {
         let Some((job, result)) = self.report.job.as_ref().zip(self.report.result()) else {
             return false;
         };
-        let restart_waits = !result.restart.is_empty() && !job.is_of_an_earlier_boot();
-        self.ready.count() > 0 && self.ready.checked_at > result.finished_at && !restart_waits
+        let went_well =
+            matches!(result.outcome, UpdateOutcome::Updated | UpdateOutcome::NothingToDo) && result.failed.is_empty();
+        let old_versions_run =
+            !job.restart_on_offer().is_empty() || !(result.reopen.is_empty() || job.is_of_an_earlier_boot());
+        let found_since = self.ready.count() > 0 && self.ready.checked_at > result.finished_at;
+        found_since && went_well && !old_versions_run
     }
 
     fn follow_updates(&mut self, cx: &mut Context<Self>) -> Result<(), ActionError> {
