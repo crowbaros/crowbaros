@@ -1061,7 +1061,10 @@ mod tests {
                     assert_eq!(said(above).as_deref(), Some("Waiting for 1 delegate"));
                     let tasks = &state.turns()[0].tasks;
                     assert_eq!(
-                        tasks.iter().map(|task| task.waits_to_start()).collect::<Vec<_>>(),
+                        tasks
+                            .iter()
+                            .map(crowbar_protocol::lever::TaskSummary::waits_to_start)
+                            .collect::<Vec<_>>(),
                         [false, false, true]
                     );
                 }

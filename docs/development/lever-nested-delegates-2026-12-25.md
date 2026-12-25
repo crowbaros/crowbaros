@@ -56,6 +56,23 @@ a scripted Codex. It also stops a delegate in the middle, cancels a task from
 the parent, makes the middle independent, stops everything, crashes a delegate
 that has given work, and has two delegates ask at once for the last place.
 
+## An order under a delegate
+
+The same suite runs [an order](../../lever/README.md#starting-after-other-tasks)
+that a delegate gave, with a scripted Codex:
+
+- Lever was killed when both tasks before the last one had ended. After the
+  restart the last one started by itself. The delegate got one report with all
+  three in order only after **Report and close group** was chosen there. Its
+  answer reached the parent only after the same choice in the parent.
+- With four delegates allowed at once, two orders at two levels took all four
+  places. A fifth task was refused. The waiting tasks still started, and the one
+  that came after the delegate waited for the delegate's last answer.
+
+The real Codex ran an order at the top level only.
+[This picture](assets/lever-nested-delegates-2026-12-25/order.jpg) of the sample
+scene shows an order in a delegate beside its parent.
+
 ## What this leaves out
 
 No hosted Model decided by itself to give work on. No branch mixed real
