@@ -3892,8 +3892,9 @@ A task without `changes` can still have changed files. Lever compares folders
 only inside a project, and skips ignored, generated and sensitive files. The
 lists can change after the task has ended: a harness can report an edit in a
 later turn of its own, once background work ends. A new [`task` event](#tasks)
-says so. An edit another thread makes after the child has ended accounts for
-nothing the child's comparison already held.
+says so. A comparison reads the folder just after a turn of the child ends. An
+edit another thread makes after that accounts for nothing the comparison
+already held.
 
 ##### Overlapping edits
 

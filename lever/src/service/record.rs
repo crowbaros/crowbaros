@@ -1839,8 +1839,9 @@ impl<'a> Recorder<'a> {
         &self,
         target: &crate::store::ChangeTarget,
         result: &crate::project::history::Comparison,
+        compared_at: i64,
     ) -> Result<crowbar_protocol::lever::ChangeSummary, ProjectError> {
-        self.store.save_changes(target, result)
+        self.store.save_changes(target, result, compared_at)
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {

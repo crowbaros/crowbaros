@@ -758,7 +758,8 @@ CREATE TABLE turn_changes (
     file_count INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 1,
     files TEXT,
-    base TEXT
+    base TEXT,
+    compared_at INTEGER
 );
 CREATE TABLE turn_diffs (
     turn_id INTEGER NOT NULL REFERENCES turn_changes(turn_id) ON DELETE CASCADE,

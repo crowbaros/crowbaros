@@ -2809,7 +2809,7 @@ impl Service {
         let result = result.filter(|_| current == target);
         let ancestors = result
             .as_ref()
-            .map_or(&[][..], |comparison| comparison.ancestors.as_slice());
+            .map_or(&[][..], |(comparison, _)| comparison.ancestors.as_slice());
         if !self
             .record()
             .confirm_change_project(&thread, &target.project, ancestors)
@@ -2821,10 +2821,10 @@ impl Service {
             return Vec::new();
         }
         let summary = result
-            .filter(|r| !r.incomplete || !r.files.is_empty())
-            .and_then(|comparison| {
+            .filter(|(r, _)| !r.incomplete || !r.files.is_empty())
+            .and_then(|(comparison, at)| {
                 self.record()
-                    .save_changes(&target, &comparison)
+                    .save_changes(&target, &comparison, at)
                     .map_err(|err| self.record().lost_part(&thread, turn, err.message(), log))
                     .ok()
             });
