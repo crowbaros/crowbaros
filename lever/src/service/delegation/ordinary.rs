@@ -32,10 +32,9 @@ impl Service {
     pub(super) fn giving(&self, thread: &str, parent: &ThreadMeta) -> Result<Giving<'_>, RequestOutcome> {
         let record = self.recorded();
         if record.being_deleted(thread)
-            || record.stop_pending(Some(thread))
             || record.archived(thread).map_err(storage)?
             || parent.has_pending_move()
-            || self.session_change_pending(thread)
+            || self.giver_changes(thread)
             || !self.stands_under_parents(thread).map_err(storage)?
         {
             return Err(refused(CHANGED));

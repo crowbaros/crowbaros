@@ -203,7 +203,7 @@ impl Service {
             let source = record.source_access(tid, &parent.cwd).map_err(storage)?;
             self.stands_under_parents(tid).map_err(storage)?
                 && !parent.has_pending_move()
-                && !self.session_change_pending(tid)
+                && !self.giver_changes(tid)
                 && !record.archived(tid).map_err(storage)?
                 && instance.is_some_and(|instance| {
                     !instance.kind.configured_access() || parent_mode.is_some() || session == id && source

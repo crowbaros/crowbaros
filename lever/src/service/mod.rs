@@ -2074,6 +2074,11 @@ impl Service {
         self.pending_actions.agent_home(peer, request)
     }
 
+    #[cfg(feature = "test-support")]
+    fn count_queries_for_test(&self) -> usize {
+        self.store.count_queries_for_test()
+    }
+
     fn store_dir(&self) -> Option<PathBuf> {
         self.store.path().parent().map(Path::to_path_buf)
     }

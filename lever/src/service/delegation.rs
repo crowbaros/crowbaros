@@ -1226,8 +1226,7 @@ impl Service {
         usage: DelegateUse,
     ) -> Result<Option<&'static str>, String> {
         let refusal = DelegateStatus::IncompatibleAccess.label();
-        if !matches!(usage, DelegateUse::Continuation)
-            && (parent.has_pending_move() || self.session_change_pending(thread))
+        if !matches!(usage, DelegateUse::Continuation) && (parent.has_pending_move() || self.giver_changes(thread))
             || self.recorded().archived(thread)?
         {
             return Ok(Some(refusal));

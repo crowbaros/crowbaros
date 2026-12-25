@@ -1,4 +1,4 @@
-use super::asking::{FULL, asks, assign, by_person, parent_on};
+use super::asking::{FULL, asks, assign, by_person, parent_on, receipt};
 use super::branches::{changes, task_rows};
 use super::*;
 
@@ -189,5 +189,21 @@ fn a_session_is_sent_to_read_models_only_with_a_tool_it_has() {
             }
             assert_eq!(text.contains("list_harnesses"), !reader, "{told}");
         }
+    }
+}
+
+#[test]
+fn a_brief_is_sent_though_its_giver_ended_its_turn_while_a_helper_of_its_own_works_on() {
+    for given in [assign("fake"), asks("codex", "commands")] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let middle = working.chain(&["fake"])[1].clone();
+        working.pair.selected(task_helper(&middle, "working"));
+        let reply = working.passes_on(&middle, "last", &given);
+        let child = receipt(&reply)["tasks"][0]["child"].as_str().unwrap().to_owned();
+        working.finishes(&middle, 1);
+        let brief = working.opens(&child, 1, given["model"].as_str().unwrap());
+        assert!(brief.contains(given["brief"].as_str().unwrap()), "{brief}");
+        let listed = working.calls_tool(&child, "delegate_targets", json!({}));
+        assert_eq!(listed["ok"], true, "{listed}");
     }
 }

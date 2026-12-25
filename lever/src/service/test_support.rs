@@ -296,9 +296,9 @@ impl Service {
     }
 
     pub fn queries_for_test(&mut self, work: impl FnOnce(&mut Self)) -> usize {
-        self.store.count_queries_for_test();
+        self.count_queries_for_test();
         work(self);
-        self.store.count_queries_for_test()
+        self.count_queries_for_test()
     }
 
     pub fn expire_project_checks_for_test(&mut self) {

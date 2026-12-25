@@ -1917,8 +1917,15 @@ impl Service {
     /// thread's session, or the thread is being deleted or waiting on
     /// outliving subagents/requests/steers before detaching a pre-move session.
     pub(super) fn session_change_pending(&self, thread_id: &str) -> bool {
+        self.recorded().task_pending(thread_id) || self.session_changes(thread_id)
+    }
+
+    pub(super) fn giver_changes(&self, thread_id: &str) -> bool {
+        self.recorded().stop_pending(Some(thread_id)) || self.session_changes(thread_id)
+    }
+
+    fn session_changes(&self, thread_id: &str) -> bool {
         self.turns.deleting(thread_id)
-            || self.recorded().task_pending(thread_id)
             || self.catalog.has_pending_set_model(thread_id)
             || self.catalog.has_mode_in_flight(thread_id)
             || self.discovery.is_loading_history(thread_id)
