@@ -68,14 +68,31 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
 }
 
 fn lock_state(state: &Path) -> Result<std::fs::File, String> {
-    let path = state.join("lock");
-    sys::lock_exclusive(&path).map_err(|err| match err {
-        sys::LockError::Held => format!(
-            "another Lever is running on {}, so this one leaves its sockets and state alone",
-            state.display()
-        ),
-        sys::LockError::Io(e) => format!("could not lock {}: {e}", path.display()),
+    let deadline = Instant::now() + Duration::from_secs(1);
+    lock_state_while(state, || {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        true
     })
+}
+
+fn lock_state_while(state: &Path, mut wait: impl FnMut() -> bool) -> Result<std::fs::File, String> {
+    let path = state.join("lock");
+    loop {
+        match sys::lock_exclusive(&path) {
+            Ok(lock) => return Ok(lock),
+            Err(sys::LockError::Held) if wait() => {}
+            Err(sys::LockError::Held) => {
+                return Err(format!(
+                    "another Lever is running on {}, so this one leaves its sockets and state alone",
+                    state.display()
+                ));
+            }
+            Err(sys::LockError::Io(e)) => return Err(format!("could not lock {}: {e}", path.display())),
+        }
+    }
 }
 
 fn bind_socket(path: &Path, mode: u32) -> Result<UnixListener, String> {
@@ -1146,6 +1163,40 @@ mod tests {
     use super::*;
     use crowbar_protocol::lever::{TurnOrigin, WaitMessage};
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_state_lock_let_go_while_lever_waits_is_taken() {
+        let state = Path::new("/tmp").join(format!("lever-lock-freed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let held = sys::lock_exclusive(&state.join("lock")).unwrap();
+        let mut waits = 0;
+        let taken = lock_state_while(&state, || {
+            waits += 1;
+            held.unlock().unwrap();
+            true
+        });
+        assert!(taken.is_ok(), "{taken:?}");
+        assert_eq!(waits, 1);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_state_lock_still_held_after_the_wait_is_refused() {
+        let state = Path::new("/tmp").join(format!("lever-lock-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        let _held = sys::lock_exclusive(&state.join("lock")).unwrap();
+        let refused = lock_state_while(&state, || false).unwrap_err();
+        assert_eq!(
+            refused,
+            format!(
+                "another Lever is running on {}, so this one leaves its sockets and state alone",
+                state.display()
+            )
+        );
+        let _ = std::fs::remove_dir_all(&state);
+    }
 
     #[test]
     fn a_peer_still_to_read_why_it_was_closed_makes_room_for_a_new_connection() {
