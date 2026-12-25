@@ -97,6 +97,18 @@ impl SavedAppearance {
         self.previous.is_some()
     }
 
+    /// What an Undo of the last change saves, for a view that shows it before it is written.
+    pub fn undone(&self) -> Option<Self> {
+        let mut next = Self {
+            revision: self.revision + 1,
+            desktop: self.previous.clone()?,
+            previous: Some(self.desktop.clone()),
+            ..self.clone()
+        };
+        next.note_choice();
+        Some(next)
+    }
+
     pub fn preferences(&self) -> &AppearancePreferences {
         &self.desktop.preferences
     }

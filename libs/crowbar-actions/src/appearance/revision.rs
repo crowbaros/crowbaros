@@ -90,6 +90,11 @@ impl AppearanceRevision {
             .unwrap_or_else(|| store.wallpaper_path(self.choice.builtin_wallpaper()))
     }
 
+    /// The desktop an [`undo`](super::undo) of the last change saves.
+    pub fn undone(&self, paths: &AppearancePaths) -> Option<Self> {
+        Some(Self::of(&paths.theme_store(), self.choice.undone()?))
+    }
+
     pub(super) fn of(store: &ThemeStore, choice: SavedAppearance) -> Self {
         let shipped = choice.shipped_backgrounds(store);
         let identity = choice.active_without_path().identity(choice.wallpaper_info(), &shipped);

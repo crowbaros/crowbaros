@@ -73,7 +73,8 @@ impl Wallpaper {
         }
     }
 
-    pub(crate) fn of_background(background: &str) -> Option<Self> {
+    /// The built-in artwork that a theme background of this filename shows.
+    pub fn of_background(background: &str) -> Option<Self> {
         match background {
             "signal-feather.png" | "wallpaper.png" => Some(Self::SignalFeather),
             "nightwatch.png" => Some(Self::Nightwatch),
