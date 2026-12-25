@@ -28,7 +28,7 @@ the final download and disk totals when it prepares the transaction.
 Choose **Install**, **Remove**, or **Apply updates** from the preview to call
 `crowbar-actions` (`software install`, `software remove`, or `software update`),
 which asks Base's root helper (`crowbar-root-helper`). Fulcrum draws the ask
-directly over the desktop with the exact XBPS command — no Foot terminal and no
+directly over the desktop with each exact XBPS command — no Foot terminal and no
 `sudo` password. Press `Ctrl+Alt+Enter` or click **Yes** after the half-second
 wait to run the transaction, or press `Escape` or click **No** to cancel. Live
 XBPS output streams straight from the root helper into the Packages window, and
@@ -39,9 +39,15 @@ The app combines `xbps-query -l` and `-m` for the installed inventory.
 Repository search and package details run through `crowbar-actions`
 (`software search` and `software show`), and the update preview uses
 `xbps-install -Mun` so reading current indexes needs no privileges.
+While XBPS itself has an update, that command lists only XBPS and what is tied
+to it. The preview then asks XBPS for the rest in a temporary folder under
+`/var/tmp`, whose package database says what the system's own will say once
+XBPS is updated, and shows both lists as one. It names every package the update
+will change. With XBPS on hold and an update for it, XBPS updates nothing else,
+so the preview says how to release it.
 Execution runs through `crowbar-root-helper`, which executes `xbps-install -y`
-(or `-Sy`), `xbps-remove -Ry`, or `xbps-install -Suy` as root only after
-Fulcrum confirms the exact act bytes. Recursive removal includes newly unused
+(or `-Sy`), `xbps-remove -Ry`, or `xbps-install -Suy xbps` followed by
+`xbps-install -Suy` as root only after Fulcrum confirms the exact act bytes. Recursive removal includes newly unused
 dependencies and refuses a removal that would break other installed packages.
 The GUI runs as the person and never spawns a terminal or `sudo`.
 

@@ -534,7 +534,7 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn promote(&self, thread: &str, task: &str) -> Result<Vec<(String, TaskSummary)>, String> {
-        self.promote_in(thread, task, None)
+        self.promote_in(thread, task, None, &[])
     }
 
     /// Makes a child independent, in `mode` when it cannot keep its own.
@@ -543,6 +543,7 @@ impl Store {
         thread: &str,
         task: &str,
         mode: Option<&str>,
+        over: &[String],
     ) -> Result<Vec<(String, TaskSummary)>, String> {
         self.all_or_none("make the thread independent", || {
             let changed = self.conn.execute(
@@ -573,6 +574,7 @@ impl Store {
                     })
                     .map_err(|e| format!("could not lower the thread's access: {e}"))?;
             }
+            self.forget_these_waiting_modes(thread, over)?;
             self.assignments_for_child(thread)
         })
     }
@@ -2727,6 +2729,25 @@ impl Store {
             )
             .map(|_| ())
             .map_err(|e| format!("could not update the waiting messages: {e}"))
+    }
+
+    pub(crate) fn waiting_modes(&self, thread_id: &str) -> Result<Vec<String>, String> {
+        self.conn
+            .prepare_cached("SELECT DISTINCT mode FROM queued WHERE thread_id = ?1 AND mode IS NOT NULL")
+            .and_then(|mut query| query.query_map([thread_id], |row| row.get(0))?.collect())
+            .map_err(|e| format!("could not read the modes of waiting messages: {e}"))
+    }
+
+    fn forget_these_waiting_modes(&self, thread_id: &str, modes: &[String]) -> Result<(), String> {
+        for mode in modes {
+            self.conn
+                .execute(
+                    "UPDATE queued SET mode = NULL WHERE thread_id = ?1 AND mode = ?2",
+                    [thread_id, mode],
+                )
+                .map_err(|e| format!("could not update the waiting messages: {e}"))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn set_mode_before_move(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {

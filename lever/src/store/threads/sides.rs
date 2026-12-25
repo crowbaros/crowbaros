@@ -614,13 +614,19 @@ impl Store {
         })
     }
 
-    pub(crate) fn promote_side(&self, child: &str, parent: &str, mode: &str) -> Result<bool, String> {
-        self.conn.execute(
-            "UPDATE thread_sides AS s SET independent=1,chosen=(SELECT nullif(?4,mode) FROM threads WHERE id=s.child)
-             WHERE child=?1 AND parent=?2 AND NOT independent
-             AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
-                 OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",
-            params![child,parent,LIMITED_ACCESS.id(),mode],
-        ).map(|n| n==1).map_err(failed)
+    pub(crate) fn promote_side(&self, child: &str, parent: &str, mode: &str, over: &[String]) -> Result<bool, String> {
+        self.all_or_none("make Side independent", || {
+            let promoted = self.conn.execute(
+                "UPDATE thread_sides AS s SET independent=1,chosen=(SELECT nullif(?4,mode) FROM threads WHERE id=s.child)
+                 WHERE child=?1 AND parent=?2 AND NOT independent
+                 AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
+                     OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",
+                params![child,parent,LIMITED_ACCESS.id(),mode],
+            ).map_err(failed)? == 1;
+            if promoted {
+                self.forget_these_waiting_modes(child, over)?;
+            }
+            Ok(promoted)
+        })
     }
 }

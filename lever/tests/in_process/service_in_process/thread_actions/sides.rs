@@ -1061,6 +1061,25 @@ fn a_waiting_message_that_names_a_mode_keeps_side_in_it() {
 }
 
 #[test]
+fn a_waiting_message_that_names_less_than_its_independent_side_gets_stays_in_it() {
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    beside.end(&side, 1);
+    beside.change_parent("plan");
+    beside.run_side(2, "plan");
+    beside.pair.harness.set_decline_steer(true);
+    let sent = beside.person(json!({"op":"send","thread":side,"mode":"plan","text":"Only plan this"}));
+    assert_eq!(sent["reply"], "queued", "{sent}");
+    beside.change_parent("full-access");
+    let reply = beside.person(json!({"op":"promote-side","thread":side,"parent":parent}));
+    assert_ne!(reply["reply"], "error", "{reply}");
+    beside.end(&side, 2);
+    beside.open_session(3, "plan");
+    assert_eq!(beside.prompts(&side).last().unwrap(), "Only plan this");
+    assert_eq!(beside.mode(), "plan");
+}
+
+#[test]
 fn a_message_the_parent_got_is_not_sent_again_when_its_turn_fails() {
     for state in ["failed", "interrupted"] {
         let mut beside = Beside::new("full-access");

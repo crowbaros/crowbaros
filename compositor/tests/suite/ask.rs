@@ -1338,7 +1338,10 @@ pub(super) fn update_act() -> String {
     act_json(
         "Update all software",
         None,
-        &[("Command", "/usr/bin/xbps-install -Suy", true)],
+        &[
+            ("Command", "/usr/bin/xbps-install -Suy xbps", true),
+            ("Then", "/usr/bin/xbps-install -Suy", true),
+        ],
     )
 }
 

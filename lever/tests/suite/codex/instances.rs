@@ -675,6 +675,53 @@ fn a_mode_a_message_names_goes_with_the_message_and_stays_with_no_thread_it_did_
 }
 
 #[test]
+fn a_waiting_message_goes_in_the_mode_its_thread_keeps_once_the_thread_is_independent() {
+    for side in [false, true] {
+        let dir = TempDir::new();
+        let (full, stricter) = ("unrestricted", "read-only");
+        let mut pair = pair_that_starts(&dir.0, "danger-full-access", full);
+        let parent = pair.parent.clone();
+        let (thread, promote) = if side {
+            let side = pair.side("0");
+            let promote = json!({"op":"promote-side","thread":side,"parent":parent});
+            (side, promote)
+        } else {
+            let receipt = pair.give("one", &json!({"instance":"giver","access":"parent"}));
+            let task = &receipt["tasks"][0];
+            let child = task["child"].as_str().unwrap().to_owned();
+            pair.takes_result(2, full);
+            let promote = json!({"op":"promote","thread":child,"task":task["task"]});
+            (child, promote)
+        };
+        pair.ends_well(&thread, 1, full);
+        pair.holds(&thread, &dir.0.join("giver"));
+        pair.adds(&thread, Some(full), "Go on");
+        assert_eq!(pair.waiting(&thread), 1);
+        pair.restarts(&dir.0, |_| ());
+        assert_eq!(pair.waiting(&thread), 1);
+        pair.picks(&parent, stricter);
+        assert_eq!(resume(&mut pair.peer, &thread)["mode"], stricter);
+        assert_eq!(call(&mut pair.peer, promote)["reply"], "ok");
+        let sent = pair.sends(&thread, None, "Then this");
+        assert_ne!(sent["reply"], "error", "{sent}");
+        wait_within(real_client::PATIENCE, "both messages to begin", || {
+            resume(&mut pair.peer, &thread)["turns"].as_array().unwrap().len() == 4
+        });
+        for (turn, text) in [(3, "Go on"), (4, "Then this")] {
+            pair.ends_well(&thread, turn, stricter);
+            let record = resume(&mut pair.peer, &thread);
+            assert_eq!(record["turns"][turn as usize - 1]["message"], text, "{record}");
+        }
+        let prompts = std::fs::read_to_string(dir.0.join("giver/prompts")).unwrap();
+        let prompts = prompts.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let last = prompts.filter(|prompt| prompt[0] == *thread).skip(2);
+        let reached: Vec<_> = last.map(|prompt| json!([prompt[1], prompt[2], prompt[3]])).collect();
+        let expected = ["Go on", "Then this"].map(|text| json!([text, "readOnly", "on-request"]));
+        assert_eq!(reached, expected, "Side {side}");
+    }
+}
+
+#[test]
 fn a_mode_named_by_a_message_codex_never_opened_is_only_the_threads_own() {
     let dir = TempDir::new();
     let full = "unrestricted";

@@ -48,6 +48,7 @@ pub(super) struct FakeBackend {
     pub(super) fulcrum_socket: Option<PathBuf>,
     pub(super) ask_outcome: AskOutcome,
     pub(super) needs_index: bool,
+    pub(super) xbps_on_hold: bool,
     pub(super) executed: Mutex<Vec<ResolvedAct>>,
     pub(super) fail_on_act: Option<usize>,
     /// How long each act takes to run.
@@ -92,6 +93,7 @@ impl FakeBackend {
             fulcrum_socket: None,
             ask_outcome: AskOutcome::Refused,
             needs_index: false,
+            xbps_on_hold: false,
             executed: Mutex::new(Vec::new()),
             fail_on_act: None,
             act_takes: Duration::ZERO,
@@ -166,6 +168,10 @@ impl Backend for FakeBackend {
 
     fn needs_xbps_index(&self) -> bool {
         self.needs_index
+    }
+
+    fn xbps_on_hold(&self) -> bool {
+        self.xbps_on_hold
     }
 
     fn service_exists(&self, name: &str) -> bool {

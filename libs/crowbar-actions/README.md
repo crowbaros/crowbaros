@@ -185,8 +185,11 @@ conventions:
        removes one or more Void packages (`xbps-remove -Ry`) through Base's
        root helper behind Fulcrum's ask (`crowbar software remove <pkg>...`).
      - `software update` (`mutates: true`, `needs_root: true`) — syncs
-       repositories and applies all pending system package updates
-       (`xbps-install -Suy`) through Base's root helper behind Fulcrum's ask.
+       repositories and applies all pending system package updates, XBPS's
+       own first (`xbps-install -Suy xbps`, then `xbps-install -Suy`), through
+       Base's root helper behind Fulcrum's ask. XBPS installs no other update
+       while it has one itself. With `xbps` on hold only the second command
+       runs, and it changes nothing while XBPS has an update.
    - Vendor app actions (see [Vendor apps](#vendor-apps) below):
      - `vendor-apps list` (`mutates: false`, `needs_root: false`) — lists
        every known vendor-app recipe (shipped in `/usr/share/crowbaros/recipes`

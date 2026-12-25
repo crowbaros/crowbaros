@@ -3,7 +3,7 @@ use super::super::fulcrum::AskOutcome;
 use super::super::session::serve_connection;
 use super::{
     FakeBackend, PERSON_UID, TempSocket, answer_yes_as_fulcrum, exchange_pair, exchange_stream, install_request,
-    patience, service_request, spawn_mock_fulcrum, thread_cred, wait_until,
+    patience, person_cred, service_request, spawn_mock_fulcrum, thread_cred, wait_until,
 };
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::peer::PeerCred;
@@ -922,6 +922,29 @@ fn an_oversized_batch_act_returns_invalid_input_before_asking_fulcrum() {
         "expected InvalidInput for oversized batch act, got {reply:?}"
     );
     assert!(backend.executed().is_empty());
+}
+
+#[test]
+fn an_updates_ask_shows_xbpss_own_command_first_unless_xbps_is_on_hold() {
+    let whole = "/usr/bin/xbps-install -Suy";
+    let first = "/usr/bin/xbps-install -Suy xbps";
+    for (xbps_on_hold, commands) in [(false, vec![first, whole]), (true, vec![whole])] {
+        let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+        backend.ask_outcome = AskOutcome::Approved;
+        backend.xbps_on_hold = xbps_on_hold;
+        let request = RootRequest::Act {
+            act: RootAct::software_update(),
+            thread_id: None,
+        };
+        let (_, reply) = exchange_stream(person_cred(), PERSON_UID, &backend, request).unwrap();
+        assert!(matches!(reply, RootReply::Ok { .. }), "{reply:?}");
+        let asked = backend.asked_acts.lock().unwrap().clone();
+        let [AskAct::One(words)] = asked.as_slice() else {
+            panic!("{asked:?}");
+        };
+        let shown: Vec<_> = words.rows.iter().map(|row| row.value.as_str()).collect();
+        assert_eq!(shown, commands);
+    }
 }
 
 #[test]

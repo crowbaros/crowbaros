@@ -1620,6 +1620,10 @@ impl<'a> Recorded<'a> {
         self.store.queued_threads()
     }
 
+    pub(super) fn waiting_modes(&self, thread_id: &str) -> Result<Vec<String>, String> {
+        self.store.waiting_modes(thread_id)
+    }
+
     /// The first of a thread's messages that wait behind a turn, with the
     /// turn it waits behind.
     pub(super) fn next_queued(&self, thread_id: &str) -> Result<Option<(u64, QueuedRecord)>, String> {
@@ -2158,8 +2162,14 @@ impl<'a> Recorder<'a> {
         self.store.side_prompt(child)
     }
 
-    pub(super) fn promote_side(&mut self, child: &str, parent: &str, mode: &str) -> Result<bool, String> {
-        let promoted = self.store.promote_side(child, parent, mode)?;
+    pub(super) fn promote_side(
+        &mut self,
+        child: &str,
+        parent: &str,
+        mode: &str,
+        over: &[String],
+    ) -> Result<bool, String> {
+        let promoted = self.store.promote_side(child, parent, mode, over)?;
         if promoted {
             self.turns.remember_side(child, None);
         }
@@ -2171,8 +2181,9 @@ impl<'a> Recorder<'a> {
         thread: &str,
         task: &str,
         mode: Option<&String>,
+        over: &[String],
     ) -> Result<Vec<Broadcast>, String> {
-        let assignments = self.store.promote_in(thread, task, mode.map(String::as_str))?;
+        let assignments = self.store.promote_in(thread, task, mode.map(String::as_str), over)?;
         let lowered = mode.filter(|_| !assignments.is_empty()).map(|mode| {
             thread_updated(
                 thread,

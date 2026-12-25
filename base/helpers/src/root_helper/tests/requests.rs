@@ -27,7 +27,10 @@ fn the_request_a_caller_makes_for_each_action_is_the_act_the_root_helper_carries
                 packages: packages.to_vec(),
             }),
         ),
-        (RootAct::software_update(), ResolvedAct::Software(SoftwareAct::Update)),
+        (
+            RootAct::software_update(),
+            ResolvedAct::Software(SoftwareAct::Update { xbps_on_hold: false }),
+        ),
         (RootAct::power(PowerAct::Restart), ResolvedAct::Power(PowerAct::Restart)),
         (RootAct::power(PowerAct::Off), ResolvedAct::Power(PowerAct::Off)),
         (RootAct::power(PowerAct::Sleep), ResolvedAct::Power(PowerAct::Sleep)),
