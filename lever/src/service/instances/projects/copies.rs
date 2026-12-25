@@ -15,7 +15,7 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 const MAX_WORKERS: usize = 4;
@@ -77,6 +77,7 @@ pub(in crate::service::instances) struct PendingCopy {
     request: CreateProjectCopy,
     folder: CopyFolder,
     cancel: Arc<AtomicBool>,
+    changed: Arc<OnceLock<ProjectError>>,
     until: Option<Instant>,
     waiting: Option<Waiting>,
     worker: Option<Worker>,
@@ -150,7 +151,10 @@ impl PendingCopy {
 
     fn late(&self) -> ProjectError {
         let ended = self.until.is_some_and(|until| self.deadline() == Some(until));
-        ProjectError::Filesystem(if ended { NO_TIME } else { copies::TIMEOUT }.into())
+        match self.changed.get() {
+            Some(changed) if !ended => changed.clone(),
+            _ => ProjectError::Filesystem(if ended { NO_TIME } else { copies::TIMEOUT }.into()),
+        }
     }
 
     fn start(&mut self) -> Result<(), ProjectError> {
@@ -163,10 +167,14 @@ impl PendingCopy {
         let (tx, steps) = mpsc::channel();
         let limit = Instant::now() + copies::TIME_LIMIT;
         let deadline = self.until.map_or(limit, |until| until.min(limit));
-        let (request, cancel) = (self.request.clone(), Arc::clone(&self.cancel));
+        let (request, cancel, changed) = (
+            self.request.clone(),
+            Arc::clone(&self.cancel),
+            Arc::clone(&self.changed),
+        );
         std::thread::Builder::new()
             .spawn(move || {
-                let result = copies::create(&request, source, &state, &cancel, deadline, |copy| {
+                let result = copies::create(&request, source, &state, &cancel, deadline, &changed, |copy| {
                     let (permit, answer) = mpsc::channel();
                     tx.send(Step::Prepared(copy, permit))
                         .map_err(|_| ProjectError::Cancelled)?;
@@ -340,6 +348,7 @@ impl Service {
             request,
             folder,
             cancel: Arc::new(AtomicBool::new(false)),
+            changed: Arc::new(OnceLock::new()),
             until,
             waiting: Some(Waiting { source, state }),
             worker: None,

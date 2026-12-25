@@ -1,5 +1,7 @@
 mod files;
 mod git;
+mod guards;
+mod limits;
 mod rules;
 mod seen;
 mod settings;
@@ -16,15 +18,17 @@ use crowbar_protocol::lever::{
 };
 pub(super) use git::{info_exclude, starts};
 use git2::Oid;
+pub use guards::texts_in;
 use rustix::fs::FileType;
 use seen::Seen;
-pub use settings::{SettingsAbove, SettingsFiles};
+pub use settings::{PersonSettings, SettingsAbove, SettingsFiles};
 pub(crate) use stage::{Leftover, SetAside, leftovers, set_aside};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
 use std::io;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -48,15 +52,17 @@ type Result<T> = std::result::Result<T, ProjectError>;
 
 pub(crate) struct CopySource {
     pub(crate) project: CopyFolder,
-    pub(crate) managed: Option<CopyFolder>,
+    pub(crate) managed: Option<Box<ProjectCopy>>,
     pub(crate) task: Option<CopyTask>,
 }
 
 pub(crate) struct CopyTask {
     pub(crate) parent: String,
-    pub(crate) from: Option<CopyFolder>,
+    pub(crate) from: CopyFolder,
     pub(crate) harness: String,
     pub(crate) settings: SettingsFiles,
+    pub(crate) person: PersonSettings,
+    pub(crate) acts_freely: bool,
 }
 
 impl From<CopyFolder> for CopySource {
@@ -71,15 +77,24 @@ impl From<CopyFolder> for CopySource {
 
 impl CopySource {
     fn read(&self) -> &CopyFolder {
-        self.managed.as_ref().unwrap_or(&self.project)
+        self.managed.as_ref().map_or(&self.project, |copy| &copy.working)
+    }
+
+    fn givers(&self) -> Vec<CopyFolder> {
+        let Some(task) = &self.task else {
+            return Vec::new();
+        };
+        let mut from = self.managed.as_ref().map_or_else(Vec::new, |copy| copy.from.clone());
+        from.push(task.from.clone());
+        from
     }
 
     fn verify(&self) -> Result<File> {
         let folder = verify(&self.project)?;
-        if let Some(from) = self.task.as_ref().and_then(|task| task.from.as_ref()) {
-            verify(from)?;
+        if let Some(task) = &self.task {
+            verify(&task.from)?;
         }
-        self.managed.as_ref().map_or(Ok(folder), verify)
+        self.managed.as_ref().map_or(Ok(folder), |copy| verify(&copy.working))
     }
 }
 
@@ -320,16 +335,16 @@ fn check_places(source: &CopySource, state: &Path, progress: &Progress<'_>) -> R
             "Choose a folder separate from home, Git metadata, sensitive files and Lever's state.",
         ));
     }
-    let published = |managed: &CopyFolder| {
-        let path = Path::new(&managed.path);
-        path.parent() == Some(&state.join("copies"))
+    let published = |managed: &ProjectCopy| {
+        let path = Path::new(&managed.working.path);
+        managed.source.same_folder(&source.project)
+            && path.parent() == Some(&state.join("copies"))
             && path
                 .file_name()
                 .is_some_and(|name| !name.as_encoded_bytes().starts_with(b"."))
     };
-    let inside = |from: &CopyFolder| Path::new(&from.path).starts_with(&source.read().path);
-    let from = source.task.as_ref().and_then(|task| task.from.as_ref());
-    if !source.managed.as_ref().is_none_or(published) || !from.is_none_or(inside) {
+    let inside = |task: &CopyTask| Path::new(&task.from.path).starts_with(&source.read().path);
+    if !source.managed.as_deref().is_none_or(published) || !source.task.as_ref().is_none_or(inside) {
         return Err(invalid(
             "Choose a published copy of this project, or a folder inside it.",
         ));
@@ -343,17 +358,37 @@ pub(crate) fn create(
     state: &Path,
     cancel: &AtomicBool,
     deadline: Instant,
+    changed: &OnceLock<ProjectError>,
     save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
 ) -> Result<()> {
     let source = source.into();
+    let made = make(request, &source, state, (cancel, deadline), changed, save);
+    made.map_err(|error| match changed.get() {
+        Some(changed) if error == failure(TIMEOUT) => changed.clone(),
+        _ => error,
+    })
+}
+
+fn make(
+    request: &CreateProjectCopy,
+    source: &CopySource,
+    state: &Path,
+    (cancel, deadline): (&AtomicBool, Instant),
+    changed: &OnceLock<ProjectError>,
+    save: impl FnOnce(Box<ProjectCopy>) -> Result<()>,
+) -> Result<()> {
     let state = std::path::absolute(state)?;
     let mut tries = 0;
     let (mut stage, copy) = loop {
         let mut progress = Progress::new(request, source.task.as_ref(), cancel, deadline);
         tries += 1;
-        match prepare(&source, &state, &mut progress) {
-            Err(ProjectError::SourceChanged(_)) if tries < TRIES => {}
-            Err(ProjectError::SourceChanged(_)) => return Err(kept_changing(source.read(), &request.start)),
+        match prepare(source, &state, &mut progress) {
+            Err(ProjectError::SourceChanged(_)) => {
+                let error = changed.get_or_init(|| kept_changing(source.read(), &request.start));
+                if tries >= TRIES {
+                    return Err(error.clone());
+                }
+            }
             prepared => break prepared?,
         }
     };
@@ -392,15 +427,15 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
     check_places(source, state, progress)?;
     let request = progress.request;
     let copies = state.join("copies");
-    let settings = settings::found(&root, source, &copies, request)?;
+    let settings = settings::found(&root, source, &copies, progress)?;
     let id = format!("c-{}", crate::sys::random_hex(12));
     let mut stage = stage::Stage::new(state, &id)?;
     let git = git::prepare(&root, source, &settings, &stage.directory, &id, progress)?;
     if git.is_none() {
-        files::copy_current(&root, &stage.directory, None, &settings, progress)?;
+        files::copy_current(&root, &stage.directory, None, &settings.files, progress)?;
         seen::confirm(&root, progress)?;
     }
-    settings::confirm(&settings, &root, source, &copies, &stage.directory, request)?;
+    settings::confirm(&settings, &root, source, &copies, &stage.directory, progress)?;
     progress.check()?;
     rustix::fs::syncfs(&stage.directory)?;
     progress.check()?;
@@ -411,7 +446,7 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
         project: request.project.clone(),
         key: request.key.clone(),
         source: source.project.clone(),
-        from: source.task.as_ref().and_then(|task| task.from.clone()),
+        from: source.givers(),
         working: stage.working.clone(),
         start: request.start.clone(),
         git,
@@ -469,6 +504,7 @@ struct Progress<'a> {
     ignores: Ignores,
     has_own_git: bool,
     ignores_modes: bool,
+    knows_tracked: bool,
 }
 
 impl<'a> Progress<'a> {
@@ -498,6 +534,7 @@ impl<'a> Progress<'a> {
             ignores: Ignores::default(),
             has_own_git: false,
             ignores_modes: false,
+            knows_tracked: true,
         }
     }
 
@@ -511,7 +548,7 @@ impl<'a> Progress<'a> {
 
     fn is_setting(&self, path: &Path) -> bool {
         self.task
-            .is_some_and(|task| task.settings.names.iter().any(|name| path == Path::new(name)))
+            .is_some_and(|task| task.settings.names.iter().any(|name| path.starts_with(name)))
     }
 
     fn wrote(&mut self, path: &Path, executable: bool, bytes: u64, known: Option<Oid>) {

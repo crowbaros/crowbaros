@@ -86,7 +86,7 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-fn changed_in(copy: &Path, global: Option<&Path>) -> BTreeMap<PathBuf, char> {
+pub(super) fn changed_in(copy: &Path, global: Option<&Path>) -> BTreeMap<PathBuf, char> {
     let [read, add, diff] = CHANGED.map(|args| git_as(copy, global, args));
     assert!(read.is_empty() && add.is_empty());
     let fields: Vec<_> = diff.split(|byte| *byte == 0).filter(|f| !f.is_empty()).collect();
@@ -96,20 +96,33 @@ fn changed_in(copy: &Path, global: Option<&Path>) -> BTreeMap<PathBuf, char> {
         .collect()
 }
 
-fn delegate(source: &Path) -> CopySource {
+pub(super) fn delegate(source: &Path) -> CopySource {
     CopySource {
         project: folder(source),
         managed: None,
         task: Some(CopyTask {
             parent: "t-parent".into(),
-            from: None,
+            from: folder(source),
             harness: "Claude Code".into(),
             settings: SettingsFiles {
                 names: SETTINGS,
-                above: SettingsAbove::Never,
+                ..SettingsFiles::NONE
             },
+            person: PersonSettings {
+                home: source.join("nobody"),
+                folders: Vec::new(),
+                files: Vec::new(),
+            },
+            acts_freely: true,
         }),
     }
+}
+
+pub(super) fn below(copy: &ProjectCopy) -> CopySource {
+    let mut source = delegate(Path::new(&copy.source.path));
+    source.managed = Some(Box::new(copy.clone()));
+    source.task.as_mut().unwrap().from = copy.working.clone();
+    source
 }
 
 impl Fixture {
@@ -125,7 +138,7 @@ impl Fixture {
         git(&self.source, &["rev-parse", "HEAD"])
     }
 
-    fn made(&self, request: &CreateProjectCopy, source: impl Into<CopySource>) -> Result<ProjectCopy> {
+    pub(super) fn made(&self, request: &CreateProjectCopy, source: impl Into<CopySource>) -> Result<ProjectCopy> {
         let mut made = None;
         self.copy(request, source, |copy| {
             made = Some(*copy);
@@ -139,7 +152,7 @@ impl Fixture {
     }
 }
 
-fn at(copy: &ProjectCopy) -> &Path {
+pub(super) fn at(copy: &ProjectCopy) -> &Path {
     Path::new(&copy.working.path)
 }
 
@@ -391,7 +404,7 @@ proptest! {
     }
 }
 
-fn message(result: Result<ProjectCopy>) -> String {
+pub(super) fn message(result: Result<ProjectCopy>) -> String {
     result.unwrap_err().message().to_owned()
 }
 
@@ -400,7 +413,7 @@ fn allow_running(path: &Path, allowed: bool) {
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-fn pipe(path: &Path) {
+pub(super) fn pipe(path: &Path) {
     rustix::fs::mkfifoat(rustix::fs::CWD, path, rustix::fs::Mode::RUSR).unwrap();
 }
 
@@ -491,12 +504,8 @@ fn a_copy_holds_the_commit_to_compare_with_from_its_own_folder_or_the_project() 
         .is_empty()
     );
 
-    let from = |managed: &ProjectCopy| CopySource {
-        managed: Some(managed.working.clone()),
-        ..delegate(source)
-    };
     for (id, revision) in [(&first, &first), (&second, &second), (&unrelated, &unrelated)] {
-        let nested = fixture.made(&compared(id), from(&copy)).unwrap();
+        let nested = fixture.made(&compared(id), below(&copy)).unwrap();
         assert_eq!(git(at(&nested), &["rev-parse", "lever-base"]), *revision);
         assert_eq!(nested.source, folder(source));
         assert_eq!(files(at(&nested)), files(at(&copy)));
@@ -504,7 +513,7 @@ fn a_copy_holds_the_commit_to_compare_with_from_its_own_folder_or_the_project() 
         git(at(&nested), &["fsck", "--no-dangling"]);
     }
     let own = git(at(&copy), &["rev-parse", "lever-start"]);
-    let nested = fixture.made(&compared(&own), from(&copy)).unwrap();
+    let nested = fixture.made(&compared(&own), below(&copy)).unwrap();
     assert_eq!(git(at(&nested), &["diff", "lever-base", "lever-start"]), "");
 
     let tree = git(source, &["rev-parse", "HEAD^{tree}"]);
@@ -514,7 +523,7 @@ fn a_copy_holds_the_commit_to_compare_with_from_its_own_folder_or_the_project() 
         let said = message(fixture.made(&compared(id), delegate(source)));
         let expected = format!("Commit {} is not in {}. Fetch it", &id[..12], source.display());
         assert!(said.starts_with(&expected), "{said}");
-        let said = message(fixture.made(&compared(id), from(&copy)));
+        let said = message(fixture.made(&compared(id), below(&copy)));
         assert!(said.contains("or its project. Fetch it"), "{said}");
     }
     assert_eq!(fs::read_dir(fixture.state.join("copies")).unwrap().count(), before);
@@ -561,11 +570,7 @@ fn files_too_large_to_compare_are_in_the_copy_and_named_and_stay_out_of_the_diff
     let status = git(at(&copy), &["status", "--porcelain"]);
     assert_eq!(status, "A  \"film 1.mov\"\n M grew");
 
-    let again = CopySource {
-        managed: Some(copy.working.clone()),
-        ..delegate(source)
-    };
-    let again = fixture.made(&request(), again).unwrap();
+    let again = fixture.made(&request(), below(&copy)).unwrap();
     assert_eq!(files(at(&again)), files(at(&copy)));
     assert_eq!(named(&again, CopyExclusion::Uncompared), ["film [1]*.mov ", "grew"]);
     let rules = |copy: &ProjectCopy| fs::read_to_string(at(copy).join(".git/info/exclude")).unwrap();
@@ -751,7 +756,7 @@ fn a_name_that_could_change_how_a_message_reads_is_never_shown() {
         put(source, Path::new(name).join("page"), "inner");
         let inside = CopySource {
             task: delegate(source).task.map(|task| CopyTask {
-                from: Some(folder(&source.join(name))),
+                from: folder(&source.join(name)),
                 ..task
             }),
             ..delegate(source)
@@ -879,7 +884,15 @@ fn a_committed_link_or_submodule_brings_nothing_of_a_folder_that_the_copy_leaves
     let root = open_folder(source).unwrap();
     let from = CopySource::from(folder(source));
     let stage = stage::Stage::new(&fixture.state, "c-one").unwrap();
-    git::prepare(&root, &from, &[], &stage.directory, "c-one", &mut progress).unwrap();
+    git::prepare(
+        &root,
+        &from,
+        &Default::default(),
+        &stage.directory,
+        "c-one",
+        &mut progress,
+    )
+    .unwrap();
     assert!(progress.entries < 50, "{}", progress.entries);
     drop(stage);
     let copy = fixture.given();
@@ -913,11 +926,7 @@ fn a_copy_can_be_made_from_a_copy_whose_ignore_rules_are_as_long_as_they_can_be(
         let kept = fs::read_to_string(at(&copy).join(".git/info/exclude")).unwrap();
         assert!(kept.starts_with(&rules) && kept.len() <= LIMIT);
         assert_eq!(kept.len() > rules.len(), fits);
-        let again = CopySource {
-            managed: Some(copy.working.clone()),
-            ..delegate(source)
-        };
-        let again = fixture.made(&request(), again).unwrap();
+        let again = fixture.made(&request(), below(&copy)).unwrap();
         assert_eq!(files(at(&again)), files(at(&copy)));
         assert_eq!(named(&again, CopyExclusion::Uncompared), ["film"]);
     }
@@ -982,11 +991,11 @@ fn a_delegates_copy_takes_the_settings_that_limit_its_harness_from_the_folder_or
     }
     let below = |name: &str| {
         let mut below = delegate(source);
-        below.task.as_mut().unwrap().from = Some(folder(&source.join(name)));
+        below.task.as_mut().unwrap().from = folder(&source.join(name));
         below
     };
     let copy = fixture.made(&request(), below("inner")).unwrap();
-    assert_eq!(copy.from, Some(folder(&source.join("inner"))));
+    assert_eq!(copy.from, [folder(&source.join("inner"))]);
     assert_eq!(copy.source, folder(source));
     fs::create_dir(source.join("inner/deep")).unwrap();
     put(source, "inner/.claude/settings.json", "denies");
@@ -1016,12 +1025,17 @@ fn a_delegates_copy_takes_the_settings_that_limit_its_harness_from_the_folder_or
 }
 
 #[test]
-fn a_settings_file_above_the_project_folder_that_the_copy_would_lose_refuses_a_delegates_copy() {
-    use SettingsAbove::{Never, Repository, RepositoryOrRoot};
+fn a_settings_file_above_only_one_of_both_folders_refuses_a_delegates_copy() {
+    use SettingsAbove::{Never, Repository, RepositoryOrRoot, Root};
+    const REACHES: [SettingsAbove; 4] = [Never, Repository, RepositoryOrRoot, Root];
     const NAMES: &[&str] = &["tool.json", ".tool/config"];
     let made = |fixture: &Fixture, project: &Path, above: SettingsAbove| {
         let mut source = delegate(project);
-        source.task.as_mut().unwrap().settings = SettingsFiles { names: NAMES, above };
+        source.task.as_mut().unwrap().settings = SettingsFiles {
+            names: NAMES,
+            above,
+            ..SettingsFiles::NONE
+        };
         fixture
             .made(&request(), source)
             .map_err(|error| error.message().to_owned())
@@ -1032,38 +1046,50 @@ fn a_settings_file_above_the_project_folder_that_the_copy_would_lose_refuses_a_d
         put(&project, "page", "one");
         let file = fixture.root.join(depth).join(name);
         put(&fixture.root, &file, "denies");
-        let refused = Err(format!(
-            "A copy can’t take {}, which can limit what Claude Code may do here. Work in the folder, or ask the person.",
-            file.display()
-        ));
-        let check = |outcomes: [bool; 3]| {
-            for (above, taken) in [Never, Repository, RepositoryOrRoot].into_iter().zip(outcomes) {
+        let (taken, lost, gained) = (
+            Ok(()),
+            Err(format!(
+                "A copy can’t take {}, which can limit what Claude Code may do here. Work in the folder, or ask the person.",
+                file.display()
+            )),
+            Err(format!(
+                "Claude Code would follow {} in a copy, but not in {}. Work in the folder, or ask the person.",
+                fixture.root.join(NAMES[0]).display(),
+                project.display()
+            )),
+        );
+        let check = |outcomes: [&std::result::Result<(), String>; 4]| {
+            for (above, expected) in REACHES.into_iter().zip(outcomes) {
                 let made = made(&fixture, &project, above).map(|_| ());
-                let expected = if taken { Ok(()) } else { refused.clone() };
-                assert_eq!(made, expected, "{file:?} {above:?}");
+                assert_eq!(made, *expected, "{file:?} {above:?}");
             }
         };
-        check([true, true, false]);
+        check([&taken, &taken, &lost, &lost]);
         fs::create_dir(fixture.root.join("mono/.git")).unwrap();
-        check([true, false, false]);
+        check([&taken, &lost, &lost, &lost]);
         fs::rename(&file, fixture.root.join("moved")).unwrap();
-        check([true, true, true]);
+        check([&taken; 4]);
         symlink(fixture.root.join("moved"), &file).unwrap();
-        check([true, false, false]);
+        check([&taken, &lost, &lost, &lost]);
         fs::rename(&file, fixture.root.join("link")).unwrap();
         put(&fixture.root, NAMES[0], "above the repository");
-        check([true, true, true]);
+        check([&taken, &taken, &gained, &taken]);
         fs::rename(fixture.root.join("link"), &file).unwrap();
         fs::rename(fixture.root.join("mono/.git"), project.join(".git")).unwrap();
         fs::create_dir(project.join(".git/info")).unwrap();
         fs::rename(project.join(".git"), fixture.root.join("mono/apps/.git")).unwrap();
-        check([true, depth == "mono", depth == "mono"]);
+        let (repository, or_root) = if depth == "mono" {
+            (&taken, &gained)
+        } else {
+            (&lost, &lost)
+        };
+        check([&taken, repository, or_root, &lost]);
     }
 
     let fixture = Fixture::repository();
     fixture.commit("first");
     put(&fixture.root, NAMES[0], "denies");
-    for above in [Never, Repository, RepositoryOrRoot] {
+    for above in REACHES {
         made(&fixture, &fixture.source, above).unwrap();
     }
     let around = Fixture::new();
@@ -1072,7 +1098,7 @@ fn a_settings_file_above_the_project_folder_that_the_copy_would_lose_refuses_a_d
         if repository {
             fs::create_dir(around.root.join(".git")).unwrap();
         }
-        for above in [Never, Repository, RepositoryOrRoot] {
+        for above in REACHES {
             made(&around, &around.source, above).unwrap();
         }
     }
@@ -1088,8 +1114,11 @@ fn a_copy_is_read_only_from_the_project_or_a_published_copy_and_keeps_where_the_
     put(at(&first), "sub/note", "new");
     let from = |managed: &Path, given: &Path| {
         let mut from = delegate(source);
-        from.managed = Some(folder(managed));
-        from.task.as_mut().unwrap().from = Some(folder(given));
+        from.managed = Some(Box::new(ProjectCopy {
+            working: folder(managed),
+            ..first.clone()
+        }));
+        from.task.as_mut().unwrap().from = folder(given);
         from
     };
     let second = fixture
@@ -1097,7 +1126,15 @@ fn a_copy_is_read_only_from_the_project_or_a_published_copy_and_keeps_where_the_
         .unwrap();
     assert_eq!(fs::read(at(&second).join("page")).unwrap(), b"in the first copy");
     assert_eq!(second.source, folder(source));
-    assert_eq!(second.from, Some(folder(&at(&first).join("sub"))));
+    assert_eq!(first.from, [folder(source)]);
+    assert_eq!(second.from, [folder(source), folder(&at(&first).join("sub"))]);
+    let third = fixture.made(&request(), below(&second)).unwrap();
+    assert_eq!(
+        third.from,
+        [&second.from[..], std::slice::from_ref(&second.working)].concat()
+    );
+    let own = fixture.made(&request(), folder(source)).unwrap();
+    assert_eq!(own.from, []);
     let git_of = second.git.as_ref().unwrap();
     assert_eq!(git_of.source_branch.as_ref(), Some(&first.git.as_ref().unwrap().branch));
     assert_eq!(git_of.branch, format!("lever/{}", second.id));
@@ -1193,7 +1230,15 @@ fn a_change_after_a_file_was_read_is_noticed_and_one_that_never_mattered_is_not(
         let root = open_folder(source).unwrap();
         let from = CopySource::from(folder(source));
         let stage = stage::Stage::new(&fixture.state, "c-one").unwrap();
-        git::prepare(&root, &from, &[], &stage.directory, "c-one", &mut progress).unwrap();
+        git::prepare(
+            &root,
+            &from,
+            &Default::default(),
+            &stage.directory,
+            "c-one",
+            &mut progress,
+        )
+        .unwrap();
         seen::confirm(&root, &progress).unwrap();
         change(source);
         let result = seen::confirm(&root, &progress);
@@ -1447,9 +1492,24 @@ fn partial_and_sparse_clones_are_copied_whole_or_not_at_all_and_never_fetch() {
         fixture.made(&request(), delegate(&sparse)).unwrap_err();
         let copy = fixture.made(&clean, delegate(&sparse)).unwrap();
         assert_eq!(files(at(&copy)), files(source));
+        let mut limited = delegate(&sparse);
+        let task = limited.task.as_mut().unwrap();
+        (task.acts_freely, task.settings.loads) = (false, &["in"]);
+        put(&sparse, "in/mine", "mine");
+        put(&sparse, ".git/info/exclude", "/in/mine\n");
+        match fixture.made(&clean, limited) {
+            Ok(copy) => {
+                assert_eq!(named(&copy, CopyExclusion::Ignored), ["in/mine"]);
+                assert_eq!(index, "--no-sparse-index");
+            }
+            Err(error) => {
+                assert!(error.message().contains("in/mine is only in"), "{error:?}");
+                assert_eq!(index, "--sparse-index");
+            }
+        }
     }
     let copies: Vec<_> = fs::read_dir(fixture.state.join("copies")).unwrap().collect();
-    assert_eq!(copies.len(), 4);
+    assert_eq!(copies.len(), 5);
 }
 
 #[test]

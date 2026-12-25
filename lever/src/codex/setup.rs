@@ -1,6 +1,6 @@
 use crate::harness::{
     AccountIdentity, AccountProbe, FirstTitleTiming, GuidanceFiles, HarnessConfig, HarnessKindSpec, InstructionChannel,
-    SettingsAbove, SettingsFiles, canonicalize_best_effort,
+    PersonSettings, SettingsAbove, SettingsFiles, canonicalize_best_effort,
 };
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{
@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout};
 use std::time::{Duration, Instant};
 
@@ -76,8 +76,18 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         within_repository: true,
     },
     settings_files: SettingsFiles {
-        names: &[".codex/config.toml"],
+        names: &[".codex/config.toml", ".codex/hooks.json", ".codex/rules"],
+        loads: &[".codex"],
+        code: &[],
         above: SettingsAbove::Repository,
+        adds: &[(".codex/agents", SettingsAbove::Repository)],
+        limits: None,
+        uses: |_, text| text.contains("hooks").then(|| text.to_owned()).into_iter().collect(),
+    },
+    person_settings: |config| PersonSettings {
+        home: config.home_dir(),
+        folders: vec![configured_home(config)],
+        files: Vec::new(),
     },
     skills_dir: |instance, home, _| Some(instance.codex_home(home).join("skills")),
     continuation_key: |instance, home| store_key(&instance.id, &instance.codex_home(home)),
@@ -100,6 +110,11 @@ pub(crate) fn plausible_account_key(store: &str, saved: &str) -> bool {
         && saved
             .strip_prefix("codex:")
             .is_some_and(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn configured_home(config: &HarnessConfig) -> PathBuf {
+    let set = config.env.iter().find(|(name, _)| name == CODEX_HOME_ENV);
+    set.map_or_else(|| config.home_dir().join(".codex"), |(_, folder)| folder.into())
 }
 
 pub(crate) fn configured_store(config: &HarnessConfig) -> io::Result<String> {
@@ -291,6 +306,21 @@ mod tests {
     use crate::settings;
     use crowbar_protocol::lever::InstanceState;
     use std::fs;
+
+    #[test]
+    fn what_codex_follows_everywhere_is_in_the_home_of_this_instance() {
+        let mut config = settings::to_harness_config(&builtin_instance());
+        for (name, value, folder) in [
+            ("HOME", "/home/book", "/home/book/.codex"),
+            (CODEX_HOME_ENV, "/home/book/work", "/home/book/work"),
+        ] {
+            config.env.retain(|(set, _)| set != CODEX_HOME_ENV);
+            config.env.push((name.into(), value.into()));
+            let person = HARNESS_SPEC.person_settings(&config);
+            assert_eq!(person.folders, [Path::new(folder)]);
+            assert_eq!(person.home, Path::new("/home/book"));
+        }
+    }
 
     #[test]
     fn readiness_requires_an_account_only_when_the_provider_does() {

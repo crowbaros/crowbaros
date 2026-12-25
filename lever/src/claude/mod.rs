@@ -14,6 +14,7 @@ mod review;
 pub(crate) mod sandbox;
 pub(crate) use review::supports_limited;
 mod session;
+mod settings;
 mod switches;
 mod transcript;
 pub(crate) mod transport;
@@ -25,7 +26,7 @@ use crate::actions::ActionPermission;
 use crate::harness::{
     Departing, EffortSelector, EffortTarget, Failure, FirstTitleTiming, GivenInstructions, GuidanceFiles, Harness,
     HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions,
-    HarnessSpawnError, InstructionChannel, ModelCatalog, SettingsAbove, SettingsFiles, Switches, TurnOutcome,
+    HarnessSpawnError, InstructionChannel, ModelCatalog, Switches, TurnOutcome,
 };
 use crate::mcp::McpServerSpec;
 use crate::sys::normalize_lexical;
@@ -203,10 +204,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         names: &[&["CLAUDE.md"], &[".claude/CLAUDE.md"], &["CLAUDE.local.md"]],
         within_repository: false,
     },
-    settings_files: SettingsFiles {
-        names: &[".claude/settings.json", ".claude/settings.local.json"],
-        above: SettingsAbove::Never,
-    },
+    settings_files: settings::FILES,
+    person_settings: settings::of_person,
     continuation_key: claude_continuation_key,
     known_modes: &format::CLAUDE_MODES,
     models_follow_cwd: false,

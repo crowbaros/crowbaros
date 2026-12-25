@@ -20,7 +20,7 @@ use crate::project::{
 };
 use crate::store::{CheckedFolder, DelegateGroup, TaskResultPage};
 use crowbar_protocol::lever::{
-    ClientRequest, DirectoryIdentity, ErrorCode, ProjectCapabilityPolicy, ProjectCopy, ProjectDelegation,
+    ClientRequest, CopyFolder, DirectoryIdentity, ErrorCode, ProjectCapabilityPolicy, ProjectCopy, ProjectDelegation,
 };
 use std::collections::BTreeSet;
 use std::os::fd::{AsRawFd, RawFd};
@@ -613,11 +613,23 @@ fn verify_copy_destination(
         return Err(invalid());
     }
     if let Some(matches) = matches {
-        for (applies, also) in matches.iter_mut().zip(source.matches) {
-            *applies |= also;
+        let given = given_under(&copy.from, rules);
+        for ((applies, source), given) in matches.iter_mut().zip(source.matches).zip(given) {
+            *applies |= source || given;
         }
     }
     Ok(())
+}
+
+fn given_under(from: &[CopyFolder], rules: &[PathBuf]) -> impl Iterator<Item = bool> {
+    rules.iter().map(|rule| {
+        let real = directory(rule);
+        let covers = |folder: &CopyFolder| {
+            let folder = Path::new(&folder.path);
+            folder.starts_with(rule) || real.as_ref().is_some_and(|real| folder.starts_with(real))
+        };
+        from.iter().any(covers)
+    })
 }
 
 fn resolve(
