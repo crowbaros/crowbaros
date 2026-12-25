@@ -74,7 +74,10 @@ If it would stay when you apply the theme, no wallpaper here is selected. The
 preview shows yours and a line below the pictures names it. Choose one of the
 theme's to show it instead. A copy or a counterpart starts with the wallpaper
 of its original selected. It too leaves a solid color or a gradient alone until
-you choose a picture in it.
+you choose a picture in it. The same goes for an imported theme, and for
+wallpapers that you [download later](#browse-the-omarchy-marketplace): one of
+them is selected only if the theme had none and your desktop has nothing that
+would stay.
 
 - **Add** offers a picture from this computer (Ctrl+Shift+O), every other
   wallpaper on this computer, your own images included (Ctrl+Shift+W), or one

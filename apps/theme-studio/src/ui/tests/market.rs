@@ -23,7 +23,7 @@ fn png(color: [u8; 3]) -> Vec<u8> {
     bytes.into_inner()
 }
 
-fn theme(slug: &str, name: &str, stars: u32) -> Published {
+pub(super) fn theme(slug: &str, name: &str, stars: u32) -> Published {
     Published {
         stars,
         pictures: vec![("dawn.png".into(), png([stars as u8, 80, 90]))],
@@ -32,7 +32,7 @@ fn theme(slug: &str, name: &str, stars: u32) -> Published {
 }
 
 impl Shop {
-    fn new(themes: &[Published]) -> Self {
+    pub(super) fn new(themes: &[Published]) -> Self {
         let mut desk = Desk::new();
         let site = Site::new(desk.dir.path().join("site")).unwrap();
         site.publish(themes).unwrap();

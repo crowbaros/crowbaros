@@ -6,7 +6,7 @@ use crowbar_actions::{
     appearance::{
         self, AppearanceChange, AppearancePaths, WallpaperChange, WallpaperKind,
         library::{
-            ColorChange, OnDesktop, PictureUse, ThemeEditArgs, ThemeOrigin, WorkingTheme, delete_theme,
+            ColorChange, OnDesktop, Picture, PictureUse, ThemeEditArgs, ThemeOrigin, WorkingTheme, delete_theme,
             edit as edit_theme, open_theme, reset_theme, restore_theme, save_and_apply, save_theme,
         },
     },
@@ -916,6 +916,7 @@ fn setting_the_accent_role_keeps_the_rest_of_a_finished_palette() {
 enum Act {
     Select(usize),
     Add,
+    Arrive,
     Remove(usize),
     Color(u32),
     Save,
@@ -937,6 +938,7 @@ fn acts() -> impl Strategy<Value = Vec<Act>> {
     let act = prop_oneof![
         3 => (0..3_usize).prop_map(Act::Select),
         1 => Just(Act::Add),
+        2 => Just(Act::Arrive),
         1 => (0..3_usize).prop_map(Act::Remove),
         1 => (0..=0xff_ffff_u32).prop_map(Act::Color),
         3 => Just(Act::Save),
@@ -961,148 +963,293 @@ fn acts() -> impl Strategy<Value = Vec<Act>> {
     proptest::collection::vec(act, 1..12)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+type Checked = Result<(), TestCaseError>;
 
-    #[test]
-    fn a_theme_counts_as_applied_exactly_when_applying_it_would_change_nothing(acts in acts()) {
-        let home = Home::new();
-        let mut theme = named("Bay");
-        for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
-            home.add(&mut theme, &home.picture(name, [color; 3], [color, 0, 0]), PictureUse::Add);
+fn arriving(home: &Home, number: u8) -> [Picture; 2] {
+    let folder = home.dir.path().join(format!("came{number}"));
+    fs::create_dir(&folder).unwrap();
+    let mut source = WorkingTheme::blank();
+    for (name, shade) in [("b.bmp", 60), ("new1.bmp", 61)] {
+        let file = folder.join(name);
+        image(&file, [number, 3, shade], [90, number, 7]);
+        home.add(&mut source, &file, PictureUse::Add);
+    }
+    source.pictures().to_vec().try_into().unwrap()
+}
+
+fn counts_as_applied_exactly_when_applying_changes_nothing(bare: bool, acts: Vec<Act>) -> Checked {
+    let home = Home::new();
+    let mut theme = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)].into_iter().filter(|_| !bare) {
+        home.add(
+            &mut theme,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    theme = home.save(&theme);
+    let mut reef = named("Reef");
+    home.add(
+        &mut reef,
+        &home.picture("reef.bmp", [200, 90, 10], [3, 9, 80]),
+        PictureUse::Add,
+    );
+    home.save(&reef);
+    let mut steps: Vec<WorkingTheme> = Vec::new();
+    let mut added = 0;
+    let mut followed = 0;
+    let choose = |wallpaper| {
+        appearance::apply(
+            &home.paths,
+            &AppearanceChange {
+                wallpaper: Some(wallpaper),
+                ..Default::default()
+            },
+        )
+    };
+    let applied = |theme: &WorkingTheme| {
+        let store = home.store();
+        let desktop = store.display_appearance().unwrap();
+        OnDesktop::read(&home.paths, &desktop, &store.library()).is_some_and(|shown| shown.shows(theme))
+    };
+    let setup = |setup| {
+        appearance::apply(
+            &home.paths,
+            &AppearanceChange {
+                setup,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let keep = |on| {
+        setup(SetupEdits {
+            keep: Some(on),
+            ..Default::default()
+        });
+    };
+    let shown_by_id = || appearance::load_for_edit(&home.paths).unwrap().0.wallpaper_source();
+    let is_listed = |source: &Source| match source {
+        Source::Theme { id, file } => home
+            .store()
+            .get_theme(id)
+            .is_some_and(|theme| theme.backgrounds.contains(file)),
+        _ => true,
+    };
+    let seen = || {
+        let store = home.store();
+        let desktop = store.display_appearance().unwrap();
+        let entry = store.library_theme("bay").unwrap().theme;
+        let pixels = desktop.wallpaper_bytes(&store).unwrap();
+        (desktop, pixels, entry.version())
+    };
+    for act in [Act::Apply].into_iter().chain(acts).chain([Act::Apply]) {
+        let before = theme.clone();
+        match act {
+            Act::Select(index) => {
+                let _ = theme.select(index);
+            }
+            Act::Add => {
+                added += 1;
+                let file = home.picture(&format!("new{added}.bmp"), [added, 90, 200], [0, added, 9]);
+                home.add(&mut theme, &file, PictureUse::Add);
+            }
+            Act::Arrive => {
+                added += 1;
+                let shown = home.store().display_appearance().unwrap();
+                let came = arriving(&home, added);
+                let digests = came.each_ref().map(|picture| picture.preview().digest);
+                let had = theme.pictures().len();
+                let joined = theme.add_pictures(&home.paths, came.into()).unwrap();
+                prop_assert_eq!((joined.added, joined.known), (2, 0));
+                let new = &theme.pictures()[had..];
+                prop_assert!(new.iter().map(|picture| picture.preview().digest).eq(digests));
+                let taken = shown.shown_backgrounds("bay");
+                prop_assert!(
+                    new.iter()
+                        .all(|picture| !taken.iter().any(|name| name == picture.name()))
+                );
+                prop_assert_eq!(theme.chose_wallpaper(), before.chose_wallpaper());
+                match before.selected() {
+                    Some(index) => prop_assert_eq!(theme.selected(), Some(index)),
+                    None => prop_assert_eq!(theme.selected().is_none(), theme.leaves_wallpaper(&shown)),
+                }
+            }
+            Act::Remove(index) => {
+                let _ = theme.remove(index);
+            }
+            Act::Color(rgb) => theme.change_color(set(Role::Danger, rgb)).unwrap(),
+            Act::Save => theme = home.save(&theme),
+            Act::Reopen => {
+                theme = home.open("bay");
+                followed = home.store().display_appearance().unwrap().revision();
+            }
+            Act::Undo => {
+                if let Some(step) = steps.pop() {
+                    theme = theme.returned_to(&step);
+                }
+                continue;
+            }
+            Act::Elsewhere(index) => {
+                let listed = home.store().get_theme("bay").unwrap().backgrounds;
+                if let Some(name) = listed.get(index) {
+                    let _ = choose(WallpaperChange::Background(name.clone()));
+                }
+            }
+            Act::Pin => {
+                let (revision, _) = appearance::load_for_edit(&home.paths).unwrap();
+                appearance::set_personal_wallpaper(&home.paths, &revision, (1, 1), 1, 1, &[7; 4]).unwrap();
+            }
+            Act::Release => {
+                let _ = choose(WallpaperChange::Follow);
+            }
+            Act::Other => {
+                apply(&home, "nord");
+            }
+            Act::Away => {
+                keep(true);
+                apply(&home, "nord");
+                apply(&home, "bay");
+                keep(false);
+            }
+            Act::Plain(kind) => {
+                choose(WallpaperChange::Plain(kind)).unwrap();
+            }
+            Act::FromReef => {
+                choose(WallpaperChange::Picture("reef/reef.bmp".parse().unwrap())).unwrap();
+            }
+            Act::Setup(edits) => setup(edits),
+            Act::Follow => {
+                let desktop = home.store().display_appearance().unwrap();
+                steps
+                    .iter_mut()
+                    .chain([&mut theme])
+                    .for_each(|theme| theme.follow_wallpaper(&desktop));
+                followed = desktop.revision();
+                prop_assert!(before.chose_wallpaper() || !theme.chose_wallpaper());
+                continue;
+            }
+            Act::Apply => {
+                let (says, was, was_shown) = (applied(&theme), seen(), shown_by_id());
+                let chosen = theme.wallpaper().map(str::to_owned);
+                let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+                result.unwrap();
+                prop_assert_eq!(says, was == seen(), "{:?}", chosen);
+                prop_assert!(applied(&saved));
+                let desktop = home.store().display_appearance().unwrap();
+                let (shown, before) = (desktop.wallpaper(), was.0.wallpaper());
+                prop_assert_eq!(shown.adjustments, before.adjustments);
+                let left_alone = chosen.is_none() && !theme.pictures().is_empty();
+                if before.keep || (left_alone && followed == was.0.revision()) {
+                    prop_assert_eq!((&shown.plain, shown.keep), (&before.plain, before.keep));
+                    if was_shown.as_ref().is_some_and(is_listed) {
+                        prop_assert_eq!(shown_by_id(), was_shown);
+                    }
+                    prop_assert_eq!(desktop.wallpaper_info(), was.0.wallpaper_info());
+                } else if chosen.is_some() {
+                    prop_assert_eq!((&shown.plain, &shown.source, shown.keep), (&None, &None, false));
+                    prop_assert_eq!(desktop.background(), chosen.as_deref());
+                }
+                theme = saved;
+            }
         }
-        theme = home.save(&theme);
-        let mut reef = named("Reef");
-        home.add(&mut reef, &home.picture("reef.bmp", [200, 90, 10], [3, 9, 80]), PictureUse::Add);
-        home.save(&reef);
-        let mut steps: Vec<WorkingTheme> = Vec::new();
-        let mut added = 0;
-        let mut followed = 0;
-        let choose = |wallpaper| {
-            appearance::apply(&home.paths, &AppearanceChange { wallpaper: Some(wallpaper), ..Default::default() })
-        };
-        let applied = |theme: &WorkingTheme| {
-            let store = home.store();
-            let desktop = store.display_appearance().unwrap();
-            OnDesktop::read(&home.paths, &desktop, &store.library()).is_some_and(|shown| shown.shows(theme))
-        };
-        let setup = |setup| {
-            appearance::apply(&home.paths, &AppearanceChange { setup, ..Default::default() }).unwrap();
-        };
-        let keep = |on| setup(SetupEdits { keep: Some(on), ..Default::default() });
-        let shown_by_id = || appearance::load_for_edit(&home.paths).unwrap().0.wallpaper_source();
-        let is_listed = |source: &Source| match source {
-            Source::Theme { id, file } => {
-                home.store().get_theme(id).is_some_and(|theme| theme.backgrounds.contains(file))
-            }
-            _ => true,
-        };
-        let seen = || {
-            let store = home.store();
-            let desktop = store.display_appearance().unwrap();
-            let entry = store.library_theme("bay").unwrap().theme;
-            let pixels = desktop.wallpaper_bytes(&store).unwrap();
-            (desktop, pixels, entry.version())
-        };
-        for act in [Act::Apply].into_iter().chain(acts).chain([Act::Apply]) {
-            let before = theme.clone();
-            match act {
-                Act::Select(index) => {
-                    let _ = theme.select(index);
-                }
-                Act::Add => {
-                    added += 1;
-                    let file = home.picture(&format!("new{added}.bmp"), [added, 90, 200], [0, added, 9]);
-                    home.add(&mut theme, &file, PictureUse::Add);
-                }
-                Act::Remove(index) => {
-                    let _ = theme.remove(index);
-                }
-                Act::Color(rgb) => theme.change_color(set(Role::Danger, rgb)).unwrap(),
-                Act::Save => theme = home.save(&theme),
-                Act::Reopen => {
-                    theme = home.open("bay");
-                    followed = home.store().display_appearance().unwrap().revision();
-                }
-                Act::Undo => {
-                    if let Some(step) = steps.pop() {
-                        theme = theme.returned_to(&step);
-                    }
-                    continue;
-                }
-                Act::Elsewhere(index) => {
-                    let listed = home.store().get_theme("bay").unwrap().backgrounds;
-                    if let Some(name) = listed.get(index) {
-                        let _ = choose(WallpaperChange::Background(name.clone()));
-                    }
-                }
-                Act::Pin => {
-                    let (revision, _) = appearance::load_for_edit(&home.paths).unwrap();
-                    appearance::set_personal_wallpaper(&home.paths, &revision, (1, 1), 1, 1, &[7; 4]).unwrap();
-                }
-                Act::Release => {
-                    let _ = choose(WallpaperChange::Follow);
-                }
-                Act::Other => {
-                    apply(&home, "nord");
-                }
-                Act::Away => {
-                    keep(true);
-                    apply(&home, "nord");
-                    apply(&home, "bay");
-                    keep(false);
-                }
-                Act::Plain(kind) => {
-                    choose(WallpaperChange::Plain(kind)).unwrap();
-                }
-                Act::FromReef => {
-                    choose(WallpaperChange::Picture("reef/reef.bmp".parse().unwrap())).unwrap();
-                }
-                Act::Setup(edits) => setup(edits),
-                Act::Follow => {
-                    let desktop = home.store().display_appearance().unwrap();
-                    steps.iter_mut().chain([&mut theme]).for_each(|theme| theme.follow_wallpaper(&desktop));
-                    followed = desktop.revision();
-                    continue;
-                }
-                Act::Apply => {
-                    let (says, was, was_shown) = (applied(&theme), seen(), shown_by_id());
-                    let chosen = theme.wallpaper().map(str::to_owned);
-                    let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
-                    result.unwrap();
-                    prop_assert_eq!(says, was == seen(), "{:?}", chosen);
-                    prop_assert!(applied(&saved));
-                    let desktop = home.store().display_appearance().unwrap();
-                    let (shown, before) = (desktop.wallpaper(), was.0.wallpaper());
-                    prop_assert_eq!(shown.adjustments, before.adjustments);
-                    let left_alone = chosen.is_none() && !theme.pictures().is_empty();
-                    if before.keep || (left_alone && followed == was.0.revision()) {
-                        prop_assert_eq!((&shown.plain, shown.keep), (&before.plain, before.keep));
-                        if was_shown.as_ref().is_some_and(is_listed) {
-                            prop_assert_eq!(shown_by_id(), was_shown);
-                        }
-                        prop_assert_eq!(desktop.wallpaper_info(), was.0.wallpaper_info());
-                    } else if chosen.is_some() {
-                        prop_assert_eq!((&shown.plain, &shown.source, shown.keep), (&None, &None, false));
-                        prop_assert_eq!(desktop.background(), chosen.as_deref());
-                    }
-                    theme = saved;
-                }
-            }
-            if !before.same_as(&theme) {
-                steps.push(before);
-            }
-            let desktop = home.store().display_appearance().unwrap();
-            if desktop.theme_id() == "bay"
-                && let Some(source) = shown_by_id().filter(is_listed)
-                && let Source::Theme { id, file } = &source
-                && id == "bay"
-            {
-                let opened = home.open("bay");
-                prop_assert_eq!(opened.wallpaper(), Some(file.as_str()));
-            }
+        if !before.same_as(&theme) {
+            steps.push(before);
+        }
+        let desktop = home.store().display_appearance().unwrap();
+        if desktop.theme_id() == "bay"
+            && let Some(source) = shown_by_id().filter(is_listed)
+            && let Source::Theme { id, file } = &source
+            && id == "bay"
+        {
+            let opened = home.open("bay");
+            prop_assert_eq!(opened.wallpaper(), Some(file.as_str()));
         }
     }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    #[test]
+    fn a_theme_counts_as_applied_exactly_when_applying_it_would_change_nothing(
+        bare in any::<bool>(),
+        acts in acts(),
+    ) {
+        counts_as_applied_exactly_when_applying_changes_nothing(bare, acts)?;
+    }
+}
+
+#[test]
+fn a_picture_pinned_after_the_first_wallpaper_was_chosen_again_leaves_the_theme_applied() {
+    let acts = [
+        Act::Select(1),
+        Act::Save,
+        Act::Reopen,
+        Act::Elsewhere(0),
+        Act::Pin,
+        Act::Remove(2),
+    ];
+    counts_as_applied_exactly_when_applying_changes_nothing(false, acts.into()).unwrap();
+}
+
+#[test]
+fn nobody_chose_what_a_theme_without_saved_wallpapers_shows_by_itself() {
+    let home = Home::new();
+    home.save(&named("Bay"));
+    apply(&home, "bay");
+    let own = home.store().display_appearance().unwrap();
+    let gradient = AppearanceChange {
+        wallpaper: Some(WallpaperChange::Plain(Plain::Gradient)),
+        ..Default::default()
+    };
+    appearance::apply(&home.paths, &gradient).unwrap();
+    let gradient = home.store().display_appearance().unwrap();
+    appearance::undo(&home.paths, None).unwrap();
+    let bare = home.open("bay");
+    let came = [1, 2].map(|number| arriving(&home, number));
+    let with = |theme: &WorkingTheme, came: &[[Picture; 2]]| {
+        let mut theme = theme.clone();
+        theme.add_pictures(&home.paths, came.concat()).unwrap();
+        theme
+    };
+    let gives_way = |mut theme: WorkingTheme| {
+        for _ in 0..2 {
+            assert!(theme.selected() == Some(0) && !theme.chose_wallpaper());
+            theme.follow_wallpaper(&own);
+        }
+        theme.follow_wallpaper(&gradient);
+        assert_eq!(theme.selected(), None);
+    };
+
+    let two = with(&bare, &came[..1]);
+    gives_way(two.clone());
+    let mut fewer = two.clone();
+    fewer.remove(0).unwrap();
+    gives_way(fewer.clone());
+    fewer.remove(0).unwrap();
+    gives_way(fewer.returned_to(&two));
+
+    let mut mine = bare.clone();
+    home.add(
+        &mut mine,
+        &home.picture("mine.bmp", [1, 2, 3], [4, 5, 6]),
+        PictureUse::Add,
+    );
+    let undone = home.save(&mine).returned_to(&bare);
+    gives_way(with(&undone, &came[..1]));
+
+    home.save(&home.open("bay").returned_to(&bare));
+    let mut four = with(&home.open("bay"), &came);
+    four.select(2).unwrap();
+    four.remove(0).unwrap();
+    four.remove(1).unwrap();
+    let last = four.wallpaper().unwrap().to_owned();
+    assert_eq!(four.pictures()[1].name(), last);
+    let saved = home.save(&four);
+    assert_eq!((saved.selected(), saved.wallpaper()), (Some(0), Some(last.as_str())));
+    assert!(!saved.chose_wallpaper());
 }
 
 #[test]

@@ -3047,6 +3047,9 @@ the desktop has. So a wallpaper the person picked in Settings stays, and does
 not reorder the theme. An editor calls `follow_wallpaper` on the earlier
 copies it keeps too, so that undoing another edit does not bring back a
 wallpaper the desktop merely had before. A pinned wallpaper always stays.
+`add_pictures` adds wallpapers that arrive after the theme, such as the ones an
+import left on GitHub. Nobody chose them, so what is selected stays. Only a
+theme without any then selects its first, and none if `leaves_wallpaper` holds.
 `OnDesktop::shows` is the one test of whether a theme is applied: true exactly
 when `save_and_apply` would change nothing, down to the pixels of the
 wallpaper and the one remembered under a pinned one. [The store](../crowbar-theme/README.md#the-theme-library)

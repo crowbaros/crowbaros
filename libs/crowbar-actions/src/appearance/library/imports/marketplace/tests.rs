@@ -1363,6 +1363,137 @@ fn a_picture_is_known_by_the_name_that_git_gives_its_contents() {
     }
 }
 
+/// Bay as it is imported with its two wallpapers, as it is without them, and what comes later.
+fn whole_and_light() -> (Imported, Imported, Vec<crate::appearance::library::Picture>) {
+    let bay = |sizes| Published {
+        pictures: vec![
+            ("a.png".into(), ONE_BLUE_PIXEL_PNG.to_vec()),
+            ("b.png".into(), ONE_ORANGE_PIXEL_PNG.to_vec()),
+        ],
+        sizes,
+        ..Published::new("bay", "Bay")
+    };
+    let shop = Desk::publishing(&[bay(vec![("a.png".into(), 30_000_000)])]);
+    let light = shop.import("bay").unwrap();
+    shop.site.publish(&[bay(Vec::new())]).unwrap();
+    let whole = shop.import("bay").unwrap();
+    assert!(light.theme.left().is_some() && whole.theme.left().is_none());
+    assert_eq!(whole.theme.selected(), Some(0));
+    assert!(!whole.theme.chose_wallpaper());
+    let later = whole.theme.pictures().to_vec();
+    (whole, light, later)
+}
+
+#[derive(Clone, Copy)]
+enum Desktop {
+    Plain(crowbar_theme::wallpaper::Plain),
+    Pinned,
+    KeptShipped,
+}
+
+impl Desktop {
+    fn put_on(self, paths: &AppearancePaths) {
+        use crate::appearance::{self, AppearanceChange, WallpaperChange};
+        let mut change = AppearanceChange::default();
+        match self {
+            Self::Plain(kind) => change.wallpaper = Some(WallpaperChange::Plain(kind)),
+            Self::KeptShipped => change.setup.keep = Some(true),
+            Self::Pinned => {
+                let (revision, _) = appearance::load_for_edit(paths).unwrap();
+                appearance::set_personal_wallpaper(paths, &revision, (1, 1), 1, 1, &[7; 4]).unwrap();
+                return;
+            }
+        }
+        appearance::apply(paths, &change).unwrap();
+    }
+}
+
+#[test]
+fn an_import_and_the_wallpapers_that_come_later_leave_what_the_person_put_on_the_desktop() {
+    use crate::appearance::{
+        self,
+        library::{WorkingTheme, save_and_apply},
+    };
+    use crowbar_theme::wallpaper::Plain;
+    let (whole, light, later) = whole_and_light();
+    let gradient = Desktop::Plain(Plain::Gradient);
+    let solid = Desktop::Plain(Plain::Solid);
+    for before in [gradient, solid, Desktop::Pinned, Desktop::KeptShipped] {
+        let waits_for_choice = matches!(before, Desktop::Plain(_));
+        for all in [true, false] {
+            let desk = Desk::new();
+            before.put_on(&desk.paths);
+            let paths = &desk.paths;
+            let desktop = || paths.theme_store().display_appearance().unwrap();
+            let shown = || {
+                let desktop = desktop();
+                let pixels = desktop.wallpaper_bytes(&paths.theme_store()).unwrap();
+                let source = appearance::load_for_edit(paths).unwrap().0.wallpaper_source();
+                let setup = desktop.wallpaper();
+                (
+                    setup.plain,
+                    setup.keep,
+                    source,
+                    desktop.wallpaper_info().cloned(),
+                    pixels,
+                )
+            };
+            let was = shown();
+            let by_itself = (!waits_for_choice).then_some(0);
+            let has_what_it_should = |theme: &WorkingTheme| {
+                assert_eq!(theme.selected(), by_itself);
+                assert!(!theme.chose_wallpaper());
+                assert_eq!(theme.leaves_wallpaper(&desktop()), waits_for_choice);
+            };
+            let mut theme = save_imported(paths, if all { &whole } else { &light }, &|| false).unwrap();
+            if !all {
+                assert_eq!(theme.selected(), None);
+                theme.add_pictures(paths, later.clone()).unwrap();
+            }
+            has_what_it_should(&theme);
+            let (mut theme, applied) = save_and_apply(paths, &theme, None).unwrap();
+            applied.unwrap();
+            assert_eq!(desktop().theme_id(), "bay");
+            assert_eq!(shown(), was);
+            has_what_it_should(&theme);
+            has_what_it_should(&open_theme(paths, "bay").unwrap());
+            if waits_for_choice {
+                theme.select(1).unwrap();
+                save_and_apply(paths, &theme, None).unwrap().1.unwrap();
+                assert_eq!(desktop().wallpaper().plain, None);
+                assert_eq!(desktop().background(), Some("b.png"));
+            }
+        }
+    }
+}
+
+#[test]
+fn wallpapers_that_arrive_never_take_the_name_of_one_the_desktop_still_shows() {
+    use crate::appearance::{self, AppearanceChange, WallpaperChange};
+    let (whole, light, later) = whole_and_light();
+    for all in [true, false] {
+        let desk = Desk::new();
+        let paths = &desk.paths;
+        let first = save_imported(paths, &whole, &|| false).unwrap();
+        let elsewhere = AppearanceChange {
+            wallpaper: Some(WallpaperChange::Picture("bay/b.png".parse().unwrap())),
+            ..Default::default()
+        };
+        appearance::apply(paths, &elsewhere).unwrap();
+        delete_theme(paths, "bay", &first.version().unwrap()).unwrap();
+        let mut again = save_imported(paths, if all { &whole } else { &light }, &|| false).unwrap();
+        if !all {
+            again.add_pictures(paths, later.clone()).unwrap();
+        }
+        let names: Vec<_> = again
+            .pictures()
+            .iter()
+            .map(crate::appearance::library::Picture::name)
+            .collect();
+        assert_eq!(names, ["a.png", "b-2.png"]);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Act {
     Import(bool),

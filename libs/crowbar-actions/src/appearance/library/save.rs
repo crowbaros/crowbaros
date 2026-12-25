@@ -50,7 +50,7 @@ pub fn open_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingTheme, Act
 /// The picture the desktop has with a theme after this save. If another one was chosen there in the
 /// meantime, the working copy keeps what it knew, for [`WorkingTheme::follow_wallpaper`] to see.
 fn kept_after(store: &ThemeStore, theme: &WorkingTheme, saved: &Theme) -> Option<String> {
-    if theme.illustrated().is_none() && theme.selected.is_some() && !theme.chose_wallpaper() {
+    if theme.saved.is_none() && theme.selected.is_some() && !theme.chose_wallpaper() {
         return saved.backgrounds.first().cloned();
     }
     let desktop = store.display_appearance().unwrap_or_default();

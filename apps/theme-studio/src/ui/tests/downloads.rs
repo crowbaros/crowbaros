@@ -2,8 +2,9 @@
 
 use super::{
     Desk, Key, Studio, click, keys,
-    market::{Shop, heavy},
+    market::{Shop, heavy, theme},
     press, read, says, tree,
+    wallpapers::{put, reads},
 };
 use crate::ui::{
     Action, Page,
@@ -11,12 +12,15 @@ use crate::ui::{
     session::Session,
     work::{Job, Proceed, Question},
 };
-use crowbar_actions::appearance::library::{
-    Imported, Watch, WorkingTheme, delete_theme, import_omarchy,
-    marketplace::fixture::{Published, Site},
-    open_theme, save_imported, save_theme,
+use crowbar_actions::appearance::{
+    WallpaperChange,
+    library::{
+        Imported, Watch, WorkingTheme, delete_theme, import_omarchy,
+        marketplace::fixture::{Published, Site},
+        open_theme, save_imported, save_theme,
+    },
 };
-use crowbar_theme::{color::Rgb, extract::Study};
+use crowbar_theme::{color::Rgb, extract::Study, wallpaper::Plain};
 use gpui::{
     Entity, Role, TestAppContext, VisualTestContext,
     proptest::{
@@ -662,4 +666,72 @@ async fn a_wallpaper_added_by_hand_is_offered_no_more_and_is_not_called_unreadab
     wait(&studio, cx, is_open);
     assert!(!tree(cx).controls.iter().any(|item| item.name == "Download"));
     assert_eq!(shop.site.requests().len(), asked);
+}
+
+#[gpui::test]
+async fn wallpapers_that_arrive_leave_a_gradient_until_the_person_chooses_one(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let note = "The desktop keeps its gradient.";
+    for is_plain in [true, false] {
+        let (_, shop) = heavy();
+        let desk = &shop.desk;
+        let gradient = is_plain.then(|| put(desk, WallpaperChange::Plain(Plain::Gradient)));
+        let (studio, cx) = desk.open(cx);
+        import(&studio, cx).await;
+        let selected = |cx: &mut VisualTestContext| read(&studio, cx, |s| s.theme().unwrap().selected());
+        let apply = |cx: &mut VisualTestContext| {
+            keys(cx, "ctrl-shift-a");
+            wait(&studio, cx, |s| !s.busy && !s.dirty());
+            tree(cx).assert_visible(Role::Button, "Applied");
+            desk.store.display_appearance().unwrap()
+        };
+        assert_eq!(selected(cx), None);
+        assert!(
+            !reads(cx, "The desktop keeps"),
+            "the offer says enough while the theme has no wallpaper"
+        );
+        click(cx, Role::Button, "Download");
+        wait(&studio, cx, |s| downloads(s) == 0);
+        says(cx, "1 wallpaper added.");
+        assert_eq!(selected(cx), (!is_plain).then_some(0));
+        let next = if is_plain { Key::Add } else { Key::Picture(0) };
+        assert!(cx.update(|w, cx| studio.read(cx).focused(&next, w)));
+        assert_eq!(reads(cx, note), is_plain);
+        read(&studio, cx, |s| assert!(!s.theme().unwrap().chose_wallpaper()));
+        let Some(gradient) = gradient else {
+            assert_eq!(apply(cx).background(), Some("night.png"));
+            continue;
+        };
+        let mine = Job::AddPictures(vec![desk.picture("mine.png", [90, 60, 140])]);
+        cx.update(|w, cx| studio.update(cx, |s, cx| s.run(mine, w, cx)));
+        wait(&studio, cx, |s| !s.busy);
+        assert_eq!(selected(cx), Some(1));
+        click(cx, Role::Button, "Remove");
+        assert_eq!(selected(cx), None, "nobody chose the one that is left");
+        let after = apply(cx);
+        assert_eq!((after.theme_id(), after.wallpaper()), ("bay", gradient.wallpaper()));
+        assert_eq!(selected(cx), None);
+        press(&studio, cx, Key::Picture(0));
+        let after = apply(cx);
+        assert_eq!((after.background(), after.wallpaper().plain), (Some("night.png"), None));
+    }
+}
+
+#[gpui::test]
+async fn a_theme_from_the_marketplace_opens_without_a_choice_while_the_desktop_has_a_gradient(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let shop = Shop::new(&[theme("bay", "Bay", 3)]);
+    let gradient = put(&shop.desk, WallpaperChange::Plain(Plain::Gradient));
+    let (studio, cx) = shop.desk.open(cx);
+    import(&studio, cx).await;
+    read(&studio, cx, |s| {
+        let theme = s.theme().unwrap();
+        assert!(!theme.pictures().is_empty());
+        assert_eq!(theme.selected(), None);
+    });
+    assert!(reads(cx, "The desktop keeps its gradient."));
+    keys(cx, "ctrl-shift-a");
+    wait(&studio, cx, |s| !s.busy);
+    let after = shop.desk.store.display_appearance().unwrap();
+    assert_eq!((after.theme_id(), after.wallpaper()), ("bay", gradient.wallpaper()));
 }

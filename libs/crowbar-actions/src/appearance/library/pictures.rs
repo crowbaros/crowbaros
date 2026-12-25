@@ -276,13 +276,14 @@ impl WorkingTheme {
             return;
         };
         let own = own_background(desktop, theme).map(str::to_owned);
-        if !self.chose_wallpaper() {
-            self.selected = own.as_deref().and_then(|name| {
-                let listed = self.pictures.iter().position(|picture| picture.name() == name);
-                listed.or(self.selected).or(first)
-            });
+        let place = |name: &String| self.pictures.iter().position(|picture| picture.name() == name);
+        let listed = own.as_ref().and_then(place);
+        if self.chose_wallpaper() {
+            self.kept = own;
+        } else {
+            self.selected = own.as_ref().and_then(|_| listed.or(self.selected).or(first));
+            self.kept = self.wallpaper().map(str::to_owned);
         }
-        self.kept = own;
     }
 
     pub fn select(&mut self, index: usize) -> Result<(), ActionError> {

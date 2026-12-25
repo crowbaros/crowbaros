@@ -148,7 +148,7 @@ fn arrive(s: &mut Studio, stop: &Arc<AtomicBool>, read: Read, w: &mut Window, cx
     let next = if session.theme.left().is_some() {
         Key::FetchLeft
     } else {
-        Key::Picture(session.theme.selected().unwrap_or(0))
+        session.theme.selected().map_or(Key::Add, Key::Picture)
     };
     if open {
         s.follow_edit(w, cx);

@@ -317,7 +317,7 @@ fn removing_a_wallpaper_goes_back_to_the_one_on_the_desktop(cx: &mut TestAppCont
     assert_eq!(shown(&desk).as_deref(), Some("a.png"));
 }
 
-fn put(desk: &Desk, wallpaper: WallpaperChange) -> SavedAppearance {
+pub(super) fn put(desk: &Desk, wallpaper: WallpaperChange) -> SavedAppearance {
     let change = AppearanceChange {
         wallpaper: Some(wallpaper),
         ..Default::default()
@@ -394,7 +394,7 @@ fn a_wallpaper_from_elsewhere_stays_until_one_of_the_theme_is_chosen(cx: &mut Te
     }
 }
 
-fn reads(cx: &mut VisualTestContext, words: &str) -> bool {
+pub(super) fn reads(cx: &mut VisualTestContext, words: &str) -> bool {
     tree(cx).controls.iter().any(|item| item.name.contains(words))
 }
 
