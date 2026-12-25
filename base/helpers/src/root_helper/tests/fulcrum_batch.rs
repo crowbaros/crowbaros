@@ -3,7 +3,7 @@ use super::super::fulcrum::AskOutcome;
 use super::super::session::serve_connection;
 use super::{
     FakeBackend, PERSON_UID, TempSocket, answer_yes_as_fulcrum, exchange_pair, exchange_stream, install_request,
-    service_request, spawn_mock_fulcrum, thread_cred,
+    patience, service_request, spawn_mock_fulcrum, thread_cred, wait_until,
 };
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::peer::PeerCred;
@@ -14,6 +14,7 @@ use crowbar_ipc::root_helper::{
 };
 use serde_json::{Value, json};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -205,14 +206,14 @@ fn fulcrum_no_lost_connection_and_mismatched_act_each_run_nothing() {
 
 #[test]
 fn caller_disconnect_cancels_waiting_ask_on_fulcrum_and_runs_nothing() {
+    let (asked_tx, asked_rx) = std::sync::mpsc::channel();
     let (cancelled_tx, cancelled_rx) = std::sync::mpsc::channel();
     let (sock, fulcrum) = spawn_mock_fulcrum(move |mut framed, req| {
         let FulcrumAskRequest::Ask { id, .. } = req else {
             panic!("expected ask");
         };
-        let next: FulcrumAskRequest = framed
-            .read_frame_before(Instant::now() + Duration::from_secs(5))
-            .unwrap();
+        asked_tx.send(()).unwrap();
+        let next: FulcrumAskRequest = framed.read_frame_before(patience()).unwrap();
         assert_eq!(next, FulcrumAskRequest::Cancel { id });
         cancelled_tx.send(()).unwrap();
     });
@@ -226,7 +227,7 @@ fn caller_disconnect_cancels_waiting_ask_on_fulcrum_and_runs_nothing() {
     };
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
     let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = patience();
         let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
         framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
         framed
@@ -242,12 +243,12 @@ fn caller_disconnect_cancels_waiting_ask_on_fulcrum_and_runs_nothing() {
                 deadline,
             )
             .unwrap();
-        std::thread::sleep(Duration::from_millis(80));
+        asked_rx.recv_timeout(Duration::from_secs(20)).unwrap();
         drop(framed);
     });
     serve_connection(server_stream, cred, PERSON_UID, &backend);
     client.join().unwrap();
-    cancelled_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    cancelled_rx.recv_timeout(Duration::from_secs(20)).unwrap();
     fulcrum.join().unwrap();
     assert!(backend.executed().is_empty());
     assert_eq!(backend.events()[0].outcome, "cancelled:caller_disconnected");
@@ -353,7 +354,8 @@ fn no_other_callers_act_runs_between_two_acts_of_a_confirmed_batch() {
 fn a_confirmed_act_whose_caller_goes_while_it_waits_for_another_never_runs() {
     let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
     backend.ask_outcome = AskOutcome::Approved;
-    backend.act_takes = Duration::from_millis(400);
+    let (release, held) = std::sync::mpsc::channel();
+    backend.holds = Some(Mutex::new(held));
     let backend = &backend;
     let cred = |pid| PeerCred {
         pid,
@@ -368,14 +370,15 @@ fn a_confirmed_act_whose_caller_goes_while_it_waits_for_another_never_runs() {
         }
         let (client_stream, server_stream) = UnixStream::pair().unwrap();
         let client = scope.spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = patience();
             let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
             framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
             framed
                 .write_frame_before(&install_request("jq", None), deadline)
                 .unwrap();
-            std::thread::sleep(Duration::from_millis(100));
+            wait_until(|| backend.asked_as().len() == 2);
             drop(framed);
+            release.send(()).unwrap();
         });
         serve_connection(server_stream, cred(9202), PERSON_UID, backend);
         client.join().unwrap();
@@ -501,7 +504,7 @@ fn a_threads_act_reaches_fulcrum_as_that_threads_and_runs_on_yes() {
 fn frames_for(backend: &FakeBackend, req: RootRequest) -> Vec<RootReply> {
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
     let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = patience();
         let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
         framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
         framed.write_frame_before(&req, deadline).unwrap();
@@ -562,46 +565,48 @@ fn a_stop_at_fulcrum_is_told_apart_from_the_persons_no() {
 fn a_threads_ask_waits_through_fulcrum_restarting_and_is_sent_again() {
     let sock = TempSocket::new("restart");
     let path = sock.0.clone();
-    let fulcrum = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        let listener = UnixListener::bind(&path).unwrap();
-        {
-            let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut framed = FramedStream::from_stream(stream, super::MAX_REQUEST_FRAME);
-            let _hello = framed.read_frame_bytes_before(deadline).unwrap();
-            framed
-                .write_frame_before(&json!({ "version": FULCRUM_ASK_VERSION }), deadline)
-                .unwrap();
-            let first: FulcrumAskRequest = framed.read_frame_before(deadline).unwrap();
-            assert!(matches!(first, FulcrumAskRequest::Ask { .. }));
-        }
-        drop(listener);
-        let _ = std::fs::remove_file(&path);
-        std::thread::sleep(Duration::from_millis(200));
-        let listener = UnixListener::bind(&path).unwrap();
-        answer_yes_as_fulcrum(&listener, "t-0123456789ab")
-    });
     let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
     backend.fulcrum_socket = Some(sock.0.clone());
+    let backend = &backend;
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
-    let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
-        framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
-        framed
-            .write_frame_before(&install_request("ripgrep", None), deadline)
-            .unwrap();
-        loop {
-            match framed.read_frame_before::<RootReply>(deadline).unwrap() {
-                RootReply::Output { .. } | RootReply::Running => {}
-                terminal => return terminal,
+    let (reply, act) = std::thread::scope(|scope| {
+        let fulcrum = scope.spawn(move || {
+            wait_until(|| backend.asked_as().len() >= 2);
+            let listener = UnixListener::bind(&path).unwrap();
+            {
+                let (stream, _) = listener.accept().unwrap();
+                let deadline = patience();
+                let mut framed = FramedStream::from_stream(stream, super::MAX_REQUEST_FRAME);
+                let _hello = framed.read_frame_bytes_before(deadline).unwrap();
+                framed
+                    .write_frame_before(&json!({ "version": FULCRUM_ASK_VERSION }), deadline)
+                    .unwrap();
+                let first: FulcrumAskRequest = framed.read_frame_before(deadline).unwrap();
+                assert!(matches!(first, FulcrumAskRequest::Ask { .. }));
             }
-        }
+            drop(listener);
+            let _ = std::fs::remove_file(&path);
+            std::thread::sleep(Duration::from_millis(200));
+            let listener = UnixListener::bind(&path).unwrap();
+            answer_yes_as_fulcrum(&listener, "t-0123456789ab")
+        });
+        let client = scope.spawn(move || {
+            let deadline = patience();
+            let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            framed
+                .write_frame_before(&install_request("ripgrep", None), deadline)
+                .unwrap();
+            loop {
+                match framed.read_frame_before::<RootReply>(deadline).unwrap() {
+                    RootReply::Output { .. } | RootReply::Running => {}
+                    terminal => return terminal,
+                }
+            }
+        });
+        serve_connection(server_stream, thread_cred(), PERSON_UID, backend);
+        (client.join().unwrap(), fulcrum.join().unwrap())
     });
-    serve_connection(server_stream, thread_cred(), PERSON_UID, &backend);
-    let reply = client.join().unwrap();
-    let act = fulcrum.join().unwrap();
     assert!(matches!(reply, RootReply::Ok { .. }), "{reply:?}");
     assert!(act.text().contains("Packages: ripgrep"), "{act:?}");
     assert_eq!(backend.executed().len(), 1);
@@ -623,7 +628,7 @@ fn the_persons_ask_ends_when_fulcrum_is_away_and_a_threads_ends_when_its_caller_
     thread.fulcrum_socket = Some(sock.0.clone());
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
     let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = patience();
         let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
         framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
         framed
@@ -644,39 +649,43 @@ fn the_persons_ask_ends_when_fulcrum_is_away_and_a_threads_ends_when_its_caller_
 fn a_stop_during_a_list_lets_the_act_under_way_finish_and_starts_no_more() {
     let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
     backend.ask_outcome = AskOutcome::Approved;
-    backend.act_takes = Duration::from_millis(400);
+    let (release, held) = std::sync::mpsc::channel();
+    backend.holds = Some(Mutex::new(held));
+    let backend = &backend;
     let (client_stream, server_stream) = UnixStream::pair().unwrap();
-    let client = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
-        framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
-        framed
-            .write_frame_before(
-                &RootRequest::Batch {
-                    acts: vec![
-                        RootAct::Action {
-                            thing: "software".into(),
-                            act: "install".into(),
-                            args: json!({ "packages": ["ripgrep"], "sync": false }),
-                        },
-                        RootAct::Action {
-                            thing: "power".into(),
-                            act: "restart".into(),
-                            args: json!({}),
-                        },
-                    ],
-                    thread_id: None,
-                },
-                deadline,
-            )
-            .unwrap();
-        // Wait for Running before sleeping so parallel tests holding ACT_LOCK do not race the Stop.
-        while framed.read_frame_before::<RootReply>(deadline).unwrap() != RootReply::Running {}
-        std::thread::sleep(Duration::from_millis(100));
-        drop(framed);
+    std::thread::scope(|scope| {
+        let client = scope.spawn(move || {
+            let deadline = patience();
+            let mut framed = FramedStream::from_stream(client_stream, MAX_REPLY_FRAME);
+            framed.handshake_before(PROTOCOL_VERSION, deadline).unwrap();
+            framed
+                .write_frame_before(
+                    &RootRequest::Batch {
+                        acts: vec![
+                            RootAct::Action {
+                                thing: "software".into(),
+                                act: "install".into(),
+                                args: json!({ "packages": ["ripgrep"], "sync": false }),
+                            },
+                            RootAct::Action {
+                                thing: "power".into(),
+                                act: "restart".into(),
+                                args: json!({}),
+                            },
+                        ],
+                        thread_id: None,
+                    },
+                    deadline,
+                )
+                .unwrap();
+            while framed.read_frame_before::<RootReply>(deadline).unwrap() != RootReply::Running {}
+            wait_until(|| backend.executed().len() == 1);
+            drop(framed);
+            release.send(()).unwrap();
+        });
+        serve_connection(server_stream, thread_cred(), PERSON_UID, backend);
+        client.join().unwrap();
     });
-    serve_connection(server_stream, thread_cred(), PERSON_UID, &backend);
-    client.join().unwrap();
     assert_eq!(
         backend.executed().len(),
         1,

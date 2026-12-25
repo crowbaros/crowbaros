@@ -4,6 +4,7 @@ use super::super::turns::WorkingTurn;
 use super::super::wire::RequestOutcome;
 use super::super::{sides, thread_access};
 use super::{Service, ThreadMeta, refused, storage};
+use crate::harness::GIVEN;
 use crate::store::TaskEvidence;
 use crowbar_protocol::lever::{AccessMode, HarnessInstanceConfig};
 
@@ -55,12 +56,11 @@ impl Service {
         })
     }
 
-    /// The access a child's harness is asked for: the parent's own choice when
-    /// both use one harness instance, otherwise the mode by name.
-    pub(in crate::service) fn access_for_delegate(
+    pub(in crate::service) fn access_from(
         &self,
-        parent: &str,
+        source: &str,
         instance: &str,
+        cwd: &str,
         mode: &str,
     ) -> Result<Option<String>, RequestOutcome> {
         if AccessMode::parse(mode).is_none() {
@@ -68,18 +68,44 @@ impl Service {
         }
         let record = self.recorded();
         let shared = record
-            .meta(parent)
+            .meta(source)
             .map_err(storage)?
             .is_some_and(|meta| self.resolve_session_instance(&meta).as_deref() == Some(instance));
         let baseline = if shared {
-            record.access_config(parent).map_err(storage)?
+            record.access_config(source).map_err(storage)?
         } else {
             None
         };
         Ok(Some(match baseline {
-            Some((baseline, _)) => format!("{baseline}/{mode}"),
-            None => format!("choose:{mode}"),
+            Some((baseline, folder)) if folder == cwd => format!("{baseline}/{mode}"),
+            _ => format!("{GIVEN}{mode}"),
         }))
+    }
+
+    pub(in crate::service) fn carried_access(
+        &self,
+        thread: &str,
+        instance: &str,
+        cwd: &str,
+        mode: &str,
+    ) -> Result<Option<String>, RequestOutcome> {
+        let record = self.recorded();
+        if record.person_chose(thread, mode).map_err(storage)? {
+            return Ok(None);
+        }
+        let source = match record.held_link(thread).map_err(storage)? {
+            Some(link) => Some(link.parent),
+            None => record.fork_source(thread).map_err(storage)?,
+        };
+        let Some(source) = source else { return Ok(None) };
+        let same = record
+            .meta(&source)
+            .map_err(storage)?
+            .is_some_and(|meta| self.access_now(&source, &meta.mode) == mode);
+        if !same || !record.source_access(&source, cwd).map_err(storage)? {
+            return Ok(None);
+        }
+        self.access_from(&source, instance, cwd, mode)
     }
 
     /// Checks an ordinary delegate's live session against its parent right

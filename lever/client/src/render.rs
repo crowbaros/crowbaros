@@ -141,20 +141,19 @@ pub(crate) fn mode_name(mode: &str) -> String {
 }
 
 pub(crate) fn access_name(access: DelegateAccess, mode: &str) -> String {
-    if access.limited() || mode.is_empty() {
+    if access.limited() {
         access.label().to_owned()
+    } else if mode.is_empty() {
+        "Access unknown".to_owned()
     } else {
         mode_name(mode)
     }
 }
 
 pub(crate) fn task_origin(parent: &TaskParent) -> String {
-    let (status, access) = match (parent.independent, parent.access) {
-        (true, DelegateAccess::Parent) => ("Independent · ", None),
-        (true, limit) => ("Independent · ", Some(limit.label())),
-        (false, DelegateAccess::Parent) => ("", Some("the parent’s access")),
-        (false, limit) => ("", Some(limit.label())),
-    };
+    let status = if parent.independent { "Independent · " } else { "" };
+    let known = parent.access.limited() || !parent.independent && !parent.mode.is_empty();
+    let access = known.then(|| access_name(parent.access, &parent.mode));
     format!(
         "{status}{} from {} · turn {} · {}{}",
         plain(&parent.task),
@@ -235,8 +234,11 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
         line.push_str(warning);
     }
     let changes = task.changes.as_deref().map_or_default(TaskChanges::lines);
-    for file in changes
-        .into_iter()
+    for file in task
+        .why
+        .iter()
+        .cloned()
+        .chain(changes)
         .chain(task.overlaps.iter().map(TaskOverlap::warning))
     {
         line.push_str("\n    ");
@@ -1401,18 +1403,28 @@ mod tests {
         refused.child = None;
         assert_eq!(task_line(&refused, None), "count  work · example · refused");
 
+        let mut less = task(DelegateAccess::Parent, "ask-first");
+        less.why = Some("This child kept its own access,\u{1b}[2J which was less than this thread’s.".into());
+        let line = task_line(&less, None);
+        assert_eq!(
+            line,
+            format!("{head} Ask first\n    This child kept its own access,␛[2J which was less than this thread’s.")
+        );
+        assert_eq!(
+            task_line(&task(DelegateAccess::Parent, ""), None),
+            format!("{head} Access unknown")
+        );
+
         let origin = |access: DelegateAccess, independent: bool| {
             let parent: TaskParent = serde_json::from_value(json!({
-                "thread":"parent","turn":1,"group":"group","task":"count","access":access,"independent":independent
+                "thread":"parent","turn":1,"group":"group","task":"count","access":access,"independent":independent,
+                "mode":"ask-first"
             }))
             .unwrap();
             task_origin(&parent)
         };
         let from = "count from parent · turn 1 · group";
-        assert_eq!(
-            origin(DelegateAccess::Parent, false),
-            format!("{from} · the parent’s access")
-        );
+        assert_eq!(origin(DelegateAccess::Parent, false), format!("{from} · Ask first"));
         assert_eq!(origin(DelegateAccess::Parent, true), format!("Independent · {from}"));
         for independent in [false, true] {
             assert!(origin(DelegateAccess::Commands, independent).ends_with(" · Read-only commands"));
@@ -1463,6 +1475,7 @@ mod tests {
         let base = TaskSummary {
             access: crowbar_protocol::lever::DelegateAccess::Commands,
             mode: "read-only+never".into(),
+            why: None,
             changes: None,
             discussion: None,
             recovery: None,

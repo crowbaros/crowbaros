@@ -39,8 +39,7 @@ jobs:
       # Linked C deps plus Mesa/llvmpipe runtime libs for headless GLES tests.
       - name: Install libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data libinput-dev \
+          ../.github/workflows/apt_install.sh libxkbcommon-dev xkb-data libinput-dev \
             libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri fonts-dejavu-core
 
       # Fulcrum rejects fonts in world/group-writable dirs, which Ubuntu runners leave writable.

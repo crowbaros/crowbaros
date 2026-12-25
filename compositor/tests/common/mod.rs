@@ -36,6 +36,8 @@ pub(crate) const TEST_DEVICE: u64 = (226 << 8) | 128;
 
 /// The test output.
 pub(crate) const OUTPUT_SIZE: (i32, i32) = (1280, 800);
+/// The longest a test waits for something that must come.
+pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// One frame on the test output, which runs at 60 Hz.
 pub(crate) const FRAME: std::time::Duration = std::time::Duration::from_millis(17);
 

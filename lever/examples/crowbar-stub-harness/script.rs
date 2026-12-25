@@ -231,10 +231,14 @@ pub(super) struct Script {
     /// requests meanwhile.
     #[serde(default)]
     pub(super) load_delay_ms: u64,
+    #[serde(default)]
+    pub(super) load_waits_for: Option<std::path::PathBuf>,
     /// Waits this long before it answers `session/set_config_option`, and goes
     /// on taking requests meanwhile.
     #[serde(default)]
     pub(super) set_config_delay_ms: u64,
+    #[serde(default)]
+    pub(super) set_config_waits_for: Option<std::path::PathBuf>,
     /// If true, every result also carries `"error": null`, and every update
     /// `"id": null`.
     #[serde(default)]

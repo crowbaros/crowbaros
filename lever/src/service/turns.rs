@@ -1986,7 +1986,7 @@ impl Service {
             let state = if active.stop_asked.is_some() {
                 TurnState::Stopped
             } else {
-                self.note_failure(tid, active.turn, FailureCause::HarnessStopped, log);
+                self.note_failure(tid, active.turn, Some(FailureCause::HarnessStopped), false, log);
                 TurnState::Interrupted
             };
             if active.stop_asked.is_none()
@@ -2810,7 +2810,7 @@ impl Service {
         let result = result.filter(|_| current == target);
         let ancestors = result
             .as_ref()
-            .map_or(&[][..], |comparison| comparison.ancestors.as_slice());
+            .map_or(&[][..], |(comparison, _)| comparison.ancestors.as_slice());
         if !self
             .record()
             .confirm_change_project(&thread, &target.project, ancestors)
@@ -2822,10 +2822,10 @@ impl Service {
             return Vec::new();
         }
         let summary = result
-            .filter(|r| !r.incomplete || !r.files.is_empty())
-            .and_then(|comparison| {
+            .filter(|(r, _)| !r.incomplete || !r.files.is_empty())
+            .and_then(|(comparison, at)| {
                 self.record()
-                    .save_changes(&target, &comparison)
+                    .save_changes(&target, &comparison, at)
                     .map_err(|err| self.record().lost_part(&thread, turn, err.message(), log))
                     .ok()
             });
@@ -3097,6 +3097,7 @@ impl Service {
             message,
             cause,
             passing,
+            ours,
         } = failure.into();
         let message = message.as_str();
         if self
@@ -3172,9 +3173,7 @@ impl Service {
                 }
             }
         }
-        if let Some(cause) = cause {
-            self.note_failure(thread_id, turn, cause, log);
-        }
+        self.note_failure(thread_id, turn, cause, ours, log);
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         broadcasts.extend(self.tell_side(sender, log));
         self.refresh_idle_timers();

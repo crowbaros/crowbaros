@@ -1230,19 +1230,6 @@ pub(super) fn deliver_compositor_event(events: Option<&Sender<Event>>, incoming:
     }
 }
 
-/// What an event of the compositor's is to the shell: `launcher` opens or
-/// closes the launcher, as Super tapped alone asks; `summon` is
-/// the summon gesture, for the Agent's surface; and `snapshot`
-/// says what the windows and workspaces are now, so the bar shows a change
-/// at once. None for an event the shell does not know, or cannot read.
-#[cfg(test)]
-pub(crate) fn shell_event(message: &serde_json::Value) -> Option<Event> {
-    match IncomingMessage::deserialize(message).ok()? {
-        IncomingMessage::Event(event) => event.into_event(),
-        IncomingMessage::Reply(_) | IncomingMessage::Unexpected => None,
-    }
-}
-
 #[derive(Debug, Deserialize)]
 struct WireWindow {
     #[serde(default)]

@@ -111,7 +111,7 @@ impl Pair {
             _ => start(&mut service, &mut log, session),
         });
         let (auth, token) = mcp_credentials(&harness, &caller);
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + LIMIT;
         while db
             .query_row(
                 "SELECT count(*) FROM threads WHERE project_id IS NOT NULL AND project_state='matched'",
@@ -179,7 +179,7 @@ impl Pair {
     fn request(&mut self, call: &Value) -> Value {
         let immediate = self.begin(call);
         assert!(immediate.is_none(), "{immediate:?}");
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         loop {
             let effects = self.service.on_wake(&mut self.log);
             if let Some(reply) = effects.replies.into_iter().find(|r| r.peer_id == TOOL) {
@@ -206,7 +206,7 @@ impl Pair {
     }
 
     fn wait_for(&mut self, mut expected: impl FnMut(&RecordedCall) -> bool) -> RecordedCall {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + LIMIT;
         loop {
             let effects = self.service.on_wake(&mut self.log);
             if let Some(call) = self.harness.take_calls().into_iter().find(&mut expected) {
@@ -358,6 +358,8 @@ fn a_send_request_names_the_switches_it_would_run_with() {
         cwd: pair.project.to_string_lossy().into_owned(),
         result: Ok(catalog),
     });
+    let offered = project_reply(&mut pair.service, &mut pair.log, 3);
+    assert_eq!(offered["reply"], "models", "{offered}");
     let card = pair.request(&pair.send("auto"));
     let detail = card["detail"].as_str().unwrap();
     assert!(detail.contains("\nSwitched on  Deep work\n"), "{detail}");
@@ -1474,6 +1476,11 @@ impl Pair {
         self.service.on_harness_readable(&mut self.log);
     }
 
+    fn catalog_for(&mut self, peer: u64, model: &str, modes: &[&str]) -> Value {
+        self.catalog(model, modes);
+        project_reply(&mut self.service, &mut self.log, peer)
+    }
+
     fn start_probe(&mut self, call: &Value) {
         let immediate = self.begin(call);
         assert!(immediate.is_none(), "{immediate:?}");
@@ -2348,7 +2355,7 @@ impl Pair {
                     instances,
                     ..Default::default()
                 });
-            Service::with_settings(
+            let mut service = Service::with_settings(
                 store,
                 settings,
                 Box::new(harness.factory()),
@@ -2360,7 +2367,9 @@ impl Pair {
                 DEFAULT_STOP_TIMEOUT,
                 DEFAULT_WAKE_QUIET,
                 DEFAULT_DISCOVERY_DEBOUNCE,
-            )
+            );
+            service.set_fulcrum_patience_for_test(LIMIT);
+            service
         });
         (pair, gate)
     }
@@ -2402,6 +2411,7 @@ impl Pair {
                 DEFAULT_WAKE_QUIET,
                 DEFAULT_DISCOVERY_DEBOUNCE,
             );
+            service.set_fulcrum_patience_for_test(LIMIT);
             let set = json!({
                 "op": "set-instance-secret",
                 "instance": "fake",
@@ -3889,6 +3899,7 @@ fn readiness_drop_without_probe_gen_change_during_allowance_check_refuses_send_t
             models: Vec::new(),
             default_model: None,
             modes: Vec::new(),
+            forbidden: Vec::new(),
             efforts: Default::default(),
             switches: Default::default(),
         },

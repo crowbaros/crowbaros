@@ -154,7 +154,7 @@ impl Themes {
                 Primary::Keep(_) => true,
                 Primary::Preview => false,
             },
-            Command::Favorite(value) => browser.hint(index).is_some_and(|hint| hint.favorite == Some(!value)),
+            Command::Favorite(value) => browser.favorite(index) == Some(!value),
             Command::Customize => true,
         }
     }

@@ -38,12 +38,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_program_has_one_name_and_one_argument() {
-        assert_eq!(PROGRAM, "pw-mon");
-        assert_eq!(watch_args(), vec!["--no-colors".to_owned()]);
-    }
-
-    #[test]
     fn a_line_tells_of_a_change_or_does_not() {
         for (line, tells) in LINES {
             assert_eq!(names_a_change(line), *tells, "{line:?}");

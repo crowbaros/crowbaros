@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// A cold start of the real client on a small machine.
 pub(super) const PATIENCE: Duration = Duration::from_secs(30);
-const PLAIN_CALLS: &str = "gpt-5.5";
+pub(super) const PLAIN_CALLS: &str = "gpt-5.5";
 const CODE_MODE: &str = "gpt-6.2-astra";
 
 pub(super) struct Model(Child);
@@ -50,7 +50,7 @@ pub(super) fn start_script(name: &str, args: &[&str]) -> (Model, String) {
 /// An instance named `real` whose Model makes `calls`. It has a home of
 /// its own and no account. Its proxy points at a closed port, which keeps
 /// what Codex fetches over HTTP on this machine.
-fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
+pub(super) fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_CODEX").expect("set CROWBAR_CODEX to the program");
     let style = if model == CODE_MODE { "code-mode" } else { "plain" };
     let (server, port) = start_model(&[style, &calls.to_string()]);

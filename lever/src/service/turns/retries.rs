@@ -202,7 +202,7 @@ impl Service {
         match self.start_failed(thread, turn, &StartFailure::Exited, log) {
             AfterFailure::StartsAgain(broadcasts) => Some(broadcasts),
             AfterFailure::Spent(mut broadcasts) => {
-                let failure = Failure::new(why, Some(FailureCause::HarnessStopped));
+                let failure = Failure::new(why.to_owned(), Some(FailureCause::HarnessStopped));
                 broadcasts.extend(self.fail_turn(thread, turn, failure, log));
                 Some(broadcasts)
             }

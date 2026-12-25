@@ -1,3 +1,4 @@
+use super::groups::open_on;
 use super::*;
 use crowbar_lever::settings::{LeverSettings, SettingsManager};
 
@@ -76,6 +77,10 @@ pub(super) fn offer_model(pair: &mut Pair, instance: &str, model: &str) {
 }
 
 pub(super) fn answer_models(pair: &mut Pair, model: &str) {
+    answer_models_without(pair, model, &[]);
+}
+
+pub(super) fn answer_models_without(pair: &mut Pair, model: &str, forbidden: &[&str]) {
     pair.wait_for(|c| matches!(c, RecordedCall::Spawn { .. }));
     pair.selected(HarnessEvent::Initialized);
     let RecordedCall::ProbeModels { cwd, .. } = pair.wait_for(|c| matches!(c, RecordedCall::ProbeModels { .. })) else {
@@ -85,6 +90,7 @@ pub(super) fn answer_models(pair: &mut Pair, model: &str) {
     catalog.modes = ["ask-first", FULL, "plan", WORKSPACE, "workspace-write+network"]
         .map(str::to_owned)
         .into();
+    catalog.forbidden = forbidden.iter().map(|&mode| mode.to_owned()).collect();
     let high = EffortOption {
         id: "high".into(),
         name: "High".into(),
@@ -673,6 +679,14 @@ fn an_assignment_that_cannot_be_given_is_recorded_with_its_reason_and_the_others
         assert!(receipt["tasks"][1]["child"].is_string(), "{bad}: {receipt}");
         assert_eq!(receipt["tasks"][1]["access"], "parent", "{receipt}");
         assert_eq!(receipt["tasks"][1]["mode"], mode, "{receipt}");
+        let task = &receipt["tasks"][0]["task"];
+        let call = tool(&pair, "main", "task_result", json!({"task":task}));
+        let result = pair.response(&call);
+        let result: Value = serde_json::from_str(result["text"].as_str().unwrap()).unwrap();
+        for shown in [saved_task(&mut pair, task), result] {
+            assert_eq!(shown["state"], "refused", "{shown}");
+            assert_eq!(shown.get("mode"), None, "{shown}");
+        }
     }
 }
 
@@ -714,6 +728,67 @@ fn an_allowed_delegate_with_less_access_says_why_in_its_receipt() {
         "{receipt}"
     );
     assert!(whole.get("why").is_none(), "{receipt}");
+    let again = give_work(&mut pair, request("one", &[assign("codex"), assign("fake")]));
+    let Answer::Reply(again) = again else {
+        panic!("a repeated request asks nobody")
+    };
+    assert_eq!(self::receipt(&again), receipt);
+}
+
+fn saved_task(pair: &mut Pair, task: &Value) -> Value {
+    let thread = pair.caller.clone();
+    let tasks = by_person(pair, &json!({"op":"tasks","thread":thread}));
+    let listed = tasks["tasks"].as_array().unwrap();
+    listed.iter().find(|row| row["id"] == *task).unwrap().clone()
+}
+
+#[test]
+fn a_continued_child_with_less_access_than_its_parent_says_so_in_every_receipt() {
+    let mut working = parent_on(HarnessKind::OpenCode, "ask-first");
+    let first = request("one", &[assign("fake")]);
+    let shown = card(&mut working.pair, first.clone());
+    assert_eq!(working.pair.answer(&shown, "once")["reply"], "ok");
+    let given = receipt(&working.pair.next());
+    assert!(given["tasks"][0].get("why").is_none(), "{given}");
+    let child = given["tasks"][0]["child"].as_str().unwrap().to_owned();
+    working.child.clone_from(&child);
+    open_on(&mut working, &child, "child", "ask-first", MODEL);
+    assert!(working.prompt(1).is_some());
+    working.end(&child, 1);
+    parent_reports(&mut working, HarnessKind::OpenCode, FULL);
+    let again = request("two", &[with("fake", &json!({"continue_child":child}))]);
+    let kept = receipt(&reply(&mut working.pair, again.clone()));
+    let task = &kept["tasks"][0];
+    assert_eq!(
+        (&task["access"], &task["mode"]),
+        (&json!("parent"), &json!("ask-first"))
+    );
+    let why = "This child kept its own access, which was less than this thread’s.";
+    assert_eq!(task["why"], why, "{kept}");
+    assert_eq!(receipt(&reply(&mut working.pair, again)), kept);
+    assert_eq!(saved_task(&mut working.pair, &task["task"])["why"], why);
+}
+
+#[test]
+fn an_agent_that_asks_for_less_than_the_person_chose_starts_and_everyone_is_told() {
+    for (chosen, asked, less) in [
+        ("parent", "commands", true),
+        ("parent", "parent", false),
+        ("commands", "commands", false),
+    ] {
+        let mut pair = fleet(HarnessKind::OpenCode, FULL);
+        let choice = json!({"instance":"codex","name":"Codex","model":"gpt","effort":"high","access":chosen});
+        let choose = "UPDATE turns SET delegate=?2 WHERE thread_id=?1";
+        pair.db.execute(choose, [&pair.caller, &choice.to_string()]).unwrap();
+        let ask = request("one", &[asks("codex", asked)]);
+        let given = receipt(&reply(&mut pair, ask.clone()));
+        let task = &given["tasks"][0];
+        assert_eq!(task["access"], asked, "{given}");
+        let why = less.then(|| json!("The Agent asked for less access than was chosen for this target."));
+        assert_eq!(task.get("why"), why.as_ref(), "{given}");
+        assert_eq!(receipt(&reply(&mut pair, ask)), given);
+        assert_eq!(saved_task(&mut pair, &task["task"]).get("why"), why.as_ref());
+    }
 }
 
 #[test]

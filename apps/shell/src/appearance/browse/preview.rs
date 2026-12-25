@@ -126,7 +126,13 @@ impl Browser {
     pub(crate) fn refresh(&mut self, cx: &mut App) {
         self.cancel(cx);
         let warning = self.warning.take();
-        *self = Self::new(self.model.clone(), self.wallpapers, cx);
+        let next = Self::new(self.model.clone(), self.wallpapers, cx);
+        let previous = std::mem::replace(self, next);
+        self.filter = previous.filter;
+        self.tone = previous.tone;
+        self.query = previous.query;
+        self.adopt(&previous.hints.into_iter().flatten().collect::<Vec<_>>());
+        self.reselect();
         self.warning = warning.filter(|(revision, _)| *revision == self.revision);
         if self.warning.is_none() {
             self.message = Some("The desktop changed. Review the current choice.".into());
@@ -136,6 +142,7 @@ impl Browser {
     pub(crate) fn end_session(&mut self) {
         self.session = std::rc::Rc::default();
         self.busy = false;
+        self.saving = false;
         self.loading = None;
     }
 
@@ -220,6 +227,9 @@ impl Browser {
     }
 
     pub(crate) fn displayed(&self, cx: &App) -> Option<&Live> {
+        if self.saving {
+            return self.live.as_ref();
+        }
         if self.pending.is_some() {
             return None;
         }
@@ -404,6 +414,7 @@ impl Browser {
         };
         let session = std::rc::Rc::downgrade(&self.session);
         self.busy = true;
+        self.saving = kept.is_some();
         self.warning = None;
         self.message = None;
         cx.notify();
@@ -438,6 +449,7 @@ impl Browser {
                     return;
                 }
                 browser.busy = false;
+                browser.saving = false;
                 match (action, result) {
                     (action, Err(_)) => browser.message = Some(action.failure().into()),
                     (

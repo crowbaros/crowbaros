@@ -39,10 +39,10 @@ use crate::store::{
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DelegateOutcome,
-    DocumentAttachmentWire, ErrorCode, Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire,
-    MAX_ACTIVE_DELEGATES, QueuedState, Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare,
-    SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DocumentAttachmentWire, ErrorCode,
+    Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_DELEGATES, QueuedState,
+    Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire,
+    ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -3155,6 +3155,7 @@ impl Service {
                     }
                     None => (meta, None),
                 };
+                self.keep_named_mode(tid, &wanted, log);
                 let mut outcome = self.queue_message(
                     client,
                     PendingTurnInput {
@@ -3700,7 +3701,9 @@ impl Service {
                     {
                         access
                     }
-                    Ok(None) if origin.can_choose_access() => format!("choose:{}", target.mode),
+                    Ok(None) if origin.can_choose_access() => self
+                        .carried_access(&target.thread_id, &target.instance_id, &target.cwd, &target.mode)?
+                        .unwrap_or_else(|| format!("choose:{}", target.mode)),
                     Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
                     _ => {
                         return Err(error_outcome(
@@ -3959,7 +3962,7 @@ impl Service {
                 events.extend(self.fail_turn(
                     &child,
                     turn,
-                    reply.refusal_message().unwrap_or("Cannot check the working folder."),
+                    refusal(Some(&reply), "Cannot check the working folder."),
                     log,
                 ));
             } else if let Some(active) = self.turns.working_turn_mut(&child) {
@@ -4121,11 +4124,7 @@ impl Service {
             }
             Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
-                let why = outcome
-                    .reply
-                    .as_ref()
-                    .and_then(|r| r.refusal_message())
-                    .unwrap_or("The read-only session is unavailable.");
+                let why = refusal(outcome.reply.as_ref(), "The read-only session is unavailable.");
                 return self.fail_turn(child, turn, why, log);
             }
         };
@@ -4192,11 +4191,7 @@ impl Service {
             Ok(session) => session,
             Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
-                let why = outcome
-                    .reply
-                    .as_ref()
-                    .and_then(|r| r.refusal_message())
-                    .unwrap_or("The session for this work is unavailable.");
+                let why = refusal(outcome.reply.as_ref(), "The session for this work is unavailable.");
                 return self.fail_turn(child, turn, why, log);
             }
         };
@@ -4307,7 +4302,7 @@ impl Service {
         }
         let started_at = unix_now();
         let super::record::RecordedGroup {
-            mut receipt,
+            receipt,
             mut broadcasts,
             turns,
         } = match self
@@ -4319,11 +4314,6 @@ impl Service {
         };
         for (launch, turn) in launches.into_iter().zip(turns) {
             broadcasts.extend(self.launch_assignment(launch, turn, started_at, log));
-        }
-        for (member, proposed) in receipt.tasks.iter_mut().zip(&check.proposed) {
-            if let DelegateOutcome::Started { why, .. } | DelegateOutcome::Waits { why, .. } = &mut member.outcome {
-                *why = proposed.why().map(str::to_owned);
-            }
         }
         RequestOutcome {
             reply: Some(WireReply::Delegated(receipt).into()),
@@ -4352,7 +4342,7 @@ impl Service {
                 session_id,
                 ..
             } => {
-                let access = self.access_for_delegate(work.parent, &choice.instance, mode)?;
+                let access = self.access_from(work.parent, &choice.instance, work.cwd, mode)?;
                 (child, name, session_id, mode.clone(), access)
             }
             DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => return Ok(None),
@@ -4776,6 +4766,16 @@ fn parent_reply(thread: String, parent: Option<ResumedWire>) -> RequestOutcome {
             .into(),
         ),
         broadcasts: Vec::new(),
+    }
+}
+
+fn refusal(reply: Option<&ReplyFrame>, unexplained: &'static str) -> crate::harness::Failure {
+    let Some(reason) = reply.and_then(ReplyFrame::refusal_message) else {
+        return unexplained.into();
+    };
+    crate::harness::Failure {
+        ours: reply.and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::Refused),
+        ..reason.to_owned().into()
     }
 }
 

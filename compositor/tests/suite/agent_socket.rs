@@ -16,7 +16,7 @@ use fulcrum_wire::protocol::{
 };
 
 use crate::common::{
-    Compositor, OUTPUT_SIZE,
+    Compositor, OUTPUT_SIZE, WAIT,
     agent_ops::{ClipboardReadOutcome, ThreadOpsClient, read_all_fd},
     another_uid,
     capture::LeverWayland,
@@ -1243,7 +1243,7 @@ fn capture_window_and_display_enforce_shares_exclude_agent_draw_outline_and_deli
         [0x20, 0xff, 0x20, 0xff]
     );
 
-    let deadline = std::time::Instant::now() + Duration::from_millis(2200);
+    let deadline = std::time::Instant::now() + WAIT;
     while std::time::Instant::now() < deadline {
         if !compositor.with(|state| state.has_active_capture_outline()) {
             break;

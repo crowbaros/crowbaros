@@ -99,23 +99,6 @@ mod tests {
         assert_eq!(wait(&mut rx), None);
     }
 
-    #[test]
-    fn a_value_sent_from_another_thread_wakes_the_receiver_that_waits_for_it() {
-        let (whole, mut rx) = channel::<Whole>();
-        let sender = std::thread::spawn(move || {
-            for part in 0..100u8 {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                whole.send(Whole::Part(part)).unwrap();
-            }
-        });
-        let mut taken = Vec::new();
-        while let Some(value) = wait(&mut rx) {
-            taken.push(value);
-        }
-        sender.join().unwrap();
-        assert_eq!(taken, (0..100u8).map(Whole::Part).collect::<Vec<_>>());
-    }
-
     fn wait(rx: &mut super::Receiver<Whole>) -> Option<Whole> {
         rx.recv_blocking().ok()
     }

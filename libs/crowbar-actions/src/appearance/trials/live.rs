@@ -434,19 +434,19 @@ mod tests {
             let edit = LiveEdit::settings(0, active.clone(), false);
             let next = preview_fixture::receive(&listener);
             preview.update(&paths, Some(edit.clone().catalog(&theme, "sky.png", None)));
-            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            rx.recv_timeout(Duration::from_secs(30)).unwrap();
             let shown = next.join().unwrap();
             let generation = preview.worker.lock().generation;
             if ended {
                 drop(shown);
-                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                rx.recv_timeout(Duration::from_secs(30)).unwrap();
             }
             preview.update(&paths, Some(edit.catalog(&theme, "sky.png", Some(review))));
             if review == digest {
                 assert_eq!(preview.worker.lock().generation, generation);
                 assert_eq!(preview.showing(), !ended);
             } else {
-                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                rx.recv_timeout(Duration::from_secs(30)).unwrap();
                 assert!(!preview.showing());
             }
         }

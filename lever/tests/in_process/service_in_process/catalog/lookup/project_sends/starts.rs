@@ -155,6 +155,33 @@ fn starts_run_out_and_the_report_is_ready_without_anything_sent() {
 }
 
 #[test]
+fn a_start_that_fails_names_its_cause_only_in_levers_own_words() {
+    let own = "Codex access has changed. Choose access before continuing this thread.";
+    let theirs = "Private provider detail".to_owned();
+    let unknown = "The task failed during setup. Open the child thread to check what happened.";
+    for (failure, told) in [
+        (Failure::from(own), own),
+        (Failure::from(theirs.clone()), unknown),
+        (
+            Failure::new(theirs.clone(), Some(FailureCause::UsageLimit)),
+            "has reached a usage limit.",
+        ),
+        (
+            Failure::new(theirs, Some(FailureCause::NotSignedIn)),
+            "needs you to sign in.",
+        ),
+    ] {
+        let mut run = Started::new(PAUSE);
+        run.open();
+        run.fail_session(failure);
+        let task = run.task();
+        assert_eq!(task["state"], "failed", "{task}");
+        assert!(task["error"].as_str().unwrap().ends_with(told), "{task}");
+        assert_eq!(run.briefs(), 0);
+    }
+}
+
+#[test]
 fn every_way_to_close_an_assignment_cancels_its_next_start() {
     for action in [
         "stop-child",
@@ -307,7 +334,10 @@ fn a_start_that_is_refused_ends_the_task_with_its_own_cause() {
     let mut run = Started::new(PAUSE);
     run.exit();
     run.open();
-    run.fail_session(Failure::new("Private refusal", Some(FailureCause::NotSignedIn)));
+    run.fail_session(Failure::new(
+        "Private refusal".to_owned(),
+        Some(FailureCause::NotSignedIn),
+    ));
     let task = run.task();
     assert_eq!(task["state"], "failed", "{task}");
     assert_eq!(task["retry"]["attempt"], 2, "{task}");

@@ -132,7 +132,7 @@ fn exchange(socket: UnixStream, job: &CloneJob) -> Result<DirectoryIdentity, Clo
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::feed::PATIENCE, *};
     use crowbar_protocol::launcher::MAX_SHELL_REQUEST_BYTES;
     use std::io::{Read, Write};
 
@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn cancelling_preserves_the_final_reply_when_the_checkout_was_already_published() {
         let (client, mut peer) = UnixStream::pair().unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        peer.set_read_timeout(Some(PATIENCE)).unwrap();
         let job = job();
         let worker = job.clone();
         let result = std::thread::spawn(move || exchange(client, &worker));

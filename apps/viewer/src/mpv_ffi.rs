@@ -31,6 +31,7 @@ const SUBTITLE: u64 = 9;
 const ADD_SUBTITLE: u64 = 10;
 const AUDIO: u64 = 11;
 const INT64: c_int = 4;
+const SEEK: u64 = 1 << 32;
 
 fn stream_levels(value: f64, channel_available: bool) -> (f64, f64) {
     let level = if value.is_finite() { value.clamp(0., 150.) } else { 0. };
@@ -126,6 +127,53 @@ fn checked(code: c_int) -> Result<(), String> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Stage {
+    #[default]
+    Landed,
+    Sent,
+    Queued,
+    Running,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Seeking {
+    newest: u64,
+    stage: Stage,
+}
+
+impl Seeking {
+    pub(crate) fn landed(self) -> bool {
+        self.stage == Stage::Landed
+    }
+
+    pub(crate) fn send(&mut self) -> u64 {
+        self.newest += 1;
+        self.stage = Stage::Sent;
+        self.newest
+    }
+
+    pub(crate) fn replied(&mut self, number: u64) {
+        if number == self.newest {
+            self.advance(Stage::Sent, Stage::Queued);
+        }
+    }
+
+    pub(crate) fn began(&mut self) {
+        self.advance(Stage::Queued, Stage::Running);
+    }
+
+    pub(crate) fn restarted(&mut self) {
+        self.advance(Stage::Running, Stage::Landed);
+    }
+
+    fn advance(&mut self, from: Stage, to: Stage) {
+        if self.stage == from {
+            self.stage = to;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct State {
     pub(crate) position: Option<f64>,
@@ -133,6 +181,7 @@ pub(crate) struct State {
     pub(crate) ended: bool,
     pub(crate) ready: bool,
     pub(crate) restarts: u64,
+    pub(crate) seeking: Seeking,
     pub(crate) volume: f64,
     pub(crate) channel_volume: Option<f64>,
     pub(crate) gain: Option<f64>,
@@ -271,14 +320,24 @@ impl Player {
         self.command(&["set", "pause", if paused { "yes" } else { "no" }])
     }
 
-    pub(crate) fn seek(&self, ms: u64) -> Result<(), String> {
-        self.command(&["seek", &format!("{}.{:03}", ms / 1000, ms % 1000), "absolute+exact"])
+    fn seek_to(&self, to: &str, how: &str, seeking: &mut Seeking) -> Result<(), String> {
+        self.command_with_reply(&["seek", to, how], SEEK | seeking.send())
+    }
+
+    pub(crate) fn seek(&self, ms: u64, seeking: &mut Seeking) -> Result<(), String> {
+        let to = format!("{}.{:03}", ms / 1000, ms % 1000);
+        self.seek_to(&to, "absolute+exact", seeking)
     }
 
     /// Shows `frame`. The player shows the first one that begins no more than 5 ms
     /// before the time it is given, so it is given one that leaves out the one before.
     /// In a video that is `entered_late` it begins to look from before the key frame.
-    pub(crate) fn show(&self, frame: crowbar_actions::ffmpeg::trim::Frame, entered_late: bool) -> Result<(), String> {
+    pub(crate) fn show(
+        &self,
+        frame: crowbar_actions::ffmpeg::trim::Frame,
+        entered_late: bool,
+        seeking: &mut Seeking,
+    ) -> Result<(), String> {
         const EARLY: u64 = 5_000;
         const SECOND: u64 = 1_000_000;
         let after = frame.start.saturating_sub(frame.before);
@@ -287,7 +346,7 @@ impl Player {
             let back = frame.start.saturating_sub(frame.enter).saturating_add(SECOND);
             self.command(&["set", "hr-seek-demuxer-offset", &seconds(back)])?;
         }
-        self.command(&["seek", &seconds(aim), "absolute+exact"])
+        self.seek_to(&seconds(aim), "absolute+exact", seeking)
     }
 
     /// Ends playback with `last`, before the frame after it, or with the file.
@@ -299,8 +358,8 @@ impl Player {
         self.command(&["set", "end", &end])
     }
 
-    pub(crate) fn seek_relative(&self, ms: i64) -> Result<(), String> {
-        self.command(&["seek", &format!("{:.3}", ms as f64 / 1000.), "relative+exact"])
+    pub(crate) fn seek_relative(&self, ms: i64, seeking: &mut Seeking) -> Result<(), String> {
+        self.seek_to(&format!("{:.3}", ms as f64 / 1000.), "relative+exact", seeking)
     }
     pub(crate) fn frame_step(&self, forward: bool) -> Result<(), String> {
         self.command(&[if forward { "frame-step" } else { "frame-back-step" }])
@@ -360,10 +419,17 @@ impl Player {
                         self.apply_volume(state)?;
                     }
                 }
-                5 => checked(event.error)?,
+                5 => {
+                    checked(event.error)?;
+                    if event.key & SEEK != 0 {
+                        state.seeking.replied(event.key & !SEEK);
+                    }
+                }
                 18 => self.apply_volume(state)?,
+                20 => state.seeking.began(),
                 21 => {
                     state.ready = true;
+                    state.seeking.restarted();
                     state.restarts = state.restarts.wrapping_add(1);
                 }
                 22 if !event.data.is_null() => {

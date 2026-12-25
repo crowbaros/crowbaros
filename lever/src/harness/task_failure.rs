@@ -44,13 +44,14 @@ pub(crate) const SERVERS_CHANGED: &str =
 pub(crate) const MODE_CHANGED: &str =
     "The session left its read-only mode. Check the child thread before starting another task.";
 
-pub(crate) fn explanation(
-    error: Option<&str>,
+pub(crate) fn explanation<'a>(
+    error: Option<&'a str>,
+    ours: bool,
     failure: Option<&TurnFailure>,
     failed_start: Option<&TaskRetry>,
     checked_folder: bool,
     never_sent: bool,
-) -> Cow<'static, str> {
+) -> Cow<'a, str> {
     let failed_start = failed_start.filter(|_| never_sent);
     if let Some(retry) = failed_start.filter(|retry| retry.reason != StartFailure::Exited) {
         return retry.advice().into();
@@ -61,6 +62,9 @@ pub(crate) fn explanation(
     if let Some(retry) = failed_start {
         return retry.advice().into();
     }
+    if let Some(reason) = error.filter(|_| ours) {
+        return reason.into();
+    }
     if let Some(reason) = failure.and_then(TurnFailure::reason) {
         return reason.into();
     }
@@ -69,6 +73,12 @@ pub(crate) fn explanation(
     } else {
         "The task failed during setup. Open the child thread to check what happened.".into()
     }
+}
+
+pub(crate) fn for_the_parent(reason: &str) -> String {
+    reason
+        .replace("Open the child thread", "Ask the person to open the child thread")
+        .replace("Check the child thread", "Ask the person to check the child thread")
 }
 
 fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
@@ -128,8 +138,8 @@ mod tests {
     use super::*;
     use crowbar_protocol::lever::{FailureCause, RetryState};
 
-    fn explanation(error: Option<&str>, checked_folder: bool) -> Cow<'static, str> {
-        super::explanation(error, None, None, checked_folder, false)
+    fn explanation(error: Option<&str>, checked_folder: bool) -> Cow<'_, str> {
+        super::explanation(error, false, None, None, checked_folder, false)
     }
 
     #[test]
@@ -156,23 +166,23 @@ mod tests {
         ] {
             let failure = failed(cause);
             for checked in [false, true] {
-                let named = super::explanation(Some("Private detail"), Some(&failure), None, checked, false);
+                let named = super::explanation(Some("Private detail"), false, Some(&failure), None, checked, false);
                 assert_eq!(named, expected);
                 assert_eq!(
-                    super::explanation(Some(MODEL), Some(&failure), None, checked, false),
+                    super::explanation(Some(MODEL), true, Some(&failure), None, checked, false),
                     MODEL
                 );
             }
         }
         let other = failed(FailureCause::Other("private-word".into()));
-        assert!(super::explanation(None, Some(&other), None, true, false).contains("cause is unknown"));
+        assert!(super::explanation(None, false, Some(&other), None, true, false).contains("cause is unknown"));
         let exit = Some("The harness exited unexpectedly.");
         let stopped = failed(FailureCause::HarnessStopped);
         assert_eq!(
-            super::explanation(exit, Some(&stopped), None, false, true),
+            super::explanation(exit, false, Some(&stopped), None, false, true),
             "Codex stopped before it finished."
         );
-        assert!(super::explanation(exit, Some(&stopped), None, true, false).contains("Check the child thread"));
+        assert!(super::explanation(exit, false, Some(&stopped), None, true, false).contains("Check the child thread"));
     }
 
     #[test]
@@ -184,14 +194,37 @@ mod tests {
                 reason: reason.clone(),
                 state: RetryState::Unsent,
             };
-            let said = |never_sent| super::explanation(Some("Private detail"), None, Some(&retry), false, never_sent);
+            let said =
+                |never_sent| super::explanation(Some("Private detail"), false, None, Some(&retry), false, never_sent);
             assert!(said(true).starts_with(retry.reason()), "{reason}");
             assert!(said(true).len() > retry.reason().len(), "{reason}");
             assert!(said(false).contains("failed during setup"), "{reason}");
             for ours in [START, TOOLS, FOLDER_CHECK] {
-                let told = super::explanation(Some(ours), None, Some(&retry), false, true);
+                let told = super::explanation(Some(ours), true, None, Some(&retry), false, true);
                 assert_eq!(told == ours, *reason == StartFailure::Exited, "{reason} {told}");
             }
+        }
+    }
+
+    #[test]
+    fn the_parent_is_never_sent_to_a_thread_it_cannot_read() {
+        let mut reasons: Vec<String> = [CHANGED, HELPER, ACCESS, MODE_CHANGED].map(str::to_owned).into();
+        reasons.extend([false, true].map(|checked| explanation(None, checked).into_owned()));
+        reasons.extend(StartFailure::KNOWN.iter().map(|reason| {
+            let spent = TaskRetry {
+                attempt: 3,
+                limit: 3,
+                reason: reason.clone(),
+                state: RetryState::Unsent,
+            };
+            spent.advice()
+        }));
+        for reason in reasons {
+            let told = for_the_parent(&reason);
+            for person in ["Open the child", "Check the child"] {
+                assert!(!told.contains(person), "{told}");
+            }
+            assert_eq!(told == reason, !reason.contains("the child thread"), "{told}");
         }
     }
 
@@ -237,6 +270,11 @@ mod tests {
             ("The harness exited unexpectedly.", "exited unexpectedly"),
         ] {
             assert!(explanation(Some(reason), true).contains(expected), "{reason}");
+        }
+        let own = "Codex access has changed. Choose access before continuing this thread.";
+        for checked in [false, true] {
+            assert_eq!(super::explanation(Some(own), true, None, None, checked, !checked), own);
+            assert_ne!(super::explanation(Some(own), false, None, None, checked, !checked), own);
         }
         for private in [Some("Private detail in a personal folder"), Some(""), None] {
             assert!(explanation(private, true).contains("cause is unknown"));

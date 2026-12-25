@@ -550,7 +550,7 @@ fn finish_one_check(svc: &mut Service, log: &mut Log, idle: &[i32]) {
         events: libc::POLLIN,
         revents: 0,
     }];
-    assert_eq!(crowbar_lever::sys::poll(&mut fds, 3000).unwrap(), 1);
+    assert_eq!(crowbar_lever::sys::poll(&mut fds, LIMIT.as_millis() as i32).unwrap(), 1);
     assert!(svc.on_wake(log).replies.is_empty());
 }
 

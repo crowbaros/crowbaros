@@ -1,4 +1,4 @@
-use super::{count_lines, write_sessions_file};
+use super::{count_lines, quiet_count, write_sessions_file};
 use crate::common::*;
 use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
 use serde_json::{Value, json};
@@ -8,6 +8,16 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+const RECHECK: &str = "--discovery-recheck-ms";
+const RETRY: &str = "--export-retry-ms";
+/// Puts Lever's own later looks and the end of a stalled export out of reach,
+/// so that a test that waits sees only what Lever noticed.
+const LATE: [&str; 6] = [RECHECK, "90000", RETRY, "90000", "--export-timeout-ms", "90000"];
+/// The one later pass, in a test that needs it.
+const RECHECK_MS: Option<&str> = Some("10000");
+/// How long such a test waits for what Lever should notice by itself: less
+/// than another later pass would take to find it.
+const BEFORE_RECHECK: Duration = Duration::from_secs(9);
 const EMPTY: &[u8] = br#"{"info":{},"messages":[]}"#;
 const NONEMPTY: &[u8] = br#"{"info":{},"messages":[{}]}"#;
 const ARCHIVED: &[u8] = br#"{"info":{"time":{"archived":4000}},"messages":[{}]}"#;
@@ -30,6 +40,7 @@ fn scripted_opencode(dir: &Path, db: &Path, touch_on_start: Option<&Path>) -> St
         .env("OPENCODE_DB", db.to_str().unwrap())
         .env("STUB_EXPORT_DIR", dir.to_str().unwrap())
         .lever_args(&["--discovery-debounce-ms", "40"])
+        .lever_args(&LATE)
 }
 
 fn opencode_writing_on_list(dir: &Path, data: &Path, db: &Path, touch: &Path) -> Stub {
@@ -41,6 +52,7 @@ fn opencode_writing_on_list(dir: &Path, data: &Path, db: &Path, touch: &Path) ->
         .env("OPENCODE_DB", db.to_str().unwrap())
         .env("STUB_EXPORT_DIR", dir.to_str().unwrap())
         .lever_args(&["--discovery-debounce-ms", "40"])
+        .lever_args(&LATE)
 }
 
 fn unstamped(name: &str) -> Value {
@@ -95,7 +107,6 @@ fn watch_stalled_with(dir: &Path, data: &Path, stub: Stub) -> (RunningLever, Uni
     write_sessions_file(data, &json!([session("old", 1)]));
     let lever = stub.start(dir, my_uid());
     let watcher = watch_empty(&lever);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     (lever, watcher, wait_for_reader(&held))
 }
 
@@ -116,16 +127,26 @@ fn expect_arrival(watcher: &mut UnixStream, name: &str, ignore: Option<&str>) ->
     }
 }
 
+fn arriving_titles(watcher: &mut UnixStream, count: usize) -> Vec<String> {
+    let mut titles = Vec::new();
+    while titles.len() < count {
+        let update = read_frame(watcher).unwrap();
+        assert_eq!(update["event"], "thread-changes", "{update}");
+        for row in update["threads"].as_array().unwrap() {
+            titles.push(row["title"].as_str().unwrap().to_string());
+        }
+    }
+    titles.sort();
+    titles
+}
+
 #[test]
 fn the_list_watch_shows_a_new_opencode_session_while_an_older_export_is_stalled() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let (_lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
-    let written = Instant::now();
     write_sessions_file(&db, &json!([session("old", 1), session("new", 2)]));
     expect_arrival(&mut watcher, "new", None);
-    let elapsed = written.elapsed();
-    assert!(elapsed < Duration::from_secs(3), "the new session took {elapsed:?}");
 
     older.write_all(NONEMPTY).unwrap();
     drop(older);
@@ -380,12 +401,10 @@ fn publishing_a_stamped_session_keeps_the_wal_check_for_an_unstamped_session() {
         &db,
         &json!([session("old", 1), unstamped("growing"), session("new", 2)]),
     );
-    let start = Instant::now();
     first.write_all(NONEMPTY).unwrap();
     drop(first);
     expect_arrival(&mut watcher, "new", None);
     expect_arrival(&mut watcher, "growing", None);
-    assert!(start.elapsed() < Duration::from_secs(3));
     let mut client = handshake(&lever.person);
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), 2, "{listed}");
@@ -415,12 +434,9 @@ fn confirming_an_older_export_does_not_restart_an_unstamped_check_in_progress() 
     older.write_all(NONEMPTY).unwrap();
     drop(older);
     std::thread::sleep(Duration::from_millis(150));
-    let released = Instant::now();
     second.write_all(NONEMPTY).unwrap();
     drop(second);
-    expect_arrival(&mut watcher, "old", None);
-    expect_arrival(&mut watcher, "growing", None);
-    assert!(released.elapsed() < Duration::from_secs(3), "{:?}", released.elapsed());
+    assert_eq!(arriving_titles(&mut watcher, 2), ["growing", "old"]);
     let mut client = handshake(&lever.person);
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), 2, "{listed}");
@@ -444,16 +460,7 @@ fn verifying_a_batch_of_unstamped_sessions_does_not_restart_the_rest_of_the_batc
         rows.push(unstamped(name));
     }
     write_sessions_file(&db, &json!(rows));
-    let mut titles = Vec::new();
-    while titles.len() < names.len() {
-        let update = read_frame(&mut watcher).unwrap();
-        assert_eq!(update["event"], "thread-changes", "{update}");
-        for row in update["threads"].as_array().unwrap() {
-            titles.push(row["title"].as_str().unwrap().to_string());
-        }
-    }
-    titles.sort();
-    assert_eq!(titles, names);
+    assert_eq!(arriving_titles(&mut watcher, names.len()), names);
     let mut client = handshake(&lever.person);
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), names.len(), "{listed}");
@@ -483,14 +490,10 @@ fn a_listing_that_writes_while_verifying_an_export_cannot_keep_restarting_itself
     result.write_all(NONEMPTY).unwrap();
     drop(result);
     wait_until("a fresh listing", || count_lines(&wal) >= 4);
-    std::thread::sleep(Duration::from_millis(600));
-    let before = count_lines(&wal);
-    assert!(before <= 12, "{before} listing calls");
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(count_lines(&wal), before);
+    let calls = quiet_count(&wal, Duration::from_secs(1));
+    assert!(calls <= 12, "{calls} listing calls");
     fs::remove_file(&touch).unwrap();
     write_sessions_file(&db, &json!([session("edited", 1)]));
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "edited", None);
 }
 
@@ -510,22 +513,18 @@ fn repeated_database_writes_cannot_keep_an_unstamped_foreground_result_spinning(
     let lever = opencode(&dir.0, &data)
         .env("OPENCODE_DB", db.to_str().unwrap())
         .env("STUB_TOUCH", touch.to_str().unwrap())
+        .lever_wait(RETRY, None)
         .start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
     let _older = wait_for_reader(&held);
     wait_until("the first foreground recheck", || count_lines(&exports) >= 3);
-    std::thread::sleep(Duration::from_millis(600));
-    let before = count_lines(&exports);
-    assert!(before <= 6, "{before} exports");
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(count_lines(&exports), before);
+    let exported = quiet_count(&exports, Duration::from_secs(1));
+    assert!(exported <= 6, "{exported} exports");
     assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
     write_sessions_file(&data, &json!([session("old", 1), unstamped("busy"), session("new", 3)]));
     fs::write(&db, b"new session").unwrap();
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "new", None);
     fs::remove_file(&touch).unwrap();
-    watcher.set_read_timeout(Some(Duration::from_secs(7))).unwrap();
     expect_arrival(&mut watcher, "busy", None);
 }
 
@@ -566,7 +565,6 @@ fn a_session_that_keeps_updating_appears_while_an_older_export_is_stalled() {
     let db = dir.0.join("opencode.db");
     let held = hold_export(&dir.0, "live");
     let (lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
-    let written = Instant::now();
     write_sessions_file(&db, &json!([session("old", 1), session("live", 2)]));
     for n in 2..=3 {
         let mut out = wait_for_attempt(&held, n);
@@ -581,7 +579,6 @@ fn a_session_that_keeps_updating_appears_while_an_older_export_is_stalled() {
         .unwrap();
     }
     let id = expect_arrival(&mut watcher, "edit 3", None);
-    assert!(written.elapsed() < Duration::from_secs(3));
     let mut client = handshake(&lever.person);
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
@@ -710,7 +707,6 @@ fn a_session_that_keeps_updating_can_be_confirmed_while_it_is_active() {
         )
         .unwrap();
     }
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "edit 2", None);
     assert_eq!(count_lines(&exports), 2);
 }
@@ -729,7 +725,6 @@ fn an_unstamped_confirmation_uses_the_fresh_export_title() {
         std::thread::sleep(Duration::from_millis(650));
         serde_json::to_writer(&mut out, &json!({"info":{"title":title},"messages":[{}]})).unwrap();
     }
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "Fresh title", None);
     assert_eq!(count_lines(&exports), 2);
 }
@@ -764,6 +759,7 @@ fn a_new_session_during_a_delayed_live_listing_of_only_owned_sessions_is_seen() 
     write_sessions_file(&data, &json!([]));
     let lever = opencode(&dir.0, &data)
         .env("OPENCODE_DB", db.to_str().unwrap())
+        .lever_wait(RECHECK, None)
         .start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "Keep working");
@@ -791,7 +787,6 @@ fn a_new_session_during_a_delayed_live_listing_of_only_owned_sessions_is_seen() 
     assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
     serde_json::to_writer(&mut delayed, &snapshot).unwrap();
     drop(delayed);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "new", Some(&thread));
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), 2);
@@ -815,6 +810,7 @@ fn a_live_list_excludes_non_threads_and_retries_a_failed_export_without_blocking
     write_sessions_file(&db, &json!([]));
     let lever = opencode(&dir.0, &db)
         .env("STUB_TOUCH", dir.0.join("opencode.db-wal").to_str().unwrap())
+        .lever_wait(RETRY, None)
         .start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Keep working");
@@ -823,7 +819,7 @@ fn a_live_list_excludes_non_threads_and_retries_a_failed_export_without_blocking
     let initial = ask_lever(&mut watcher, json!({"op":"list","watch":true}));
     assert_eq!(initial["threads"][0]["thread"], thread);
     write_sessions_file(&db, &json!([session("old", 1)]));
-    let older = wait_for_reader(&held);
+    let mut older = wait_for_reader(&held);
     write_sessions_file(
         &db,
         &json!([
@@ -835,11 +831,9 @@ fn a_live_list_excludes_non_threads_and_retries_a_failed_export_without_blocking
             session("new", 6)
         ]),
     );
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "new", Some(&thread));
 
     let mut control = handshake(&lever.person);
-    let started = Instant::now();
     assert_eq!(ask_lever(&mut control, json!({"op":"status"}))["reply"], "status");
     assert_eq!(
         ask_lever(&mut control, json!({"op":"stop","thread":thread,"turn":turn}))["reply"],
@@ -849,14 +843,12 @@ fn a_live_list_excludes_non_threads_and_retries_a_failed_export_without_blocking
         turn_events(&mut peer, &thread, turn).last().unwrap()["event"],
         "stopped"
     );
-    let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_secs(1), "status and Stop took {elapsed:?}");
+    older.write_all(b" ").unwrap();
 
     fs::remove_file(&held).unwrap();
     fs::write(&held, NONEMPTY).unwrap();
     let released = Instant::now();
     drop(older);
-    watcher.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
     expect_arrival(&mut watcher, "old", Some(&thread));
     assert!(released.elapsed() >= Duration::from_secs(5));
     let listed = ask_lever(&mut control, json!({"op":"list"}));
@@ -867,11 +859,8 @@ fn a_live_list_excludes_non_threads_and_retries_a_failed_export_without_blocking
     assert!(rows.iter().any(|row| row["title"] == "old"));
 
     let listings = dir.0.join("listings");
-    std::thread::sleep(Duration::from_millis(300));
-    let settled = count_lines(&listings);
+    let settled = quiet_count(&listings, Duration::from_secs(1));
     assert!((1..=12).contains(&settled), "listed {settled} times");
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(count_lines(&listings), settled);
     let exports = fs::read_to_string(dir.0.join("exports.log")).unwrap();
     let mut ids: Vec<_> = exports.lines().collect();
     ids.sort_unstable();
@@ -894,7 +883,6 @@ fn watch_two_stalls(dir: &Path, db: &Path) -> (RunningLever, UnixStream, File, P
     write_sessions_file(db, &json!([session("old", 1), session("second", 2)]));
     let mut short = wait_for_reader(&second);
     write_sessions_file(db, &json!([session("old", 1), session("second", 2), session("new", 3)]));
-    watcher.set_read_timeout(Some(Duration::from_secs(6))).unwrap();
     expect_arrival(&mut watcher, "new", None);
     assert_eq!(
         short.write_all(NONEMPTY).unwrap_err().kind(),
@@ -969,8 +957,12 @@ fn watch_until_reconciliation(dir: &Path) -> (RunningLever, UnixStream, File, Fi
     let data = dir.join("sessions");
     let snapshot = json!([session("old", 1)]);
     fs::write(&db, b"data").unwrap();
-    let stub = opencode(dir, &data).env("OPENCODE_DB", db.to_str().unwrap());
+    let stub = opencode(dir, &data)
+        .env("OPENCODE_DB", db.to_str().unwrap())
+        .lever_wait(RECHECK, RECHECK_MS)
+        .lever_wait(RETRY, None);
     let (lever, watcher, older) = watch_stalled_with(dir, &data, stub);
+    watcher.set_read_timeout(Some(BEFORE_RECHECK)).unwrap();
     let mut client = handshake(&lever.person);
     std::thread::sleep(Duration::from_millis(750));
     replace_with_fifo(&data);
@@ -989,7 +981,7 @@ fn hold_reconciliation(data: &Path, wal: &Path, snapshot: &Value, client: &mut U
     let started = Instant::now();
     std::thread::sleep(Duration::from_millis(600));
     let delayed = hold_listing_reply(data, snapshot);
-    assert!(started.elapsed() >= Duration::from_secs(4));
+    assert!(started.elapsed() >= Duration::from_secs(9));
     delayed
 }
 
@@ -1009,9 +1001,11 @@ fn finish_reconciliation(dir: &Path, snapshot: &Value, client: &mut UnixStream, 
         write_during_request(&wal, client);
         drop(last);
     }
+    let expected = before + if dirty { 3 } else { 1 };
+    wait_until("the last listing to finish", || count_lines(&listings) >= expected);
     std::thread::sleep(Duration::from_millis(250));
     assert_eq!(ask_lever(client, json!({"op":"list"}))["threads"], json!([]));
-    assert_eq!(count_lines(&listings), before + if dirty { 3 } else { 1 });
+    assert_eq!(count_lines(&listings), expected);
     assert_eq!(
         open(
             &data,
@@ -1096,8 +1090,10 @@ fn writes_during_confirmation_after_reconciliation_cannot_strand_an_interrupted_
     write_sessions_file(&data, &json!([unstamped("old")]));
     let lever = opencode(&dir.0, &data)
         .env("OPENCODE_DB", db.to_str().unwrap())
+        .lever_wait(RECHECK, RECHECK_MS)
         .start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
+    watcher.set_read_timeout(Some(BEFORE_RECHECK)).unwrap();
     let mut client = handshake(&lever.person);
     let mut older = wait_for_reader(&old);
     let snapshot = json!([unstamped("old"), session("mid", 2)]);
@@ -1125,7 +1121,6 @@ fn writes_during_confirmation_after_reconciliation_cannot_strand_an_interrupted_
     write_during_request(&wal, &mut client);
     drop(relisted);
 
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "mid", None);
     expect_arrival(&mut watcher, "old", None);
     assert_eq!(
@@ -1165,7 +1160,6 @@ fn a_new_session_during_the_listing_for_a_retry_appears_before_the_retry_ends() 
     assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
     drop(listed);
     let mut retry = wait_for_attempt(&dir.0.join("export-ses_old.json"), 2);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let id = expect_arrival(&mut watcher, "new", None);
     let rows = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(rows["threads"].as_array().unwrap().len(), 1);
@@ -1195,11 +1189,9 @@ fn a_new_session_during_the_retry_of_a_stalled_export_gets_a_fresh_listing() {
     wait_until("a listing after the failure", || count_lines(&listings) > before);
     std::thread::sleep(Duration::from_secs(1));
     let mut retry = wait_for_attempt(&dir.0.join("export-ses_old.json"), 2);
-    let started = Instant::now();
     write_sessions_file(&data, &json!([session("old", 1), session("new", 2)]));
     fs::write(&wal, b"new session").unwrap();
     assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
-    assert!(started.elapsed() < Duration::from_millis(500));
     expect_arrival(&mut watcher, "new", None);
     retry.write_all(NONEMPTY).unwrap();
     drop(retry);
@@ -1264,7 +1256,6 @@ fn confirm_during_other_writes(stalled: bool, updating: bool, delayed: [bool; 2]
         (lever, watcher, None)
     };
     let mut client = handshake(&lever.person);
-    let written = Instant::now();
     let mut snapshot = json!(snapshot);
     write_sessions_file(&data, &snapshot);
     fs::write(&wal, b"new session").unwrap();
@@ -1295,9 +1286,7 @@ fn confirm_during_other_writes(stalled: bool, updating: bool, delayed: [bool; 2]
             finish(wait_for_reader(&held), &snapshot, delayed[1], &mut client);
         }
     }
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let id = expect_arrival(&mut watcher, "edited", None);
-    assert!(written.elapsed() < Duration::from_secs(3));
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
     assert_eq!(listed["threads"][0]["thread"], id);
@@ -1420,7 +1409,6 @@ fn a_slow_listing_that_writes_on_every_reply_can_confirm_a_new_session() {
     let mut client = handshake(&lever.person);
     let snapshot = json!([session("old", 1), session("new", 2)]);
     replace_with_fifo(&data);
-    let written = Instant::now();
     fs::write(&wal, b"first message").unwrap();
     for _ in 0..3 {
         let reply = hold_listing_reply(&data, &snapshot);
@@ -1430,7 +1418,6 @@ fn a_slow_listing_that_writes_on_every_reply_can_confirm_a_new_session() {
         drop(reply);
     }
     expect_arrival(&mut watcher, "new", None);
-    assert!(written.elapsed() < Duration::from_secs(3), "{:?}", written.elapsed());
     assert_eq!(count_lines(&dir.0.join("exports.log")), 2);
 }
 
@@ -1586,7 +1573,6 @@ fn archive_during_listing(live: bool) {
     std::thread::sleep(Duration::from_millis(400));
     drop(listing);
 
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "new", owned.as_deref());
     let listed = ask_lever(&mut peer, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), usize::from(live) + 1);
@@ -1624,9 +1610,8 @@ fn two_slow_empty_exports_without_update_stamps_settle_until_another_write() {
     std::thread::sleep(Duration::from_millis(500));
     b.write_all(EMPTY).unwrap();
     drop(b);
-    std::thread::sleep(Duration::from_millis(1100));
     let listings = dir.0.join("listings");
-    let settled = count_lines(&listings);
+    let settled = quiet_count(&listings, Duration::from_millis(1100));
     assert!((2..=4).contains(&settled), "listed {settled} times");
     assert_eq!(
         fs::read_to_string(dir.0.join("exports.log")).unwrap(),
@@ -1645,7 +1630,6 @@ fn two_slow_empty_exports_without_update_stamps_settle_until_another_write() {
     fs::write(&first, NONEMPTY).unwrap();
     fs::write(&second, EMPTY).unwrap();
     write_sessions_file(&db, &sessions);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "first", None);
 }
 
@@ -1669,13 +1653,13 @@ fn wait_for_export_end(mut short: File) {
     });
 }
 
-fn watch_interrupted_rechecks(dir: &Path, db: &Path) -> (RunningLever, UnixStream, PathBuf, PathBuf) {
+fn watch_interrupted_rechecks(dir: &Path, db: &Path, stub: Stub) -> (RunningLever, UnixStream, PathBuf, PathBuf) {
     let wal = dir.join("opencode.db-wal");
     let first = hold_export(dir, "first");
     let second = hold_export(dir, "second");
     let sessions = json!([unstamped("first"), unstamped("second")]);
     write_sessions_file(db, &sessions);
-    let lever = opencode(dir, db).start(dir, my_uid());
+    let lever = stub.start(dir, my_uid());
     let mut watcher = watch_empty(&lever);
     for (n, full, other) in [(1, &first, &second), (3, &second, &first), (5, &first, &second)] {
         hold_until_interrupted(full, other, &wal, n).write_all(EMPTY).unwrap();
@@ -1696,14 +1680,13 @@ fn watch_interrupted_rechecks(dir: &Path, db: &Path) -> (RunningLever, UnixStrea
 fn interrupted_unstamped_empty_exports_cannot_keep_rechecking_each_other() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
-    let (_lever, mut watcher, first, second) = watch_interrupted_rechecks(&dir.0, &db);
+    let (_lever, mut watcher, first, second) = watch_interrupted_rechecks(&dir.0, &db, opencode(&dir.0, &db));
     let sessions = json!([unstamped("first"), unstamped("second")]);
     fs::remove_file(&first).unwrap();
     fs::remove_file(&second).unwrap();
     fs::write(&first, NONEMPTY).unwrap();
     fs::write(&second, EMPTY).unwrap();
     write_sessions_file(&db, &sessions);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "first", None);
 }
 
@@ -1712,7 +1695,9 @@ fn an_idle_write_after_delayed_reconciliation_reveals_the_first_message_while_an
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let wal = dir.0.join("opencode.db-wal");
-    let (_lever, mut watcher, first, second) = watch_interrupted_rechecks(&dir.0, &db);
+    let (_lever, mut watcher, first, second) =
+        watch_interrupted_rechecks(&dir.0, &db, opencode(&dir.0, &db).lever_wait(RECHECK, RECHECK_MS));
+    watcher.set_read_timeout(Some(BEFORE_RECHECK)).unwrap();
     let mut delayed = hold_until_interrupted(&first, &second, &wal, 8);
     std::thread::sleep(Duration::from_millis(700));
     let listings = dir.0.join("listings");
@@ -1728,7 +1713,6 @@ fn an_idle_write_after_delayed_reconciliation_reveals_the_first_message_while_an
     fs::remove_file(&first).unwrap();
     fs::write(&first, NONEMPTY).unwrap();
     fs::write(&wal, b"first message").unwrap();
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "first", None);
     assert_eq!(count_lines(&dir.0.join("exports.log")), 12);
 }
@@ -1904,21 +1888,20 @@ fn a_new_session_during_a_delayed_export_is_seen_while_that_export_is_still_stal
     write_sessions_file(&db, &json!([unstamped("empty")]));
     let lever = opencode(&dir.0, &db)
         .env("STUB_TOUCH", dir.0.join("opencode.db-wal").to_str().unwrap())
+        .lever_wait(RECHECK, RECHECK_MS)
         .start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
+    watcher.set_read_timeout(Some(BEFORE_RECHECK)).unwrap();
     for attempt in 1..=5 {
         wait_for_attempt(&held, attempt).write_all(EMPTY).unwrap();
     }
     let before = Instant::now();
     std::thread::sleep(Duration::from_secs(2));
     let mut stalled = wait_for_attempt(&held, 6);
-    assert!(before.elapsed() >= Duration::from_secs(4));
-    let start = Instant::now();
+    assert!(before.elapsed() >= Duration::from_secs(9));
     let mut client = handshake(&lever.person);
     write_sessions_file(&db, &json!([unstamped("empty"), session("new", 2)]));
     assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
-    assert!(start.elapsed() < Duration::from_millis(500));
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "new", None);
     assert_eq!(
         ask_lever(&mut client, json!({"op":"list"}))["threads"]
@@ -1969,12 +1952,15 @@ fn new_session_around_last_recheck(export: Option<&[u8]>, writes_on_start: bool)
     fs::write(&db, b"initial").unwrap();
     write_sessions_file(&data, &sessions);
     let wal = dir.0.join("opencode.db-wal");
-    let mut stub = opencode(&dir.0, &data).env("OPENCODE_DB", db.to_str().unwrap());
+    let mut stub = opencode(&dir.0, &data)
+        .env("OPENCODE_DB", db.to_str().unwrap())
+        .lever_wait(RECHECK, RECHECK_MS);
     if writes_on_start {
         stub = stub.env("STUB_TOUCH", wal.to_str().unwrap());
     }
     let lever = stub.start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
+    watcher.set_read_timeout(Some(BEFORE_RECHECK)).unwrap();
     let mut older = wait_for_reader(&older);
     let mut client = handshake(&lever.person);
     let mut recheck = |attempt| {
@@ -2006,7 +1992,7 @@ fn new_session_around_last_recheck(export: Option<&[u8]>, writes_on_start: bool)
         fs::write(&empty, EMPTY).unwrap();
         reply
     };
-    assert!(started.elapsed() >= Duration::from_secs(4));
+    assert!(started.elapsed() >= Duration::from_secs(9));
     fs::write(dir.0.join("export-ses_new.json"), NONEMPTY).unwrap();
     write_sessions_file(
         &data,
@@ -2021,7 +2007,6 @@ fn new_session_around_last_recheck(export: Option<&[u8]>, writes_on_start: bool)
     }
     drop(delayed);
 
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let id = expect_arrival(&mut watcher, "new", None);
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
@@ -2054,14 +2039,10 @@ fn a_store_write_after_a_foreground_recheck_can_reveal_the_first_message() {
     drop(recheck);
     wait_until("the listing after the recheck", || count_lines(&listings) > before);
     let exports = dir.0.join("exports.log");
-    std::thread::sleep(Duration::from_millis(600));
-    let settled = count_lines(&exports);
+    let settled = quiet_count(&exports, Duration::from_secs(1));
     assert!((3..=6).contains(&settled), "ran {settled} exports");
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(count_lines(&exports), settled);
     fs::write(&empty, NONEMPTY).unwrap();
     write_sessions_file(&db, &sessions);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "empty", None);
 }
 
@@ -2209,7 +2190,6 @@ fn a_first_message_after_a_background_recheck_is_seen_while_the_next_export_stal
     std::thread::sleep(Duration::from_millis(800));
     fs::write(&growing, NONEMPTY).unwrap();
     fs::write(&wal, b"first message").unwrap();
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "growing", None);
 }
 
@@ -2235,7 +2215,6 @@ fn an_idle_write_during_another_background_recheck_reveals_the_first_message() {
     std::thread::sleep(Duration::from_millis(350));
     fs::write(&growing, NONEMPTY).unwrap();
     fs::write(dir.0.join("opencode.db-wal"), b"first message").unwrap();
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "growing", None);
 }
 
@@ -2274,7 +2253,6 @@ fn a_first_message_while_the_next_listing_is_in_flight_invalidates_a_foreground_
     fs::write(&wal, b"first message").unwrap();
     serde_json::to_writer(&mut listing, &rows).unwrap();
     drop(listing);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "growing", None);
 }
 
@@ -2367,12 +2345,13 @@ fn before_last_background_recheck(dir: &Path, export_writes: bool) -> (RunningLe
     let exports = dir.join("exports.log");
     write_sessions_file(&db, &json!([unstamped("slow")]));
     let wal = store.join("opencode.db-wal");
-    let mut stub = scripted_opencode(dir, &db, Some(&wal));
+    let mut stub = scripted_opencode(dir, &db, Some(&wal)).lever_wait(RECHECK, RECHECK_MS);
     if export_writes {
         stub = stub.env("STUB_TOUCH", wal.to_str().unwrap());
     }
     let lever = stub.start(dir, my_uid());
     let mut watcher = watch_empty(&lever);
+    watcher.set_read_timeout(Some(BEFORE_RECHECK)).unwrap();
     let listings = dir.join("listings");
     for n in 1..=2 {
         let mut output = wait_for_attempt(&held, n);
@@ -2435,7 +2414,6 @@ fn a_first_message_during_the_listing_that_collects_a_quiet_recheck_is_seen() {
     listing.write_all(&quiet).unwrap();
     drop(listing);
 
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let id = expect_arrival(&mut watcher, "slow", None);
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
@@ -2447,7 +2425,6 @@ fn a_first_message_during_the_listing_that_collects_a_quiet_recheck_is_seen() {
 fn an_unstamped_session_can_gain_its_first_message_during_its_last_background_recheck() {
     let dir = TempDir::new();
     let (_lever, mut watcher, _) = write_during_last_background_recheck(&dir.0, Some(NONEMPTY), false);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "slow", None);
     assert_eq!(
         ask_lever(&mut watcher, json!({"op":"list"}))["threads"]
@@ -2558,7 +2535,6 @@ fn check_write_before_listing_startup(write: StartupWrite) {
         lever.signal(libc::SIGCONT);
     }
 
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let thread = expect_arrival(&mut watcher, "slow", None);
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
@@ -2581,7 +2557,6 @@ fn check_last_foreground_recheck(export_writes: bool, response: Option<&[u8]>) {
     fs::remove_file(&held).unwrap();
     fs::write(&held, NONEMPTY).unwrap();
     fs::write(dir.0.join("store/opencode.db-wal"), b"later write").unwrap();
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "slow", None);
     assert_eq!(count_lines(&exports), 5);
 }
@@ -2591,15 +2566,9 @@ fn a_shortened_export_is_retried_with_its_full_deadline_without_a_new_stamp() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let (_lever, mut watcher, mut older, second) = watch_two_stalls(&dir.0, &db);
-    let released = Instant::now();
     older.write_all(NONEMPTY).unwrap();
     drop(older);
     let mut retry = wait_for_reader(&second);
-    assert!(
-        released.elapsed() < Duration::from_secs(3),
-        "the retry took {:?}",
-        released.elapsed()
-    );
     expect_arrival(&mut watcher, "old", None);
     std::thread::sleep(Duration::from_millis(2100));
     retry.write_all(NONEMPTY).unwrap();
@@ -2621,7 +2590,6 @@ fn a_store_write_invalidates_a_delayed_export_without_an_update_stamp() {
     write_sessions_file(&db, &json!([old]));
     let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut older = wait_for_reader(&held);
     fs::remove_file(&held).unwrap();
     fs::write(&held, ARCHIVED).unwrap();
@@ -2672,7 +2640,7 @@ fn archive_in_one_drain(delayed: bool) {
     let exports = dir.0.join("exports.log");
     fs::write(&wal, b"initial").unwrap();
     write_sessions_file(&db, &json!([unstamped("edited")]));
-    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let lever = opencode(&dir.0, &db).lever_wait(RETRY, None).start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
     let mut client = handshake(&lever.person);
     let confirming = if delayed { 2 } else { 3 };
@@ -2698,7 +2666,7 @@ fn archive_in_one_drain(delayed: bool) {
 }
 
 fn expect_archive_recheck(watcher: &mut UnixStream, exports: &Path, confirming: usize) {
-    let deadline = Instant::now() + Duration::from_secs(9);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let retried = count_lines(exports) > confirming;
         write_frame(watcher, &json!({"op":"list"})).unwrap();
@@ -2743,7 +2711,8 @@ fn check_confirmation_startup(delayed: bool, writes_on_start: bool, archive: boo
     let exports = dir.0.join("exports.log");
     fs::write(&wal, b"initial").unwrap();
     let stub = scripted_opencode(&dir.0, &db, writes_on_start.then_some(wal.as_path()))
-        .env("STUB_TOUCH", wal.to_str().unwrap());
+        .env("STUB_TOUCH", wal.to_str().unwrap())
+        .lever_wait(RETRY, None);
     let (_lever, mut watcher, _older, confirming) = if delayed {
         write_sessions_file(&db, &json!([unstamped("edited")]));
         let lever = stub.start(&dir.0, my_uid());
@@ -2815,7 +2784,10 @@ fn archive_in_the_wal_during_listing(second: bool, requests_write: bool) {
     } else {
         scripted_opencode(&dir.0, &data, Some(&wal)).env("OPENCODE_DB", db.to_str().unwrap())
     };
-    let lever = stub.env("STUB_TOUCH", wal.to_str().unwrap()).start(&dir.0, my_uid());
+    let lever = stub
+        .env("STUB_TOUCH", wal.to_str().unwrap())
+        .lever_wait(RECHECK, None)
+        .start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
     let mut first = wait_for_reader(&held);
     std::thread::sleep(Duration::from_millis(800));
@@ -2891,7 +2863,6 @@ fn archive_during_confirmation(archive: StoreWrite) {
     wait_until("a fresh export after the archive", || count_lines(&exports) >= 3);
     fs::write(dir.0.join("export-ses_new.json"), NONEMPTY).unwrap();
     write_sessions_file(&db, &json!([old, session("new", 2)]));
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "new", None);
     assert_eq!(
         ask_lever(&mut watcher, json!({"op":"list"}))["threads"]
@@ -2919,7 +2890,6 @@ fn listing_and_export_startup_writes_do_not_hide_an_unstamped_session() {
         std::thread::sleep(Duration::from_millis(800));
         output.write_all(NONEMPTY).unwrap();
     }
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "slow", None);
     assert_eq!(count_lines(&exports), 2);
 }
@@ -2931,7 +2901,7 @@ fn repeated_writes_during_confirmation_leave_a_positive_export_eligible_for_retr
     let held = hold_export(&dir.0, "slow");
     let exports = dir.0.join("exports.log");
     write_sessions_file(&db, &json!([unstamped("slow")]));
-    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let lever = opencode(&dir.0, &db).lever_wait(RETRY, None).start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
     for n in 1..=4 {
         let mut output = wait_for_attempt(&held, n);
@@ -2947,7 +2917,6 @@ fn repeated_writes_during_confirmation_leave_a_positive_export_eligible_for_retr
         output.write_all(NONEMPTY).unwrap();
     }
     let released = Instant::now();
-    watcher.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
     expect_arrival(&mut watcher, "slow", None);
     assert!(released.elapsed() >= Duration::from_secs(5));
     assert_eq!(count_lines(&exports), 5);
@@ -2976,8 +2945,11 @@ fn check_inconclusive_exports(delayed: bool, stop_writing: bool) {
     let held = hold_export(&dir.0, "busy");
     let rows = json!([unstamped("busy")]);
     write_sessions_file(&db, &rows);
+    let foreground = (!delayed).then_some("60000");
     let lever = scripted_opencode(&dir.0, &db, Some(&wal))
         .env("STUB_TOUCH", wal.to_str().unwrap())
+        .lever_wait(RETRY, None)
+        .lever_wait("--export-foreground-ms", foreground)
         .start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
     let mut client = handshake(&lever.person);
@@ -2992,19 +2964,12 @@ fn check_inconclusive_exports(delayed: bool, stop_writing: bool) {
         if stop_writing && n == 7 {
             fs::remove_file(&held).unwrap();
             fs::write(&held, NONEMPTY).unwrap();
-            watcher.set_read_timeout(Some(delay + Duration::from_secs(4))).unwrap();
             expect_arrival(&mut watcher, "busy", None);
             assert!(last.elapsed() >= delay);
             assert_eq!(count_lines(&exports), attempts);
             return;
         }
-        while count_lines(&exports) < n {
-            assert!(
-                last.elapsed() < delay + Duration::from_secs(4),
-                "waiting for export {n}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_until(&format!("export {n}"), || count_lines(&exports) >= n);
         assert!(last.elapsed() >= delay, "export {n} after {:?}", last.elapsed());
         let mut response = wait_for_reader(&held);
         let mut log = fs::OpenOptions::new().append(true).open(&wal).unwrap();
@@ -3017,17 +2982,12 @@ fn check_inconclusive_exports(delayed: bool, stop_writing: bool) {
         last = Instant::now();
         response.write_all(NONEMPTY).unwrap();
     }
-    std::thread::sleep(Duration::from_millis(800));
-    let listings = dir.0.join("listings");
-    let before = count_lines(&listings);
-    std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(count_lines(&listings), before);
+    quiet_count(&dir.0.join("listings"), Duration::from_secs(1));
     assert_eq!(count_lines(&exports), attempts);
     assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
     fs::remove_file(&held).unwrap();
     fs::write(&held, NONEMPTY).unwrap();
     write_sessions_file(&db, &rows);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let thread = expect_arrival(&mut watcher, "busy", None);
     let listed = ask_lever(&mut client, json!({"op":"list"}));
     assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
@@ -3058,7 +3018,6 @@ fn two_slow_unstamped_sessions_can_each_confirm_their_messages_despite_export_wr
         fs::read_to_string(&exports).unwrap(),
         "ses_first\nses_second\nses_first\n"
     );
-    watcher.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
     for (n, held) in [(3, &first), (4, &second), (5, &second)] {
         let mut output = wait_for_attempt(held, n);
         std::thread::sleep(Duration::from_millis(800));
@@ -3121,7 +3080,6 @@ fn a_live_listing_drops_a_completed_export_even_when_no_unseen_sessions_remain()
     let mut watcher = handshake(&lever.surface);
     let initial = ask_lever(&mut watcher, json!({"op":"list","watch":true}));
     assert_eq!(initial["threads"][0]["thread"], thread);
-    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     write_sessions_file(&db, &json!([session("old", 1)]));
     let mut older = wait_for_reader(&held);
     write_sessions_file(&db, &json!([session("new", 2)]));

@@ -27,7 +27,7 @@ use super::{
     xdg_foreign::{export, import, open_dialog},
 };
 use crate::common::{
-    self, Compositor, OUTPUT_SIZE,
+    self, Compositor, OUTPUT_SIZE, WAIT,
     agent_ops::{ContextWatcher, LeverOpsHarness},
     capture::ThreadWayland,
     control::Control,
@@ -703,7 +703,7 @@ fn move_and_client_mode_keep_minimized_and_hidden_prompts_auto_restore() {
         reply(&mut control, &format!(r#"{{"op":"close_window","id":"{win_id}"}}"#)),
         r#"{"reply":"ok"}"#
     );
-    assert!(wait_for(Duration::from_secs(2), || {
+    assert!(wait_for(WAIT, || {
         snap_window(&snapshot(&mut control), "editor").field("minimized") == &Json::Bool(false)
     }));
     assert_eq!(
@@ -793,7 +793,7 @@ fn active_grabs_end_on_minimize_and_closing_minimized_leaves_nothing_behind() {
         r#"{"reply":"ok"}"#
     );
     drop(transient);
-    assert!(wait_for(Duration::from_secs(2), || {
+    assert!(wait_for(WAIT, || {
         snapshot(&mut control).field("windows").items().len() == 1
     }));
     let _ = win_a;
@@ -959,7 +959,7 @@ fn offscreen_agent_continuity_display_share_exclusion_and_wlr_minimized_state() 
         .request(thread_win.surface, wl_surface::Request::Frame { callback: cb })
         .unwrap();
     thread_app.redraw(&thread_win, (200, 140), COLOR_A).unwrap();
-    assert!(wait_for(Duration::from_secs(2), || {
+    assert!(wait_for(WAIT, || {
         thread_app.roundtrip().unwrap();
         thread_app.callback_done(cb.0)
     }));
@@ -1291,7 +1291,7 @@ fn readonly_window_share_capture_clears_suspended_and_drives_offscreen_frames_wh
     app.request(win.surface, wl_surface::Request::Frame { callback: cb })
         .unwrap();
     app.redraw(&win, (240, 160), COLOR_B).unwrap();
-    assert!(wait_for(Duration::from_secs(2), || {
+    assert!(wait_for(WAIT, || {
         app.roundtrip().unwrap();
         app.callback_done(cb.0)
     }));

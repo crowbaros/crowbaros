@@ -20,6 +20,7 @@ pub(super) enum Proposed {
     Start {
         given: Given,
         chosen: Option<DelegateAccess>,
+        less: Option<&'static str>,
     },
     Refused {
         access: DelegateAccess,
@@ -51,13 +52,14 @@ impl Proposed {
             Self::Start {
                 given: Given::Limited(_, why),
                 ..
-            } => *why,
-            _ => None,
+            } if why.is_some() => *why,
+            Self::Start { less, .. } => *less,
+            Self::Refused { .. } => None,
         }
     }
 
     pub(super) fn needs_the_person(&self, parent_acts_freely: bool) -> bool {
-        let Self::Start { given, chosen } = self else {
+        let Self::Start { given, chosen, .. } = self else {
             return false;
         };
         let (less_than_expected, acts) = match given {
@@ -77,6 +79,7 @@ mod tests {
         Proposed::Start {
             given: Given::Limited(DelegateAccess::Commands, None),
             chosen: None,
+            less: None,
         }
     }
 

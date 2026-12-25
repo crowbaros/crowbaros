@@ -1772,11 +1772,15 @@ fn a_task_that_does_not_say_what_its_child_can_do_is_not_read() {
         (&written["access"], &written["mode"]),
         (&json!("parent"), &json!("full-access"))
     );
-    for part in ["access", "mode"] {
+    let without = |part: &str| {
         let mut without = written.clone();
         without.as_object_mut().unwrap().remove(part);
-        assert!(serde_json::from_value::<TaskSummary>(without).is_err(), "{part}");
-    }
+        serde_json::from_value::<TaskSummary>(without)
+    };
+    assert!(without("access").is_err());
+    let unstarted = without("mode").unwrap();
+    assert_eq!(unstarted.mode, "");
+    assert_eq!(serde_json::to_value(&unstarted).unwrap().get("mode"), None);
     assert_eq!(serde_json::from_value::<TaskSummary>(written).unwrap(), task);
     let mut link = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
     assert!(serde_json::from_value::<TaskParent>(link.clone()).is_err());
@@ -3281,4 +3285,34 @@ fn a_held_group_can_be_closed_while_a_task_waits_but_not_while_one_works() {
     assert!(RecoveryAction::for_task(&other).is_none());
     other.state = TaskState::Working;
     assert!(!close(&other));
+}
+
+#[test]
+fn only_full_access_is_the_same_under_two_names() {
+    use super::{AccessMode, Review, WriteScope, same_access};
+    let mut modes: Vec<String> = ["plan", "ask-first", "accept-edits", "auto", "full-access", ""]
+        .map(str::to_owned)
+        .into();
+    for writes in [WriteScope::ReadOnly, WriteScope::Workspace, WriteScope::Unrestricted] {
+        for review in [Review::Untrusted, Review::OnRequest, Review::Never] {
+            for automatic in [false, true] {
+                let mode = AccessMode {
+                    writes,
+                    review,
+                    automatic,
+                    network: writes == WriteScope::Unrestricted,
+                    exclude_tmp: false,
+                    exclude_tmpdir: false,
+                };
+                modes.push(mode.id());
+            }
+        }
+    }
+    let full = ["full-access", "unrestricted", "unrestricted+automatic"];
+    for one in &modes {
+        for other in &modes {
+            let expected = one == other || full.contains(&one.as_str()) && full.contains(&other.as_str());
+            assert_eq!(same_access(one, other), expected, "{one} {other}");
+        }
+    }
 }

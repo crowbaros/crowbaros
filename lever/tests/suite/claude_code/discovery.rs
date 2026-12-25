@@ -129,7 +129,6 @@ fn watches_new_and_existing_project_folders_and_only_lists_terminal_roots_on_the
     let mut peer = handshake(&lever.person);
     wait_for_instance_state(&mut peer, "office", "signed-in");
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     assert_eq!(
         call(&mut watcher, json!({"op":"list", "watch":true}))["threads"],
         json!([])

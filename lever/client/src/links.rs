@@ -173,16 +173,34 @@ mod tests {
         shown
     }
 
-    #[test]
-    fn thread_links_render_once_across_any_chunk_boundary() {
-        let raw = "First [Résumé](crowbar-thread://t-abc) then [Two](crowbar-thread://t-2)!";
-        let expected = "First Résumé (t-abc) then Two (t-2)!";
+    fn at_every_split(raw: &str, expected: &str) {
         for (split, _) in raw.char_indices() {
             let mut links = AnswerLinks::default();
             let mut out = links.push(&raw[..split]);
             out.push_str(&links.push(&raw[split..]));
             out.push_str(&links.finish());
-            assert_eq!(out, expected, "{split}");
+            assert_eq!(out, expected, "{raw} split at {split}");
+        }
+    }
+
+    #[test]
+    fn links_render_the_same_across_every_chunk_boundary() {
+        for (raw, expected) in [
+            (
+                "First [Résumé](crowbar-thread://t-abc) then [Two](crowbar-thread://t-2)!",
+                "First Résumé (t-abc) then Two (t-2)!",
+            ),
+            (
+                r"[Fix \[CI\] and \](notes)](crowbar-thread://t-abc)",
+                "Fix [CI] and ](notes) (t-abc)",
+            ),
+            (r"[Title\](crowbar-thread://t-abc)", r"[Title\](crowbar-thread://t-abc)"),
+            (
+                "See [Message](crowbar-thread://t-abc#turn-3) and [Follow-up](crowbar-thread://t-abc#turn-3-steer-1).",
+                "See Message (t-abc#turn-3) and Follow-up (t-abc#turn-3-steer-1).",
+            ),
+        ] {
+            at_every_split(raw, expected);
         }
     }
 
@@ -209,13 +227,7 @@ mod tests {
         let raw = format!("{nested}\n\nUse ` carefully.\n\n{link}");
         let expected = format!("{nested}\n\nUse ` carefully.\n\nExample (t-abc)");
         assert_eq!(display(&raw), expected);
-        for (split, _) in raw.char_indices() {
-            let mut links = AnswerLinks::default();
-            let mut output = links.push(&raw[..split]);
-            output.push_str(&links.push(&raw[split..]));
-            output.push_str(&links.finish());
-            assert_eq!(output, expected, "{split}");
-        }
+        at_every_split(&raw, &expected);
     }
 
     #[test]
@@ -226,30 +238,6 @@ mod tests {
             display(&raw),
             format!("- Parent\n    - Check (t-abc)\n        * Check (t-abc)\n\n    - {link}\n")
         );
-    }
-
-    #[test]
-    fn escaped_brackets_in_a_label_survive_every_chunk_boundary() {
-        let source = r"[Fix \[CI\] and \](notes)](crowbar-thread://t-abc)";
-        for (split, _) in source.char_indices() {
-            let mut links = AnswerLinks::default();
-            let mut output = links.push(&source[..split]);
-            output.push_str(&links.push(&source[split..]));
-            output.push_str(&links.finish());
-            assert_eq!(output, "Fix [CI] and ](notes) (t-abc)", "{split}");
-        }
-    }
-
-    #[test]
-    fn escaped_closing_brackets_stay_literal_on_every_chunk_boundary() {
-        let source = r"[Title\](crowbar-thread://t-abc)";
-        for (split, _) in source.char_indices() {
-            let mut links = AnswerLinks::default();
-            let mut output = links.push(&source[..split]);
-            output.push_str(&links.push(&source[split..]));
-            output.push_str(&links.finish());
-            assert_eq!(output, source, "{split}");
-        }
     }
 
     #[test]
@@ -270,21 +258,5 @@ mod tests {
         let long = format!("[{}", "x".repeat(10_000));
         assert_eq!(links.push(&long), long);
         assert_eq!(links.push("[Next](crowbar-thread://t-3)"), "Next (t-3)");
-    }
-
-    #[test]
-    fn message_links_keep_their_fragment_across_chunk_boundaries() {
-        let source =
-            "See [Message](crowbar-thread://t-abc#turn-3) and [Follow-up](crowbar-thread://t-abc#turn-3-steer-1).";
-        for (split, _) in source.char_indices() {
-            let mut links = AnswerLinks::default();
-            let mut output = links.push(&source[..split]);
-            output.push_str(&links.push(&source[split..]));
-            output.push_str(&links.finish());
-            assert_eq!(
-                output, "See Message (t-abc#turn-3) and Follow-up (t-abc#turn-3-steer-1).",
-                "{split}"
-            );
-        }
     }
 }

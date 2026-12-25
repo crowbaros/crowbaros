@@ -270,7 +270,7 @@ mod tests {
     use crate::fs_model::{
         browse::build_entry,
         entry::classify,
-        test_support::{mkfifo, temp_dir},
+        test_support::{mkfifo, temp_dir, wait_for_a_later_time},
     };
     use std::{io::Write, os::unix::fs::PermissionsExt};
 
@@ -439,8 +439,7 @@ mod tests {
         let replaced = image_fingerprint(&fs::metadata(&pic).unwrap());
         assert_ne!(first, replaced);
 
-        // Older kernels move ctime only at the clock's coarse tick; give it one.
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        wait_for_a_later_time(&pic);
         fs::set_permissions(&pic, fs::Permissions::from_mode(0o600)).unwrap();
         assert_ne!(replaced, image_fingerprint(&fs::metadata(&pic).unwrap()));
 

@@ -3,7 +3,7 @@
 use super::environment::{configured_var, env_var};
 use super::jsonc::parse_jsonc;
 use crate::discovery::{
-    Classified, KnownSessions, Listing, SessionDiscoverer, StoreWrites, Verification, spec_has_data,
+    Classified, DiscoveryWaits, KnownSessions, Listing, SessionDiscoverer, StoreWrites, Verification, spec_has_data,
     watch_specs_from_paths,
 };
 use crate::harness::{ExternalSession, HarnessConfig};
@@ -197,7 +197,10 @@ pub(crate) fn watch_specs_for(config: &HarnessConfig) -> Vec<Target> {
 pub(crate) struct OpenCodeSessionDiscoverer {
     config: Arc<HarnessConfig>,
     lister: Box<dyn SessionDiscoverer>,
-    cli_timeout: Duration,
+    pub(super) cli_timeout: Duration,
+    pub(super) foreground_wait: Duration,
+    pub(super) classify_budget: Duration,
+    pub(super) export_retry: Duration,
     work: Mutex<ExportWork>,
     /// Sessions whose export failed.
     failures: Mutex<HashMap<String, Failures>>,
@@ -205,22 +208,19 @@ pub(crate) struct OpenCodeSessionDiscoverer {
 
 /// The files beside an SQLite database that its writes also change.
 const SQLITE_SIDECARS: [&str; 3] = ["-wal", "-journal", "-shm"];
-/// How long one `opencode session` command may run before it is ended.
-const CLI_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a pass starts exports for; what is left goes to the next pass.
 const CLASSIFY_BUDGET: Duration = Duration::from_secs(2);
 /// The least time left of a pass's budget that a later export starts with.
 const EXPORT_FLOOR: Duration = Duration::from_millis(500);
-/// How long a session whose export failed waits before it is tried again,
-/// doubling each time it fails, up to [`EXPORT_RETRY_MAX`].
-const EXPORT_RETRY: Duration = Duration::from_secs(5);
+/// The longest a session whose export failed waits before it is tried again.
+/// The wait doubles each time it fails.
 const EXPORT_RETRY_MAX: Duration = Duration::from_secs(300);
 /// The most a `session export` may print.
 const CLI_MAX_STDOUT: usize = 64 * 1024 * 1024;
 
 impl OpenCodeSessionDiscoverer {
     pub(crate) fn new(config: HarnessConfig, lister: Box<dyn SessionDiscoverer>) -> Self {
-        Self::with_cli_timeout(config, lister, CLI_TIMEOUT)
+        Self::with_cli_timeout(config, lister, DiscoveryWaits::DEFAULT.export_timeout)
     }
 
     pub(super) fn with_cli_timeout(
@@ -232,6 +232,9 @@ impl OpenCodeSessionDiscoverer {
             config: Arc::new(config),
             lister,
             cli_timeout,
+            foreground_wait: DiscoveryWaits::DEFAULT.export_foreground,
+            classify_budget: CLASSIFY_BUDGET,
+            export_retry: DiscoveryWaits::DEFAULT.export_retry,
             work: Mutex::default(),
             failures: Mutex::new(HashMap::new()),
         }
@@ -277,7 +280,7 @@ impl OpenCodeSessionDiscoverer {
         if let Some(Confirmation::Unstamped(check)) = &mut confirm {
             check.expect_startup_write(started);
         }
-        let completed = match result.recv_timeout(EXPORT_FLOOR.saturating_sub(started.elapsed())) {
+        let completed = match result.recv_timeout(self.foreground_wait.saturating_sub(started.elapsed())) {
             Ok((_, export)) if confirm.is_none() || !export.as_ref().is_ok_and(ExportSummary::positive) => {
                 return Some(export);
             }
@@ -355,7 +358,7 @@ impl OpenCodeSessionDiscoverer {
                 }
                 Some(Confirmation::Unstamped(previous)) if previous.confirms(&summary, &self.config) => Ok(summary),
                 _ if summary.positive() => {
-                    work.record_inconclusive(&unseen[i], true, Instant::now());
+                    work.record_inconclusive(&unseen[i], true, Instant::now(), self.export_retry);
                     return None;
                 }
                 _ => {
@@ -483,7 +486,7 @@ impl OpenCodeSessionDiscoverer {
         if let Some(&ForegroundCheck::Relisted { delayed }) = work.verifications.get(id) {
             work.verifications.remove(id);
             if known.unverified.contains_key(id) {
-                work.record_inconclusive(session, delayed, Instant::now());
+                work.record_inconclusive(session, delayed, Instant::now(), self.export_retry);
             }
             return false;
         }
@@ -525,7 +528,7 @@ impl OpenCodeSessionDiscoverer {
                     return false;
                 }
                 work.verifications.remove(id);
-                work.record_inconclusive(session, false, Instant::now());
+                work.record_inconclusive(session, false, Instant::now(), self.export_retry);
                 return false;
             }
             *check = ForegroundCheck::Relisted { delayed: false };
@@ -561,7 +564,8 @@ impl OpenCodeSessionDiscoverer {
             failed.count = 0;
         }
         failed.count = failed.count.saturating_add(1);
-        let wait = EXPORT_RETRY
+        let wait = self
+            .export_retry
             .saturating_mul(1 << failed.count.clamp(1, 8).saturating_sub(1))
             .min(EXPORT_RETRY_MAX);
         failed.retry = Instant::now() + wait;
@@ -571,6 +575,12 @@ impl OpenCodeSessionDiscoverer {
 }
 
 impl SessionDiscoverer for OpenCodeSessionDiscoverer {
+    fn set_waits(&mut self, waits: DiscoveryWaits) {
+        self.cli_timeout = waits.export_timeout;
+        self.foreground_wait = waits.export_foreground;
+        self.export_retry = waits.export_retry;
+    }
+
     fn watch_specs(&self) -> Vec<Target> {
         watch_specs_for(&self.config)
     }
@@ -645,7 +655,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         for (index, session) in unseen.into_iter().chain(foreground_checks).enumerate() {
             let foreground_only = index >= regular;
             let full_timeout = index == 0 && !foreground_only && work.pending.is_none();
-            let left = CLASSIFY_BUDGET.saturating_sub(started.elapsed());
+            let left = self.classify_budget.saturating_sub(started.elapsed());
             let verification = work.verifications.get(&session.harness_session_id);
             let quiet = work.unstamped_quiet.get(&session.harness_session_id);
             let recheck = quiet.is_some()
@@ -665,7 +675,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 found.export_write_since.get_or_insert(export_started);
             }
             let check = verification.map(|plan| plan.start(export_started, known, &self.config));
-            let export = if full_timeout && self.cli_timeout > EXPORT_FLOOR {
+            let export = if full_timeout && self.cli_timeout > self.foreground_wait {
                 let check = confirm
                     .take()
                     .filter(|(id, _)| *id == session.harness_session_id)
@@ -900,12 +910,12 @@ impl ExportWork {
             .or_insert(QuietExport::Checked(started));
     }
 
-    fn record_inconclusive(&mut self, session: &ExternalSession, delayed: bool, now: Instant) {
+    fn record_inconclusive(&mut self, session: &ExternalSession, delayed: bool, now: Instant, wait: Duration) {
         let id = &session.harness_session_id;
         let retry = match self.inconclusive.get(id).map(|(_, retry)| retry) {
             None if delayed => ConfirmationRetry::Immediate,
-            None | Some(ConfirmationRetry::Immediate) => ConfirmationRetry::FirstAt(now + EXPORT_RETRY),
-            Some(ConfirmationRetry::FirstAt(_)) => ConfirmationRetry::LastAt(now + EXPORT_RETRY * 2),
+            None | Some(ConfirmationRetry::Immediate) => ConfirmationRetry::FirstAt(now + wait),
+            Some(ConfirmationRetry::FirstAt(_)) => ConfirmationRetry::LastAt(now + wait * 2),
             Some(ConfirmationRetry::LastAt(_)) => ConfirmationRetry::UntilWrite(now),
             Some(ConfirmationRetry::UntilWrite(_)) => return,
         };
@@ -1239,11 +1249,16 @@ mod tests {
             let mut known = KnownSessions::default();
             let mut now = Instant::now();
             if path & 1 != 0 {
-                work.record_inconclusive(&session, true, now);
+                work.record_inconclusive(&session, true, now, DiscoveryWaits::DEFAULT.export_retry);
                 assert!(matches!(work.next_export(id, known.writes, now), ExportPlan::Regular));
             }
             for (step, seconds) in [5, 10].into_iter().enumerate() {
-                work.record_inconclusive(&session, path & (1 << step) != 0, now);
+                work.record_inconclusive(
+                    &session,
+                    path & (1 << step) != 0,
+                    now,
+                    DiscoveryWaits::DEFAULT.export_retry,
+                );
                 let due = now + Duration::from_secs(seconds);
                 let just_before = due.checked_sub(Duration::from_nanos(1)).unwrap();
                 for at in [now, now + Duration::from_secs(1), just_before] {
@@ -1255,7 +1270,7 @@ mod tests {
                 assert!(matches!(work.next_export(id, known.writes, due), ExportPlan::Regular));
                 now = due + Duration::from_secs(2);
             }
-            work.record_inconclusive(&session, path & 4 != 0, now);
+            work.record_inconclusive(&session, path & 4 != 0, now, DiscoveryWaits::DEFAULT.export_retry);
             known.writes.idle = Some(now);
             for seconds in [0, 5, 10, 20, 300, 3600] {
                 let at = now + Duration::from_secs(seconds);

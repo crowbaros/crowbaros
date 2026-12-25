@@ -193,7 +193,12 @@ specification as carefully as the implementation.
 - A pull request from anyone outside the two of us runs CI only after one of
   us approves it. Read its changes first, and `.github/workflows/` most
   closely.
-- CI runs only on GitHub's runners. Never connect a self-hosted runner: it
+- CI runs on GitHub's runners and on Depot's, which are new machines used for
+  one job. The repository variable `CI_DEPOT` turns Depot on, and the
+  [classifier](.github/workflows/classify.py) keeps a fork's pull request off
+  it. A fork can edit both files, so before approving its run, check that it
+  does not ask for a Depot runner, which costs money. Never connect a runner on
+  our own machines: it
   would run strangers' code on our machines.
 
 ## Code Review Rules

@@ -8,7 +8,7 @@ fn surface(id: u64) -> (Peer, UnixStream, FakeDispatcher) {
         is_person: false,
         ..test_channel()
     };
-    client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     (peer, client, dispatcher)
 }
 
@@ -86,7 +86,7 @@ fn a_completed_search_waits_for_room_behind_a_full_reply_buffer() {
         let second = frames::read_frame::<Value>(&mut client, SURFACE_MAX_FRAME).unwrap();
         assert_eq!(second, json!(results(1)));
     });
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while peer.wants_write() || peer.is_held() {
         assert!(Instant::now() < deadline);
         if peer.is_held() {

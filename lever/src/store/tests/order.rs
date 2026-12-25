@@ -42,6 +42,8 @@ fn request(parent: &str, key: &str, report: &TaskReport, orders: &[&[u32]]) -> D
     request
 }
 
+const LESS: &str = "This task gets less than was chosen.";
+
 fn plans(request: &DelegateGroup, access: DelegateAccess) -> Vec<DelegatePlan> {
     let plan = |(index, choice): (usize, &crowbar_protocol::lever::Assignment)| {
         let plan = started(&format!("{}-{}", request.key, index + 1), access);
@@ -52,6 +54,7 @@ fn plans(request: &DelegateGroup, access: DelegateAccess) -> Vec<DelegatePlan> {
                 access,
                 mode: plan.mode(),
                 allowed: true,
+                why: Some(LESS),
             }
         }
     };
@@ -814,6 +817,7 @@ fn an_order_names_earlier_tasks_that_can_start_and_a_group_without_that_is_not_s
         access: LIMITED,
         mode: limited("any", LIMITED).mode(),
         allowed: false,
+        why: None,
     };
     let one = |child: &str| limited(child, LIMITED);
     let cases: [(&[&[u32]], Vec<DelegatePlan>); 7] = [
@@ -926,6 +930,7 @@ fn a_task_starts_with_the_brief_and_the_access_that_were_approved_or_not_at_all(
             access: PARENT,
             mode: "full-access".into(),
             allowed: true,
+            why: None,
         },
     ] {
         assert!(store.begin_waiting(id, &other, 31).is_err());
@@ -944,6 +949,7 @@ fn a_task_starts_with_the_brief_and_the_access_that_were_approved_or_not_at_all(
     let (parent, task) = store.begin_waiting(id, &started("late", PARENT), 33).unwrap().unwrap();
     assert_eq!((parent.as_str(), task.id.as_str(), task.started), ("parent", id, 33));
     assert_eq!((task.at, task.seq, task.position), (tasks[1].at, tasks[1].seq, 1));
+    assert_eq!((tasks[1].why.as_deref(), task.why.as_deref()), (Some(LESS), Some(LESS)));
     let turn = &store.get_thread("late").unwrap().unwrap().turns[0];
     assert_eq!(turn.message, message);
     let saved = "SELECT done_when,assignment_start,mode,(SELECT files FROM tasks WHERE child_thread='late')

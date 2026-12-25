@@ -453,7 +453,9 @@ mod tests {
     use super::*;
     use crate::channel::{Receiver, channel};
     use crowbar_protocol::quote::{QuoteImage, QuoteSubmitError, submit_to};
-    use std::io::{Read, Write};
+    use std::io::Write;
+
+    const PATIENCE: Duration = Duration::from_secs(20);
 
     fn temp_sock(label: &str) -> PathBuf {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -465,7 +467,7 @@ mod tests {
     }
 
     fn next(rx: &mut Receiver<QuoteIntake>) -> QuoteIntake {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + PATIENCE;
         loop {
             match rx.try_recv() {
                 Ok(item) => return item,
@@ -528,7 +530,7 @@ mod tests {
         use gpui::{Role, VisualTestContext, px, size};
         let path = temp_sock("attach");
         let (tx, mut rx) = channel();
-        start(&path, None, tx).unwrap();
+        start_with_timeouts(&path, None, tx, PATIENCE, PATIENCE).unwrap();
         let peer = path.clone();
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
@@ -623,7 +625,7 @@ mod tests {
     fn the_popover_gets_no_pixels_until_it_requests_an_offered_snapshot() {
         let path = temp_sock("offer");
         let (tx, mut rx) = channel();
-        start(&path, None, tx).unwrap();
+        start_with_timeouts(&path, None, tx, PATIENCE, PATIENCE).unwrap();
         let ui = std::thread::spawn(move || {
             let item = next(&mut rx);
             assert!(item.try_claim());
@@ -653,7 +655,7 @@ mod tests {
     fn accepts_valid_quote_and_returns_ui_reply() {
         let path = temp_sock("ok");
         let (tx, mut rx) = channel();
-        start(&path, None, tx).unwrap();
+        start_with_timeouts(&path, None, tx, PATIENCE, PATIENCE).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o660);
 
@@ -678,7 +680,7 @@ mod tests {
                     ..Default::default()
                 },
             },
-            Duration::from_secs(2),
+            PATIENCE,
         )
         .unwrap();
         ui.join().unwrap();
@@ -689,7 +691,7 @@ mod tests {
     fn propagates_ui_rejection_such_as_locked_desktop() {
         let path = temp_sock("locked");
         let (tx, mut rx) = channel();
-        start(&path, None, tx).unwrap();
+        start_with_timeouts(&path, None, tx, PATIENCE, PATIENCE).unwrap();
 
         let ui = std::thread::spawn(move || {
             let item = next(&mut rx);
@@ -705,7 +707,7 @@ mod tests {
                 images: vec![],
                 metadata: QuoteMetadata::default(),
             },
-            Duration::from_secs(2),
+            PATIENCE,
         )
         .unwrap_err();
         assert_eq!(
@@ -723,7 +725,7 @@ mod tests {
     fn rejects_invalid_image_on_worker_thread_before_reaching_ui() {
         let path = temp_sock("bad-img");
         let (tx, rx) = channel();
-        start(&path, None, tx).unwrap();
+        start_with_timeouts(&path, None, tx, PATIENCE, PATIENCE).unwrap();
 
         let err = submit_to(
             &path,
@@ -737,7 +739,7 @@ mod tests {
                 }],
                 metadata: QuoteMetadata::default(),
             },
-            Duration::from_secs(2),
+            PATIENCE,
         )
         .unwrap_err();
         assert!(matches!(
@@ -755,7 +757,7 @@ mod tests {
     fn marks_timed_out_quote_expired_and_holds_pending_slot_until_consumed() {
         let path = temp_sock("timeout");
         let (tx, mut rx) = channel();
-        start_with_timeouts(&path, None, tx, Duration::from_secs(2), Duration::from_millis(80)).unwrap();
+        start_with_timeouts(&path, None, tx, PATIENCE, Duration::from_millis(80)).unwrap();
 
         let mut queued = Vec::new();
         for idx in 0..MAX_PENDING {
@@ -767,7 +769,7 @@ mod tests {
                     images: vec![],
                     metadata: QuoteMetadata::default(),
                 },
-                Duration::from_secs(2),
+                PATIENCE,
             )
             .unwrap_err();
             assert!(matches!(
@@ -787,7 +789,7 @@ mod tests {
                 images: vec![],
                 metadata: QuoteMetadata::default(),
             },
-            Duration::from_secs(2),
+            PATIENCE,
         )
         .unwrap_err();
         assert!(matches!(
@@ -805,12 +807,7 @@ mod tests {
         }
         drop(queued);
 
-        let ui = std::thread::spawn(move || {
-            let item = next(&mut rx);
-            assert!(item.try_claim());
-            item.respond(Ok(()));
-        });
-        submit_to(
+        let err = submit_to(
             &path,
             &QuoteRequest::Submit {
                 destination: None,
@@ -818,10 +815,17 @@ mod tests {
                 images: vec![],
                 metadata: QuoteMetadata::default(),
             },
-            Duration::from_secs(2),
+            PATIENCE,
         )
-        .unwrap();
-        ui.join().unwrap();
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            QuoteSubmitError::Rejected {
+                kind: QuoteErrorKind::Unavailable,
+                ref message,
+            } if message.contains("Timed out")
+        ));
+        assert!(!next(&mut rx).try_claim());
         let _ = fs::remove_file(&path);
     }
 
@@ -857,27 +861,12 @@ mod tests {
         start_with_timeouts(&path, None, tx, Duration::from_millis(150), Duration::from_secs(1)).unwrap();
 
         let mut stream = UnixStream::connect(&path).unwrap();
-        stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
-        let started = Instant::now();
-        let hello = crowbar_ipc::frames::version_frame(VERSION_1);
-        let mut write_failed = false;
-        for byte in hello {
-            if stream.write_all(&[byte]).is_err() {
-                write_failed = true;
-                break;
-            }
+        stream.write_all(&4096u32.to_be_bytes()).unwrap();
+        let cut_off = (0..1000).any(|_| {
             std::thread::sleep(Duration::from_millis(25));
-        }
-        let mut reply_buf = [0u8; 64];
-        let closed_without_reply = write_failed || matches!(stream.read(&mut reply_buf), Ok(0) | Err(_));
-        assert!(
-            closed_without_reply,
-            "server should cut off trickle peer rather than replying to handshake"
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "trickle peer should be cut off by monotonic deadline"
-        );
+            stream.write_all(b"x").is_err()
+        });
+        assert!(cut_off, "a peer that trickles is never cut off");
         let _ = fs::remove_file(&path);
     }
 
@@ -885,11 +874,11 @@ mod tests {
     fn rejects_wrong_protocol_version_and_does_not_block_on_silent_peer() {
         let path = temp_sock("version-and-silent");
         let (tx, mut rx) = channel();
-        start(&path, None, tx).unwrap();
+        start_with_timeouts(&path, None, tx, PATIENCE * 3, PATIENCE).unwrap();
 
         let _silent = UnixStream::connect(&path).unwrap();
 
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + PATIENCE;
         let mut wrong = FramedStream::connect_before(&path, MAX_FRAME, deadline).unwrap();
         assert!(wrong.handshake_before(2, deadline).is_err());
 
@@ -905,7 +894,7 @@ mod tests {
                 images: vec![],
                 metadata: QuoteMetadata::default(),
             },
-            Duration::from_secs(2),
+            PATIENCE,
         )
         .unwrap();
         ui.join().unwrap();

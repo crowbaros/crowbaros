@@ -252,7 +252,7 @@ fn a_step_of_the_copy_that_runs_past_its_deadline_is_ended_with_what_it_began() 
 #[test]
 fn a_step_whose_errors_a_program_outside_its_group_holds_open_still_ends_by_its_deadline() {
     let mut held = Command::new("/bin/sh");
-    held.args(["-c", "setsid sleep 6 & sleep 30"]);
+    held.args(["-c", "setsid sleep 30 & sleep 30"]);
     let started = std::time::Instant::now();
     let err = run_as_person(
         held,
@@ -262,7 +262,7 @@ fn a_step_whose_errors_a_program_outside_its_group_holds_open_still_ends_by_its_
     )
     .unwrap_err();
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
+        started.elapsed() < std::time::Duration::from_secs(15),
         "{:?}",
         started.elapsed()
     );

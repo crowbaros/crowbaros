@@ -1092,9 +1092,18 @@ pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> 
         request.key = retry_key()?;
     }
     eprintln!("To retry this task, use --key {}", plain(&request.key));
+    let instance = request
+        .assignments
+        .first()
+        .map_or_default(|choice| choice.instance.clone());
     let reply = lever.request(&ClientRequest::Delegate(request))?;
     let Reply::Delegated(receipt) = reply else {
         refused(&reply);
+        if let Reply::Error { message, .. } = &reply
+            && let Some(command) = unread_models(message, &instance)
+        {
+            eprintln!("{command}");
+        }
         return Ok(Ended::Failed);
     };
     let [member] = receipt.tasks.as_slice() else {
@@ -1154,9 +1163,21 @@ fn show_models(models: &[DelegateModel]) {
     }
 }
 
+fn unread_models(reason: &str, instance: &str) -> Option<String> {
+    reason.contains(DelegateStatus::CatalogUnknown.label()).then(|| {
+        format!(
+            "Run crowbar-agent models --harness {} in the thread’s folder, then try again.",
+            plain(instance)
+        )
+    })
+}
+
 fn target_access(target: &DelegateTarget) -> String {
     match target.access.filter(|_| target.status == DelegateStatus::Available) {
-        None => plain(target.reason()).into_owned(),
+        None => unread_models(target.reason(), &target.instance).map_or_else(
+            || plain(target.reason()).into_owned(),
+            |command| format!("{}. {command}", plain(target.reason())),
+        ),
         Some(access) => {
             let name = access_name(access, target.mode.as_deref().unwrap_or_default());
             if access.limited() {
@@ -1903,6 +1924,27 @@ pub(crate) fn default_start(lever: &mut Connection, update: Option<NewThreadStar
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_harness_whose_models_are_unread_names_the_command_that_reads_them() {
+        use super::{target_access, unread_models};
+        use crowbar_protocol::lever::DelegateTarget;
+        let target = |status: &str| -> DelegateTarget {
+            serde_json::from_value(serde_json::json!({
+                "instance":"work","name":"Work","status":status,"models":[]
+            }))
+            .unwrap()
+        };
+        let command = "Run crowbar-agent models --harness work in the thread’s folder, then try again.";
+        assert_eq!(
+            target_access(&target("catalog-unknown")),
+            format!("Models for this folder have not been checked. {command}")
+        );
+        assert_eq!(target_access(&target("off")), "switched off");
+        let refused = "Assignment 1 (work): Models for this folder have not been checked";
+        assert_eq!(unread_models(refused, "work").as_deref(), Some(command));
+        assert_eq!(unread_models("Assignment 1 (work): switched off", "work"), None);
+    }
 
     #[test]
     fn a_time_is_said_in_the_largest_unit_that_fits() {

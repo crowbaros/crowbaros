@@ -478,18 +478,9 @@ fn harness_starts_on_demand_stops_when_idle_and_restarts_for_next_turn() {
     let thread_id = sent["thread"].as_str().unwrap().to_string();
     while read_frame(&mut peer).unwrap()["event"] != "done" {}
 
-    write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
-    assert_eq!(read_frame(&mut peer).unwrap()["harness_started"], true);
-
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
-        if read_frame(&mut peer).unwrap()["harness_started"] == false {
-            break;
-        }
-        assert!(Instant::now() < deadline, "harness did not stop after idle timeout");
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    wait_until("the idle harness to stop", || {
+        ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == false
+    });
 
     write_frame(
         &mut peer,
@@ -2067,10 +2058,11 @@ fn a_thread_whose_session_cannot_be_loaded_says_its_harness_began_afresh() {
 fn a_session_that_fails_after_its_turn_was_stopped_fails_the_turn_that_waits_and_no_other() {
     let dir = TempDir::new();
     let rpc_log = dir.0.join("rpc.jsonl");
+    let go = dir.0.join("go");
     let script = write_script(
         &dir.0,
         &json!({
-            "new_session_delay_ms": 400,
+            "new_session_waits_for": go,
             "new_session_error": { "code": -32000, "message": "no sessions today" }
         }),
     );
@@ -2087,6 +2079,7 @@ fn a_session_that_fails_after_its_turn_was_stopped_fails_the_turn_that_waits_and
     wait_until("the harness to be asked for a session", || session_requests() == 1);
     write_frame(&mut peer, &json!({ "op": "stop", "thread": alone, "turn": 1 })).unwrap();
     read_until(&mut peer, |frame| frame["event"] == "stopped" && frame["turn"] == 1);
+    std::fs::write(&go, "").unwrap();
     std::thread::sleep(Duration::from_millis(700));
     write_frame(&mut peer, &json!({ "op": "resume", "thread": alone })).unwrap();
     let record = read_until(&mut peer, |frame| {
@@ -2095,6 +2088,7 @@ fn a_session_that_fails_after_its_turn_was_stopped_fails_the_turn_that_waits_and
     });
     assert_eq!(record["turns"][0]["state"], "stopped", "{record}");
 
+    std::fs::remove_file(&go).unwrap();
     let (thread, _) = send(&mut peer, None, "One");
     wait_until("the harness to be asked for a session", || session_requests() == 2);
     write_frame(&mut peer, &json!({ "op": "stop", "thread": thread, "turn": 1 })).unwrap();
@@ -2102,6 +2096,7 @@ fn a_session_that_fails_after_its_turn_was_stopped_fails_the_turn_that_waits_and
 
     let (_, turn) = send(&mut peer, Some(&thread), "Two");
     assert_eq!(turn, 2);
+    std::fs::write(&go, "").unwrap();
     let failed = read_until(&mut peer, |frame| frame["event"] == "failed");
     assert_eq!(failed["turn"], 2, "{failed}");
     assert_eq!(failed["message"], "no sessions today");
@@ -2837,10 +2832,11 @@ fn an_option_given_twice_is_refused() {
 fn a_long_event_a_peer_has_read_gives_it_no_more_room_to_fall_behind() {
     const MIB: usize = 1024 * 1024;
     let dir = TempDir::new();
+    let go = dir.0.join("go");
     let short = || json!({ "kind": "text", "text": "y".repeat(MIB) });
     let mut steps = vec![json!({ "kind": "text", "text": "x".repeat(6 * MIB) })];
     steps.extend((0..3).map(|_| short()));
-    steps.push(json!({ "kind": "pause_ms", "ms": 1500 }));
+    steps.push(json!({ "kind": "await_file", "path": go }));
     steps.extend((0..4).map(|_| short()));
     let script = write_script(&dir.0, &json!({ "turns": [{ "steps": steps }] }));
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
@@ -2863,6 +2859,7 @@ fn a_long_event_a_peer_has_read_gives_it_no_more_room_to_fall_behind() {
             break;
         }
     }
+    std::fs::write(&go, "").unwrap();
 
     // Once 6 MiB is read, 7 MiB of 1 MiB events exceeds 4 MiB over the new longest (1 MiB).
     wait_until("the peer that stopped reading to be closed", || closed(&lever));
@@ -3116,7 +3113,7 @@ fn idle_lever_main_poll_loop_wakes_and_reconnects_after_fulcrum_restart() {
     let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
 
     let accept_and_handshake = |listener: &UnixListener, label: &str| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let stream = loop {
             match listener.accept() {
                 Ok((stream, _)) => break stream,

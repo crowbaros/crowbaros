@@ -1009,6 +1009,7 @@ mod tests {
                     let tasks = &state.turns()[1].tasks;
                     let limited: Vec<_> = tasks.iter().map(|task| task.access.limited()).collect();
                     assert_eq!(limited, [true, false, false]);
+                    assert_eq!(tasks.iter().filter(|task| task.why.is_some()).count(), 1);
                     assert_eq!(tasks.iter().filter(|task| !task.overlaps.is_empty()).count(), 2);
                     let changes = tasks.iter().filter_map(|task| task.changes.as_deref());
                     assert!(changes.clone().any(|changes| !changes.reported.is_empty()));

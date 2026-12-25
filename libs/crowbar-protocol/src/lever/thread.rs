@@ -55,6 +55,9 @@ pub struct SideSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
     pub access: DelegateAccess,
+    /// The mode the child has now.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,7 +242,7 @@ impl RecoveryState {
             Self::Unsent => "Prompt not sent".into(),
             Self::Uncertain => "Prompt may have been sent".into(),
             Self::Held => "Report on hold".into(),
-            Self::Resumed => "Group resumed".into(),
+            Self::Resumed => "Resumed".into(),
             Self::Returning => "Waiting to report to the parent".into(),
             Self::Claimed { turn } => format!("Report saved in parent turn {turn}"),
             Self::ReturnInterrupted { turn } => {
@@ -255,7 +258,13 @@ impl RecoveryState {
 pub struct TaskSummary {
     pub access: DelegateAccess,
     /// The mode the child has now, or the one it was given when it is gone.
+    /// Empty when no child was started.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode: String,
+    /// Why the child got less access than its parent, or than was chosen for
+    /// its target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     /// Files that changed while a child with its parent's access worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Box<TaskChanges>>,
@@ -1951,6 +1960,7 @@ mod proofs {
         TaskSummary {
             access: DelegateAccess::Commands,
             mode: String::new(),
+            why: None,
             changes: None,
             discussion: Some(Box::new(TaskDiscussion {
                 revision,

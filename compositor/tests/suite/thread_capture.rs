@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::common::{
-    Compositor,
+    Compositor, WAIT,
     capture::{CaptureFailure, ThreadWayland, WireFailure},
     control::Control,
 };
@@ -33,6 +33,20 @@ const OVERLAY: u32 = 3;
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 
 use super::agent_socket::ask_reply;
+
+/// Waits until a watcher's stream is open, or until none is.
+#[track_caller]
+fn wait_for_stream(compositor: &Compositor, open: bool) {
+    let deadline = Instant::now() + WAIT;
+    while compositor.with(|s| s.has_open_capture_stream()) != open {
+        assert!(
+            Instant::now() < deadline,
+            "the capture stream was never {}",
+            if open { "opened" } else { "ended" }
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
 
 fn open_drawer(compositor: &Compositor, control: &mut Control) -> crowbar_probe::Client {
     let mut shell = compositor.shell();
@@ -198,7 +212,7 @@ fn two_threads_get_two_distinct_sockets_isolated_by_shares_and_cleaned_up_on_des
 
     let alpha_path = sock_a.path.clone();
     drop(lever);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while alpha_path.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -361,7 +375,7 @@ fn capture_session_reports_full_then_partial_then_empty_damage_and_handles_bad_b
         .send(bad_frame, ext_image_copy_capture_frame_v1::Request::Capture)
         .unwrap();
     let mut saw_constraints_err = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if let Some(msg) = client.raw.next_event(Duration::from_millis(100)).unwrap()
             && msg.header.object == bad_frame
@@ -755,7 +769,7 @@ fn session_cap_holds_when_session_is_destroyed_with_live_frame_and_toplevel_dest
     app.request(win.surface, wl_surface::Request::Commit).unwrap();
     app.roundtrip().unwrap();
     let mut saw_ready = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if let Some(msg) = client.raw.next_event(Duration::from_millis(100)).unwrap()
             && msg.header.object == frame2
@@ -905,7 +919,7 @@ fn two_concurrent_parked_sessions_each_receive_exactly_one_ready_without_reentra
     let mut ready_a = 0usize;
     let mut ready_b = 0usize;
     let mut failed_any = 0usize;
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline && (ready_a == 0 || ready_b == 0) {
         if let Some(msg) = client.raw.next_event(Duration::from_millis(100)).unwrap()
             && (msg.header.object == frame_a || msg.header.object == frame_b)
@@ -1333,7 +1347,7 @@ fn display_capture_replaces_wallpaper_with_flat_canvas_colour_and_keeps_windows_
     app.roundtrip().unwrap();
 
     let mut frame2_ready = false;
-    let wait_deadline = std::time::Instant::now() + Duration::from_secs(1);
+    let wait_deadline = std::time::Instant::now() + WAIT;
     while !frame2_ready && std::time::Instant::now() < wait_deadline {
         if let Some(msg) = client.raw.next_event(Duration::from_millis(50)).unwrap()
             && msg.header.object == frame2
@@ -1465,13 +1479,10 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
         (pool, buf, frame, sync)
     };
 
+    compositor.with(|s| s.set_stream_park_grace_for_tests(Some(Duration::from_secs(60))));
     let (pool2, buf2, frame2, sync2) = submit_probe(&mut client, &sess);
     loop {
-        let msg = client
-            .raw
-            .next_event(Duration::from_secs(1))
-            .unwrap()
-            .expect("sync event");
+        let msg = client.raw.next_event(WAIT).unwrap().expect("sync event");
         if msg.header.object == sync2 {
             let mut r = ArgReader::new(&msg.body, client.raw.fds());
             let _ = wl_callback::Event::decode(msg.header.opcode, &mut r);
@@ -1498,24 +1509,17 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
         "an idle session after Lever's unchanged probe must not hold a standing stream"
     );
 
+    compositor.with(|s| s.set_stream_park_grace_for_tests(None));
     let (pool_p, buf_p, frame_p, sync_p) = submit_probe(&mut client, &sess);
     loop {
-        let msg = client
-            .raw
-            .next_event(Duration::from_secs(1))
-            .unwrap()
-            .expect("sync event");
+        let msg = client.raw.next_event(WAIT).unwrap().expect("sync event");
         if msg.header.object == sync_p {
             let mut r = ArgReader::new(&msg.body, client.raw.fds());
             let _ = wl_callback::Event::decode(msg.header.opcode, &mut r);
             break;
         }
     }
-    std::thread::sleep(Duration::from_millis(170));
-    assert!(
-        compositor.with(|s| s.has_open_capture_stream()),
-        "a parked frame waiting past STREAM_PARK_GRACE must promote to a live stream"
-    );
+    wait_for_stream(&compositor, true);
     client
         .raw
         .send(frame_p, ext_image_copy_capture_frame_v1::Request::Destroy)
@@ -1551,11 +1555,7 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
     let (pool3, buf3, frame3, sync3) = submit_probe(&mut client, &sess);
     let mut saw_ready_before_sync = false;
     loop {
-        let msg = client
-            .raw
-            .next_event(Duration::from_secs(1))
-            .unwrap()
-            .expect("frame or sync event");
+        let msg = client.raw.next_event(WAIT).unwrap().expect("frame or sync event");
         if msg.header.object == frame3 {
             let mut r = ArgReader::new(&msg.body, client.raw.fds());
             if let Ok(ext_image_copy_capture_frame_v1::Event::Ready) =
@@ -2426,8 +2426,7 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
         .raw
         .send(parked_frame, ext_image_copy_capture_frame_v1::Request::Capture)
         .unwrap();
-    std::thread::sleep(Duration::from_millis(170));
-    assert!(compositor.with(|s| s.has_open_capture_stream()));
+    wait_for_stream(&compositor, true);
 
     assert_eq!(
         ask_reply(
@@ -2438,7 +2437,7 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
     );
     let mut saw_failed_stopped = false;
     let mut saw_session_stopped = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while !(saw_failed_stopped && saw_session_stopped) && Instant::now() < deadline {
         let Some(msg) = client.raw.next_event(Duration::from_millis(200)).unwrap() else {
             continue;
@@ -2512,7 +2511,7 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
     assert!(compositor.with(|s| s.has_open_capture_stream()));
 
     drop(app);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while compositor.with(|s| s.has_open_capture_stream()) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -2568,11 +2567,7 @@ fn stream_excludes_agent_layers_reports_display_and_window_streams_and_stops_on_
     let _ = client.take_frame(&mut idle_sess).unwrap();
     assert!(compositor.with(|s| s.has_open_capture_stream()));
 
-    std::thread::sleep(Duration::from_millis(2250));
-    assert!(
-        !compositor.with(|s| s.has_open_capture_stream()),
-        "a stream left idle with no waiting frame must clear after STREAM_IDLE_TIMEOUT"
-    );
+    wait_for_stream(&compositor, false);
     assert!(!ask_reply(&mut control, r#"{"op":"list_shares"}"#).contains("active_streams"));
     client.close_session(&idle_sess).unwrap();
 }
@@ -2586,7 +2581,7 @@ fn abrupt_watcher_or_watched_app_disconnect_immediately_notifies_shell_and_stops
     let _shell = open_drawer(&compositor, &mut control);
 
     let wait_control_event = |control: &mut Control, pred: &dyn Fn(&str) -> bool| -> String {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + WAIT;
         while Instant::now() < deadline {
             if let Some(frame) = control.frame()
                 && pred(&frame)
@@ -2699,7 +2694,7 @@ fn abrupt_watcher_or_watched_app_disconnect_immediately_notifies_shell_and_stops
 
     drop(app);
     let mut saw_stopped = false;
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while !saw_stopped && Instant::now() < deadline {
         if let Some(msg) = watcher2.raw.next_event(Duration::from_millis(200)).unwrap()
             && msg.header.object == sess2.session_id
@@ -2819,12 +2814,18 @@ fn a_frame_completed_in_the_turn_the_idle_timer_runs_out_keeps_the_stream() {
         "the idle timer the new frame replaced must not end the stream: {renewed}"
     );
 
-    std::thread::sleep(PAST_IDLE);
-    let ended = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
-    assert!(
-        !ended.contains("active_streams"),
-        "an idle stream ends after its timeout: {ended}"
-    );
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let ended = ask_reply(&mut control, r#"{"op":"list_shares"}"#);
+        if !ended.contains("active_streams") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "an idle stream ends after its timeout: {ended}"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 #[test]

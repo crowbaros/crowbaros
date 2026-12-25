@@ -250,6 +250,7 @@ fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
     assert!(!store.release_side("aside", "full-access", true, 21).unwrap());
     let meta = store.thread_meta("aside").unwrap().unwrap();
     assert_eq!(meta.mode, "ask-first");
+    assert!(store.person_chose("aside", "ask-first").unwrap());
     assert!(meta.harness_session_id.is_none());
     assert_eq!(meta.effective_handoff_kind(), Some(HandoffKind::Side));
     assert!(store.limited_session("aside", "claude-code").unwrap().is_none());
@@ -259,6 +260,39 @@ fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
         store.retired_sessions_for_thread("aside").unwrap(),
         [("claude-code".to_owned(), "restricted".to_owned())]
     );
+}
+
+#[test]
+fn only_the_mode_the_person_named_counts_as_picked_while_the_thread_has_it() {
+    let store = store_in_temp("picked-mode");
+    begin_thread(&store, "thread", "Check");
+    let picked = |mode: &str| store.person_chose("thread", mode).unwrap();
+    let modes = ["read-only", "workspace-write", "unrestricted"];
+    assert!(!modes.into_iter().any(picked));
+    let message = |mode: &str, from_person: bool| {
+        let attachments = TurnAttachments {
+            from_person,
+            ..TurnAttachments::default()
+        };
+        store
+            .begin_turn_with_attachments("thread", None, "Go on", Some(mode), attachments, 20)
+            .unwrap();
+    };
+    message("read-only", false);
+    assert!(!modes.into_iter().any(picked), "another thread named it");
+    for pick in [&(|mode: &str| message(mode, true)) as &dyn Fn(&str), &|mode| {
+        store.choose_thread_mode("thread", mode, 20).unwrap();
+    }] {
+        for mode in modes {
+            pick(mode);
+            assert!(
+                modes.into_iter().all(|other| picked(other) == (other == mode)),
+                "{mode}"
+            );
+        }
+    }
+    store.set_thread_mode("thread", "read-only", 21).unwrap();
+    assert!(!picked("read-only"), "the harness reported it");
 }
 
 #[test]

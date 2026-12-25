@@ -26,6 +26,7 @@ pub(crate) mod task_failure;
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
 pub(crate) const FULL_ACCESS: &str = "full-access";
+pub(crate) const GIVEN: &str = "given:";
 
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
@@ -482,6 +483,8 @@ pub struct ModelCatalog {
     pub default_model: Option<String>,
     /// Lever's modes the harness offers, in Lever's order.
     pub modes: Vec<String>,
+    /// Lever's modes that a policy on this machine forbids the harness.
+    pub forbidden: Vec<String>,
 }
 
 /// How a prompt turn ended.
@@ -500,21 +503,23 @@ pub struct Failure {
     pub cause: Option<FailureCause>,
     /// Set where a start failed for a reason that can pass by itself.
     pub passing: Option<StartFailure>,
+    /// Whether the message is Lever's own, with nothing in it that came from
+    /// a harness or its provider.
+    pub ours: bool,
 }
 
 impl Failure {
-    pub fn new(message: impl Into<String>, cause: Option<FailureCause>) -> Self {
+    pub fn new(message: impl Into<Self>, cause: Option<FailureCause>) -> Self {
         Self {
-            message: message.into(),
             cause,
-            passing: None,
+            ..message.into()
         }
     }
 
-    pub fn passing(message: impl Into<String>, reason: StartFailure) -> Self {
+    pub fn passing(message: impl Into<Self>, reason: StartFailure) -> Self {
         Self {
             passing: Some(reason),
-            ..Self::new(message, None)
+            ..message.into()
         }
     }
 }
@@ -532,19 +537,28 @@ impl From<HarnessSpawnError> for Failure {
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Self::new(message, None)
+        Self {
+            message,
+            cause: None,
+            passing: None,
+            ours: false,
+        }
     }
 }
 
 impl From<&String> for Failure {
     fn from(message: &String) -> Self {
-        Self::new(message, None)
+        message.clone().into()
     }
 }
 
-impl From<&str> for Failure {
-    fn from(message: &str) -> Self {
-        Self::new(message, None)
+/// Only Lever's own code holds a message for as long as it runs.
+impl From<&'static str> for Failure {
+    fn from(message: &'static str) -> Self {
+        Self {
+            ours: true,
+            ..message.to_owned().into()
+        }
     }
 }
 

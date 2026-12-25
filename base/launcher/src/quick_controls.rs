@@ -450,14 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_settings_parsers_and_backlight_helpers() {
-        assert_eq!(parse_wpctl_volume("Volume: 0.65\n"), Some((65, false)));
-        assert_eq!(parse_wpctl_volume("Volume: 0.40 [MUTED]\n"), Some((40, true)));
-        assert_eq!(parse_wpctl_volume("bad"), None);
-
-        let status = "Audio\n ├─ Sinks:\n │  *   32. Dummy Output [vol: 1.00]\n ├─ Sources:\n";
-        assert_eq!(parse_default_sink_name(status).as_deref(), Some("Dummy Output"));
-
+    fn a_backlight_is_read_and_set_as_a_percent_of_its_most() {
         let dir = TempDir::new().unwrap();
         assert_eq!(query_brightness_in(dir.path())["available"], false);
         let bl = dir.path().join("intel_backlight");

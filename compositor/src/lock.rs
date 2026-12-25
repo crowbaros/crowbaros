@@ -232,6 +232,15 @@ impl State {
         self.arm_idle_timer();
     }
 
+    /// Locks the session after this long without input, counting from now,
+    /// and leaves a visit of the screensaver as it is, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn lock_after_idle_during_art_for_tests(&mut self, after: Duration) {
+        self.lock.lock_after_idle(Some(after));
+        self.arm_idle_timer();
+    }
+
     pub(crate) fn power_timeouts(&self) -> (u32, u32) {
         self.lock.power_timeouts()
     }

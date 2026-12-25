@@ -33,6 +33,8 @@ const KEY_A: u32 = 30;
 const KEY_LEFTMETA: u32 = 125;
 const OVERLAY: u32 = 3;
 const QUIET: Duration = Duration::from_millis(300);
+/// A quiet period no test outlasts.
+const LONG_QUIET: Duration = Duration::from_secs(60);
 
 fn person(compositor: &Compositor) -> WindowsClient {
     WindowsClient::connect(&compositor.person_actions_socket()).expect("the person's actions socket")
@@ -236,7 +238,7 @@ fn the_person_shows_moves_focuses_and_closes_windows() {
 #[test]
 fn a_thread_never_moves_the_keyboard_while_the_person_types() {
     let compositor = Compositor::start();
-    compositor.with(|state| state.set_typing_quiet(QUIET));
+    compositor.with(|state| state.set_typing_quiet(LONG_QUIET));
     let mut app = compositor.app();
     app.listen_to_keyboard().unwrap();
     let _one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
@@ -248,6 +250,14 @@ fn a_thread_never_moves_the_keyboard_while_the_person_types() {
     let mut person = person(&compositor);
     let one_id = id_of(&mut person, "one");
     let two_id = id_of(&mut person, "two");
+    assert!(window(&mut person, "two").focused);
+
+    compositor.key(KEY_LEFTMETA, true);
+    compositor.key(KEY_LEFTMETA, false);
+    compositor.click(5, 5);
+    assert!(!compositor.with(|state| state.person_is_typing()));
+    assert_eq!(thread.focus_window(&one_id).unwrap(), Answer::Done);
+    assert_eq!(thread.focus_window(&two_id).unwrap(), Answer::Done);
     assert!(window(&mut person, "two").focused);
 
     compositor.key(KEY_A, true);
@@ -278,8 +288,9 @@ fn a_thread_never_moves_the_keyboard_while_the_person_types() {
     assert_eq!(thread.focus_window(&two_id).unwrap(), Answer::Done);
     assert_eq!(thread.move_window(&one_id, 1).unwrap(), Answer::Done);
 
-    std::thread::sleep(QUIET + Duration::from_millis(100));
+    compositor.with(|state| state.set_typing_quiet(Duration::ZERO));
     assert_eq!(thread.focus_window(&one_id).unwrap().name(), "typing");
+    compositor.with(|state| state.set_typing_quiet(LONG_QUIET));
 
     compositor.key(KEY_A, false);
     assert_eq!(thread.focus_window(&one_id).unwrap().name(), "typing");
@@ -294,16 +305,10 @@ fn a_thread_never_moves_the_keyboard_while_the_person_types() {
         r#"{"reply":"ok"}"#
     );
 
-    std::thread::sleep(QUIET + Duration::from_millis(100));
+    compositor.with(|state| state.set_typing_quiet(Duration::ZERO));
     assert!(!compositor.with(|state| state.person_is_typing()));
     assert_eq!(thread.focus_window(&one_id).unwrap(), Answer::Done);
     assert!(window(&mut person, "one").focused);
-
-    compositor.key(KEY_LEFTMETA, true);
-    compositor.key(KEY_LEFTMETA, false);
-    compositor.click(5, 5);
-    assert!(!compositor.with(|state| state.person_is_typing()));
-    assert_eq!(thread.focus_window(&two_id).unwrap(), Answer::Done);
 }
 
 #[test]
@@ -489,7 +494,7 @@ fn a_caller_in_levers_control_group_but_no_threads_is_held_to_a_threads_rules() 
 #[test]
 fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_in_a_layer() {
     let compositor = Compositor::start();
-    compositor.with(|state| state.set_typing_quiet(QUIET));
+    compositor.with(|state| state.set_typing_quiet(LONG_QUIET));
     let mut app = compositor.app();
     let one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
     app.roundtrip().unwrap();
@@ -597,7 +602,7 @@ fn no_surface_but_an_apps_window_is_in_reach() {
 #[test]
 fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_to_the_agent() {
     let compositor = Compositor::start();
-    compositor.with(|state| state.set_typing_quiet(QUIET));
+    compositor.with(|state| state.set_typing_quiet(LONG_QUIET));
     let mut control = Control::connect(&compositor);
     let mut app = compositor.app();
     let _one = app.open_toplevel("one", "foot", (200, 120), 0xff20_4080).unwrap();
@@ -676,8 +681,8 @@ fn wants_attention(control: &mut Control, title: &str) -> bool {
 fn a_window_of_the_persons_an_app_a_thread_starts_opens_never_takes_their_keyboard_while_they_type() {
     let compositor = Compositor::start();
     compositor.with(|state| {
-        state.set_typing_quiet(QUIET);
-        state.set_starting_app_hold(Duration::from_millis(1500));
+        state.set_typing_quiet(LONG_QUIET);
+        state.set_starting_app_hold(LONG_QUIET);
     });
     let mut control = Control::connect(&compositor);
     let mut typer = compositor.app();
@@ -705,7 +710,7 @@ fn a_window_of_the_persons_an_app_a_thread_starts_opens_never_takes_their_keyboa
     assert!(wants_attention(&mut control, "opened"));
     assert!(!wants_attention(&mut control, "typed-in"));
 
-    std::thread::sleep(QUIET + Duration::from_millis(100));
+    compositor.with(|state| state.set_typing_quiet(Duration::ZERO));
     let mut later = compositor.app();
     later.listen_to_keyboard().unwrap();
     let _later = later.open_toplevel("later", "viewer", (200, 120), 0xff10_6040).unwrap();

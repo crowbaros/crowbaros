@@ -190,7 +190,7 @@ fn an_early_live_catalog_keeps_verified_efforts_for_other_models_on_restart() {
                 .iter()
                 .any(|b| b.message["event"] == "models" && b.message["default"] == "beta")
         );
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + LIMIT;
         let broadcasts = loop {
             let ready = svc.on_probe_ready(&mut log);
             if !ready.broadcasts.is_empty() {
@@ -462,7 +462,7 @@ fn a_project_replaced_while_verifying_the_saved_catalog_cannot_supply_choices() 
     ] {
         assert!(svc.handle_request(peer, true, false, &query, &mut log).reply.is_none());
     }
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + LIMIT;
     while svc.wait_poll_fds().len() > before {
         assert!(svc.on_wake(&mut log).replies.is_empty());
         assert!(std::time::Instant::now() < deadline);
@@ -577,7 +577,7 @@ fn a_first_message_refused_when_saved_catalog_verification_finishes_names_the_dr
     let send = json!({"op":"send","project":"p-gone","cwd":book,"text":"write","draft_key":key});
     let start = svc.handle_request(1, false, false, &send, &mut log);
     assert!(start.reply.is_none(), "{:?}", start.reply);
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + LIMIT;
     let refusal = loop {
         if let Some(reply) = svc.on_probe_ready(&mut log).replies.pop() {
             break reply;

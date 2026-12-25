@@ -95,6 +95,7 @@ pub fn verify_pair(directory: &Path, owner: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_clock::wait_for_a_later_time;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
@@ -129,6 +130,7 @@ mod tests {
         mode(root, 0o755);
         for (name, good, access) in files {
             let file = root.join(name);
+            wait_for_a_later_time(&file);
             fs::write(&file, "x".repeat(good.len())).unwrap();
             assert!(!verify_pair(root, uid));
             fs::write(&file, good).unwrap();
@@ -152,6 +154,7 @@ mod tests {
         mode(&root.join(PLAYER), 0o644);
         assert!(!verify_pair(root, uid));
         mode(&root.join(PLAYER), 0o755);
+        wait_for_a_later_time(&root.join(PINS));
         for bad in [
             pins.trim_end().to_owned(),
             pins.replace('\n', "\r\n"),

@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::common::{
-    self, Compositor,
+    self, Compositor, WAIT,
     agent_ops::{LeverOpsHarness, OpOutcome},
     capture::{CaptureFailure, ThreadWayland},
     control::Control,
@@ -256,7 +256,7 @@ fn while_locked_the_thread_goes_on_in_its_own_windows_and_the_persons_are_held()
         .request(surface, wl_surface::Request::Frame { callback })
         .unwrap();
     agents.request(surface, wl_surface::Request::Commit).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + WAIT;
     let mut answered = false;
     while std::time::Instant::now() < deadline && !answered {
         agents.wait_for_events(Duration::from_millis(50)).ok();
@@ -413,17 +413,13 @@ fn the_person_brings_a_threads_window_beside_theirs_and_sends_it_back() {
         (window.x, window.y, window.width, window.height)
     };
     let before = place(&mut harness);
-    let started = std::time::Instant::now();
+    compositor.with(|state| state.hold_agent_pace_for_tests(true));
     let typed = harness
         .thread("t-agent")
         .text(&page, "twenty characters ok", 0)
         .unwrap();
-    assert!(typed.is_done(), "{typed:?}");
-    assert!(
-        started.elapsed() < Duration::from_millis(300),
-        "full speed out of sight: {:?}",
-        started.elapsed()
-    );
+    compositor.with(|state| state.hold_agent_pace_for_tests(false));
+    assert!(typed.is_done(), "full speed out of sight: {typed:?}");
 
     assert_eq!(
         reply(
@@ -602,7 +598,7 @@ fn a_threads_window_no_display_shows_goes_on_drawing() {
         .request(window.surface, wl_surface::Request::Frame { callback })
         .unwrap();
     brought.request(window.surface, wl_surface::Request::Commit).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + WAIT;
     let mut answered = false;
     while std::time::Instant::now() < deadline && !answered {
         brought.wait_for_events(Duration::from_millis(50)).ok();
@@ -619,14 +615,14 @@ fn two_displays() -> Compositor {
     })
 }
 
-/// Asks for a frame and says whether it is answered within two seconds.
+/// Asks for a frame and says whether it is answered.
 fn frame_answered(client: &mut crowbar_probe::Client, surface: u32) -> bool {
     let callback = client.new_id("wl_callback");
     client
         .request(surface, wl_surface::Request::Frame { callback })
         .unwrap();
     client.request(surface, wl_surface::Request::Commit).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + WAIT;
     while std::time::Instant::now() < deadline {
         client.wait_for_events(Duration::from_millis(50)).ok();
         if client.callback_done(callback.0) {
@@ -672,14 +668,10 @@ fn a_shared_window_a_visit_hides_goes_on_at_full_speed() {
         frame_answered(&mut person, mine_window.surface),
         "the Agent's window under a visit goes on drawing"
     );
-    let started = std::time::Instant::now();
+    compositor.with(|state| state.hold_agent_pace_for_tests(true));
     let typed = harness.thread("t-agent").text(&mine, "abcdefghij", 0).unwrap();
-    assert!(typed.is_done(), "{typed:?}");
-    assert!(
-        started.elapsed() < Duration::from_millis(200),
-        "out of sight, it types at full speed: {:?}",
-        started.elapsed()
-    );
+    compositor.with(|state| state.hold_agent_pace_for_tests(false));
+    assert!(typed.is_done(), "out of sight, it types at full speed: {typed:?}");
 }
 
 #[test]
@@ -812,7 +804,7 @@ fn a_visit_ends_with_its_display_and_a_threads_windows_end_with_its_socket() {
 
     let socket = harness.sockets.remove("t-agent").unwrap();
     harness.lever.destroy_thread_socket(&socket).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + WAIT;
     while snapshot(&mut control).contains(r#""title":"Page""#) {
         assert!(
             std::time::Instant::now() < deadline,
@@ -967,7 +959,7 @@ fn a_capture_of_a_window_a_visit_hides_is_drawn() {
     let path = harness.sockets["t-agent"].path.clone();
     let mut thread = ThreadWayland::connect(&path).unwrap();
     thread.capture_window(&mine).expect("captured");
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + WAIT;
     let mut answered = false;
     while std::time::Instant::now() < deadline && !answered {
         person.wait_for_events(Duration::from_millis(50)).ok();

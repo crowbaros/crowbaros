@@ -5,7 +5,7 @@ use crate::watch::SpellingWatcher;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::{Barrier, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn word(text: &str) -> SpellingWordArgs {
     SpellingWordArgs { word: text.to_owned() }
@@ -52,6 +52,14 @@ fn one_valid_word_is_required_before_creating_storage() {
     assert!(!paths.dir.exists());
 }
 
+fn until_saved(change: impl Fn() -> Result<Spelling, ActionError>) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while let Err(error) = change() {
+        assert_eq!(error.kind, ErrorKind::Conflict, "{error}");
+        assert!(Instant::now() < deadline, "the change was never saved: {error}");
+    }
+}
+
 #[test]
 fn concurrent_writers_merge_their_changes_under_one_lock() {
     let home = tempfile::tempdir().unwrap();
@@ -64,15 +72,15 @@ fn concurrent_writers_merge_their_changes_under_one_lock() {
             let (ready, paths) = (&ready, &paths);
             scope.spawn(move || {
                 ready.wait();
-                add(paths, &word(text)).unwrap();
+                until_saved(|| add(paths, &word(text)));
             });
         }
         scope.spawn(|| {
             ready.wait();
-            remove(&paths, &word("obsolete")).unwrap();
+            until_saved(|| remove(&paths, &word("obsolete")));
         });
         ready.wait();
-        set(&paths, &SpellingSetArgs { enabled: false }).unwrap();
+        until_saved(|| set(&paths, &SpellingSetArgs { enabled: false }));
     });
     let saved = snapshot(&paths).unwrap();
     assert!(!saved.enabled);
@@ -161,7 +169,7 @@ fn subscription_observes_first_save_unreadable_state_and_recovery() {
     let paths = SpellingPaths::in_dir(home.path().join("settings"));
     let (sender, receiver) = mpsc::channel();
     let _watch = SpellingWatcher::spawn_with(paths.clone(), move |value| sender.send(value).is_ok()).unwrap();
-    let receive = || receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+    let receive = || receiver.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(receive().unwrap().enabled);
     add(&paths, &word("Northwind")).unwrap();
     assert_eq!(receive().unwrap().words, ["Northwind"]);

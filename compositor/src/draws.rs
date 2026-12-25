@@ -496,6 +496,61 @@ mod tests {
         state.frame_shown_at(output, shown_now_flip(2), true);
         state.queue_redraw(output);
         assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+        assert!(state.redraws.deadline_timer(output, 1).is_some());
+
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+        assert!(state.redraws.deadline_timer(output, 1).is_some());
+        assert!(state.redraws.deadline_timer(output, 2).is_none());
+    }
+
+    /// The timer's time is bounded by the clocks read around the call, so the
+    /// bounds hold however long the call takes.
+    #[test]
+    fn a_paced_draws_timer_runs_out_at_the_planned_deadline() {
+        const ONE_HZ: i32 = 1_000;
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), ONE_HZ);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        state.run_due_draws();
+        state.frame_shown_at(output, shown_now_flip(1), true);
+
+        let before_ns = monotonic_ns();
+        let before = Instant::now();
+        let (deadline_ns, _) = state
+            .redraws
+            .plan_deadline(output, output_period_ns(ONE_HZ), before_ns)
+            .unwrap();
+        state.queue_redraw(output);
+        let after_ns = monotonic_ns();
+
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+        let timer = state.redraws.deadline_timer(output, 1).unwrap();
+        let due = state.event_loop.timer_due_for_test(timer).unwrap();
+        let earliest = before + Duration::from_nanos(deadline_ns.saturating_sub(after_ns));
+        let latest = before + Duration::from_nanos(deadline_ns - before_ns);
+        assert!(due >= earliest, "the timer runs out before the deadline");
+        assert!(due <= latest, "the timer runs out after the deadline");
+    }
+
+    #[test]
+    fn a_draw_that_changes_nothing_leaves_the_output_free_for_the_next_change() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 10_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        state.run_due_draws();
+        state.frame_shown_at(output, shown_now_flip(0), true);
+
+        state.set_backend(FixedBackend(Drawn::Nothing));
+        state.queue_redraw(output);
+        state.run_due_draws();
+        assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
+
+        state.set_backend(FixedBackend(Drawn::Flip));
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.run_due_draws();
+        assert_eq!(state.outputs()[0].redraw, Redraw::Waiting { again: false });
     }
 
     #[test]

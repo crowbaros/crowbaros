@@ -240,6 +240,10 @@ fn work_that_can_no_longer_be_given_ends_with_the_reason_a_request_would_get() {
             "This harness does not offer the requested Model in the parent’s folder.",
         ),
         (
+            "policy",
+            "This harness’s own policy no longer allows the access this work was given. Give it again.",
+        ),
+        (
             "delegation",
             "codex can’t take this work: delegation is off for this harness.",
         ),
@@ -261,6 +265,10 @@ fn work_that_can_no_longer_be_given_ends_with_the_reason_a_request_would_get() {
             "model" => {
                 refresh(pair, "codex");
                 answer_models(pair, "newer");
+            }
+            "policy" => {
+                refresh(pair, "codex");
+                answer_models_without(pair, "gpt", &["unrestricted"]);
             }
             "delegation" => {
                 let off = json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["codex"]}});

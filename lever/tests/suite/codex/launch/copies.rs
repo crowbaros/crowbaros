@@ -469,7 +469,7 @@ fn an_existing_copy_with_a_direct_thread_becomes_available_only_after_the_thread
     assert!(!root.join("draft").exists());
 }
 
-fn approval(peer: &mut UnixStream, title: &str, shown: &[&str]) -> Value {
+pub(super) fn approval(peer: &mut UnixStream, title: &str, shown: &[&str]) -> Value {
     let card = read_until(peer, |v| {
         (v["event"] == "request" && v["state"] == "waiting") || matches!(v["event"].as_str(), Some("failed" | "done"))
     });
@@ -482,7 +482,7 @@ fn approval(peer: &mut UnixStream, title: &str, shown: &[&str]) -> Value {
     card["request"].clone()
 }
 
-fn answer(peer: &mut UnixStream, parent: &str, card: &Value, choice: &str) -> Value {
+pub(super) fn answer(peer: &mut UnixStream, parent: &str, card: &Value, choice: &str) -> Value {
     call(
         peer,
         json!({"op":"answer","thread":parent,"request":card,"answer":choice}),

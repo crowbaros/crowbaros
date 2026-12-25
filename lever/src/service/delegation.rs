@@ -43,6 +43,18 @@ pub(super) struct DelegateCheck<'a> {
 pub(super) const NO_ELIGIBLE_HARNESS: &str =
     "No harness can take this task right now. Check Lever Settings, choose another harness or try again later.";
 
+pub(super) const MODELS_UNREAD: &str =
+    "Lever hasn’t read the Models for this folder. Call list_harnesses with the instance you want, then ask again.";
+
+/// What the Agent is told instead of why no harness can take its work.
+fn told_to_agent(reasons: &str) -> &'static str {
+    if reasons.contains(DelegateStatus::CatalogUnknown.label()) {
+        MODELS_UNREAD
+    } else {
+        NO_ELIGIBLE_HARNESS
+    }
+}
+
 pub(super) enum DelegateRequester {
     Person,
     Agent,
@@ -52,7 +64,7 @@ impl DelegateRequester {
     fn unavailable(&self, reason: &str) -> RequestOutcome {
         match self {
             Self::Person => refused(reason),
-            Self::Agent => refused(NO_ELIGIBLE_HARNESS),
+            Self::Agent => refused(told_to_agent(reason)),
         }
     }
 }
@@ -1155,7 +1167,7 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use crate::service::thread_access::has_full_access;
+    use crate::service::thread_access::{acts_freely, has_full_access};
     use crowbar_protocol::lever::HarnessKind;
 
     #[test]
@@ -1190,6 +1202,7 @@ mod tests {
         }))
         .unwrap();
         let launch = DelegatePlan::Limited {
+            why: None,
             access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
             session_id: None,
             child: "child".into(),
@@ -1282,6 +1295,7 @@ mod tests {
                     let configured = has_full_access(HarnessKind::Codex, &id);
                     assert_eq!(configured, writes == "unrestricted" && review.is_empty(), "{id}");
                     assert_eq!(has_full_access(HarnessKind::Acp, &id), id == "full-access");
+                    assert_eq!(acts_freely(&id), configured || id == "full-access", "{id}");
                 }
             }
         }

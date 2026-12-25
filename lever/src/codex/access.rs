@@ -1,3 +1,4 @@
+use crate::harness::{Failure, GIVEN};
 use crowbar_protocol::lever::{AccessMode, CONFIGURED_ACCESS, Review, WriteScope};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -5,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const SCOPE_CHANGED: &str = "Codex returned different access. Check the folder policy and choose access again.";
+const NO_LONGER_ALLOWED: &str = "Codex’s policy no longer allows the access this work was given. Refresh its Models in Lever Settings, then try again.";
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Workspace {
@@ -68,6 +70,26 @@ fn automatic_review(name: &str) -> Option<bool> {
         "auto_review" | "guardian_subagent" => Some(true),
         _ => None,
     }
+}
+
+fn every_mode() -> Vec<AccessMode> {
+    let mut modes = Vec::new();
+    for writes in [WriteScope::ReadOnly, WriteScope::Workspace, WriteScope::Unrestricted] {
+        for review in [Review::Untrusted, Review::OnRequest, Review::Never] {
+            for bits in 0..16 {
+                let mode = AccessMode {
+                    writes,
+                    review,
+                    automatic: bits & 1 != 0,
+                    network: bits & 2 != 0,
+                    exclude_tmp: bits & 4 != 0,
+                    exclude_tmpdir: bits & 8 != 0,
+                };
+                modes.extend(AccessMode::parse(&mode.id()).filter(|parsed| *parsed == mode));
+            }
+        }
+    }
+    modes
 }
 
 impl Requirements {
@@ -141,7 +163,7 @@ pub(super) struct Access {
 }
 
 impl Access {
-    pub(super) fn read(result: &Value) -> Result<Self, String> {
+    pub(super) fn read(result: &Value) -> Result<Self, Failure> {
         let config: Config = serde_json::from_value(result["config"].clone())
             .map_err(|_| "Codex has an unsupported access policy. Check it in Codex.")?;
         if config.default_permissions.is_some() {
@@ -208,7 +230,7 @@ impl Access {
         self
     }
 
-    pub(super) fn limit(&mut self, result: &Value) -> Result<(), String> {
+    pub(super) fn limit(&mut self, result: &Value) -> Result<(), Failure> {
         if !result["requirements"].is_null() {
             self.requirements = serde_json::from_value(result["requirements"].clone())
                 .map_err(|_| "Codex has access requirements Lever cannot verify.")?;
@@ -234,7 +256,15 @@ impl Access {
         modes
     }
 
-    pub(super) fn select(&self, requested: &str, cwd: &str) -> Result<Self, String> {
+    pub(super) fn forbidden(&self) -> Vec<String> {
+        every_mode()
+            .into_iter()
+            .filter(|mode| !self.requirements.permits(*mode))
+            .map(AccessMode::id)
+            .collect()
+    }
+
+    pub(super) fn select(&self, requested: &str, cwd: &str) -> Result<Self, Failure> {
         if !Path::new(cwd).is_absolute() {
             return Err("Choose an absolute working folder for Codex.".into());
         }
@@ -247,10 +277,12 @@ impl Access {
                 return Err(invalid.into());
             }
             AccessMode::parse(id).ok_or(invalid)?
+        } else if let Some(id) = requested.strip_prefix(GIVEN) {
+            AccessMode::parse(id).ok_or(invalid)?
         } else {
             let (baseline, mode) = requested.split_once('/').unwrap_or((requested, requested));
             let previous = AccessMode::parse(mode).ok_or(invalid)?;
-            if baseline == next.configured_id() {
+            if AccessMode::parse(baseline).is_some_and(|before| before.within(next.configured)) {
                 previous
             } else if next.configured.within(previous) {
                 next.configured
@@ -259,6 +291,9 @@ impl Access {
             }
         };
         if !next.requirements.permits(selected) {
+            if requested.starts_with(GIVEN) {
+                return Err(NO_LONGER_ALLOWED.into());
+            }
             if requested.strip_prefix("choose:").is_none()
                 && next.requirements.permits(next.configured)
                 && next.configured.within(selected)
@@ -294,7 +329,7 @@ impl Access {
         }
     }
 
-    pub(super) fn for_title(&self, cwd: &str) -> Result<Self, String> {
+    pub(super) fn for_title(&self, cwd: &str) -> Result<Self, Failure> {
         let mut title = self.select("choose:read-only", cwd)?;
         title.selected.review = Review::Never;
         if !self.requirements.permits(title.selected) {
@@ -303,7 +338,7 @@ impl Access {
         Ok(title)
     }
 
-    pub(super) fn for_limited(&self, cwd: &str) -> Result<Self, String> {
+    pub(super) fn for_limited(&self, cwd: &str) -> Result<Self, Failure> {
         let mut access = self.clone().for_cwd(cwd);
         access.selected = crate::harness::LIMITED_ACCESS;
         if !Path::new(cwd).is_absolute() || !self.requirements.permits(access.selected) {
@@ -344,7 +379,7 @@ impl Access {
                 .is_some_and(|roots| roots.len() == 1 && roots[0] == self.cwd)
     }
 
-    pub(super) fn verify_thread(&self, result: &Value) -> Result<(), String> {
+    pub(super) fn verify_thread(&self, result: &Value) -> Result<(), Failure> {
         let sandbox = EffectiveSandbox::deserialize(&result["sandbox"]).map_err(|_| SCOPE_CHANGED)?;
         if !self.folder_matches(result)
             || result["thread"]["cwd"] != self.cwd
@@ -355,7 +390,7 @@ impl Access {
         Ok(())
     }
 
-    pub(super) fn settings(&mut self, result: &Value, child: bool) -> Result<bool, String> {
+    pub(super) fn settings(&mut self, result: &Value, child: bool) -> Result<bool, Failure> {
         let sandbox = EffectiveSandbox::deserialize(&result["sandboxPolicy"]).map_err(|_| SCOPE_CHANGED)?;
         let mode = sandbox.mode(result).ok_or(SCOPE_CHANGED)?;
         let local = result["environments"]
@@ -425,11 +460,121 @@ mod tests {
             Access::read(&json!({"config":{"sandbox_mode":"danger-full-access","approval_policy":"never"}})).unwrap();
         let read = Access::read(&json!({"config":{"sandbox_mode":"read-only"}})).unwrap();
         assert!(full.select("configured", "/").unwrap().full_access());
-        assert!(full.select("read-only", "/").is_err());
+        assert_eq!(full.select("read-only", "/").unwrap().id(), "read-only");
         assert_eq!(full.select("unrestricted/read-only", "/").unwrap().id(), "read-only");
         assert_eq!(read.select("unrestricted", "/").unwrap().id(), "read-only");
         assert!(read.select("choose:unrestricted", "/").unwrap().full_access());
         assert!(read.select("ask-first", "/").is_err());
+    }
+
+    #[test]
+    fn a_choice_stands_unless_codex_allows_less_by_default_than_when_it_was_made() {
+        let modes = every_mode();
+        let mut access = Access::read(&json!({"config":{}})).unwrap();
+        for now in &modes {
+            access.config.sandbox_mode = Some(sandbox(*now).into());
+            access.configured = *now;
+            for before in &modes {
+                for chosen in &modes {
+                    let kept = access.select(&format!("{}/{}", before.id(), chosen.id()), "/work");
+                    let kept = kept.ok().map(|access| access.selected);
+                    let expected = if before.within(*now) {
+                        Some(*chosen)
+                    } else {
+                        Some(*now).filter(|now| now.within(*chosen))
+                    };
+                    assert_eq!(kept, expected, "{before:?} {now:?} {chosen:?}");
+                    assert!(kept.is_none_or(|kept| kept.within(*chosen)));
+                }
+            }
+        }
+    }
+
+    fn subsets(values: &[&str]) -> Vec<Option<Vec<String>>> {
+        (0..1 << values.len())
+            .map(|bits: usize| {
+                let kept = values.iter().enumerate().filter(|(at, _)| bits & 1 << at != 0);
+                Some(kept.map(|(_, value)| (*value).to_owned()).collect())
+            })
+            .chain([None])
+            .collect()
+    }
+
+    #[test]
+    fn a_mode_lever_gives_opens_exactly_where_no_requirement_forbids_it() {
+        let modes = every_mode();
+        let mut access = Access::read(&json!({"config":{}})).unwrap();
+        for sandboxes in subsets(&["read-only", "workspace-write", "danger-full-access"]) {
+            for approvals in subsets(&["untrusted", "on-request", "never"]) {
+                for reviewers in subsets(&["user", "guardian_subagent"]) {
+                    access.requirements = Requirements {
+                        allowed_sandbox_modes: sandboxes.clone(),
+                        allowed_approval_policies: approvals.clone(),
+                        allowed_approvals_reviewers: reviewers,
+                        allowed_permission_profiles: None,
+                    };
+                    let forbidden = access.forbidden();
+                    let offered = access.modes();
+                    for mode in &modes {
+                        let id = mode.id();
+                        let given = access.select(&format!("{GIVEN}{id}"), "/work");
+                        let given = given.ok().map(|access| access.selected);
+                        let expected = (!forbidden.contains(&id)).then_some(*mode);
+                        assert_eq!(given, expected, "{:?} {id}", access.requirements);
+                        assert_eq!(
+                            access.select(&format!("choose:{id}"), "/work").is_ok(),
+                            offered.contains(&id),
+                            "{:?} {id}",
+                            access.requirements
+                        );
+                    }
+                    assert_eq!(
+                        access.for_limited("/work").is_ok(),
+                        !forbidden.contains(&crate::harness::LIMITED_ACCESS.id()),
+                        "{:?}",
+                        access.requirements
+                    );
+                }
+            }
+        }
+        for unknown in ["configured", "choose-access", "full-access", "read-only+network", ""] {
+            assert!(
+                access.select(&format!("{GIVEN}{unknown}"), "/work").is_err(),
+                "{unknown}"
+            );
+        }
+    }
+
+    #[test]
+    fn access_chosen_by_name_stands_when_codex_trusts_the_folder_after_the_session_began() {
+        for (config, chosen) in [
+            (json!({}), "unrestricted"),
+            (json!({}), "workspace-write"),
+            (json!({"approvals_reviewer":"auto_review"}), "unrestricted"),
+            (json!({"approvals_reviewer":"auto_review"}), "workspace-write"),
+            (
+                json!({"sandbox_workspace_write":{"network_access":true}}),
+                "unrestricted",
+            ),
+        ] {
+            let read = |trust: Option<&str>| {
+                let mut config = json!({ "config": config });
+                if let Some(trust) = trust {
+                    config["config"]["projects"] = json!({"/work":{"trust_level":trust}});
+                }
+                Access::read(&config).unwrap()
+            };
+            let opened = read(None).select(&format!("choose:{chosen}"), "/work").unwrap();
+            let saved = format!("{}/{}", opened.configured_id(), opened.id());
+            let trusted = read(Some("trusted")).select(&saved, "/work").unwrap();
+            assert_ne!(trusted.configured_id(), opened.configured_id());
+            assert_eq!(trusted.id(), chosen, "{config}");
+            let mut required = read(Some("trusted"));
+            required
+                .limit(&json!({"requirements":{"allowedSandboxModes":["read-only"]}}))
+                .unwrap();
+            assert!(required.select(&saved, "/work").is_err(), "{config}");
+        }
     }
 
     #[test]

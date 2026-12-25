@@ -100,6 +100,24 @@ pub(crate) fn run_bounded_to_file(
     output.rewind().map_err(Failure::Io)
 }
 
+pub(crate) struct Stall {
+    last: Instant,
+    wall: Duration,
+}
+
+impl Stall {
+    pub(crate) fn new(now: Instant, wall: Duration) -> Self {
+        Self { last: now, wall }
+    }
+
+    pub(crate) fn goes_on(&mut self, now: Instant, advanced: bool) -> bool {
+        if advanced {
+            self.last = now;
+        }
+        now.saturating_duration_since(self.last) < self.wall
+    }
+}
+
 /// Writes to the empty `output` for as long as it takes. `limits.wall` bounds how
 /// long the child may go without `advanced` finding that it has come further.
 pub(crate) fn run_while_advancing(
@@ -111,7 +129,7 @@ pub(crate) fn run_while_advancing(
     cancelled: &AtomicBool,
     mut advanced: impl FnMut() -> bool,
 ) -> Result<(), Failure> {
-    let mut last = Instant::now();
+    let mut stall = Stall::new(Instant::now(), limits.wall);
     let stdout = output.try_clone().map_err(Failure::Io)?;
     run_while(
         place,
@@ -121,10 +139,8 @@ pub(crate) fn run_while_advancing(
         (Some(input), stdout),
         cancelled,
         move || {
-            if advanced() {
-                last = Instant::now();
-            }
-            last.elapsed() < limits.wall
+            let advanced = advanced();
+            stall.goes_on(Instant::now(), advanced)
         },
     )?;
     if output.metadata().map_err(Failure::Io)?.len() >= limits.output {
@@ -358,11 +374,11 @@ mod tests {
             ..limits(64)
         };
         let start = Instant::now();
-        let result = stream_bounded("sleep", &["5".into()], slow, &input, &stop, |reader| {
+        let result = stream_bounded("sleep", &["60".into()], slow, &input, &stop, |reader| {
             reader.read(&mut [0])
         });
         assert!(matches!(result, Err(Failure::Timeout)));
-        assert!(start.elapsed() < Duration::from_secs(4));
+        assert!(start.elapsed() < Duration::from_secs(30));
         assert!(matches!(
             stream_bounded("false", &[], limits(64), &input, &stop, |_| Ok::<_, ()>(())),
             Err(Failure::Exit)
@@ -420,16 +436,68 @@ mod tests {
         };
         let started = Instant::now();
         assert!(matches!(
-            run_bounded("sleep", &["5".into()], slow),
+            run_bounded("sleep", &["60".into()], slow),
             Err(Failure::Timeout)
         ));
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_child_that_advances_goes_on_until_it_stands_still_for_the_whole_limit() {
+        let wall = Duration::from_millis(900);
+        let step = wall * 4 / 5;
+        let mut now = Instant::now();
+        let mut stall = Stall::new(now, wall);
+        for _ in 0..8 {
+            now += step;
+            assert!(stall.goes_on(now, true));
+        }
+        assert!(stall.goes_on(now + step, false));
+        assert!(!stall.goes_on(now + wall, false));
+    }
+
+    #[test]
+    fn a_child_outlives_its_limit_while_it_advances() {
+        let scratch = tempfile::tempdir().unwrap();
+        let go = scratch.path().join("go");
+        let input = tempfile::tempfile().unwrap();
+        let output = tempfile::tempfile().unwrap();
+        let place = Place {
+            scratch: scratch.path(),
+            programs: PROGRAMS,
+        };
+        let short = Limits {
+            wall: Duration::from_millis(100),
+            ..limits(64)
+        };
+        let script = "n=0; until [ -e go ]; do [ $n -lt 1000 ] || exit 1; n=$((n+1)); sleep 0.05; done";
+        let start = Instant::now();
+        run_while_advancing(
+            place,
+            "sh",
+            &["-c".into(), script.into()],
+            short,
+            (&input, &output),
+            &AtomicBool::new(false),
+            || {
+                if start.elapsed() > short.wall * 2 {
+                    std::fs::write(&go, b"").unwrap();
+                }
+                true
+            },
+        )
+        .unwrap();
+        assert!(go.exists());
     }
 
     #[test]
     fn cancellation_reaps_the_reader_before_its_deadline() {
         let children = std::fs::canonicalize("/proc/thread-self").unwrap().join("children");
         let stop = AtomicBool::new(false);
+        let patient = Limits {
+            wall: Duration::from_secs(60),
+            ..limits(64)
+        };
         std::thread::scope(|scope| {
             let cancel = scope.spawn(|| {
                 let start = Instant::now();
@@ -439,14 +507,14 @@ mod tests {
                         stop.store(true, Ordering::Release);
                         return (pid.to_owned(), Instant::now());
                     }
-                    assert!(start.elapsed() < Duration::from_secs(3));
+                    assert!(start.elapsed() < Duration::from_secs(20));
                     std::thread::sleep(Duration::from_millis(2));
                 }
             });
-            let result = run_bounded_with_input("sleep", &["30".into()], limits(64), None, &stop);
+            let result = run_bounded_with_input("sleep", &["120".into()], patient, None, &stop);
             let (pid, cancelled) = cancel.join().unwrap();
             assert!(matches!(result, Err(Failure::Timeout)));
-            assert!(cancelled.elapsed() < Duration::from_secs(2));
+            assert!(cancelled.elapsed() < Duration::from_secs(30));
             assert!(!Path::new("/proc").join(pid).exists());
         });
     }

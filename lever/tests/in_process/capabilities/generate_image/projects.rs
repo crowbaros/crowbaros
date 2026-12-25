@@ -45,7 +45,7 @@ impl Caller {
 
     fn checked(&mut self, arguments: Value) -> RequestOutcome {
         let mut outcome = self.generate(arguments);
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + LIMIT;
         while outcome.reply.is_none() && !outcome.broadcasts.iter().any(|b| b.message["event"] == "request") {
             assert!(Instant::now() < deadline, "no card or bridge reply");
             let effects = self.svc.on_wake(&mut self.log);
@@ -255,7 +255,7 @@ fn a_folder_limit_that_moves_during_a_keyring_read_blocks_the_provider_before_ne
     *caller.keyring.paused_reads.lock().unwrap() = Some(gate.clone());
     let started = caller.generate(json!({"prompt":"draw","provider":"local"}));
     assert!(started.reply.is_none() && started.broadcasts.is_empty());
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + LIMIT;
     while caller.keyring.read_count() == 0 {
         assert!(Instant::now() < deadline);
         assert!(caller.svc.on_wake(&mut caller.log).replies.is_empty());
@@ -266,7 +266,7 @@ fn a_folder_limit_that_moves_during_a_keyring_read_blocks_the_provider_before_ne
     symlink(".", &alias).unwrap();
     gate.0.lock().unwrap().1 = true;
     gate.1.notify_all();
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + LIMIT;
     loop {
         assert!(server.accept().is_err(), "request reached a disallowed Provider");
         let replies = caller.svc.on_wake(&mut caller.log).replies;

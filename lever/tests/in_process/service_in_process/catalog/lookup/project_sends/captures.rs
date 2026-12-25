@@ -25,7 +25,7 @@ fn capture(svc: &mut Service, log: &mut Log, fulcrum: &FakeShareFulcrum, cwd: &T
     }
     let outcome = svc.handle_request(4, false, false, &send, log);
     assert!(outcome.reply.is_none(), "{:?}", outcome.reply);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + LIMIT;
     while !capture_ready(svc, 1) {
         let wake = svc.on_wake(log);
         assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);

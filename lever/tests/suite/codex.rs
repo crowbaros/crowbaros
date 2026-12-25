@@ -1,6 +1,7 @@
 mod antigravity;
 mod forks;
 mod groups;
+mod instances;
 mod launch;
 mod opencode;
 mod promotion;
@@ -9,6 +10,7 @@ mod real_client;
 mod real_opencode;
 mod research;
 mod side;
+mod trust;
 mod unanswered;
 mod versions;
 mod windows;
@@ -610,7 +612,7 @@ fn project_access_tightens_the_folder_and_cannot_override_a_stricter_configurati
 }
 
 #[test]
-fn access_tightens_live_then_blocks_a_wider_resume_before_opening_the_session() {
+fn access_tightens_live_and_stays_so_when_the_configuration_widens_again() {
     let dir = TempDir::new();
     let full = dir.0.join("full");
     let opened = dir.0.join("opened");
@@ -634,18 +636,6 @@ fn access_tightens_live_then_blocks_a_wider_resume_before_opening_the_session() 
     std::fs::write(&full, "").unwrap();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.person);
-    let (_, n) = send(&mut peer, Some(&tid), "continue");
-    let events = turn_events(&mut peer, &tid, n);
-    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
-    assert!(
-        events.last().unwrap()["message"]
-            .as_str()
-            .unwrap()
-            .contains("Choose access")
-    );
-    assert!(!opened.exists());
-    let choice = call(&mut peer, json!({"op":"set-mode","thread":tid,"mode":"read-only"}));
-    assert_eq!(choice["reply"], "mode-set", "{choice}");
     let (_, n) = send(&mut peer, Some(&tid), "continue");
     let events = turn_events(&mut peer, &tid, n);
     assert_eq!(text_of(&events), "answered", "{events:?}");
@@ -2320,7 +2310,7 @@ fn start_with_manager(dir: &Path, socket: &Path, mut instances: Vec<Value>) -> R
             "--settings".into(),
             file.display().to_string(),
             "--cgroup-dir".into(),
-            dir.join("no-cgroups").display().to_string(),
+            dir.join("groups").display().to_string(),
             "--fulcrum-wayland-socket".into(),
             socket.display().to_string(),
         ],

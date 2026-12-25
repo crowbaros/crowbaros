@@ -15,7 +15,7 @@ pub(super) fn decision(parent: &str, task: &Value, action: Value) -> Value {
         "revision":task["recovery"]["revision"],"action":action})
 }
 
-fn restart(dir: &Path, lever: &mut RunningLever) -> (RunningLever, UnixStream) {
+pub(super) fn restart(dir: &Path, lever: &mut RunningLever) -> (RunningLever, UnixStream) {
     lever.kill_and_wait();
     let restarted = start(dir);
     let mut peer = handshake(&restarted.person);

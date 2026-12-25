@@ -1876,6 +1876,14 @@ impl AgentState {
         self.thread_instance.parent.as_deref()
     }
 
+    pub(crate) fn mode_of(&self, thread: &str) -> Option<&str> {
+        if self.thread.as_deref() == Some(thread) {
+            return self.mode.as_deref();
+        }
+        let row = self.threads.iter().find(|row| row.thread == thread)?;
+        row.mode.as_deref()
+    }
+
     pub(crate) fn is_assignment(&self, turn: &Turn) -> bool {
         turn.assignment || turn.turn == 1 && self.task_parent().is_some()
     }

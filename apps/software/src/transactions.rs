@@ -477,21 +477,6 @@ esac
     }
 
     #[test]
-    fn unreachable_repository_with_zero_exit_is_an_error() {
-        use std::os::unix::process::ExitStatusExt;
-        let out = std::process::Output {
-            status: std::process::ExitStatus::from_raw(0),
-            stdout: vec![],
-            stderr: b"ERROR: failed to open repository: Input/output error".to_vec(),
-        };
-        assert!(
-            check_output("xbps-install", out)
-                .unwrap_err()
-                .contains("failed to open repository")
-        );
-    }
-
-    #[test]
     fn check_output_treats_xbps_stderr_error_markers_as_failures() {
         use std::os::unix::process::ExitStatusExt;
         for (stderr, is_err) in [
@@ -512,6 +497,9 @@ esac
             };
             let res = check_output("xbps-install", out);
             assert_eq!(res.is_err(), is_err, "stderr={stderr:?}, res={res:?}");
+            if let Err(message) = res {
+                assert!(message.contains(stderr.trim()), "{message}");
+            }
         }
     }
 

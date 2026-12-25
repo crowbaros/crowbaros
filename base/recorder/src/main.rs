@@ -29,7 +29,7 @@ mod tests;
 use crowbar_ipc::cgroup::DEFAULT_LEVER_CGROUP_PATH;
 use crowbar_protocol::recorder::{START_LIMIT, SURFACE_SOCKET, socket_for_caller};
 use nix::sys::signal::{SigSet, Signal};
-use recording::Options;
+use recording::{HURRIED_LIMIT, Options};
 use service::{Door, Service};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, Permissions};
@@ -44,6 +44,7 @@ use std::time::Duration;
 const USAGE: &str = "Usage: crowbar-recorder [--surface-socket <path>] --shell-uid <uid> --fulcrum-wayland-socket <path> --home <folder> --devices <folder> [--thread-files <folder>] [--system <folder>] [--udev <folder>]";
 /// runit kills a service that has not ended after seven seconds.
 const LEAVE_TIMEOUT: Duration = Duration::from_millis(5500);
+const _: () = assert!(HURRIED_LIMIT.as_millis() < LEAVE_TIMEOUT.as_millis());
 const LAST_NOTICE_TIMEOUT: Duration = Duration::from_millis(500);
 
 struct Arguments {

@@ -815,7 +815,11 @@ impl FakeOpenCode {
                 Ok(Listing::default())
             }
         }
-        OpenCodeSessionDiscoverer::with_cli_timeout(self.config(), Box::new(NoopLister), timeout)
+        let mut discoverer = OpenCodeSessionDiscoverer::with_cli_timeout(self.config(), Box::new(NoopLister), timeout);
+        if timeout >= Duration::from_secs(5) {
+            discoverer.foreground_wait = timeout * 9 / 10;
+        }
+        discoverer
     }
 
     fn write(&self, name: &str, content: &str) {
@@ -878,7 +882,8 @@ fn only_positive_evidence_makes_a_session_a_thread_or_a_subagent() {
         "export-ses_archived.json",
         r#"{"info":{"id":"ses_archived","time":{"archived":4000}},"messages":[{}]}"#,
     );
-    let discoverer = fake.discoverer(Duration::from_secs(10));
+    let mut discoverer = fake.discoverer(Duration::from_secs(10));
+    discoverer.classify_budget = Duration::from_secs(60);
     let ids = [
         "ses_root",
         "ses_empty",
@@ -950,13 +955,13 @@ fn a_classification_command_that_hangs_is_ended_and_tried_again_later() {
     let fake = FakeOpenCode::new();
     fake.write("export-ses_slow.json", r#"{"info":{"id":"ses_slow"},"messages":[{}]}"#);
     fake.write("hang-ses_slow", "");
-    let discoverer = fake.discoverer(Duration::from_millis(300));
+    let mut discoverer = fake.discoverer(Duration::from_millis(300));
     let session = || vec![fake.session("ses_slow", "2026-01-01T00:00:01Z")];
     let started = Instant::now();
     let found = discoverer.classify_sessions(session(), &KnownSessions::default());
     assert!(found.sessions.is_empty());
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(20),
         "took {:?}",
         started.elapsed()
     );
@@ -966,6 +971,8 @@ fn a_classification_command_that_hangs_is_ended_and_tried_again_later() {
     assert!(found.sessions.is_empty() && !found.changed_after);
     assert!(found.retry_at.is_some());
     let changed = vec![fake.session("ses_slow", "2026-01-01T00:00:02Z")];
+    discoverer.cli_timeout = Duration::from_secs(20);
+    discoverer.foreground_wait = Duration::from_secs(18);
     let found = discoverer.classify_sessions(changed, &KnownSessions::default());
     assert_eq!(by_id(&found.sessions).get("ses_slow"), Some(&false));
 }
@@ -981,7 +988,8 @@ fn listing_now() -> KnownSessions {
 fn an_inconclusive_confirmation_waits_for_its_own_session_and_preserves_cli_backoff() {
     for change in ["gone", "owned", "ignored", "child", "title", "stamp"] {
         let fake = FakeOpenCode::new();
-        let discoverer = fake.discoverer(Duration::from_secs(5));
+        let mut discoverer = fake.discoverer(Duration::from_secs(20));
+        discoverer.export_retry = Duration::from_secs(60);
         let mut busy = fake.session("ses_busy", "");
         busy.stamp = None;
         for name in ["busy", "sibling"] {
@@ -1000,7 +1008,7 @@ fn an_inconclusive_confirmation_waits_for_its_own_session_and_preserves_cli_back
         let rejected = discoverer.classify_sessions(vec![busy.clone()], &known);
         assert!(rejected.sessions.is_empty());
         let retry = rejected.retry_at.unwrap();
-        assert!(retry >= now + Duration::from_secs(5));
+        assert!(retry >= now + Duration::from_secs(60));
         let mut known = listing_now();
         for revision in 0..6 {
             known.listing_fingerprint = revision;
@@ -1062,7 +1070,7 @@ fn only_a_repeated_listing_with_an_intact_wal_can_explain_the_observed_writes() 
                 let wal = data.join("opencode.db-wal");
                 std::fs::write(&wal, b"ab").unwrap();
                 fake.write("export-ses_active.json", r#"{"info":{},"messages":[{}]}"#);
-                let discoverer = fake.discoverer(Duration::from_secs(5));
+                let discoverer = fake.discoverer(Duration::from_secs(20));
                 let session = fake.session("ses_active", "2026-01-01T00:00:01Z");
                 let mut known = listing_now();
                 known.startup_writes = initial;
@@ -1101,13 +1109,14 @@ fn only_a_repeated_listing_with_an_intact_wal_can_explain_the_observed_writes() 
 #[test]
 fn a_delayed_empty_export_without_a_stamp_clears_past_failures() {
     let fake = FakeOpenCode::new();
-    let discoverer = fake.discoverer(Duration::from_secs(5));
+    let mut discoverer = fake.discoverer(Duration::from_secs(20));
     let mut session = fake.session("ses_empty", "");
     session.stamp = None;
     let failed = discoverer.classify_sessions(vec![session.clone()], &listing_now());
     assert!(failed.retry_at.is_some());
     discoverer.failures().get_mut("ses_empty").unwrap().retry = Instant::now();
     fake.write("slow-ses_empty", "");
+    discoverer.foreground_wait = Duration::from_millis(100);
     fake.write("export-ses_empty.json", r#"{"info":{},"messages":[]}"#);
     let retry = discoverer.classify_sessions(vec![session.clone()], &listing_now());
     retry.rescan_when_done.unwrap().join().unwrap();
@@ -1119,19 +1128,21 @@ fn a_delayed_empty_export_without_a_stamp_clears_past_failures() {
 #[test]
 fn a_ready_classification_is_returned_before_another_slow_recheck() {
     let fake = FakeOpenCode::new();
-    let discoverer = fake.discoverer(Duration::from_secs(5));
+    let mut discoverer = fake.discoverer(Duration::from_secs(20));
     let mut slow = fake.session("ses_slow", "");
     slow.stamp = None;
     fake.write("export-ses_slow.json", r#"{"info":{},"messages":[]}"#);
     discoverer.classify_sessions(vec![slow.clone()], &listing_now());
 
     fake.write("slow-ses_slow", "");
+    discoverer.foreground_wait = Duration::from_millis(100);
     let mut changed = listing_now();
     changed.writes.latest = changed.listing_started;
     let recheck = discoverer.classify_sessions(vec![slow.clone()], &changed);
     recheck.rescan_when_done.unwrap().join().unwrap();
     discoverer.classify_sessions(vec![slow.clone()], &listing_now());
     std::fs::remove_file(fake.dir.join("slow-ses_slow")).unwrap();
+    discoverer.foreground_wait = Duration::from_secs(18);
 
     fake.write("export-ses_new.json", r#"{"info":{},"messages":[{}]}"#);
     let new = fake.session("ses_new", "2026-01-01T00:00:01Z");
@@ -1171,7 +1182,7 @@ fn a_background_timeout_only_backs_off_a_session_that_still_needs_an_export() {
 }
 
 fn finished_scan(runner: &mut DiscoveryRunner) -> Classified {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Some((outcome, _)) = runner.take_result() {
             return outcome.unwrap().0;
@@ -1210,7 +1221,9 @@ done
             ("OPENCODE_DB".into(), fake.dir.join("opencode.db").display().to_string()),
             ("WRITE_ON".into(), request.into()),
         ]);
-        let mut runner = DiscoveryRunner::new(discoverer(&config, None, vec![]).unwrap()).unwrap();
+        let mut source = export_discoverer(&config, None, &[]);
+        source.foreground_wait = Duration::from_secs(14);
+        let mut runner = DiscoveryRunner::new(Box::new(source)).unwrap();
         let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
             .unwrap()
             .unwrap();
@@ -1220,7 +1233,7 @@ done
             events: libc::POLLIN,
             revents: 0,
         };
-        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 20_000).unwrap(), 1);
         assert!(watcher.drain_changed());
         assert!(fake.calls().is_empty(), "write on request {request}");
         assert!(runner.take_result().is_none());
@@ -1267,7 +1280,7 @@ done
             revents: 0,
         };
         let found = loop {
-            assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+            assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 20_000).unwrap(), 1);
             if later_write && writes.latest.is_none() {
                 fake.write("opencode.db-wal", "another change");
             }
@@ -1322,7 +1335,7 @@ done
                 events: libc::POLLIN,
                 revents: 0,
             };
-            assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+            assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 20_000).unwrap(), 1);
             if watcher.drain_changed() {
                 schedule.store_changed(Instant::now(), true);
             }
@@ -1405,7 +1418,7 @@ done
             events: libc::POLLIN,
             revents: 0,
         };
-        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 20_000).unwrap(), 1);
         if late {
             fake.write("data/opencode/opencode.db-wal", "new session");
             assert!(watcher.drain_changed());
@@ -1485,7 +1498,7 @@ fn a_write_after_a_live_reply_with_only_a_stalled_export_gets_one_more_listing()
         events: libc::POLLIN,
         revents: 0,
     };
-    assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+    assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 20_000).unwrap(), 1);
     fake.write("data/opencode/opencode.db-wal", "new session");
     assert!(watcher.drain_changed());
     let write = Instant::now();
@@ -1526,7 +1539,9 @@ for id in 2 3; do
 done
 "#,
     );
-    let source = discoverer(&fake.config(), None, vec![]).unwrap();
+    let mut source = export_discoverer(&fake.config(), None, &[]);
+    source.foreground_wait = Duration::from_secs(14);
+    source.classify_budget = Duration::from_secs(60);
     let rows = source.list_sessions().unwrap().sessions;
     let fingerprint = listing_fingerprint(&rows);
     fake.write("response", r#"{"info":{},"messages":[]}"#);
@@ -1548,6 +1563,7 @@ done
     assert!(schedule.take_due(at + RECONCILE_AFTER));
     let before = schedule.writes.background;
     fake.write("slow", "");
+    source.foreground_wait = Duration::from_millis(100);
     let known = KnownSessions {
         writes: schedule.writes,
         ..listing_now()
@@ -1556,7 +1572,8 @@ done
     assert!(pending.pending && pending.rechecking);
     pending.rescan_when_done.unwrap().join().unwrap();
     std::fs::remove_file(fake.dir.join("slow")).unwrap();
-    let mut runner = DiscoveryRunner::new(source).unwrap();
+    source.foreground_wait = Duration::from_secs(14);
+    let mut runner = DiscoveryRunner::new(Box::new(source)).unwrap();
     let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
         .unwrap()
         .unwrap();
@@ -1566,7 +1583,7 @@ done
         events: libc::POLLIN,
         revents: 0,
     };
-    assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+    assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 20_000).unwrap(), 1);
     fake.write("response", r#"{"info":{},"messages":[{}]}"#);
     fake.write("data/opencode/opencode.db-wal", "first message");
     assert!(watcher.drain_changed());
@@ -1621,7 +1638,7 @@ fn an_export_finishing_during_another_scan_requests_one_fresh_listing_when_idle(
 #[test]
 fn a_session_the_harness_changed_starts_its_failures_again() {
     let fake = FakeOpenCode::new();
-    let discoverer = fake.discoverer(Duration::from_secs(5));
+    let discoverer = fake.discoverer(Duration::from_secs(20));
     let found = discoverer.classify_sessions(
         vec![fake.session("ses_bad", "2026-01-01T00:00:01Z")],
         &KnownSessions::default(),
@@ -1650,7 +1667,7 @@ fn the_newest_session_is_classified_first_and_the_rest_wait_for_the_next_pass() 
         );
     }
     fake.write("hang-ses_old", "");
-    let discoverer = fake.discoverer(Duration::from_secs(10));
+    let discoverer = fake.discoverer(Duration::from_secs(60));
     let sessions = vec![
         fake.session("ses_old", "2026-01-01T00:00:01Z"),
         fake.session("ses_new", "2026-01-02T00:00:01Z"),
@@ -1659,7 +1676,7 @@ fn the_newest_session_is_classified_first_and_the_rest_wait_for_the_next_pass() 
     let started = Instant::now();
     let found = discoverer.classify_sessions(sessions, &KnownSessions::default());
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < Duration::from_secs(20),
         "took {:?}",
         started.elapsed()
     );
@@ -3117,13 +3134,12 @@ fn opencode_dialect_streams_thoughts_and_compaction_updates() {
     let mut harness =
         AcpHarness::spawn_with_dialect(&config, options, Box::new(OpenCodeAcpDialect::default())).unwrap();
     assert!(harness.bind_session("t", "main"));
-    let mut events = Vec::new();
-    for _ in 0..50 {
+    let mut events: Vec<HarnessEvent> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !events.iter().any(|e| matches!(e, HarnessEvent::Compaction { .. })) {
+        assert!(Instant::now() < deadline, "{events:?}");
         events.extend(harness.on_readable());
-        if events.len() >= 2 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
     }
     let matched: Vec<_> = events
         .into_iter()

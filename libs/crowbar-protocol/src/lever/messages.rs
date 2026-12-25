@@ -136,8 +136,8 @@ pub enum DelegateOutcome {
         child: String,
         access: DelegateAccess,
         mode: String,
-        /// Why the delegate has less access than its parent although nobody
-        /// asked for that.
+        /// Why the delegate has less access than its parent, or than was
+        /// chosen for its target.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
         /// Files this child may share with another thread that works now.

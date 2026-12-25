@@ -143,6 +143,9 @@ pub(crate) struct Captures {
     dmabuf_draws: u64,
     shm_draws: u64,
     gpu_readbacks: u64,
+    /// The wait before a parked frame makes a stream, where a test sets
+    /// another than `STREAM_PARK_GRACE`.
+    park_grace: Option<Duration>,
 }
 
 impl CaptureSession {
@@ -264,6 +267,17 @@ impl Captures {
             .filter(|s| s.client == client_id && !s.stopped && s.session_alive)
             .filter_map(|s| s.source.window())
             .collect()
+    }
+
+    /// The wait before a parked frame makes a stream, where a test set
+    /// another.
+    pub(crate) fn park_grace(&self) -> Option<Duration> {
+        self.park_grace
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_park_grace(&mut self, grace: Option<Duration>) {
+        self.park_grace = grace;
     }
 
     /// Whether any capture session currently holds an open stream outline.

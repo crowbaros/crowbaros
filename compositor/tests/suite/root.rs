@@ -8,11 +8,12 @@ use std::{thread, time::Duration};
 use crowbar_compositor::{InputSource, ask::AskFace};
 
 use super::ask::{
-    RootHelperClient, THREAD, THREAD_ACT, click_rect, control_reply, drawer_rect, install_act, open_drawer, person_ask,
-    press_confirm_chord, send_thread_ask, start_with_root_helper, wait_for_ask, wait_for_ask_ready, wait_for_no_ask,
+    RootHelperClient, THREAD, THREAD_ACT, click_rect, control_reply, drawer_rect, install_act, lengthen_ask_wait,
+    open_drawer, person_ask, press_confirm_chord, restore_ask_wait, send_thread_ask, start_with_root_helper,
+    wait_for_ask, wait_for_ask_ready, wait_for_no_ask,
 };
 use crate::common::{
-    Compositor,
+    Compositor, WAIT,
     agent_ops::WaylandAgentClient,
     capture::{LeverWayland, WireFailure},
     control::Control,
@@ -29,7 +30,7 @@ pub(super) fn press_on_drawer(compositor: &Compositor) {
 }
 
 pub(super) fn next_root_event(control: &mut Control) -> String {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + WAIT;
     while std::time::Instant::now() < deadline {
         if let Some(frame) = control.frame_within(Duration::from_millis(200))
             && frame.starts_with(r#"{"event":"root""#)
@@ -46,7 +47,7 @@ pub(super) fn send_person_ask(rh: &mut RootHelperClient, id: &str) {
 
 /// The answer the root helper is sent at once, with no ask drawn.
 pub(super) fn answered_at_once(compositor: &Compositor, rh: &mut RootHelperClient) -> String {
-    let reply = rh.try_recv(Duration::from_secs(2)).expect("an answer at once");
+    let reply = rh.try_recv(WAIT).expect("an answer at once");
     assert!(compositor.with(|s| s.ask_test_state()).is_none(), "an ask was drawn");
     reply
 }
@@ -102,6 +103,7 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     assert!(stale.contains("real press on the shell"), "{stale}");
     assert!(compositor.with(|s| s.ask_test_state()).is_none());
 
+    lengthen_ask_wait(&compositor);
     press_on_drawer(&compositor);
     assert_eq!(
         control_reply(&mut control, r#"{"op":"ask_yolo_mode","duration":"until-off"}"#),
@@ -116,6 +118,7 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     assert!(again.contains("real press on the shell"), "{again}");
 
     press_confirm_chord(&compositor, InputSource::Human);
+    restore_ask_wait(&compositor);
     let ready = wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Agent);
     press_confirm_chord(&compositor, InputSource::Virtual);
@@ -485,6 +488,7 @@ fn allow_this_thread_on_a_waiting_ask_raises_fulcrums_ask_and_its_yes_lets_the_a
     assert!(rh.recv().contains(r#""decision":"no""#));
     wait_for_no_ask(&compositor);
 
+    lengthen_ask_wait(&compositor);
     let _shell = open_drawer(&compositor);
     send_thread_ask(&mut rh, "t-1", THREAD, THREAD_ACT);
     let shown = wait_for_ask(&compositor);
@@ -509,6 +513,7 @@ fn allow_this_thread_on_a_waiting_ask_raises_fulcrums_ask_and_its_yes_lets_the_a
     assert!(rh.try_recv(Duration::from_millis(100)).is_none());
 
     click_rect(&compositor, allow, InputSource::Human);
+    restore_ask_wait(&compositor);
     let own = wait_for_ask_ready(&compositor);
     assert_eq!(own.id, "root-allowance");
     press_confirm_chord(&compositor, InputSource::Human);

@@ -3,9 +3,12 @@
 
 use crate::common;
 
-use std::io::{Read, Write};
+use std::{
+    io::{Read, Write},
+    time::Instant,
+};
 
-use common::Compositor;
+use common::{Compositor, WAIT};
 use crowbar_compositor::{
     FRAME_FOCUSED,
     data_device::{CLIENT_MIME_BYTES, SOURCE_MIME_TYPES},
@@ -19,6 +22,7 @@ use fulcrum_wire::{
         wl_data_offer, wl_data_source, wl_display, wl_pointer, wl_seat, wl_surface,
     },
 };
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 const BTN_LEFT: u32 = 0x110;
 pub(super) const DRAG_MIME: &str = "text/plain;charset=utf-8";
@@ -860,7 +864,6 @@ fn a_client_that_keeps_every_offer_is_offered_no_more_past_its_bound() {
 #[test]
 fn clipboard_history_is_bounded_text_and_lock_cancels_a_pending_source() {
     use common::control::Control;
-    use std::time::{Duration, Instant};
     let compositor = Compositor::start();
     let mut shell = Control::connect(&compositor);
     assert_eq!(shell.ask(r#"{"op":"clipboard_start"}"#), r#"{"reply":"ok"}"#);
@@ -887,7 +890,7 @@ fn clipboard_history_is_bounded_text_and_lock_cancels_a_pending_source() {
         drop(send);
     };
     copy(&mut app, b"earlier text");
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while !history(&mut shell).contains("earlier text") {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
@@ -917,7 +920,7 @@ fn clipboard_history_is_bounded_text_and_lock_cancels_a_pending_source() {
     app.roundtrip().unwrap();
     assert!(app.take_event(image, "send").is_none());
     copy(&mut app, b"after unlock");
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while !history(&mut shell).contains("after unlock") {
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
@@ -950,7 +953,15 @@ fn clearing_clipboard_history_cancels_a_pending_read_and_a_stalled_read_expires(
         if clear {
             assert_eq!(control.ask(r#"{"op":"clipboard_clear"}"#), r#"{"reply":"ok"}"#);
         } else {
-            std::thread::sleep(std::time::Duration::from_millis(2200));
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let mut writer = [PollFd::new(fd, PollFlags::empty())];
+                let _ = poll(&mut writer, Some(&Timespec { tv_sec: 1, tv_nsec: 0 }));
+                if writer[0].revents().contains(PollFlags::ERR) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "a stalled read never expired");
+            }
         }
         assert!(
             std::fs::File::from(fd.try_clone().unwrap())

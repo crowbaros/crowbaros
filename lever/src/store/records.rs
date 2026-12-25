@@ -214,6 +214,7 @@ pub(crate) enum DelegatePlan {
         access: DelegateAccess,
         continuation_key: Option<String>,
         session_id: Option<String>,
+        why: Option<&'static str>,
     },
     Parent {
         child: String,
@@ -221,11 +222,13 @@ pub(crate) enum DelegatePlan {
         mode: String,
         own_mode: String,
         session_id: Option<String>,
+        why: Option<&'static str>,
     },
     Waits {
         access: DelegateAccess,
         mode: String,
         allowed: bool,
+        why: Option<&'static str>,
     },
     Refused {
         access: DelegateAccess,
@@ -244,7 +247,21 @@ impl DelegatePlan {
     pub(crate) fn mode(&self) -> String {
         match self {
             Self::Parent { mode, .. } | Self::Waits { mode, .. } => mode.clone(),
-            Self::Limited { .. } | Self::Refused { .. } => LIMITED_ACCESS.id(),
+            Self::Limited { .. } => LIMITED_ACCESS.id(),
+            Self::Refused { .. } => String::new(),
+        }
+    }
+
+    pub(crate) fn why(&self) -> Option<&'static str> {
+        match self {
+            Self::Limited { why, .. } | Self::Parent { why, .. } | Self::Waits { why, .. } => *why,
+            Self::Refused { .. } => None,
+        }
+    }
+
+    pub(crate) fn explain(&mut self, reason: Option<&'static str>) {
+        if let Self::Limited { why, .. } | Self::Parent { why, .. } = self {
+            *why = reason;
         }
     }
 }

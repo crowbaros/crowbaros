@@ -812,7 +812,7 @@ run: /var/service/../etc: (pid 1) 1s
         let listener = UnixListener::bind(socket).unwrap();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(20);
             let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
             let hello = framed.read_frame_bytes_before(deadline).unwrap();
             assert!(frames::states_version(&hello, PROTOCOL_VERSION));

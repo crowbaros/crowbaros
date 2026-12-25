@@ -219,6 +219,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     END AS progress_turn,
                     (SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=t.id)
                         AS prompt_may_have_been_sent,
+                    t.ended_at IS NULL AND EXISTS (SELECT 1 FROM decided_tasks d WHERE d.task=t.id) AS resumed,
                     EXISTS (SELECT 1 FROM resumable_tasks r WHERE r.task=t.id) AS eligible_for_recovery,
                     CASE WHEN t.position=0 THEN (
                         SELECT json_object('revision',d.revision,'limited',json(CASE WHEN d.limited THEN 'true' ELSE 'false' END),
@@ -253,12 +254,18 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN t.state='failed' THEN (SELECT ct.failure FROM turns ct
                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
                     END AS turn_failure,
+                    EXISTS (SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
+                        AND ct.error_is_ours) AS error_is_ours,
                     coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode,
+                    t.why,
                     CASE WHEN EXISTS (SELECT 1 FROM waiting_tasks w WHERE w.task=t.id) THEN (
                         SELECT json_group_array(json_object('task',p.id,'position',p.position,'purpose',p.purpose,
                             'state',p.state) ORDER BY p.position)
                         FROM task_prerequisites d JOIN tasks p ON p.id=d.prerequisite WHERE d.task=t.id)
                     END AS waited_for";
+
+pub(in crate::store::threads) const CHILD_MODE: &str =
+    "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -339,6 +346,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             let last_start_failed: bool = r.get("last_start_failed")?;
             let explanation = crate::harness::task_failure::explanation(
                 reason.as_deref(),
+                r.get("error_is_ours")?,
                 failure.as_ref(),
                 retry
                     .as_ref()
@@ -359,6 +367,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     Ok(TaskSummary {
         access: limited_to(r)?,
         mode: r.get("mode")?,
+        why: r.get("why")?,
         changes: None,
         discussion: r
             .get::<_, Option<String>>("discussion")?
@@ -419,6 +428,7 @@ fn limited_to(row: &rusqlite::Row<'_>) -> rusqlite::Result<DelegateAccess> {
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
     Ok(TaskParent {
         access: limited_to(row)?,
+        mode: row.get("child_mode")?,
         thread: row.get("parent_thread")?,
         turn: row.get::<_, i64>("parent_turn")? as u64,
         group: row.get("group_id")?,
@@ -480,7 +490,7 @@ impl Store {
     pub(crate) fn delegate_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
         self.conn
             .query_row(
-                &format!("{DELEGATE_THREADS} SELECT * FROM delegates WHERE child_thread=?1"),
+                &format!("{DELEGATE_THREADS} SELECT *,{CHILD_MODE} FROM delegates WHERE child_thread=?1"),
                 [thread],
                 |row| Ok((task_parent(row)?, row.get("instance")?)),
             )
@@ -2586,6 +2596,13 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn choose_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
+        self.all_or_none("save the chosen mode", || {
+            self.set_thread_mode(thread_id, mode, now)?;
+            self.keep_chosen_mode(thread_id)
+        })
+    }
+
     pub(crate) fn set_mode_before_move(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
@@ -2882,6 +2899,7 @@ impl Store {
                         COALESCE(p.group_id,a.group_id) AS group_id,
                         COALESCE(p.task_id,a.id) AS task_id,
                         COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
+                        coalesce(t.mode,'') AS child_mode,
                         t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,

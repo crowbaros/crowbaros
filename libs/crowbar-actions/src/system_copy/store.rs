@@ -134,11 +134,19 @@ impl Drop for Lock {
 }
 
 fn lock_soon(folder: &File, making: OFlags) -> rustix::io::Result<Option<Lock>> {
+    lock_soon_with(folder, making, || std::thread::sleep(LOCK_PAUSE))
+}
+
+pub(super) fn lock_soon_with(
+    folder: &File,
+    making: OFlags,
+    mut pause: impl FnMut(),
+) -> rustix::io::Result<Option<Lock>> {
     for _ in 0..LOCK_TRIES {
         if let Some(lock) = lock(folder, making)? {
             return Ok(Some(lock));
         }
-        std::thread::sleep(LOCK_PAUSE);
+        pause();
     }
     Ok(None)
 }

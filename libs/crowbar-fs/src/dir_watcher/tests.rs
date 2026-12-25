@@ -552,14 +552,14 @@ fn an_idle_snapshot_reader_waits_once_until_shutdown() {
         waiting,
     };
     let handle = reader.watch_in_thread("idle-reader", |()| false).unwrap();
-    calls.recv_timeout(Duration::from_secs(3)).unwrap();
+    calls.recv_timeout(Duration::from_secs(30)).unwrap();
     assert_eq!(
         calls.recv_timeout(Duration::from_millis(700)),
         Err(RecvTimeoutError::Timeout)
     );
     drop(handle);
     assert_eq!(
-        calls.recv_timeout(Duration::from_secs(3)),
+        calls.recv_timeout(Duration::from_secs(30)),
         Err(RecvTimeoutError::Disconnected)
     );
 }

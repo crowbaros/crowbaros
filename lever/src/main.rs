@@ -5,8 +5,8 @@
 
 use crowbar_lever::mcp;
 use crowbar_lever::server::{
-    self, DEFAULT_CGROUP_DIR, DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT,
-    DEFAULT_WAKE_QUIET, Deadlines, Options,
+    self, DEFAULT_CGROUP_DIR, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Deadlines,
+    DiscoveryWaits, Options,
 };
 use crowbar_lever::terminal_pipe;
 use std::path::PathBuf;
@@ -21,6 +21,7 @@ const USAGE: &str = "usage: crowbar-lever \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
   [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>] [--start-again-ms <ms>] \
+  [--discovery-recheck-ms <ms>] [--export-foreground-ms <ms>] [--export-timeout-ms <ms>] [--export-retry-ms <ms>] \
   [--version-deadline-ms <ms>] [--stall-deadline-ms <ms>]";
 
 fn parse_options(args: &[String]) -> Option<Options> {
@@ -38,6 +39,10 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let mut stop_timeout = None;
     let mut wake_quiet = None;
     let mut discovery_debounce = None;
+    let mut discovery_recheck = None;
+    let mut export_foreground = None;
+    let mut export_timeout = None;
+    let mut export_retry = None;
     let mut discovery_timeout = None;
     let mut start_again_after = None;
     let mut version_deadline = None;
@@ -74,6 +79,18 @@ fn parse_options(args: &[String]) -> Option<Options> {
             "--discovery-debounce-ms" if discovery_debounce.is_none() => {
                 discovery_debounce = Some(Duration::from_millis(value.parse::<u64>().ok()?));
             }
+            "--discovery-recheck-ms" if discovery_recheck.is_none() => {
+                discovery_recheck = Some(Duration::from_millis(value.parse::<u64>().ok()?));
+            }
+            "--export-foreground-ms" if export_foreground.is_none() => {
+                export_foreground = Some(Duration::from_millis(value.parse::<u64>().ok()?));
+            }
+            "--export-timeout-ms" if export_timeout.is_none() => {
+                export_timeout = Some(Duration::from_millis(value.parse::<u64>().ok()?));
+            }
+            "--export-retry-ms" if export_retry.is_none() => {
+                export_retry = Some(Duration::from_millis(value.parse::<u64>().ok()?));
+            }
             "--discovery-timeout-ms" if discovery_timeout.is_none() => {
                 discovery_timeout = Some(Duration::from_millis(value.parse::<u64>().ok()?));
             }
@@ -104,7 +121,13 @@ fn parse_options(args: &[String]) -> Option<Options> {
         idle_timeout: idle_timeout.unwrap_or(DEFAULT_IDLE_TIMEOUT),
         stop_timeout: stop_timeout.unwrap_or(DEFAULT_STOP_TIMEOUT),
         wake_quiet: wake_quiet.unwrap_or(DEFAULT_WAKE_QUIET),
-        discovery_debounce: discovery_debounce.unwrap_or(DEFAULT_DISCOVERY_DEBOUNCE),
+        discovery_waits: DiscoveryWaits {
+            debounce: discovery_debounce.unwrap_or(DiscoveryWaits::DEFAULT.debounce),
+            recheck: discovery_recheck.unwrap_or(DiscoveryWaits::DEFAULT.recheck),
+            export_foreground: export_foreground.unwrap_or(DiscoveryWaits::DEFAULT.export_foreground),
+            export_timeout: export_timeout.unwrap_or(DiscoveryWaits::DEFAULT.export_timeout),
+            export_retry: export_retry.unwrap_or(DiscoveryWaits::DEFAULT.export_retry),
+        },
         discovery_timeout,
         start_again_after,
         peer_deadlines: Deadlines {
@@ -234,5 +257,42 @@ mod tests {
             ]))
             .is_none()
         );
+    }
+
+    #[test]
+    fn each_wait_of_discovery_can_be_set_once_and_is_the_shipped_one_otherwise() {
+        let parse = |extra: &[&str]| {
+            let named = ["--state", "--surface-socket", "--person-socket"].map(|flag| [flag, "/tmp/x"]);
+            let numbered = ["--shell-uid", "--person-uid"].map(|flag| [flag, "1000"]);
+            let args: Vec<String> = [named.as_flattened(), numbered.as_flattened(), extra]
+                .concat()
+                .into_iter()
+                .map(String::from)
+                .collect();
+            parse_options(&args).map(|options| {
+                let DiscoveryWaits {
+                    debounce,
+                    recheck,
+                    export_foreground,
+                    export_timeout,
+                    export_retry,
+                } = options.discovery_waits;
+                [debounce, recheck, export_foreground, export_timeout, export_retry].map(|wait| wait.as_millis())
+            })
+        };
+        assert_eq!(parse(&[]), Some([400, 5000, 500, 15000, 5000]));
+        let flags = [
+            "--discovery-debounce-ms",
+            "--discovery-recheck-ms",
+            "--export-foreground-ms",
+            "--export-timeout-ms",
+            "--export-retry-ms",
+        ];
+        for (at, flag) in flags.into_iter().enumerate() {
+            let mut expected = [400, 5000, 500, 15000, 5000];
+            expected[at] = 7;
+            assert_eq!(parse(&[flag, "7"]), Some(expected), "{flag}");
+            assert_eq!(parse(&[flag, "7", flag, "8"]), None, "{flag}");
+        }
     }
 }

@@ -1494,6 +1494,14 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn person_chose(&self, thread: &str, mode: &str) -> Result<bool, String> {
+        self.store.person_chose(thread, mode)
+    }
+
+    pub(super) fn fork_source(&self, thread: &str) -> Result<Option<String>, String> {
+        self.store.fork_source(thread)
+    }
+
     pub(super) fn is_fork(&self, thread: &str) -> bool {
         self.store.is_fork(thread).unwrap_or(true)
     }
@@ -1869,8 +1877,9 @@ impl<'a> Recorder<'a> {
         &self,
         target: &crate::store::ChangeTarget,
         result: &crate::project::history::Comparison,
+        compared_at: i64,
     ) -> Result<crowbar_protocol::lever::ChangeSummary, ProjectError> {
-        self.store.save_changes(target, result)
+        self.store.save_changes(target, result, compared_at)
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {
@@ -2109,8 +2118,8 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    pub(super) fn forget_side_choice(&mut self, side: &str) -> Result<(), String> {
-        self.store.forget_side_choice(side)
+    pub(super) fn keep_chosen_mode(&mut self, thread: &str) -> Result<(), String> {
+        self.store.keep_chosen_mode(thread)
     }
 
     pub(super) fn set_planning(&mut self, thread: &str, session: Option<&str>) -> Result<(), String> {
@@ -2375,6 +2384,12 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn turn_failure(&mut self, thread_id: &str, turn: u64, failure: &TurnFailure, log: &mut Log) {
         if let Err(err) = self.store.set_turn_failure(thread_id, turn, failure) {
+            self.lost_part(thread_id, turn, &err, log);
+        }
+    }
+
+    pub(super) fn error_is_ours(&mut self, thread_id: &str, turn: u64, log: &mut Log) {
+        if let Err(err) = self.store.mark_error_ours(thread_id, turn) {
             self.lost_part(thread_id, turn, &err, log);
         }
     }

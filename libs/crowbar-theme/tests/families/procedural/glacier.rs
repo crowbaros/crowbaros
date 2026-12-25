@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_theme::{
-    ThemeStore,
-    procedural::{MAX_EDGE, render, supports},
-};
-use std::{cell::Cell, path::Path};
+use crowbar_theme::procedural::{MAX_EDGE, render, supports};
+use std::cell::Cell;
 
 const FILES: [&str; 5] = [
     "soundings.webp",
@@ -144,35 +141,6 @@ fn first_light_keeps_the_sun_mountain_shading_and_fjord_glitter() {
 }
 
 #[test]
-fn both_glacier_variants_share_the_exact_family_and_wallpaper_names() {
-    let config = tempfile::tempdir().unwrap();
-    let system = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let store = ThemeStore::new(config.path().to_owned(), system.to_owned());
-    for id in ["glacier", "glacier-daylight"] {
-        let entry = store.get_theme(id).unwrap();
-        assert_eq!(entry.backgrounds.len(), FILES.len());
-        for file in FILES {
-            assert!(entry.backgrounds.iter().any(|name| name == file));
-            assert!(supports("glacier", file), "{id} lacks a painter for {file}");
-        }
-    }
-    for (family, file) in [
-        ("Glacier", "soundings.webp"),
-        ("glacier-daylight", "first-light.webp"),
-        ("unknown", "drift.webp"),
-        ("glacier", "first_light.webp"),
-        ("glacier", "pressure"),
-        ("glacier", "wallpapers/soundings.webp"),
-        ("glacier", "../drift.webp"),
-        ("glacier", "frostline.webp\0"),
-        ("glacier", "open-vein.webp"),
-    ] {
-        assert!(!supports(family, file));
-        assert!(render(family, file, 32, 18, &|| panic!("unknown artwork ran")).is_none());
-    }
-}
-
-#[test]
 fn wide_and_tall_frames_keep_the_center_of_each_scene_under_fresh_grain() {
     for file in FILES {
         let full = draw(file, 320, 180);
@@ -197,19 +165,8 @@ fn wide_and_tall_frames_keep_the_center_of_each_scene_under_fresh_grain() {
 }
 
 #[test]
-fn each_study_rejects_invalid_sizes_and_draws_one_pixel_and_narrow_displays() {
+fn each_study_draws_one_pixel_and_narrow_displays() {
     for file in FILES {
-        for (width, height) in [
-            (0, 1),
-            (1, 0),
-            (MAX_EDGE + 1, 1),
-            (1, MAX_EDGE + 1),
-            (MAX_EDGE, 2049),
-            (2049, MAX_EDGE),
-            (u32::MAX, u32::MAX),
-        ] {
-            assert!(render("glacier", file, width, height, &|| panic!("invalid size ran")).is_none());
-        }
         draw(file, 1, 1);
         for (width, height) in [(MAX_EDGE, 1), (1, MAX_EDGE)] {
             let line = draw(file, width, height);

@@ -166,8 +166,8 @@ impl LauncherClient {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::{io::Read, os::unix::net::UnixListener, time::Duration};
+    use super::{super::feed::PATIENCE, *};
+    use std::{io::Read, os::unix::net::UnixListener};
 
     #[test]
     fn a_watch_change_while_opening_the_switcher_socket_sends_no_request_to_the_new_launcher() {
@@ -196,16 +196,16 @@ mod tests {
                 let active = same_watch.replace(false);
                 if active {
                     ready.send(()).unwrap();
-                    resume.recv_timeout(Duration::from_secs(3)).unwrap();
+                    resume.recv_timeout(PATIENCE).unwrap();
                 }
                 active
             })
         });
-        paused.recv_timeout(Duration::from_secs(3)).unwrap();
+        paused.recv_timeout(PATIENCE).unwrap();
         let service = UnixListener::bind(&path).unwrap();
         restart.send(()).unwrap();
         let (mut socket, _) = service.accept().unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        socket.set_read_timeout(Some(PATIENCE)).unwrap();
         assert_eq!(socket.read(&mut [0]).unwrap(), 0);
         assert!(worker.join().unwrap().is_err());
     }
@@ -242,7 +242,7 @@ mod tests {
         let work = start(&pending);
         let work = std::thread::spawn(move || work(&|| true));
         let (mut socket, _) = service.accept().unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        socket.set_read_timeout(Some(PATIENCE)).unwrap();
         let line =
             crowbar_ipc::line::read_request_line(&mut socket, crowbar_protocol::launcher::MAX_SHELL_REQUEST_BYTES)
                 .unwrap();

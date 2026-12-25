@@ -577,6 +577,16 @@ mod tests {
         )
     }
 
+    fn wait_for_input(tty: &File) {
+        let mut fds = [PollFd::new(tty, PollFlags::IN)];
+        let timeout = rustix::event::Timespec { tv_sec: 20, tv_nsec: 0 };
+        assert_eq!(
+            poll(&mut fds, Some(&timeout)).unwrap(),
+            1,
+            "what was typed never arrived"
+        );
+    }
+
     /// Everything the terminal has shown so far.
     fn shown(master: &File) -> String {
         let mut out = Vec::new();
@@ -714,7 +724,7 @@ mod tests {
         let (master, tty) = pty();
         let terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
         (&master).write_all(b"half-a-pass").unwrap();
-        std::thread::sleep(Duration::from_millis(100));
+        wait_for_input(&tty);
         drop(terminal);
         let mut fds = [PollFd::new(&tty, PollFlags::IN)];
         let timeout = rustix::event::Timespec {
@@ -777,7 +787,7 @@ mod tests {
         let mut terminal = PasswordTerminal::on(tty.try_clone().unwrap()).unwrap();
         (&master).write_all(b"\x03").unwrap();
         (&helper).write_all(b"x").unwrap();
-        std::thread::sleep(Duration::from_millis(100));
+        wait_for_input(terminal.tty());
         assert_eq!(terminal.wait_for(helper_end.as_fd()), Waited::Cancelled);
         drop(terminal);
 

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use super::Compositor;
+use super::{Compositor, WAIT};
 
 /// The frame that states the version these tests speak.
 pub(crate) const VERSION: &str = r#"{"version":1}"#;
@@ -42,7 +42,7 @@ impl Control {
     /// The channel at `path`, with nothing said yet.
     pub(crate) fn silent(path: &Path) -> Control {
         let stream = UnixStream::connect(path).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
         Control { stream }
     }
 
@@ -91,7 +91,7 @@ impl Control {
     pub(crate) fn frame_within(&mut self, wait: Duration) -> Option<String> {
         self.stream.set_read_timeout(Some(wait)).unwrap();
         let frame = self.frame();
-        self.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        self.stream.set_read_timeout(Some(WAIT)).unwrap();
         frame
     }
 
