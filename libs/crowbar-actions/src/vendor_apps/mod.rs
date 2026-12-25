@@ -446,9 +446,9 @@ pub trait VendorAppsPort {
     fn packages_added(&self, name: &str) -> Vec<String>;
 
     /// Drops from what is noted for every app the `chosen` packages, which
-    /// were just installed by name, and each that is no longer installed. A
-    /// package the person installed by name is then theirs, and stays when the
-    /// app goes.
+    /// were just installed by name, with or without a version, and each that is
+    /// no longer installed. A package the person installed by name is then
+    /// theirs, and stays when the app goes.
     fn settle_packages(&self, chosen: &[String]) -> Result<(), ActionError>;
 
     /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.

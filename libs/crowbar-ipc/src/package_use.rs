@@ -72,6 +72,16 @@ pub fn split_package(identifier: &str) -> Option<(&str, &str)> {
         .filter(|(name, version)| is_valid_xbps_package_name(name) && !version.is_empty())
 }
 
+/// The name in `<name>-<version>_<revision>`, or `None` when `asked` does not
+/// end in a version. A package's own name can end the same way, as
+/// `nss-x86_64` does, so look for a package named `asked` first.
+pub fn without_version(asked: &str) -> Option<&str> {
+    let (name, version) = split_package(asked)?;
+    let (version, revision) = version.rsplit_once('_')?;
+    let is_version = !version.is_empty() && !revision.is_empty() && revision.bytes().all(|b| b.is_ascii_digit());
+    is_version.then_some(name)
+}
+
 /// The files an installed package holds, and the names a use of it goes by.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PackageFiles {
@@ -501,6 +511,23 @@ mod tests {
         );
         for other in ["", "tree", "tree-", "-1_1", "../x-1_1"] {
             assert_eq!(split_package(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_name_asked_for_loses_its_version_only_when_it_ends_in_one() {
+        assert_eq!(without_version("nss-3.1_1"), Some("nss"));
+        assert_eq!(without_version("nvidia-libs-32bit-1_12"), Some("nvidia-libs-32bit"));
+        for other in [
+            "nss",
+            "nvidia-libs-32bit",
+            "nss-3.1",
+            "nss-3.1_",
+            "nss-_1",
+            "nss-3.1_a",
+            "-3.1_1",
+        ] {
+            assert_eq!(without_version(other), None, "{other}");
         }
     }
 

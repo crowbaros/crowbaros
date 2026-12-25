@@ -891,29 +891,33 @@ fn a_package_the_person_removes_by_name_and_installs_again_stays_when_the_app_go
 #[test]
 fn a_package_an_app_brought_stays_when_the_app_goes_once_the_person_installs_it_by_name() {
     let there = "ERROR: Package \\`nss' already installed.";
-    for as_a_job in [false, true] {
+    let both = json!({"needy": ["nspr", "nss"], "other": ["nss"]});
+    let without = json!({"needy": ["nspr"]});
+    let cases = [("nss", &without), ("nss-3_1", &without), ("nss-x86_64", &both)];
+    for ((asked, left), as_a_job) in cases.into_iter().flat_map(|case| [(case, false), (case, true)]) {
         let machine = installed_with_what_it_needs("");
+        machine.installed(&format!("{WITH_BOTH}ii nss-x86_64-1_1 Other\n"));
         machine.program("xbps-install", &format!("echo \"{there}\" >&2"));
         let note = app_file(&machine, ".packages.json");
-        fs::write(&note, r#"{"needy": ["nspr", "nss"], "other": ["nss"]}"#).unwrap();
-        let (_asked, answer) = answers(&machine);
+        fs::write(&note, both.to_string()).unwrap();
+        let (_acts, answer) = answers(&machine);
         let installs = |replies: Vec<RootReply>| {
             answer.send(replies).unwrap();
             if as_a_job {
-                let packages = vec!["nss".to_string()];
+                let packages = vec![asked.to_string()];
                 let child = start(&machine, &JobRequest::InstallPackages { packages });
                 finish(&machine, child).outcome == AppOutcome::Done
             } else {
-                machine.run(&["software", "install", "nss"]).status.success()
+                machine.run(&["software", "install", asked]).status.success()
             }
         };
         assert!(!installs(a_no()));
-        assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"], "other": ["nss"]}));
-        let result = json!({"action": "install", "packages": ["nss"], "exit_code": 0});
+        assert_eq!(added(&machine), both);
+        let result = json!({"action": "install", "packages": [asked], "exit_code": 0});
         assert!(installs(vec![RootReply::Running, RootReply::Ok { result }]));
-        assert_eq!(added(&machine), json!({"needy": ["nspr"]}), "{as_a_job}");
+        assert_eq!(added(&machine), *left, "{asked} {as_a_job}");
         let shown = machine.json(&["vendor-apps", "show", "needy", "--json"]);
-        assert_eq!(shown["removes_packages"], json!(["nspr"]), "{as_a_job}");
+        assert_eq!(shown["removes_packages"], left["needy"], "{asked} {as_a_job}");
     }
 }
 

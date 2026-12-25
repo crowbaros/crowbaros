@@ -939,9 +939,9 @@ person installs later is theirs, and so is one they install while the ask waits.
 Once the act is over, however it ended, only those that are installed stay in it.
 After `software remove`, those that went leave every app's line, so one that the
 person installs again is theirs. So is one that an app brought and the person then
-installs by name with `software install`: it leaves every app's line too. A package
-removed with XBPS itself leaves the lines at the next of these acts, and one
-installed again before that still counts as the app's.
+installs by name with `software install`, as `nss` or as `nss-3.1_1`: it leaves
+every app's line too. A package removed with XBPS itself leaves the lines at the
+next of these acts, and one installed again before that still counts as the app's.
 
 Removing the app removes the packages in its line, in the same ask as its
 `[[root.remove]]` commands, but for each one that

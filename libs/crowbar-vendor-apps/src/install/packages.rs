@@ -7,6 +7,7 @@ use crate::journal;
 use crate::store::AddedPackages;
 use crowbar_actions::error::ActionError;
 use crowbar_actions::software::{self, installed_versions};
+use crowbar_ipc::package_use::without_version;
 
 pub(super) fn note(cx: &Context, app: &str, of: For, packages: &[String]) -> Result<(), ActionError> {
     let there = installed_versions()?;
@@ -42,14 +43,18 @@ pub(crate) fn settle_all(cx: &Context, chosen: &[String]) -> Result<(), ActionEr
     if cx.home.added_packages().map_err(ActionError::io)?.is_empty() {
         return Ok(());
     }
+    let there = installed_versions();
+    let is_there = |name: &str| there.as_ref().is_ok_and(|there| there.contains_key(name));
+    let named = |asked| without_version(asked).filter(|_| !is_there(asked)).unwrap_or(asked);
+    let chosen: BTreeSet<&str> = chosen.iter().map(|asked| named(asked)).collect();
     let left = cx.home.change_added_packages(|_, added| {
         for line in added.values_mut() {
-            line.retain(|name| !chosen.contains(name));
+            line.retain(|name| !chosen.contains(name.as_str()));
         }
         Ok(())
     });
     left.map_err(ActionError::io)?;
-    settle(cx, &[], &installed_versions()?).map_err(ActionError::io)
+    settle(cx, &[], &there?).map_err(ActionError::io)
 }
 
 pub(super) fn noted_or_claimed(cx: &Context) -> Result<BTreeSet<String>, String> {
