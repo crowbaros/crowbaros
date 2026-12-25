@@ -6,7 +6,7 @@ const STILL_WAITS: &str = "Your answer to the parent still waits for the person"
 const ITS_ANSWER_WAITS: &str = "The answer to this task waits for the person";
 
 impl Working {
-    fn read_first(&self, children: &[&str]) -> String {
+    pub(super) fn read_first(&self, children: &[&str]) -> String {
         let unread = children.iter().map(|child| self.task_id(child));
         let unread = unread.collect::<Vec<_>>().join(", ");
         format!(
@@ -14,16 +14,16 @@ impl Working {
         )
     }
 
-    fn task_id(&self, child: &str) -> String {
+    pub(super) fn task_id(&self, child: &str) -> String {
         self.text("SELECT id FROM tasks WHERE child_thread=?1", child)
     }
 
-    fn breaks_off(&mut self, thread: &str, turn: u64) -> Vec<Value> {
+    pub(super) fn breaks_off(&mut self, thread: &str, turn: u64) -> Vec<Value> {
         self.pair.harness.mark_exited(thread);
         self.rows_until(|working| working.turn_state(thread, turn) != "working" && working.task_of(thread) != "working")
     }
 
-    fn reads(&mut self, reader: &str, child: &str) -> (Value, Vec<Value>) {
+    pub(super) fn reads(&mut self, reader: &str, child: &str) -> (Value, Vec<Value>) {
         let task = self.task_id(child);
         let session = self.turn_to(reader);
         let call = tool(&self.pair, &session, "task_result", json!({"task":task}));
@@ -45,7 +45,7 @@ impl Working {
         (result(&reply.unwrap()), rows)
     }
 
-    fn heard(&self, thread: &str) -> String {
+    pub(super) fn heard(&self, thread: &str) -> String {
         let calls = self.pair.harness.calls();
         let said = calls.iter().filter_map(|call| match call {
             RecordedCall::Steer { thread_id, text, .. } if thread_id == thread => Some(text.as_str()),
@@ -54,7 +54,7 @@ impl Working {
         said.collect()
     }
 
-    fn listed_as_waiting(&mut self) -> Vec<String> {
+    pub(super) fn listed_as_waiting(&mut self) -> Vec<String> {
         let list = by_person(&mut self.pair, &json!({"op":"list"}));
         let watch = by_person(&mut self.pair, &json!({"op":"watch"}));
         let threads = list["threads"].as_array().unwrap().iter();
@@ -77,7 +77,7 @@ impl Working {
         })
     }
 
-    fn brings_up(&mut self, parent: &str, child: &str) -> Value {
+    pub(super) fn brings_up(&mut self, parent: &str, child: &str) -> Value {
         let row = self.row_of(parent, child);
         let recover = json!({"op":"recover-tasks","thread":parent,"group":row["group"],
             "revision":row["recovery"]["revision"],"action":{"kind":"return-results"}});

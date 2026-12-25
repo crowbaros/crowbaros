@@ -1151,7 +1151,7 @@ fn check_stop(tree: &Tree, task: &str, group: Option<bool>) {
                 tree.store.cancel_waiting(task, 26).unwrap();
                 let after = tree.rows();
                 assert_eq!(after[task].stopped.as_deref(), Some("task"));
-                for (id, was) in before.iter().filter(|(id, was)| was.group != row.group || was.began()) {
+                for (id, was) in before.iter().filter(|(_, was)| was.group != row.group || was.began()) {
                     assert_eq!((&after[id].state, &after[id].stopped), (&was.state, &was.stopped));
                 }
                 return;

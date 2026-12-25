@@ -537,3 +537,136 @@ fn the_terminal_shows_each_level_and_says_what_goes_along_with_a_delegate() {
     std::fs::write(dir.0.join("release-1"), "").unwrap();
     ended(&mut peer, &parent, &first, "done");
 }
+
+fn in_order(key: &str, briefs: &[&str], after: &[&[u32]]) -> Value {
+    let mut request = give(key, briefs);
+    request["arguments"]["report"] = json!("group");
+    let assignments = request["arguments"]["assignments"].as_array_mut().unwrap();
+    for ((assignment, brief), after) in assignments.iter_mut().zip(briefs).zip(after) {
+        assignment["purpose"] = json!(brief);
+        assignment["after"] = json!(after);
+    }
+    request
+}
+
+fn work(dir: &Path, part: usize) {
+    wait_until("the part to be at work", || dir.join(format!("ready-{part}")).exists());
+    std::fs::write(dir.join(format!("release-{part}")), "").unwrap();
+}
+
+fn return_results(peer: &mut UnixStream, parent: &str) {
+    let held = rows(peer, parent)[0].clone();
+    let bring = json!({"op":"recover-tasks","thread":parent,"group":held["group"],
+        "revision":held["recovery"]["revision"],"action":{"kind":"return-results"}});
+    let reply = call(peer, bring);
+    assert_eq!(reply["reply"], "ok", "{reply} {held}");
+}
+
+#[test]
+fn an_order_under_a_delegate_goes_on_after_a_restart_and_each_level_answers_once() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("sums-up"), "").unwrap();
+    let (mut lever, mut peer, parent) = delegate_parent(&dir.0);
+    let order = in_order("order", &["part 1", "part 2", "part 3"], &[&[], &[], &[1, 2]]);
+    plan(&dir.0, "order", json!({"calls":[order]}));
+    let first = starts(&mut peer, &parent, "top", &["Follow plan order"]).remove(0);
+    wait_until("the delegate to wait for its order", || {
+        row(&mut peer, &parent, &first)["delegates"] == json!({"working":2,"starting":1,"awaited":true})
+    });
+    let db = rusqlite::Connection::open(lever.database()).unwrap();
+    crate::common::refuse_writes(
+        &db,
+        "UPDATE OF state ON tasks WHEN OLD.state='starting' AND NEW.state='working'",
+    );
+    for part in [2, 1] {
+        work(&dir.0, part);
+        wait_until("a part to end", || rows(&mut peer, &first)[part - 1]["state"] == "done");
+    }
+    let terminal = promotion::terminal(&dir.0, &lever);
+    let (ok, listed) = terminal(&["tasks", &parent], "");
+    assert!(ok && listed.contains("Waiting for 1 task to start"), "{listed}");
+    let (ok, listed) = terminal(&["tasks", &first], "");
+    assert!(ok && listed.contains("waiting to start · Ready to start"), "{listed}");
+    drop(peer);
+    lever.kill_and_wait();
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    work(&dir.0, 3);
+    wait_until("the last part to end", || rows(&mut peer, &first)[2]["state"] == "done");
+    assert_eq!(turns(&mut peer, &first).len(), 1, "nobody decided about its results");
+    let waits = row(&mut peer, &parent, &first);
+    assert_eq!((&waits["state"], &waits["waiting"]), (&json!("working"), &json!(true)));
+    let parts: Vec<_> = rows(&mut peer, &first)
+        .iter()
+        .map(|row| row["child"]["thread"].as_str().unwrap().to_owned())
+        .collect();
+    return_results(&mut peer, &first);
+    let answer = answered(&mut peer, &first, 2);
+    let each: Vec<_> = (1..=3)
+        .map(|part| format!("Finding {part} ({} turn 1)", parts[part - 1]))
+        .collect();
+    assert_eq!(answer, each.join("\n"));
+    ended(&mut peer, &parent, &first, "done");
+    assert_eq!(
+        turns(&mut peer, &parent).len(),
+        1,
+        "nobody decided about this one either"
+    );
+    return_results(&mut peer, &parent);
+    assert_eq!(answered(&mut peer, &parent, 2), format!("{answer} ({first} turn 2)"));
+    assert_eq!(
+        (turns(&mut peer, &first).len(), turns(&mut peer, &parent).len()),
+        (2, 2)
+    );
+}
+
+#[test]
+fn orders_at_two_levels_share_the_places_of_the_branch_and_start_when_all_are_taken() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("sums-up"), "").unwrap();
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    limits(&mut peer, 3, 4);
+    let calls = json!([
+        in_order("order", &["part 1", "part 2"], &[&[], &[1]]),
+        {"name":"delegate_targets","arguments":{}},
+        give("more", &["part 9"])
+    ]);
+    plan(&dir.0, "first", json!({"calls":calls}));
+    let mut request = in_order("top", &["Follow plan first", "part 3"], &[&[], &[1]])["arguments"].clone();
+    request["op"] = json!("delegate");
+    request["thread"] = json!(parent);
+    request["turn"] = json!(1);
+    let receipt = call(&mut peer, request);
+    let [first, last] = [0, 1].map(|n| receipt["tasks"][n].clone());
+    assert_eq!(last["after"], json!([first["task"]]), "{receipt}");
+    let first = first["child"].as_str().unwrap();
+    let said: Value = serde_json::from_str(&answered(&mut peer, first, 1)).unwrap();
+    assert_eq!(
+        said["replies"][1]["capacity"],
+        json!({"limit":3,"active":2,"available":0,"branch":{"limit":4,"active":4},"level":1,"levels":3})
+    );
+    let full = "Lever Settings allow 4 delegates at once under one thread, and 4 are working or waiting to start.";
+    assert!(said["replies"][2]["error"].as_str().unwrap().contains(full), "{said}");
+    for part in [1, 2] {
+        assert!(!dir.0.join("ready-3").exists(), "the first task is not done yet");
+        work(&dir.0, part);
+    }
+    let answer = answered(&mut peer, first, 2);
+    assert!(
+        answer.starts_with("Finding 1 (") && answer.contains("\nFinding 2 ("),
+        "{answer}"
+    );
+    work(&dir.0, 3);
+    let report = answered(&mut peer, &parent, 2);
+    let parts: Vec<_> = report.lines().collect();
+    assert!(
+        parts[0].starts_with("Finding 1 (") && parts[1].ends_with(&format!("({first} turn 2)")),
+        "{report}"
+    );
+    assert!(parts[2].starts_with("Finding 3 ("), "{report}");
+    let guides = std::fs::read_to_string(dir.0.join("guides")).unwrap();
+    let before: Vec<Value> = serde_json::from_str(guides.lines().last().unwrap()).unwrap();
+    assert_eq!(before[0]["answer"], answer, "{guides}");
+}

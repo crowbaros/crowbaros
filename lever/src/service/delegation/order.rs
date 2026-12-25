@@ -140,7 +140,7 @@ impl Service {
         };
         if record.group_stop_pending(group)
             || meta.has_pending_move()
-            || self.session_change_pending(parent)
+            || self.giver_changes(parent)
             || self.turn_starting(parent)
             || !live_session(self, parent, &meta)
             || self.access_unconfirmed(parent, &meta)?
