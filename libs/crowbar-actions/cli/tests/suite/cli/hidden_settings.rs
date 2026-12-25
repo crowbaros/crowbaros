@@ -163,6 +163,7 @@ fn settings_actions() -> Vec<(ActionId, Value)> {
                 | ActionId::VendorAppsDiscard => {
                     json!({"name": "example"})
                 }
+                ActionId::VendorAppsAddWebsite => json!({"address": "example.org"}),
                 ActionId::VendorAppsSave => json!({"name": "example", "toml": ""}),
                 _ => json!({}),
             };

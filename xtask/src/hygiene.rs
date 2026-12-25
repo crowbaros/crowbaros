@@ -523,6 +523,31 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["libs/crowbar-actions"],
     },
     OutsideInterface {
+        name: "chromium",
+        spelled_by: &[],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
+        name: "google-chrome",
+        spelled_by: &[],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
+        name: "brave-browser",
+        spelled_by: &[],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
+        name: "microsoft-edge",
+        spelled_by: &[],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
+        name: "vivaldi-stable",
+        spelled_by: &[],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
         name: "xdg-open",
         spelled_by: &[],
         started_by: &["apps/files"],

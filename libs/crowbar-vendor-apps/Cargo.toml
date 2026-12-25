@@ -13,10 +13,11 @@ path = "src/lib.rs"
 [dependencies]
 # Reads an AppImage's squashfs in this process, so nothing in it runs at install.
 backhand = { workspace = true, features = ["zstd", "xz"] }
-crowbar-actions = { path = "../crowbar-actions" }
+crowbar-actions = { path = "../crowbar-actions", features = ["icons"] }
 crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
 flate2 = { workspace = true }
+image = { workspace = true, features = ["png", "ico"] }
 libc = { workspace = true }
 # Decodes .deb data.tar.xz (reuses liblzma already built by backhand).
 liblzma = { workspace = true }
@@ -27,6 +28,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 ureq = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

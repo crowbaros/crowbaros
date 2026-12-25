@@ -128,6 +128,13 @@ impl VendorAppsPort for Vendors {
     ) -> Result<VendorAppInstallResult, ActionError> {
         Self::none()
     }
+    fn add_website(
+        &self,
+        _: &VendorAppsAddWebsiteArgs,
+        _: OnProgress<'_>,
+    ) -> Result<VendorAppInstallResult, ActionError> {
+        Self::none()
+    }
     fn remove(
         &self,
         _: &Path,

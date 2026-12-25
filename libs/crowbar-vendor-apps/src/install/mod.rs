@@ -9,6 +9,7 @@ mod packages;
 mod planned;
 mod query;
 mod side_by_side;
+mod web;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,6 +34,7 @@ pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
 pub(crate) use packages::settle_all as settle_packages;
 pub(crate) use planned::plan_updates;
 pub(crate) use query::{discard_recipe, is_installed, list_apps, save_recipe, show_app};
+pub(crate) use web::{add_website, known};
 
 pub(crate) struct Context {
     pub(crate) home: Home,
@@ -76,7 +78,7 @@ pub(super) fn other_apps(cx: &Context, app: &str) -> Result<Vec<Other>, String> 
     let with_recipe = |(name, record): (String, Record)| {
         let found = cx.places.find(&name)?;
         Ok(Other {
-            recipe: found.map(|found| found.entry.download().clone()),
+            recipe: found.and_then(|found| found.entry.download().cloned()),
             name,
             record,
         })
@@ -116,6 +118,7 @@ pub(super) fn refuse_systems_root() -> Result<(), ActionError> {
 
 pub(super) fn record_version(cx: &Context, name: &str, record: Option<&Record>) -> (Option<String>, Option<String>) {
     match record {
+        Some(rec) if rec.web.is_some() => (None, None),
         Some(rec) => match reported_version(cx, name, rec) {
             Ok(v) => (Some(v), None),
             Err(e) => (None, Some(e)),
@@ -317,7 +320,7 @@ fn run_unmet_root_acts(
     tag: &str,
     out: &Output<'_>,
 ) -> Result<AsRoot, ActionError> {
-    let recipe = found.entry.download();
+    let recipe = found.download().map_err(ActionError::invalid_input)?;
     let missing = unmet_packages(recipe, out);
     let acts = recipe
         .install_root_acts(tag, |name| !missing.iter().any(|package| package == name))
@@ -398,7 +401,7 @@ pub(super) fn run_root_acts(
 /// launcher entry could not hold safely: its `Exec` line names the AppImage,
 /// or the program an unpacked app's entry starts, by its full path.
 pub(super) fn check_home(cx: &Context, found: &Found) -> Result<(), String> {
-    let recipe = found.entry.download();
+    let recipe = found.download()?;
     if recipe.format == Format::Appimage {
         desktop_entry::exec_argument(&kept_appimage(cx, &found.name))?;
     }
@@ -417,7 +420,7 @@ const START_PROGRAMS: &str = "/usr/local/lib/crowbaros/start";
 /// The program an unpacked app's launcher entry starts, where it is kept:
 /// the `[start]` script where the recipe has one, or the vendor's own.
 pub(super) fn kept_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
-    match &found.entry.download().start {
+    match &found.download()?.start {
         Some(_) => Ok(cx.home.app(&found.name).join(START_FILE)),
         None => vendor_program(cx, found),
     }
@@ -475,7 +478,7 @@ exec "{program}" "$@"
 
 /// The vendor's program the recipe's `version` names, where the app keeps it.
 fn vendor_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
-    let recipe = found.entry.download();
+    let recipe = found.download()?;
     let program = &recipe.version[0];
     let links = recipe.links_for(cx.arch);
     let target = links

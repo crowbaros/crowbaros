@@ -64,8 +64,8 @@ use crate::time_format::{self, TimeFormatChoice, TimeFormatGetArgs, TimeFormatPa
 use crate::time_zone::{self, ClockStatusArgs, TimeZoneGetArgs, TimeZoneListArgs, TimeZonePaths, TimeZoneSetArgs};
 use crate::transfer::{self, TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
-    VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsDiscardArgs, VendorAppsInstallArgs, VendorAppsListArgs,
-    VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs, VendorAppsUpdateArgs,
+    VendorAppSaveArgs, VendorAppsAddWebsiteArgs, VendorAppsCheckArgs, VendorAppsDiscardArgs, VendorAppsInstallArgs,
+    VendorAppsListArgs, VendorAppsPort, VendorAppsRemoveArgs, VendorAppsShowArgs, VendorAppsUpdateArgs,
 };
 use crate::viewer::{
     self, CompareArgs, FrameArgs, InfoArgs, JumpArgs, OpenArgs, PageArgs, Presentation, Read, TextArgs,
@@ -1226,6 +1226,13 @@ pub fn run_json_streaming_in(
             let result = ctx
                 .vendor_apps
                 .install(ctx.root_helper_socket, &parsed, &text_alone(on_output))?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::VendorAppsAddWebsite => {
+            let parsed: VendorAppsAddWebsiteArgs = serde_json::from_value(args).map_err(|e| {
+                ActionError::invalid_input(format!("Invalid arguments for vendor-apps add-website: {e}"))
+            })?;
+            let result = ctx.vendor_apps.add_website(&parsed, &text_alone(on_output))?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsRemove => {

@@ -10,7 +10,9 @@ use crate::store::Record;
 use crate::{checksum, fetch, journal, leftovers, origin};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, INSTALL_RECORD};
-use crowbar_actions::vendor_apps::recipe::{App, Entry, Found, Recipe, RecipeFile, Removal, check_keeps, check_name};
+use crowbar_actions::vendor_apps::recipe::{
+    App, Entry, Found, Recipe, RecipeFile, Removal, Source, check_keeps, check_name,
+};
 use crowbar_actions::vendor_apps::{
     CheckedRelease, VendorAppDetails, VendorAppDiscardResult, VendorAppKeeps, VendorAppList, VendorAppRelease,
     VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary, VendorAppsShowArgs,
@@ -46,16 +48,19 @@ fn listed(cx: &Context, known: Vec<CatalogApp>, installed: &BTreeMap<String, Rec
                     name: name.clone(),
                     title: app.name.clone(),
                     description: description.clone(),
+                    kind: found.entry.source.kind(),
                     group: app.group,
                     maker: app.maker.clone(),
-                    format: Some(recipe.format.as_str().to_string()),
-                    updates_itself: Some(recipe.updates_itself),
-                    needs_root: recipe.needs_root() || record.is_some_and(|r| !r.root_remove.is_empty()),
+                    format: recipe.map(|r| r.format.as_str().to_string()),
+                    updates_itself: recipe.map(|r| r.updates_itself),
+                    needs_root: recipe.is_some_and(Recipe::needs_root)
+                        || record.is_some_and(|r| !r.root_remove.is_empty()),
                     source: if found.mine { "person" } else { "shipped" }.to_string(),
                     replaces_shipped: found.replaces.is_some(),
                     recipe_path: Some(found.path.display().to_string()),
-                    origin: Some(recipe.origin_summary()),
-                    entry: launcher_entry(&name, Some(recipe), record),
+                    origin: Some(origin_of(&found.entry)),
+                    address: address_of(&found.entry),
+                    entry: launcher_entry(&name, Some(&found.entry), record),
                     installed: record.is_some(),
                     version,
                     version_error,
@@ -67,6 +72,7 @@ fn listed(cx: &Context, known: Vec<CatalogApp>, installed: &BTreeMap<String, Rec
                     name: name.clone(),
                     title: App::named_for(&name).name,
                     description: String::new(),
+                    kind: rec.kind(),
                     group: None,
                     maker: None,
                     format: None,
@@ -76,6 +82,7 @@ fn listed(cx: &Context, known: Vec<CatalogApp>, installed: &BTreeMap<String, Rec
                     replaces_shipped: file.as_ref().is_some_and(|f| f.replaces.is_some()),
                     recipe_path: file.map(|f| f.path.display().to_string()),
                     origin: Some(rec.origin.clone()),
+                    address: rec.web.clone(),
                     entry: launcher_entry(&name, None, record),
                     installed: true,
                     version,
@@ -93,10 +100,23 @@ fn source_with_no_recipe(file: Option<&RecipeFile>) -> String {
     if file.is_some() { "refused" } else { "missing" }.to_string()
 }
 
-fn launcher_entry(name: &str, recipe: Option<&Recipe>, record: Option<&Record>) -> Option<String> {
-    let has = match record {
-        Some(record) => !record.desktop.is_empty(),
-        None => recipe.is_some_and(Recipe::has_launcher_entry),
+fn origin_of(entry: &Entry) -> String {
+    match &entry.source {
+        Source::Download(recipe) => recipe.origin_summary(),
+        Source::Web(web) => web.host(),
+    }
+}
+
+fn address_of(entry: &Entry) -> Option<String> {
+    entry.web().map(|web| web.address.clone())
+}
+
+fn launcher_entry(name: &str, entry: Option<&Entry>, record: Option<&Record>) -> Option<String> {
+    let has = match (record, entry.map(|entry| &entry.source)) {
+        (Some(record), _) => !record.desktop.is_empty(),
+        (None, Some(Source::Download(recipe))) => recipe.has_launcher_entry(),
+        (None, Some(Source::Web(_))) => true,
+        (None, None) => false,
     };
     has.then(|| format!("{name}.desktop"))
 }
@@ -148,15 +168,20 @@ pub(crate) fn show_app(
             let Entry { description, app, .. } = f.entry.clone();
             let recipe = f.entry.download();
             let recorded = record.as_ref().and_then(|r| r.removal.as_ref());
-            let removal = removal_now(recorded, Some(recipe));
-            let (root_packages, root_install, root_remove) = match &recipe.root {
+            let removal = removal_now(recorded, recipe);
+            let (root_packages, root_install, root_remove) = match recipe.and_then(|r| r.root.as_ref()) {
                 Some(r) => (r.packages.clone(), r.install.clone(), r.remove.clone()),
                 None => Default::default(),
             };
             let root_remove = record.as_ref().map_or(root_remove, |r| r.root_remove.clone());
-            let links = recipe.links_for(cx.arch);
-            let creates = recipe.install.as_ref().map_or_default(|s| s.creates.clone());
-            let (latest, latest_error) = match args.release.then(|| latest_release(cx, recipe)) {
+            let links = recipe.map_or_default(|r| r.links_for(cx.arch));
+            let creates = recipe
+                .and_then(|r| r.install.as_ref())
+                .map_or_default(|s| s.creates.clone());
+            let latest = args
+                .release
+                .then(|| f.download().and_then(|recipe| latest_release(cx, recipe)));
+            let (latest, latest_error) = match latest {
                 Some(Ok(latest)) => (Some(latest), None),
                 Some(Err(why)) => (None, Some(why)),
                 None => (None, None),
@@ -165,20 +190,21 @@ pub(crate) fn show_app(
                 name: name.to_string(),
                 title: app.name,
                 description,
+                kind: f.entry.source.kind(),
                 group: app.group,
                 maker: app.maker,
                 about: app.about,
                 notes: app.notes,
                 homepage: app.homepage,
-                format: Some(recipe.format.as_str().to_string()),
-                updates_itself: Some(recipe.updates_itself),
+                format: recipe.map(|r| r.format.as_str().to_string()),
+                updates_itself: recipe.map(|r| r.updates_itself),
                 needs_root: !(root_packages.is_empty() && root_install.is_empty() && root_remove.is_empty()),
                 source: if f.mine { "person" } else { "shipped" }.to_string(),
                 replaces_shipped: f.replaces.is_some(),
                 recipe_path: Some(f.path.display().to_string()),
                 recipe_error: None,
-                entry: launcher_entry(name, Some(recipe), record.as_ref()),
-                missing_packages: unmet_packages(recipe, out),
+                entry: launcher_entry(name, Some(&f.entry), record.as_ref()),
+                missing_packages: recipe.map_or_default(|r| unmet_packages(r, out)),
                 removes_packages,
                 removes_packages_error,
                 keeps: kept_by(cx, removal.as_ref(), record.is_some(), &others),
@@ -187,7 +213,8 @@ pub(crate) fn show_app(
                 holds: removal.and_then(|r| r.holds),
                 latest,
                 latest_error,
-                origin: Some(recipe.origin_summary()),
+                origin: Some(origin_of(&f.entry)),
+                address: address_of(&f.entry),
                 toml: Some(f.toml),
                 installed: record.is_some(),
                 version,
@@ -206,6 +233,7 @@ pub(crate) fn show_app(
                 name: name.to_string(),
                 title: App::named_for(name).name,
                 description: String::new(),
+                kind: rec.kind(),
                 group: None,
                 maker: None,
                 about: None,
@@ -220,6 +248,7 @@ pub(crate) fn show_app(
                 recipe_error,
                 toml: None,
                 origin: Some(rec.origin.clone()),
+                address: rec.web.clone(),
                 entry: launcher_entry(name, None, Some(&rec)),
                 missing_packages: Vec::new(),
                 removes_packages,
@@ -344,7 +373,9 @@ pub(crate) fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<Vend
         }
     };
 
-    entry.download().check_supported().map_err(ActionError::invalid_input)?;
+    if let Some(recipe) = entry.download() {
+        recipe.check_supported().map_err(ActionError::invalid_input)?;
+    }
 
     let found = Found {
         name: args.name.clone(),
@@ -355,10 +386,12 @@ pub(crate) fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<Vend
         replaces: None,
     };
     found.allowed().map_err(ActionError::invalid_input)?;
-    check_home(cx, &found).map_err(ActionError::invalid_input)?;
-    let recipe = found.entry.download();
+    if found.entry.download().is_some() {
+        check_home(cx, &found).map_err(ActionError::invalid_input)?;
+    }
 
     let checked_release = if args.check_release.unwrap_or(false) {
+        let recipe = found.download().map_err(ActionError::invalid_input)?;
         let machine = recipe.machine(cx.arch, cx.musl).map_err(ActionError::invalid_input)?;
         let release = origin::release(recipe, &machine).map_err(ActionError::unavailable)?;
         let asset_name = recipe
@@ -390,7 +423,7 @@ pub(crate) fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<Vend
         name: args.name.clone(),
         path: path.display().to_string(),
         replaces_shipped,
-        needs_root: recipe.needs_root(),
+        needs_root: found.entry.download().is_some_and(Recipe::needs_root),
         toml: rendered_toml,
         checked_release,
     })

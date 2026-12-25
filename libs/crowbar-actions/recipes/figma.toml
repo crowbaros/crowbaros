@@ -1,0 +1,10 @@
+description = "Interface design in the browser"
+
+[app]
+name = "Figma"
+group = "work"
+words = ["ui", "prototype", "draw"]
+homepage = "https://www.figma.com/"
+
+[web]
+address = "https://www.figma.com/files"

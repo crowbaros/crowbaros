@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine};
+use crowbar_actions::vendor_apps::recipe::AppKind;
 use crowbar_ipc::root_helper::is_valid_xbps_package_name;
 use serde::{Deserialize, Serialize};
 
@@ -139,8 +140,20 @@ impl Home {
         let Some(dir) = beneath::dir(&self.home, &recipes_folder(), false)? else {
             return Ok(());
         };
-        for extension in ["toml", "svg", "png"] {
-            dir.remove_file(format!("{name}.{extension}").as_ref())?;
+        let recipe = format!("{name}.toml");
+        if dir
+            .kind(recipe.as_ref())
+            .is_some_and(|kind| kind != beneath::Kind::File)
+        {
+            return Err(format!(
+                "{} is not a file of its own, so it is left as it is",
+                self.show(&self.recipes().join(recipe))
+            ));
+        }
+        for file in [recipe, format!("{name}.svg"), format!("{name}.png")] {
+            if dir.kind(file.as_ref()) == Some(beneath::Kind::File) {
+                dir.remove_file(file.as_ref())?;
+            }
         }
         Ok(())
     }
@@ -462,21 +475,27 @@ impl Drop for Staging {
 /// What the command keeps of an install: enough to list, update, and remove
 /// the app with no recipe at hand. No version: an app that updates itself
 /// would make it wrong.
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) recipe: PathBuf,
     pub(crate) origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) web: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) asset: String,
     /// The SHA-256 of the file installed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) sha256: String,
     /// Its SHA-512. A record written before these were kept has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sha512: Option<String>,
     /// Each program linked into `~/.local/bin`, and its file in the folder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) links: BTreeMap<String, String>,
     /// The command that prints the app's version, its first word a link or
     /// a program in `~/.local/bin` the vendor's install step made. An
     /// AppImage names none: its version is read from the AppImage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) version: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) version_env: BTreeMap<String, String>,
@@ -509,6 +528,13 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    pub(crate) fn kind(&self) -> AppKind {
+        match self.web {
+            Some(_) => AppKind::Web,
+            None => AppKind::Download,
+        }
+    }
+
     /// Whether the file installed is `asset`, with the checksum expected.
     /// A record from before SHA-512s were kept has none, so a file checked
     /// against one is never taken for it.
@@ -553,6 +579,27 @@ mod tests {
         assert_eq!(home.recipes(), Path::new("/home/alex/.config/crowbaros/recipes"));
         assert_eq!(home.show(&home.bin().join("codex")), "~/.local/bin/codex");
         assert_eq!(home.show(Path::new("/usr/share")), "/usr/share");
+    }
+
+    #[test]
+    fn a_recipe_is_removed_with_its_icons_and_a_link_in_the_place_of_one_stays() {
+        let dir = TempDir::new().unwrap();
+        let home = Home::at(dir.path());
+        let theirs = dir.path().join("theirs");
+        fs::write(&theirs, "theirs").unwrap();
+        fs::create_dir_all(home.recipes()).unwrap();
+        let at = |file: &str| home.recipes().join(file);
+        for file in ["notes.toml", "notes.png"] {
+            fs::write(at(file), "ours").unwrap();
+        }
+        for link in ["notes.svg", "linked.toml"] {
+            std::os::unix::fs::symlink(&theirs, at(link)).unwrap();
+        }
+        home.remove_recipe("notes").unwrap();
+        assert!(!at("notes.toml").exists() && !at("notes.png").exists());
+        assert!(at("notes.svg").is_symlink());
+        assert!(home.remove_recipe("linked").unwrap_err().contains("is left as it is"));
+        assert!(at("linked.toml").is_symlink());
     }
 
     #[test]

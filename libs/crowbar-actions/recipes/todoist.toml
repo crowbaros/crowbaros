@@ -1,0 +1,10 @@
+description = "To-do lists and reminders"
+
+[app]
+name = "Todoist"
+group = "work"
+words = ["tasks", "planner"]
+homepage = "https://www.todoist.com/"
+
+[web]
+address = "https://app.todoist.com/app"

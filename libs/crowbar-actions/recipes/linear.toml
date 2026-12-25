@@ -1,0 +1,11 @@
+description = "Issues and project planning"
+
+[app]
+name = "Linear"
+group = "work"
+words = ["bugs", "tracker"]
+homepage = "https://linear.app/"
+plate = true
+
+[web]
+address = "https://linear.app/login"

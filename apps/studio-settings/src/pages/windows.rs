@@ -79,6 +79,7 @@ fn app_icon(id: &str) -> Option<Icon> {
         "" => None,
         "foot" | "footclient" | "foot-server" | "com.mitchellh.ghostty" | "utilities-terminal" => Some(Icon::Terminal),
         "chromium" | "chromium-browser" | "firefox" | "web-browser" => Some(Icon::Browser),
+        apps::WEBSITE_ICON => Some(Icon::Browser),
         "accessories-text-editor" => Some(Icon::Pencil),
         "accessories-calculator" => Some(Icon::Calculator),
         "system-file-manager" => Some(Icon::Folder),
@@ -676,6 +677,7 @@ mod tests {
         for id in ["foot", "footclient", "foot-server"] {
             assert_eq!(app_icon(id), Some(Icon::Terminal), "{id}");
         }
+        assert_eq!(app_icon(apps::WEBSITE_ICON), Some(Icon::Browser));
     }
 
     #[test]

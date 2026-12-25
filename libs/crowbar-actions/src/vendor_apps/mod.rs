@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Vendor app OS actions (`vendor-apps list`, `vendor-apps show`,
 //! `vendor-apps save`, `vendor-apps discard`, `vendor-apps install`,
-//! `vendor-apps remove`, `vendor-apps update`, `vendor-apps check`): their
+//! `vendor-apps remove`, `vendor-apps update`, `vendor-apps check`,
+//! `vendor-apps add-website`): their
 //! arguments and answers, the recipe a person or the Agent saves, and the port
 //! the actions are carried out through.
 //!
@@ -14,10 +15,10 @@ pub mod recipe;
 use crate::error::ActionError;
 use crate::job::OnProgress;
 use crowbar_ipc::package_use::PackageFiles;
-use recipe::{EntryInput, Group, RootCommand};
+use recipe::{AppKind, EntryInput, Group, RootCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The link that opens Packages on Vendor apps, which Packages' launcher entry
 /// passes on.
@@ -95,7 +96,22 @@ pub struct VendorAppsCheckArgs {
     pub names: Vec<String>,
 }
 
-/// One vendor app entry returned by `vendor-apps list`.
+/// Arguments for `vendor-apps add-website`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppsAddWebsiteArgs {
+    /// The website's address, as a person would type it.
+    pub address: String,
+    /// What to call it, in place of the name the site gives itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A PNG or SVG file to use in place of the site's icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<PathBuf>,
+}
+
+/// One vendor app entry returned by `vendor-apps list`. What it has none of is
+/// left out, so that a long list is still short.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VendorAppSummary {
@@ -103,21 +119,34 @@ pub struct VendorAppSummary {
     /// The app's name as people know it.
     pub title: String,
     pub description: String,
+    pub kind: AppKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<Group>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates_itself: Option<bool>,
     pub needs_root: bool,
     /// `shipped` or `person`, `missing` for an installed app with no recipe,
     /// or `refused` for one whose recipe cannot be used.
     pub source: String,
     pub replaces_shipped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The page a web app opens at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     /// The ID of its launcher entry, which it has or gets on install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
     pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_error: Option<String>,
 }
 
@@ -138,6 +167,7 @@ pub struct VendorAppDetails {
     /// The app's name as people know it.
     pub title: String,
     pub description: String,
+    pub kind: AppKind,
     pub group: Option<Group>,
     pub maker: Option<String>,
     pub about: Option<String>,
@@ -155,6 +185,9 @@ pub struct VendorAppDetails {
     pub recipe_error: Option<String>,
     pub toml: Option<String>,
     pub origin: Option<String>,
+    /// The page a web app opens at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     /// The ID of its launcher entry, which it has or gets on install.
     pub entry: Option<String>,
     pub installed: bool,
@@ -250,11 +283,14 @@ pub struct VendorAppSaveResult {
 #[serde(deny_unknown_fields)]
 pub struct VendorAppInstallResult {
     pub name: String,
+    /// Where it comes from: a release's origin, or a web app's address.
     pub origin: String,
-    pub release: String,
-    pub asset: String,
-    pub sha256: String,
-    pub sha512: String,
+    /// The release, the file taken from it and that file's checksums, which a
+    /// web app has none of.
+    pub release: Option<String>,
+    pub asset: Option<String>,
+    pub sha256: Option<String>,
+    pub sha512: Option<String>,
     pub installed_path: String,
     pub version: Option<String>,
     pub links: Vec<String>,
@@ -271,6 +307,8 @@ pub struct VendorAppRemoveResult {
     pub removed_links: Vec<String>,
     pub removed_creates: Vec<String>,
     pub removed_desktop_files: usize,
+    /// The person's own recipe of a web app, which goes with it.
+    pub removed_recipe: Option<String>,
     pub root_acts_ran: usize,
     /// The app's own processes still running once it is removed: each one
     /// whose program is in the app's folder or in what the app keeps, but for
@@ -356,6 +394,8 @@ pub enum VendorAppCheckStatus {
     UpToDate,
     /// The app keeps itself up to date, so it was not looked up.
     UpdatesItself,
+    /// It is a website, which has no release.
+    NothingToUpdate,
     /// Its vendor could not be reached: offline, or its server down.
     Unreachable,
     /// Its latest release was found and could not be used: its recipe is gone
@@ -419,7 +459,7 @@ impl VendorAppCheckResult {
     }
 }
 
-/// What carries out the eight `vendor-apps` actions. The engine in
+/// What carries out the nine `vendor-apps` actions. The engine in
 /// `crowbar-vendor-apps` implements it, and a program that can install hands
 /// that engine to [`crate::dispatch::DispatchContext`].
 ///
@@ -464,6 +504,14 @@ pub trait VendorAppsPort {
         &self,
         root_helper_socket: &Path,
         args: &VendorAppsInstallArgs,
+        on: OnProgress<'_>,
+    ) -> Result<VendorAppInstallResult, ActionError>;
+
+    /// Installs a website that has no recipe as an app, and saves its recipe
+    /// among the person's own.
+    fn add_website(
+        &self,
+        args: &VendorAppsAddWebsiteArgs,
         on: OnProgress<'_>,
     ) -> Result<VendorAppInstallResult, ActionError>;
 

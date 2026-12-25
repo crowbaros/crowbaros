@@ -56,11 +56,13 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         .join(format!("../../libs/crowbar-actions/recipes/{recipe}.toml"));
     let toml = std::fs::read_to_string(path).unwrap();
     let entry = crowbar_actions::vendor_apps::recipe::Entry::parse(recipe, &toml).unwrap();
-    let shipped = entry.download().clone();
+    let shipped = entry.download().unwrap().clone();
     VendorAppDetails {
         name: recipe.to_string(),
         title: entry.app.name,
         description: entry.description,
+        kind: entry.source.kind(),
+        address: None,
         group: entry.app.group,
         maker: entry.app.maker,
         about: entry.app.about,

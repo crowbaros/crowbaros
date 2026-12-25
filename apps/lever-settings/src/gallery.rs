@@ -856,6 +856,8 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         name: recipe.to_string(),
         title: "Claude Code".into(),
         description: "Anthropic's coding agent for the terminal".into(),
+        kind: crowbar_actions::vendor_apps::recipe::AppKind::Download,
+        address: None,
         group: Some(crowbar_actions::vendor_apps::recipe::Group::Develop),
         maker: Some("Anthropic".into()),
         about: None,

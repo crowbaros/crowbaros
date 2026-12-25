@@ -41,6 +41,13 @@ one action, such as `save` for every recipe key.
 When `source` is `refused`, the app's recipe file is there and has a fault:
 `recipe_error` from `show` says which. Correct that file at `recipe_path`.
 
+A website can be an app too, with its own window and launcher entry. The list
+marks those it has with `kind` `web`: install and remove them like any other. For
+another site use `crowbar vendor-apps add-website <address>`, when the person
+asked for it, and tell them the name it got. It opens in their browser with their
+sign-ins. When an app has no release that a recipe can take, suggest its website.
+After removing one, say that the browser still has the site's data and sign-in.
+
 When you write a recipe:
 
 - Fill in `app`, which is what the person sees: at least `name`, `group` and

@@ -99,7 +99,7 @@ impl Planned {
         let Lookup::Newer(newer) = found else {
             return Ok(None);
         };
-        let recipe = newer.found.entry.download();
+        let recipe = newer.found.download().map_err(ActionError::invalid_input)?;
         if recipe.root.as_ref().is_some_and(|root| !root.install.is_empty()) {
             return Err(ActionError::unavailable(RUNS_A_COMMAND_AS_ROOT).into());
         }
@@ -214,12 +214,14 @@ fn in_use(cx: &Context, unneeded: &BTreeMap<String, PackageFiles>) -> Result<BTr
     let mut used = packages::noted_or_claimed(cx).map_err(ActionError::io)?;
     for (name, record) in cx.home.installed().map_err(ActionError::io)? {
         let unread = |e: String| ActionError::io(format!("{name}: {e}"));
-        let found = cx
-            .places
-            .find(&name)
-            .map_err(unread)?
-            .ok_or_else(|| unread("it has no recipe to say which packages it needs".into()))?;
-        used.extend(found.entry.download().void_packages().iter().cloned());
+        let found = cx.places.find(&name).map_err(unread)?;
+        if found.is_none() && record.web.is_some() {
+            continue;
+        }
+        let found = found.ok_or_else(|| unread("it has no recipe to say which packages it needs".into()))?;
+        if let Some(recipe) = found.entry.download() {
+            used.extend(recipe.void_packages().iter().cloned());
+        }
         used.extend(record.packages);
         let made = record.creates.iter().map(|path| cx.home.join(Path::new(path)));
         for path in std::iter::once(cx.home.app(&name)).chain(made) {
@@ -291,6 +293,7 @@ mod tests {
 
         fn install(&self, name: &str, files: &[(&str, &[u8])], change: impl FnOnce(&mut Record)) {
             let app = self.cx.home.app(name);
+            fs::create_dir_all(&app).unwrap();
             for (path, bytes) in files {
                 let path = app.join(path);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -387,6 +390,28 @@ mod tests {
         assert_eq!(apps.in_use().unwrap(), [""; 0]);
         fs::write(apps.cx.home.app("app").join(INSTALL_RECORD), "{").unwrap();
         assert!(apps.in_use().unwrap_err().contains("cannot read"));
+    }
+
+    #[test]
+    fn a_web_app_uses_no_package_with_or_without_its_recipe_and_one_that_is_refused_leaves_that_unknown() {
+        let apps = Apps::new();
+        let recipe = apps.cx.places.shipped.join("site.toml");
+        fs::write(
+            &recipe,
+            "description = \"A site\"\n[web]\naddress = \"https://site.example/\"\n",
+        )
+        .unwrap();
+        apps.install("site", &[], |record| {
+            *record = Record {
+                web: Some("https://site.example/".into()),
+                ..Record::default()
+            };
+        });
+        assert_eq!(apps.in_use().unwrap(), [""; 0]);
+        fs::write(&recipe, "web = [").unwrap();
+        assert!(apps.in_use().unwrap_err().starts_with("site: "));
+        fs::remove_file(&recipe).unwrap();
+        assert_eq!(apps.in_use().unwrap(), [""; 0]);
     }
 
     #[test]

@@ -7863,6 +7863,23 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
         ..Default::default()
     };
     assert_eq!(webapp_source.card_label(), "Chromium · Calendar");
+    for browser in ["chrome", "brave", "msedge"] {
+        let app_id = format!("{browser}-calendar.example.org__week-Default");
+        let window = super::controller::ShareableWindow {
+            personal: true,
+            id: "7".into(),
+            app_id: app_id.clone(),
+            title: "Calendar".into(),
+            workspace: 1,
+            output: String::new(),
+        };
+        assert_eq!(window.short_label(), "calendar.example.org");
+        let website_source = QuoteSource {
+            app_id: Some(app_id),
+            ..webapp_source.clone()
+        };
+        assert_eq!(website_source.card_label(), "calendar.example.org · Calendar");
+    }
 
     let chrome_source = QuoteSource {
         app_id: Some("google-chrome".into()),

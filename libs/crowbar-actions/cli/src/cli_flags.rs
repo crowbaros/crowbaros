@@ -284,6 +284,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 _ => Err(ActionError::invalid_input(super::action_help(id).trim_end())),
             }
         }
+        ActionId::VendorAppsAddWebsite => parse_add_website_flags(flags),
         ActionId::VendorAppsUpdate | ActionId::VendorAppsCheck => {
             if let Some(bad) = flags.iter().find(|f| f.starts_with('-')) {
                 return Err(ActionError::invalid_input(format!(
@@ -1213,6 +1214,36 @@ fn parse_theme_validate_flags(flags: &[String]) -> Result<Value, ActionError> {
     }
     if !args.contains_key("path") {
         return Err(usage());
+    }
+    Ok(Value::Object(args))
+}
+
+fn parse_add_website_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut args = Map::new();
+    let mut rest = flags.iter();
+    while let Some(raw) = rest.next() {
+        let (flag, inline) = split_flag(raw);
+        let key = match flag {
+            "--name" => "name",
+            "--icon" => "icon",
+            _ if raw.starts_with('-') => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{raw}' for vendor-apps add-website."
+                )));
+            }
+            _ => "address",
+        };
+        let value = match (key, inline) {
+            ("address", _) => raw.clone(),
+            (_, Some(value)) => value.to_string(),
+            (_, None) => rest
+                .next()
+                .cloned()
+                .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))?,
+        };
+        if args.insert(key.to_string(), json!(value)).is_some() {
+            return Err(ActionError::invalid_input(format!("Give {key} once.")));
+        }
     }
     Ok(Value::Object(args))
 }

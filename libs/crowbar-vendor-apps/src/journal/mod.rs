@@ -50,7 +50,8 @@ enum Taken {
     /// A path an install step makes, under `check_creates`: a file or a
     /// folder.
     Made,
-    /// A launcher's entry or icon: a file, never a folder.
+    /// A launcher's entry or icon, or the recipe of a website the person adds:
+    /// a file, never a folder.
     Launcher,
 }
 
@@ -80,6 +81,9 @@ fn taken(path: &str, by_step: bool) -> Option<Taken> {
         [".local", "share", "icons", icon] | [".local", "share", "icons", "hicolor", _, "apps", icon]
             if icon.ends_with(".png") || icon.ends_with(".svg") =>
         {
+            Some(Taken::Launcher)
+        }
+        [".config", "crowbaros", "recipes", file] if file.ends_with(".toml") || file.ends_with(".png") => {
             Some(Taken::Launcher)
         }
         _ => None,
