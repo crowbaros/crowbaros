@@ -11,7 +11,7 @@ use git2::{
     Index, IndexEntry, IndexEntryExtendedFlag, IndexTime, ObjectType, Odb, Oid, Repository, RepositoryInitOptions,
     Signature,
 };
-use objects::Objects;
+use objects::{LooseObject, Objects};
 use source::GitSource;
 pub(super) use source::verify_branch;
 pub(in crate::project) use source::{info_exclude, starts};
@@ -22,7 +22,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
 const NO_SPACE_LEFT: &str = "No space left on device";
-const MAX_METADATA: usize = 8 * 1024 * 1024;
+pub(super) const MAX_METADATA: usize = 8 * 1024 * 1024;
 const MAX_TREES: u64 = 32 * 1024 * 1024;
 const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 
@@ -96,7 +96,18 @@ fn too_large(path: &Path, size: usize) -> ProjectError {
     ))
 }
 
-fn check_object((size, kind): (usize, ObjectType), expected: ObjectType) -> Result<u64> {
+fn damaged(id: Oid) -> ProjectError {
+    failure(&format!(
+        "The Git object {id} is damaged: its file is far larger than what it holds. Check the repository with git fsck."
+    ))
+}
+
+fn check_object(
+    id: Oid,
+    (size, kind): (usize, ObjectType),
+    expected: ObjectType,
+    loose: Option<&LooseObject>,
+) -> Result<u64> {
     let limit = if expected == ObjectType::Blob {
         MAX_BLOB
     } else {
@@ -106,6 +117,11 @@ fn check_object((size, kind): (usize, ObjectType), expected: ObjectType) -> Resu
         return Err(failure(
             "This project needs a Git object of an unexpected type or size.",
         ));
+    }
+    if let Some(loose) = loose
+        && loose.bytes()? > 2 * limit as u64
+    {
+        return Err(damaged(id));
     }
     Ok(size as u64)
 }
@@ -138,8 +154,8 @@ impl<'a> Snapshot<'a> {
         })
     }
 
-    fn metadata(&mut self, id: Oid, kind: ObjectType) -> Result<()> {
-        let bytes = check_object(self.source.found(self.from.read_header(id))?, kind)?;
+    fn metadata(&mut self, id: Oid, kind: ObjectType, loose: Option<&LooseObject>) -> Result<()> {
+        let bytes = check_object(id, self.source.found(self.from.read_header(id))?, kind, loose)?;
         self.remaining_metadata = self
             .remaining_metadata
             .checked_sub(bytes)
@@ -169,12 +185,12 @@ impl<'a> Snapshot<'a> {
             _ => return Err(failure("Unsupported Git file type. Check the source before copying.")),
         }
         if output.is_some() || !self.to.exists(id) {
-            let _file = self.source.pin(id)?;
+            let loose = self.source.pin(id)?;
             let header = self.source.found(self.from.read_header(id))?;
             if header.0 > MAX_BLOB && header.1 == ObjectType::Blob {
                 return Err(too_large(path, header.0));
             }
-            let size = check_object(header, ObjectType::Blob)?;
+            let size = check_object(id, header, ObjectType::Blob, loose.as_ref())?;
             progress.charge(size)?;
             let object = self.source.found(self.from.read(id))?;
             if object.len() as u64 != size || self.to.write(ObjectType::Blob, object.data())? != id {
@@ -201,8 +217,8 @@ impl<'a> Snapshot<'a> {
         output: Option<&File>,
         sensitive: bool,
     ) -> Result<()> {
-        let _file = self.source.pin(id)?;
-        self.metadata(id, ObjectType::Tree)?;
+        let loose = self.source.pin(id)?;
+        self.metadata(id, ObjectType::Tree, loose.as_ref())?;
         let tree = self.source.found(self.source.repository.find_tree(id))?;
         for item in &tree {
             let name = item.name_bytes();
@@ -240,8 +256,8 @@ impl<'a> Snapshot<'a> {
         id: Oid,
         output: Option<&File>,
     ) -> Result<Based> {
-        let _file = self.source.pin(id)?;
-        self.metadata(id, ObjectType::Commit)?;
+        let loose = self.source.pin(id)?;
+        self.metadata(id, ObjectType::Commit, loose.as_ref())?;
         let commit = self.source.found(self.source.repository.find_commit(id))?;
         self.tree(progress, commit.tree_id(), Path::new(""), output, false)?;
         let tree = self.index.write_tree_to(dest)?;

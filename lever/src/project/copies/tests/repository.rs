@@ -707,6 +707,42 @@ fn a_committed_file_too_large_for_a_copy_is_named_and_can_be_left_out() {
 }
 
 #[test]
+fn a_git_object_whose_file_is_far_larger_than_what_it_holds_is_refused_before_it_is_read() {
+    let fixture = Fixture::repository();
+    let source = &fixture.source;
+    put(source, "inside/note", "small");
+    fixture.commit("first");
+    for (name, limit) in [
+        ("HEAD", git::MAX_METADATA),
+        ("HEAD^{tree}", git::MAX_METADATA),
+        ("HEAD:inside", git::MAX_METADATA),
+        ("HEAD:inside/note", MAX_BLOB),
+    ] {
+        let id = git(source, &["rev-parse", name]);
+        let id = id.trim();
+        let path = source.join(".git/objects").join(&id[..2]).join(&id[2..]);
+        allow_running(&path, false);
+        let object = File::options().write(true).open(&path).unwrap();
+        let whole = object.metadata().unwrap().len();
+        let refused = |bytes: u64| {
+            object.set_len(bytes).unwrap();
+            let said = message(fixture.made(&request(), folder(source)));
+            fixture.empty();
+            said
+        };
+        let most = 2 * limit as u64;
+        let damaged = format!(
+            "The Git object {id} is damaged: its file is far larger than what it holds. Check the repository with git fsck."
+        );
+        assert_eq!(refused(most + 1), damaged, "{name}");
+        assert_ne!(refused(most), damaged, "{name}");
+        object.set_len(whole).unwrap();
+    }
+    let copy = fixture.made(&request(), folder(source)).unwrap();
+    assert_eq!(fs::read(at(&copy).join("inside/note")).unwrap(), b"small");
+}
+
+#[test]
 fn a_copy_shows_no_mode_changes_when_the_project_ignores_them() {
     let fixture = Fixture::repository();
     let source = &fixture.source;

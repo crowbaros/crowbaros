@@ -20,7 +20,13 @@ pub(super) struct Objects {
 
 pub(super) struct LooseObject {
     link: PathBuf,
-    _file: File,
+    file: File,
+}
+
+impl LooseObject {
+    pub(super) fn bytes(&self) -> Result<u64> {
+        Ok(self.file.metadata()?.len())
+    }
 }
 
 impl Drop for LooseObject {
@@ -104,7 +110,7 @@ impl Objects {
         }
         let link = dir.join(leaf);
         symlink(pinned(&file), &link)?;
-        Ok(Some(LooseObject { link, _file: file }))
+        Ok(Some(LooseObject { link, file }))
     }
 
     fn is_repacked(&self) -> Result<bool> {

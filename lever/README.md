@@ -6430,12 +6430,13 @@ deadline, 150,000 entry visits across the tree, index and files, 64
 directory levels, 1 GiB per file and 4 GiB across working files and Git
 blobs. Each committed or staged file must fit in 64 MiB, since Lever holds it
 in memory while it copies it. A larger one refuses the copy with its name and
-size. Leave it out with `exclude`. If preparation fails, reduce
-the scope or choose another starting point. A disk without room for the
-copy says so and Lever removes what it had copied. If Lever itself ends while
-it copies, its next start removes that folder. No operation falls back to
-working in the original. A copy can't start from an earlier
-[recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
+size. Leave it out with `exclude`. A Git object whose own file is far larger
+than what it holds is damaged, so Lever refuses the copy before it reads that
+file. If preparation fails, reduce the scope or choose another starting point.
+A disk without room for the copy says so and Lever removes what it had copied.
+If Lever itself ends while it copies, its next start removes that folder. No
+operation falls back to working in the original. A copy can't start from an
+earlier [recovery point](../docs/development/lever-issues.md#7-room-to-experiment)
 yet, since Lever keeps none.
 
 #### `check-work-folder`
