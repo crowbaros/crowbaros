@@ -62,6 +62,18 @@ fn change(source: &EvidenceSource, record: &DelegateEvidence, in_copy: bool) -> 
     })
 }
 
+fn files_or_settings_change(source: &EvidenceSource, in_copy: bool) -> Option<&'static str> {
+    let reason = metadata_change(source)?;
+    if !in_copy || source.folder_changed != Some(true) {
+        return Some(reason);
+    }
+    Some(if source.settings_changed == Some(true) {
+        "Files in the project and Lever settings changed"
+    } else {
+        "Files in the project changed"
+    })
+}
+
 fn headline(evidence: &DelegateEvidence, in_copy: bool) -> (String, bool) {
     let turn = recheck_target(evidence);
     if evidence.checked.is_none() && turn.source.is_some() {
@@ -258,6 +270,10 @@ fn line(text: impl Into<SharedString>, p: Palette) -> Div {
         .child(text.into())
 }
 
+fn noted(text: String, p: Palette) -> Div {
+    line(text.clone(), p).debug_selector(move || format!("evidence-note:{text}"))
+}
+
 fn field(name: &'static str, p: Palette) -> Div {
     row().child(line(name, p).flex_none().w(p.grow(96.)))
 }
@@ -402,15 +418,16 @@ impl AgentSurface {
         }
 
         if source.folder_changed.is_none() {
-            block = block.child(line("Folder comparison unavailable", p));
+            let what = if copy.is_some() { "Project" } else { "Folder" };
+            block = block.child(noted(format!("{what} comparison unavailable"), p));
         }
         if source.settings_changed.is_none() {
             block = block.child(line("Lever settings unavailable", p));
         }
         if revision_changed(source, record)
-            && let Some(reason) = metadata_change(source)
+            && let Some(reason) = files_or_settings_change(source, copy.is_some())
         {
-            block = block.child(line(reason, p));
+            block = block.child(noted(reason.into(), p));
         }
         Some(block)
     }

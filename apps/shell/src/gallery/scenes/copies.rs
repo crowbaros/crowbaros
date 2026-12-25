@@ -2,7 +2,7 @@
 use super::*;
 use crate::agent::types::ThreadSummary;
 use crowbar_protocol::lever::{
-    DelegateEvidence, ProjectCopyStatus, ProjectSummary, TaskParent, TaskSummary, give_work_title,
+    DelegateEvidence, ProjectCopy, ProjectSummary, TaskParent, TaskSummary, give_work_title,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -225,14 +225,15 @@ fn evidence() -> Option<AgentEvent> {
     })
 }
 
-fn saved_copy() -> Option<ProjectCopyStatus> {
+fn saved_copy() -> Option<Box<ProjectCopy>> {
     let git = json!({"branch":"lever/c-7f3a91d2","source_branch":"main","source_revision":REVISION,
         "base_revision":REVISION});
-    of(json!({"source_available":true,"working_available":true,"copy":{
-        "id":"c-7f3a91d2","project":"tide","key":"k-1","start":"current","created_at":unix_now() - 330,"files":126,
+    of(
+        json!({"id":"c-7f3a91d2","project":"tide","key":"k-1","start":"current","created_at":unix_now() - 330,"files":126,
         "bytes":920_000,"source":{"path":FOLDER,"identity":"1:2"},
         "working":{"path":format!("{COPIES}/c-7f3a91d2"),"identity":"1:3"},
-        "exclusions":[{"reason":"ignored","count":3,"examples":["target","node_modules",".cache"]}],"git":git}}))
+        "exclusions":[{"reason":"ignored","count":3,"examples":["target","node_modules",".cache"]}],"git":git}),
+    )
 }
 
 pub(super) fn scene(name: &str) -> Option<Scene> {
@@ -297,10 +298,7 @@ pub(super) fn scene(name: &str) -> Option<Scene> {
             parent: Some(Box::new(parent)),
         });
         events.extend(listed);
-        events.push(AgentEvent::ProjectCopies {
-            copies: vec![saved_copy()?],
-            before: None,
-        });
+        events.push(AgentEvent::CopyFound(saved_copy()?));
     } else {
         events.push(connected(Some(parent)));
         events.extend(listed);

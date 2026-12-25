@@ -1,7 +1,6 @@
 use super::*;
 use crate::agent::controller::FolderAction;
 use crate::agent::wire::parse_agent_event;
-use crowbar_protocol::lever::ProjectCopies;
 use serde_json::{Value, json};
 
 const PROJECT: &str = "/work/tide";
@@ -76,43 +75,105 @@ fn listed(id: &str) -> Value {
         "exclusions":[{"reason":"ignored","count":2,"examples":["target","dist"]}]}})
 }
 
-fn asked(effects: &[AgentEffect]) -> Vec<ProjectCopies> {
-    let asked = effects.iter().filter_map(|effect| match effect {
-        AgentEffect::SendLeverCommand(AgentCommand::ProjectCopies(query)) => Some(query.clone()),
+fn sought(effects: &[AgentEffect]) -> Vec<&str> {
+    let sought = effects.iter().filter_map(|effect| match effect {
+        AgentEffect::SendLeverCommand(AgentCommand::FindCopy { project, copy }) => {
+            assert_eq!(project, "tide");
+            Some(copy.as_str())
+        }
         _ => None,
     });
-    asked.collect()
+    sought.collect()
+}
+
+fn found(id: &str) -> AgentEvent {
+    AgentEvent::CopyFound(serde_json::from_value(listed(id)["copy"].clone()).unwrap())
+}
+
+fn open(ctrl: &mut AgentController, thread: &str, copy: Option<&str>) -> Vec<AgentEffect> {
+    let mut effects = act(ctrl, ThreadAction::Open(thread.into()));
+    let mut opened = child_opened(copy.is_some(), &json!([]));
+    opened["thread"] = json!(thread);
+    if copy.is_none() {
+        opened["parent"] = Value::Null;
+    }
+    effects.extend(hear(ctrl, &opened));
+    effects
+}
+
+const FACTS: &str = "Made from: Current work\nLeft out 2 ignored items (target, dist).";
+
+#[test]
+fn the_copy_of_an_open_child_is_looked_up_once_and_apart_from_other_requests() {
+    let nothing = json!({});
+    let (_, effects) = open_child(false, Some(PROJECT), &nothing, &json!([]));
+    assert!(sought(&effects).is_empty());
+
+    let (mut ctrl, effects) = open_child(true, Some(PROJECT), &nothing, &json!([]));
+    assert_eq!(sought(&effects), ["c-one"]);
+    let shared = |effect: &AgentEffect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::ProjectCopies(query)) if query.id.is_some());
+    assert!(!effects.iter().any(shared));
+    assert!(ctrl.render_snapshot().own_copy_facts.is_none());
+    assert!(sought(&hear(&mut ctrl, &rows(true))).is_empty());
+    let heard = ctrl.handle_event(found("c-one"));
+    assert!(heard.iter().any(|effect| matches!(effect, AgentEffect::NotifyDrawer)));
+    assert_eq!(ctrl.render_snapshot().own_copy_facts.as_deref(), Some(FACTS));
+    assert!(sought(&hear(&mut ctrl, &rows(true))).is_empty());
+    open(&mut ctrl, "parent", None);
+    assert!(sought(&open(&mut ctrl, "child", Some(COPY))).is_empty());
+    assert_eq!(ctrl.render_snapshot().own_copy_facts.as_deref(), Some(FACTS));
 }
 
 #[test]
-fn an_open_child_with_its_own_copy_is_asked_about_once_and_no_list_takes_the_answer() {
+fn a_copy_that_was_not_found_is_looked_up_again_when_its_child_opens_again() {
     let nothing = json!({});
-    let (_, effects) = open_child(false, Some(PROJECT), &nothing, &json!([]));
-    assert_eq!(asked(&effects), []);
-
-    let (mut ctrl, effects) = open_child(true, Some(PROJECT), &nothing, &json!([]));
-    let by_id = ProjectCopies {
-        project: "tide".into(),
-        before: None,
-        id: Some("c-one".into()),
-    };
-    assert_eq!(asked(&effects), std::slice::from_ref(&by_id));
-    assert!(ctrl.render_snapshot().own_copy_facts.is_none());
-    assert_eq!(asked(&hear(&mut ctrl, &rows(true))), []);
-    hear(&mut ctrl, &json!({"reply":"project-copies","copies":[listed("c-one")]}));
-    let facts = "Made from: Current work\nLeft out 2 ignored items (target, dist).";
-    assert_eq!(ctrl.render_snapshot().own_copy_facts.as_deref(), Some(facts));
-    assert_eq!(asked(&hear(&mut ctrl, &rows(true))), []);
-
     let (mut ctrl, _) = open_child(true, Some(PROJECT), &nothing, &json!([]));
+    assert!(sought(&hear(&mut ctrl, &rows(true))).is_empty());
+    open(&mut ctrl, "parent", None);
+    assert_eq!(sought(&open(&mut ctrl, "child", Some(COPY))), ["c-one"]);
+    act(&mut ctrl, ThreadAction::List);
+    assert_eq!(sought(&open(&mut ctrl, "child", Some(COPY))), ["c-one"]);
+
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let mut again = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    again.extend(hear(&mut ctrl, &rows(true)));
+    again.extend(open(&mut ctrl, "child", Some(COPY)));
+    assert_eq!(sought(&again), ["c-one"]);
+}
+
+#[test]
+fn two_children_opened_quickly_each_get_what_their_copy_was_made_from() {
+    let (mut ctrl, _) = open_child(true, Some(PROJECT), &json!({}), &json!([]));
+    let mut both = rows(true);
+    let mut second = both["threads"][1].clone();
+    second["thread"] = json!("second");
+    second["copy_id"] = json!("c-two");
+    both["threads"].as_array_mut().unwrap().push(second);
+    hear(&mut ctrl, &both);
+    assert_eq!(sought(&open(&mut ctrl, "second", Some("c-two"))), ["c-two"]);
+    ctrl.handle_event(found("c-one"));
+    assert!(ctrl.render_snapshot().own_copy_facts.is_none());
+    ctrl.handle_event(found("c-two"));
+    assert_eq!(ctrl.render_snapshot().own_copy_facts.as_deref(), Some(FACTS));
+    open(&mut ctrl, "child", Some(COPY));
+    assert_eq!(ctrl.render_snapshot().own_copy_facts.as_deref(), Some(FACTS));
+}
+
+#[test]
+fn a_list_of_copies_never_takes_the_answer_about_an_open_childs_copy() {
+    let (mut ctrl, _) = open_child(true, Some(PROJECT), &json!({}), &json!([]));
     hear(
         &mut ctrl,
         &json!({"reply":"projects","projects":[{"id":"tide","name":"Tide","primary":PROJECT}]}),
     );
     act(&mut ctrl, ThreadAction::NewInProject("tide".into()));
-    let list = act(&mut ctrl, ThreadAction::WorkFolder(FolderAction::Show));
-    assert!(asked(&list).iter().all(|query| query.id.is_none()) && !asked(&list).is_empty());
-    hear(&mut ctrl, &json!({"reply":"project-copies","copies":[listed("c-one")]}));
+    act(&mut ctrl, ThreadAction::WorkFolder(FolderAction::Show));
+    ctrl.handle_event(found("c-one"));
     let picker = ctrl.render_snapshot().folder_picker.unwrap();
     assert!(picker.busy() && picker.copies.is_empty());
     hear(
@@ -122,19 +183,6 @@ fn an_open_child_with_its_own_copy_is_asked_about_once_and_no_list_takes_the_ans
     let picker = ctrl.render_snapshot().folder_picker.unwrap();
     assert!(!picker.busy());
     assert_eq!(picker.copies.len(), 2);
-
-    let (mut ctrl, _) = open_child(true, Some(PROJECT), &nothing, &json!([]));
-    ctrl.handle_event(AgentEvent::Disconnected);
-    ctrl.handle_event(AgentEvent::Connected {
-        status: status(true, true),
-        resumed: None,
-        preserved_thread: None,
-        resume_error: None,
-    });
-    let mut again = hear(&mut ctrl, &rows(true));
-    again.extend(act(&mut ctrl, ThreadAction::Open("child".into())));
-    again.extend(hear(&mut ctrl, &child_opened(true, &json!([]))));
-    assert_eq!(asked(&again), [by_id]);
 }
 
 #[test]

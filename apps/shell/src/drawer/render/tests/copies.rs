@@ -2,7 +2,7 @@
 use super::projects::control_bounds;
 use super::retry::Drawer;
 use super::{child_drawer, large_text_drawer};
-use crate::agent::wire::parse_agent_event;
+use crate::agent::{AgentEvent, wire::parse_agent_event};
 use crowbar_protocol::lever::{TaskSummary, give_work_title};
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -137,23 +137,20 @@ fn a_row_shows_and_speaks_where_its_thread_works(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn the_words_for_a_copy_stay_whole_and_the_status_stays_in_the_row() {
+fn the_words_for_a_place_stay_whole_and_the_status_stays_in_the_row() {
     let owns = joined(json!({"project":"tide","cwd":COPY}), &made(COPY));
     let shares = json!({"project":"tide","cwd":PARENTS_COPY});
     let owner = joined(shares.clone(), &made(PARENTS_COPY));
+    let in_project = json!({"project":"tide","cwd":PROJECT});
     for large in [false, true] {
         let (mut cx, model) = large_text_drawer(child_drawer);
         if !large {
             model.update(&mut cx, |m, _| m.themes = None);
         }
         for (above, child, more, words) in [
-            (
-                json!({"project":"tide","cwd":PROJECT}),
-                owns.clone(),
-                json!({"copy":made(COPY)}),
-                "Own copy",
-            ),
+            (in_project.clone(), owns.clone(), json!({"copy":made(COPY)}), "Own copy"),
             (owner.clone(), shares.clone(), json!({}), "Parent’s copy"),
+            (in_project.clone(), in_project.clone(), json!({}), "Project folder"),
         ] {
             let more = joined(
                 more,
@@ -172,7 +169,7 @@ fn the_words_for_a_copy_stay_whole_and_the_status_stays_in_the_row() {
             let (_, win) = cx.add_window_view(|_, cx| {
                 super::super::AgentSurface::new(surface, "Virtual-1".into(), 0., 360., false, cx)
             });
-            for width in (if large { 420 } else { 340 }..760).step_by(20) {
+            for width in (360..760).step_by(20) {
                 win.simulate_resize(size(px(width as f32), px(900.)));
                 win.run_until_parked();
                 let mark = win.debug_bounds("task-place").unwrap();
@@ -184,7 +181,18 @@ fn the_words_for_a_copy_stay_whole_and_the_status_stays_in_the_row() {
                     "{case}"
                 );
                 assert!(words_at.right() <= rest.left(), "{case}");
+                let status = win.debug_bounds("task-status").unwrap();
+                let harness = win.debug_bounds("task-harness").unwrap();
+                assert!(
+                    (harness.center().y - mark.center().y).abs() <= px(1.),
+                    "{case}: {harness:?}"
+                );
                 assert!(rest.right() <= px(width as f32), "{case}");
+                assert!(status.right() <= px(width as f32 - 16.), "{case}: {status:?}");
+                assert!(
+                    status.left() >= rest.right() || status.top() >= words_at.bottom(),
+                    "{case}: {status:?}"
+                );
             }
         }
     }
@@ -270,11 +278,9 @@ fn the_header_of_an_open_child_names_the_copy_it_works_in(cx: &mut TestAppContex
         &working,
     );
     assert_eq!(described(drawer.win, "Own copy").as_deref(), Some(place));
-    drawer.hear(
-        &json!({"reply":"project-copies","copies":[{"source_available":true,"working_available":true,"copy":{
-        "id":"c-one","project":"tide","key":"k","start":{"branch":"main"},"created_at":1,"files":3,"bytes":9,
-        "source":{"path":PROJECT,"identity":"1:2"},"working":{"path":COPY,"identity":"1:3"},"exclusions":[]}}]}),
-    );
+    let copy = json!({"id":"c-one","project":"tide","key":"k","start":{"branch":"main"},"created_at":1,"files":3,
+        "bytes":9,"source":{"path":PROJECT,"identity":"1:2"},"working":{"path":COPY,"identity":"1:3"},"exclusions":[]});
+    drawer.happens(AgentEvent::CopyFound(serde_json::from_value(copy).unwrap()));
     let whole = format!("{place}\nMade from: Branch main\nEverything was copied.");
     for width in [360., 428., 900.] {
         drawer.win.simulate_resize(size(px(width), px(720.)));
@@ -301,31 +307,109 @@ fn the_header_of_an_open_child_names_the_copy_it_works_in(cx: &mut TestAppContex
 fn evidence_of_a_copy_speaks_of_the_project_and_of_the_time_the_copy_was_made(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 440.);
     let turn = |turn: u64| json!({"turn":turn,"message":"Check it","state":"done","answer":"It resets."});
-    let source = |settings: bool| {
-        json!({"observed":2,"access":"full-access","revision":"12".repeat(20),"folder_changed":true,
-            "settings_changed":settings})
-    };
+    let (then, now) = ("12".repeat(20), "34".repeat(20));
     let copied = joined(json!({"project":"tide","cwd":COPY}), &made(COPY));
     let shared = json!({"project":"tide","cwd":PROJECT});
-    for (row, own, title) in [
+    let project = "The project changed since this copy was made · This answer may be stale";
+    let both = "The project and Lever settings changed since this copy was made · This answer may be stale";
+    let revision = "Revision changed · This answer may be stale";
+    let quiet = "Couldn’t verify the project folder";
+    for (row, own, now, folder, settings, title, note) in [
+        (&copied, true, &then, Some(true), false, project, None),
         (
             &copied,
             true,
-            "The project changed since this copy was made · This answer may be stale",
+            &now,
+            Some(true),
+            false,
+            project,
+            Some("Files in the project changed"),
         ),
-        (&shared, false, "Files changed · This answer may be stale"),
+        (
+            &copied,
+            true,
+            &now,
+            Some(true),
+            true,
+            both,
+            Some("Files in the project and Lever settings changed"),
+        ),
+        (
+            &copied,
+            true,
+            &now,
+            Some(false),
+            true,
+            both,
+            Some("Lever settings changed"),
+        ),
+        (&copied, true, &now, Some(false), false, project, None),
+        (
+            &copied,
+            true,
+            &then,
+            None,
+            false,
+            quiet,
+            Some("Project comparison unavailable"),
+        ),
+        (
+            &shared,
+            false,
+            &then,
+            Some(true),
+            false,
+            "Files changed · This answer may be stale",
+            None,
+        ),
+        (&shared, false, &now, Some(true), false, revision, Some("Files changed")),
+        (
+            &shared,
+            false,
+            &now,
+            Some(true),
+            true,
+            revision,
+            Some("Files and settings changed"),
+        ),
+        (
+            &shared,
+            false,
+            &then,
+            None,
+            false,
+            "Couldn’t verify the folder",
+            Some("Folder comparison unavailable"),
+        ),
     ] {
         open_child(&mut drawer, row, &json!([turn(1), turn(2)]));
+        let source = json!({"observed":2,"access":"full-access","revision":then,"folder_changed":folder,
+            "settings_changed":settings});
         let record = json!({"reply":"task-evidence","thread":"child","evidence":{"task":"fix","outcome":"done","checked":9,
-            "revision":"12".repeat(20),"assigned":{"turn":1,"answer_bytes":9,"source":source(false)}}});
+            "revision":now,"assigned":{"turn":1,"answer_bytes":9,"source":source}}});
         drawer.hear(&record);
-        assert!(drawer.shows(title), "{:?}", drawer.labels());
+        assert!(drawer.shows(title), "{title}: {:?}", drawer.labels());
         drawer.click("review-evidence");
         drawer.hear(&record);
-        let shown = |drawer: &mut Drawer<'_>, name| drawer.win.debug_bounds(name).is_some();
-        assert_eq!(shown(&mut drawer, "evidence-began:When its copy was made"), own);
-        assert_eq!(shown(&mut drawer, "evidence-began:When it started"), !own);
-        assert_eq!(shown(&mut drawer, "evidence-source"), own);
+        let mut shown = |name: &str| {
+            let name: &str = name.to_owned().leak();
+            drawer.win.debug_bounds(name).is_some()
+        };
+        assert_eq!(shown("evidence-began:When its copy was made"), own);
+        assert_eq!(shown("evidence-began:When it started"), !own);
+        assert_eq!(shown("evidence-source"), own);
+        for text in [
+            "Files changed",
+            "Files and settings changed",
+            "Files in the project changed",
+            "Files in the project and Lever settings changed",
+            "Lever settings changed",
+            "Folder comparison unavailable",
+            "Project comparison unavailable",
+        ] {
+            let case = format!("{text}: own {own}, {folder:?}, {settings}, {note:?}");
+            assert_eq!(shown(&format!("evidence-note:{text}")), note == Some(text), "{case}");
+        }
     }
 }
 

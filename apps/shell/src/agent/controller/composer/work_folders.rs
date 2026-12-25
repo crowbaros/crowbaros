@@ -265,29 +265,21 @@ impl WorkFolders {
         self.copies.insert(copy.id.clone(), facts);
     }
 
-    fn look_up_own_copy(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+    fn look_up_own_copy(&mut self, state: &AgentState, showing: bool, effects: &mut Vec<AgentEffect>) {
         let project = state.open_thread_summary().and_then(|row| row.project.as_ref());
-        let Some((copy, project)) = own_copy(state).zip(project) else {
+        let open = own_copy(state).zip(project).filter(|_| showing && state.connected());
+        let Some((copy, project)) = open else {
+            self.looked_up = None;
             return;
         };
-        if self.copies.contains_key(&copy.copy_id)
-            || self.looked_up.as_ref() == Some(&copy.copy_id)
-            || self.pickers.iter().any(FolderPicker::busy)
-        {
-            return;
-        }
-        self.looked_up = Some(copy.copy_id.clone());
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ProjectCopies(
-            ProjectCopies {
+        let id = Some(copy.copy_id.clone());
+        if self.looked_up != id && !self.copies.contains_key(&copy.copy_id) {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FindCopy {
                 project: project.clone(),
-                before: None,
-                id: self.looked_up.clone(),
-            },
-        )));
-    }
-
-    fn found_own_copy(&mut self, copies: &[ProjectCopyStatus]) -> bool {
-        matches!(copies, [only] if self.looked_up.take_if(|id| *id == only.copy.id).is_some())
+                copy: copy.copy_id.clone(),
+            }));
+        }
+        self.looked_up = id;
     }
 
     fn keep(&mut self, picker: FolderPicker) {
@@ -704,9 +696,7 @@ impl Composer {
             .pickers
             .retain(|picker| picker.shown(state, &key) || picker.unsettled());
         self.make_copies(effects);
-        if showing && state.connected() {
-            self.folders.look_up_own_copy(state, effects);
-        }
+        self.folders.look_up_own_copy(state, showing, effects);
         let place = match self.folder_picker(state) {
             Some(picker) => picker.source.clone().map(|folder| (picker.project.clone(), folder)),
             None => self
@@ -775,16 +765,10 @@ impl Composer {
                     self.copy_finished(key, made, effects);
                 }
             }
+            AgentEvent::CopyFound(copy) => self.folders.remember(copy),
             _ => {
                 if let AgentEvent::ProjectCopies { copies, .. } = event {
                     copies.iter().for_each(|row| self.folders.remember(&row.copy));
-                    if self.folders.found_own_copy(copies) {
-                        effects.push(AgentEffect::NotifyDrawer);
-                        return;
-                    }
-                }
-                if matches!(event, AgentEvent::Disconnected) {
-                    self.folders.looked_up = None;
                 }
                 if !self.hear_pickers(event, state, effects) {
                     return;

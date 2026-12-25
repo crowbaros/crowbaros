@@ -127,6 +127,7 @@ pub(crate) enum AgentEvent {
         key: String,
         made: Result<Box<crowbar_protocol::lever::ProjectCopy>, String>,
     },
+    CopyFound(Box<crowbar_protocol::lever::ProjectCopy>),
     WorkFolder {
         request: crowbar_protocol::lever::CheckWorkFolder,
         found: Result<Box<crowbar_protocol::lever::WorkFolder>, String>,
@@ -555,6 +556,10 @@ pub(crate) enum AgentCommand {
     Fork(crowbar_protocol::lever::ForkThread),
     Launch(Box<crowbar_protocol::lever::LaunchThread>),
     ProjectCopies(crowbar_protocol::lever::ProjectCopies),
+    FindCopy {
+        project: String,
+        copy: String,
+    },
     CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy),
     CancelProjectCopy(crowbar_protocol::lever::CancelProjectCopy),
     CheckWorkFolder(crowbar_protocol::lever::CheckWorkFolder),

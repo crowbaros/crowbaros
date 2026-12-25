@@ -1476,13 +1476,15 @@ impl AgentSurface {
             words: place.label(),
             tip,
         });
-        let mut marks: Vec<_> = access.into_iter().chain(place_mark).collect();
-        let in_copy = place.is_some_and(WorksIn::is_copy);
-        if in_copy {
-            marks.reverse();
-        }
         let never_clipped = activity != Activity::Waiting;
-        let copy_mark = (in_copy && never_clipped).then(|| marks.remove(0));
+        let (whole_place, place_mark) = if never_clipped {
+            (place_mark, None)
+        } else {
+            (None, place_mark)
+        };
+        let marks: Vec<_> = place_mark.into_iter().chain(access).collect();
+        let may_wrap = whole_place.is_some();
+        let keeps_a_mark = never_clipped && !may_wrap;
 
         let (inline, progress) = if warning.is_some()
             || activity == Activity::Queued
@@ -1494,24 +1496,13 @@ impl AgentSurface {
         } else {
             (preview, None)
         };
-        let body = div()
-            .w_full()
+        let work = div()
+            .flex_1()
+            .min_w_0()
+            .when(may_wrap, |work| work.flex_basis(p.grow(160.)))
             .flex()
             .items_center()
-            .pl(px(4.))
-            .py(px(4.))
             .gap(px(8.))
-            .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.line(18.))
-            .child(
-                div()
-                    .id(SharedString::from(format!("review-harness:{}", task.id)))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(thread_list::harness_icon(&mark, 14., p.canvas, p))
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
-            )
             .child(
                 div()
                     .flex_shrink(1.)
@@ -1549,7 +1540,7 @@ impl AgentSurface {
                         .child("Waiting for you"),
                 )
             })
-            .children(copy_mark.map(|mark| {
+            .children(whole_place.map(|mark| {
                 div()
                     .flex_none()
                     .h(p.interface.line(18.))
@@ -1571,7 +1562,7 @@ impl AgentSurface {
                     .debug_selector(|| "task-beside-title".into())
                     .text_color(rgb(p.muted))
                     .when(!marks.is_empty(), |rest| {
-                        rest.when(never_clipped && !in_copy, |rest| rest.min_w(px(11.)))
+                        rest.when(keeps_a_mark, |rest| rest.min_w(px(11.)))
                             .child(div().flex_none().h_full().mr(px(-8.)))
                     })
                     .children(
@@ -1587,7 +1578,12 @@ impl AgentSurface {
                             .text_ellipsis()
                             .children(inline),
                     ),
-            )
+            );
+        let status = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
             .when(has_draft, |row| {
                 row.child(
                     div()
@@ -1606,6 +1602,7 @@ impl AgentSurface {
                 row.child(
                     div()
                         .id(SharedString::from(format!("task-status:{}", task.id)))
+                        .debug_selector(|| "task-status".into())
                         .when(!right_text.is_empty(), |status| {
                             status.role(Role::Label).aria_label(right_text.clone())
                         })
@@ -1620,6 +1617,38 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
+        let body = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .when(may_wrap, gpui::Styled::items_start)
+            .pl(px(4.))
+            .py(px(4.))
+            .gap(px(8.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.line(18.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("review-harness:{}", task.id)))
+                    .debug_selector(|| "task-harness".into())
+                    .flex_none()
+                    .when(may_wrap, |mark| mark.h(p.interface.line(18.)))
+                    .flex()
+                    .items_center()
+                    .child(thread_list::harness_icon(&mark, 14., p.canvas, p))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(8.))
+                    .child(work)
+                    .child(status),
+            );
         let body = if [&warning, &delegates, &why, &reason, &retry, &progress]
             .iter()
             .any(|line| line.is_some())
