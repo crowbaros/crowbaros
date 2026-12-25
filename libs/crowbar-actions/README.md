@@ -186,9 +186,11 @@ conventions:
        chosen, so that no clean-up takes them for unused, streaming
        XBPS output directly from the root helper to stdout/stderr in human mode
        or returning a typed JSON result in `--json` mode.
-     - `software remove` (`mutates: true`, `needs_root: true`) — recursively
-       removes one or more Void packages (`xbps-remove -Ry`) through Base's
+     - `software remove` (`mutates: true`, `needs_root: true`) — removes the
+       named Void packages and no other (`xbps-remove -y`) through Base's
        root helper behind Fulcrum's ask (`crowbar software remove <pkg>...`).
+       XBPS refuses one that another installed package needs. What only the
+       removed ones needed stays.
      - `software update` (`mutates: true`, `needs_root: true`) — syncs
        repositories and applies all pending system package updates, XBPS's
        own first (`xbps-install -Suy xbps`, then `xbps-install -Suy`), through
@@ -218,7 +220,10 @@ conventions:
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
        vendor app's recipe details, what people are told about it, TOML source,
        installed version, any `[root]` acts, and what its recipe says removing
-       it leaves in the home (`crowbar vendor-apps show <name>`). An installed
+       it leaves in the home, with sizes for an installed app, and which Void
+       packages an install adds or a removal takes (`crowbar vendor-apps show
+       <name> [--release]`). With `release` it also looks up the latest release
+       and its size, which reads the network. An installed
        app whose recipe is refused is shown from its install record, with
        `source` `refused` and the reason in `recipe_error`.
      - `vendor-apps save` (`mutates: true`, `needs_root: false`) — validates
@@ -226,15 +231,24 @@ conventions:
        `~/.config/crowbaros/recipes/<name>.toml` from a typed `recipe` object
        or raw `toml`, with optional `check_release = true` to verify the live
        upstream release, asset, and checksum before saving.
+     - `vendor-apps discard` (`mutates: true`, `needs_root: false`) — removes
+       a person's own recipe and its icon, for an app that is not installed
+       (`crowbar vendor-apps discard <name>`).
      - `vendor-apps install` (`mutates: true`, `needs_root: false`) — carries
-       out a recipe as the person; if the recipe declares `[root]` acts, sends
+       out a recipe as the person (`crowbar vendor-apps install <name>
+       [--revision <sha256>]`). It downloads and checks the release first. If
+       the recipe declares `[root]` acts, it then sends
        those still needed to Base's root helper behind one Fulcrum ask
-       before downloading or modifying anything in home, and runs nothing on a
-       `no`.
+       before modifying anything in home, and runs nothing on a
+       `no`. With `revision`, a recipe that changed since the caller read it is
+       refused.
      - `vendor-apps remove` (`mutates: true`, `needs_root: false`) — removes
        an installed vendor app's files, links, install-step paths, and launcher
-       entries while keeping its own settings/data; runs recorded `root_remove`
-       commands behind one Fulcrum ask first, and removes nothing on a `no`.
+       entries while keeping its own settings/data, or moving them to the Trash
+       with `trash` (`crowbar vendor-apps remove <name> [--trash]`). Recorded
+       `root_remove` commands and the removal of the Void packages
+       [installed for it alone](recipes/README.md#packages-installed-for-an-app)
+       go behind one Fulcrum ask first, and nothing is removed on a `no`.
      - `vendor-apps update` (`mutates: true`, `needs_root: false`) — updates
        installed vendor apps that do not update themselves (all, or named ones).
      - `vendor-apps check` (`mutates: false`, `needs_root: false`) — looks up
@@ -331,7 +345,7 @@ conventions:
      `windows_focus`, `windows_close`, `windows_minimize`,
      `windows_unminimize`, `services_list`, `services_show`,
      `services_start`, `services_stop`, `services_restart`, `vendor_apps_list`,
-     `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_install`,
+     `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_discard`, `vendor_apps_install`,
      `vendor_apps_remove`, `vendor_apps_update`; OpenCode prefixes
      the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
      `crowbar_software_install`, `crowbar_vendor_apps_install`, and so on).
@@ -1356,7 +1370,7 @@ home.
 | --- | --- |
 | `lock` | Held by the running job for its whole life, with the job's ID in it. One job of any kind runs at a time |
 | `update.json`, `update.log` | The current or last update of everything, and up to 1 MiB of its raw output |
-| `app.json`, `app.log` | The same for one app or package, so that installing one does not take the place of the update's result. Nothing writes them yet |
+| `app.json`, `app.log` | The same for one app or package, so that installing one does not take the place of the update's result |
 
 - Only the holder of the lock writes, a whole new file each time, so a reader
   never finds half of one. A change of state is written at once, and progress at
@@ -1393,6 +1407,25 @@ home.
   `go` to let it go on alone. An input that closes before that calls the job
   off while it can still stop.
 - A job never takes a password at the terminal it was started from.
+
+One app or package is installed, updated or removed as a job by
+`crowbar_actions::software::app_job::start`, which takes a `JobRequest` and
+answers the job's ID. It starts `crowbar software job`, which is no action: it
+reads the request as the first line of its input, before `go`, and refuses
+anyone but a starter. A program follows it with `JobWatcher` for `JobKind::App`.
+The steps of each request, in order:
+
+| Request | Steps | It can be stopped until |
+| --- | --- | --- |
+| `Install`, `Update` of a vendor app | `look`, `download`, `ask`, `install` | the yes, or `install` when nothing needs one |
+| `InstallPackages` | `look`, `ask`, `download`, `install` | the yes |
+| `Remove`, `RemovePackages` | `ask`, `remove` | the yes, or `remove` when nothing needs one |
+
+A step with nothing to do is `skipped`. `AppResult` says whether it is `done`,
+was `refused` at the ask or `failed`, with the error. When it ends, the list of
+[updates that wait](#updating-everything) drops what it brought up to date or
+removed, and an app the last update of everything failed to update leaves that
+update's failures.
 
 ### Searching and showing packages
 

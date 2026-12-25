@@ -859,8 +859,15 @@ that takes no other program's word for who is asking.
 - **Nothing a vendor ships is installed as root.** The vendor-app installer
   runs as the person, and a recipe's root acts go to the root helper behind
   one ask. A recipe of the person's own, which the Agent may have written, can
-  add Void packages and runs no other command as root. Only the programs that
-  install link the installer.
+  add Void packages and runs no other command as root. The ask comes after the
+  download is checked, so a no, a cancel or a dead network leaves no package
+  behind. Only the programs that install link the installer.
+- **A removal takes what it names.** `software remove` removes the named
+  packages alone, and what XBPS says is still needed stays. Removing a vendor app
+  takes only the packages that were installed for it, and none that Base lists
+  in `/usr/share/crowbaros/base-packages`, that another installed app names or that
+  a package which stays needs
+  ([how it is told](../libs/crowbar-actions/recipes/README.md#packages-installed-for-an-app)).
 - **Changes from a copy of the system reach the real one as one act.**
   `system-copy apply` and `system-copy undo` are the root helper's own typed
   acts, held to these rules
@@ -1309,8 +1316,11 @@ written whole each time, that the app, the command and the Agent read alike. The
 holds a file lock for as long as it lives. The kernel lets go of that with the
 process, so a job that was cut short is told from one that runs without a
 service to ask. For a thread the job ends with its call until the person says
-yes, so a Stop still takes the ask back. `software update-everything` is the
-first ([its files](../libs/crowbar-actions/README.md#jobs)).
+yes, so a Stop still takes the ask back. `software update-everything` runs as
+one, and so does one app or package that a program has installed, updated or
+removed for the person: `crowbar_actions::software::app_job` starts `crowbar
+software job` with what to do as the first line of its input
+([their files](../libs/crowbar-actions/README.md#jobs)).
 
 An action that needs root sends a named act to the root helper, and the trust
 model above decides whether it runs. The caller supplies services that
