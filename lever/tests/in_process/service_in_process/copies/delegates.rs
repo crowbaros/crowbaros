@@ -1332,6 +1332,42 @@ fn three_levels_share_a_copy_and_each_has_the_access_of_the_first() {
 }
 
 #[test]
+fn an_independent_delegate_still_gives_work_in_the_copy_after_its_owner_is_deleted() {
+    let mode = "unrestricted";
+    let mut env = CopyDelegateEnv::in_mode(mode, |_| {});
+    let owner = env.parent.clone();
+    let mut giver = env.gives(&owner, mode);
+    assert_eq!(env.briefs(&giver), 1);
+    for thread in [&giver, &owner] {
+        finish_turn(&mut env.svc, &env.handle, &mut env.log, thread, 1);
+        env.svc.on_wake(&mut env.log);
+    }
+    let task = env.text("SELECT id FROM tasks WHERE child_thread=?1", &giver);
+    for (op, reply) in [
+        (json!({"op":"promote","thread":giver,"task":task}), "ok"),
+        (json!({"op":"archive","thread":owner,"archived":true}), "archived"),
+    ] {
+        assert_eq!(reply_for(&mut env.svc, &mut env.log, 1, &op)["reply"], reply);
+    }
+    delete_thread(&mut env.svc, &env.handle, &mut env.log, &owner);
+    let sent = json!({"op":"send","thread":giver,"text":"Go on."});
+    assert_eq!(reply_for(&mut env.svc, &mut env.log, 1, &sent)["reply"], "sent");
+    for level in 1..=2 {
+        assert_eq!(env.target(&giver)["access"], "parent", "{level}");
+        let child = env.gives(&giver, mode);
+        let sent = env.briefs(&child);
+        let ended = env.text(
+            "SELECT state||' '||coalesce(error,'') FROM turns WHERE thread_id=?1",
+            &child,
+        );
+        assert_eq!((sent, ended.as_str()), (1, "working "), "{level}");
+        let place = env.text("SELECT mode||' '||cwd FROM threads WHERE id=?1", &child);
+        assert_eq!(place, format!("{mode} {}", env.copy_path.display()), "{level}");
+        giver = child;
+    }
+}
+
+#[test]
 fn a_task_that_waited_and_a_continued_child_work_in_the_shared_copy() {
     let mode = "unrestricted";
     let mut env = CopyDelegateEnv::in_mode(mode, |_| {});

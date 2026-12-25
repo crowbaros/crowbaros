@@ -438,6 +438,54 @@ fn a_child_made_independent_keeps_its_copy_and_all_the_work_it_gave_there() {
 }
 
 #[test]
+fn a_shared_copy_holds_a_delegate_below_its_owner_or_without_one_below_an_independent_thread() {
+    const SHARE: [&str; 4] = ["a", "b", "c", "d"];
+    for independent in 0..8_u8 {
+        let copies = Copies::new("copies-ownerless");
+        let store = &copies.tree.store;
+        let copy = copies.made("copy-1", "top");
+        let own = working(&copy);
+        copies.give("top", &folder(), "a", Some(taken(&copy, "", 1)));
+        let tasks: Vec<_> = SHARE
+            .windows(2)
+            .map(|pair| copies.give(pair[0], &own, pair[1], None))
+            .collect();
+        store
+            .conn
+            .execute("UPDATE threads SET mode='full-access' WHERE mode IS NULL", [])
+            .unwrap();
+        let alone = |level: usize| level > 0 && independent & (1 << (level - 1)) != 0;
+        for level in (1..SHARE.len()).filter(|level| alone(*level)) {
+            assert!(!store.promote(SHARE[level], &tasks[level - 1].id).unwrap().is_empty());
+        }
+        let mut replaced = folders(&copy);
+        replaced[0].identity = "another".into();
+        for moved in 0..16_u8 {
+            store.conn.execute_batch("SAVEPOINT here").unwrap();
+            let away = |level: usize| moved & (1 << level) != 0;
+            for (_, thread) in SHARE.iter().enumerate().filter(|(level, _)| away(*level)) {
+                let change = "UPDATE threads SET cwd='/elsewhere',copy_id=NULL WHERE id=?1";
+                store.conn.execute(change, [thread]).unwrap();
+            }
+            let (mut owned, mut held) = (true, false);
+            for (level, thread) in SHARE.iter().enumerate() {
+                owned = owned && !away(level);
+                held = owned || away(0) && !away(level) && (held || alone(level));
+                if away(level) {
+                    continue;
+                }
+                let case = format!("{thread}, independent {independent:b}, moved {moved:b}");
+                let matches = |folders: &[Folder]| store.catalog_folder_matches(thread, folders);
+                assert_eq!(matches!(matches(&folders(&copy)), Ok(true)), held, "{case}");
+                assert!(!matches!(matches(&replaced), Ok(true)), "{case}");
+            }
+            store.conn.execute_batch("ROLLBACK TO here; RELEASE here").unwrap();
+        }
+        copies.tree.close();
+    }
+}
+
+#[test]
 fn the_files_of_a_task_are_named_from_its_copy_and_meet_only_what_is_in_it() {
     let copies = Copies::new("copies-files");
     let store = &copies.tree.store;

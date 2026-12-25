@@ -701,7 +701,11 @@ impl Store {
                     owned
                 } else {
                     self.check_direct_folder(folders)?;
-                    delegate.independent || self.direct_parent_matches(&delegate.parent, &delegate.cwd, folders)?
+                    delegate.independent
+                        || match self.copy_folder_matches(&delegate.parent, folders)? {
+                            Some(held) => held,
+                            None => self.direct_parent_matches(&delegate.parent, &delegate.cwd, folders)?,
+                        }
                 };
             return Ok(Some(working_ok && owner_ok));
         }
