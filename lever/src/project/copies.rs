@@ -15,10 +15,12 @@ use crowbar_protocol::lever::{
 };
 pub(super) use git::{info_exclude, starts};
 use git2::Oid;
+use rustix::fs::FileType;
 use seen::Seen;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, Metadata};
 use std::io;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -35,6 +37,7 @@ const MAX_DEPTH: usize = 64;
 const MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_FILE: u64 = 1024 * 1024 * 1024;
 const MAX_PATH: usize = 4096;
+const MAX_BLOB: usize = 64 * 1024 * 1024;
 const MAX_PATH_BYTES: usize = 32 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, ProjectError>;
@@ -407,6 +410,16 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
         exclusions: progress.exclusions(),
     };
     Ok((stage, copy))
+}
+
+fn below<V>(paths: &BTreeMap<PathBuf, V>, path: &Path, kind: FileType) -> bool {
+    if kind != FileType::Directory {
+        return paths.contains_key(path);
+    }
+    paths
+        .range::<Path, _>((Excluded(path), Unbounded))
+        .next()
+        .is_some_and(|(p, _)| p.starts_with(path))
 }
 
 struct Committed {

@@ -1,11 +1,10 @@
 use super::super::entries::{READ_FILE, changed, git_metadata, open_entry, unchanged, vanished};
 use super::seen::Seen;
 use super::stage::{DIRECTORY, PRIVATE};
-use super::{CopyExclusion, File, Path, PathBuf, Progress, Result, failure, git};
+use super::{CopyExclusion, File, MAX_BLOB, Path, Progress, Result, below, failure};
 use git2::{Odb, Oid};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ioctl_ficlone, mkdirat, openat, statat};
 use rustix::io::Errno;
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read, Write};
@@ -114,19 +113,8 @@ pub(super) fn copy_current(
     walk.folder(root, dest, Path::new(""), None)
 }
 
-pub(super) fn below<V>(paths: &BTreeMap<PathBuf, V>, path: &Path, kind: FileType) -> bool {
-    if kind != FileType::Directory {
-        return paths.contains_key(path);
-    }
-    use std::ops::Bound::{Excluded, Unbounded};
-    paths
-        .range::<Path, _>((Excluded(path), Unbounded))
-        .next()
-        .is_some_and(|(p, _)| p.starts_with(path))
-}
-
 fn same_text(file: &File, meta: &Metadata, committed: &[u8]) -> Result<bool> {
-    if meta.len() > git::MAX_BLOB as u64 {
+    if meta.len() > MAX_BLOB as u64 {
         return Ok(false);
     }
     let mut data = Vec::new();

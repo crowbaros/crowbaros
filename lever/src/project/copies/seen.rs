@@ -1,7 +1,6 @@
 use super::super::entries::{Ignores, changed, vanished};
-use super::files::below;
 use super::stage::DIRECTORY;
-use super::{File, Path, PathBuf, Progress, Result};
+use super::{File, Path, PathBuf, Progress, Result, below};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, Stat, openat, statat};
 use rustix::io::Errno;
 use std::ffi::OsStr;

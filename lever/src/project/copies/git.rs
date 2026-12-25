@@ -3,8 +3,8 @@ mod source;
 mod start;
 
 use super::{
-    Committed, CopyExclusion, CopySource, CopyStart, File, Path, PathBuf, Progress, ProjectError, Result,
-    excluded_name, failure, files, invalid, seen, settings, stage::pinned,
+    Committed, CopyExclusion, CopySource, CopyStart, File, MAX_BLOB, Path, PathBuf, Progress, ProjectError, Result,
+    below, excluded_name, failure, files, invalid, seen, settings, stage::pinned,
 };
 use crowbar_protocol::lever::{ComparedCommit, CopyGit};
 use git2::{
@@ -22,7 +22,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
 const NO_SPACE_LEFT: &str = "No space left on device";
-pub(super) const MAX_BLOB: usize = 64 * 1024 * 1024;
 const MAX_METADATA: usize = 8 * 1024 * 1024;
 const MAX_TREES: u64 = 32 * 1024 * 1024;
 const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
@@ -294,7 +293,7 @@ impl<'a> Snapshot<'a> {
                     progress.committed.insert(path.to_owned(), Committed { id, executable });
                 }
                 (Some(top), None) if matches!(item.mode, 0o100644 | 0o100755) => {
-                    let partly = files::below(&committed, &top, rustix::fs::FileType::Directory);
+                    let partly = below(&committed, &top, rustix::fs::FileType::Directory);
                     progress.skip(if partly { path } else { &top }, CopyExclusion::Sensitive);
                     continue;
                 }

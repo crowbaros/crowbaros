@@ -516,7 +516,7 @@ fn only_a_copy_of_a_repository_takes_a_commit_to_compare_with() {
 
 #[test]
 fn files_too_large_to_compare_are_in_the_copy_and_named_and_stay_out_of_the_diff() {
-    const LARGE: u64 = git::MAX_BLOB as u64 + 1;
+    const LARGE: u64 = MAX_BLOB as u64 + 1;
     let fixture = Fixture::repository();
     let source = &fixture.source;
     put(source, "grew", "small");
