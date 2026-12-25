@@ -22,6 +22,10 @@ impl Studio {
         }
     }
 
+    pub(super) fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
     pub(super) fn button(&self, enabled: bool, tools: &Tools<'_, '_>) -> Stateful<Div> {
         let Tools { palette: p, window, cx } = *tools;
         let view = cx.weak_entity();
@@ -80,7 +84,9 @@ impl AppearancePage {
                 let page = &mut this.pages.appearance;
                 page.themes.studio.opening = false;
                 if let Err(error) = opened {
-                    page.state.error = Some(format!("Theme Studio did not open. {}", error.message));
+                    log::warn!("STUDIO event=customize-failed {error}");
+                    page.state.error =
+                        Some("Theme Studio did not open. Try again, or open it from the launcher.".into());
                 }
                 cx.notify();
             });

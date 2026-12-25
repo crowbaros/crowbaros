@@ -230,9 +230,9 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
     non-blocking apply.
 
 - **As delivered**:
-  - The strip holds as many wallpapers as fit and folds the rest behind a
-    count. A picture of the person's own comes first in it, and choosing one of
-    the theme's releases it.
+  - The strip holds as many wallpapers as fit and **Show all** opens the
+    rest. A picture of the person's own comes first in it, and choosing one
+    of the theme's releases it.
   - **Generate wallpaper** and **All wallpapers** appear once the Wallpapers
     page of Phase 4 exists. Until then **Choose image…** stands in their place.
   - A damaged saved appearance is reset from the page itself.

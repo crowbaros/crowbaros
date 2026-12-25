@@ -36,7 +36,7 @@ A theme is either dark or light. Families such as Nullkeel offer both as
 themes of their own. **High Contrast Dark** and **High Contrast Light** are
 themes too. They keep labels, borders and focus distinct on every surface.
 
-**Reduced motion** is on by default. Turn it off and save to allow a brief
+**Reduced motion** is on by default. Turn it off to allow a brief
 [wallpaper fade](../../apps/shell/README.md#wallpaper-transitions). Rapid
 browsing and cancellation are immediate. Text and surface colors change
 together throughout the fade.
@@ -102,7 +102,7 @@ that theme. Moving to the next wallpaper respects the pin.
 Editor, Files, Viewer and the other participating apps follow the theme.
 Foot and Ghostty follow it too, and existing personal files stay in the
 person's control. Some programs need a new window for the new colors, and
-Settings says so after a change.
+Settings names them after a change.
 
 ## Create
 
@@ -184,9 +184,8 @@ explicitly chooses a reference to send to the disclosed image generator.
 **Undo** reverses the last saved change to the theme, wallpaper or
 preferences, whether a person or the Agent made it. A second Undo brings the
 change back. In [Studio Settings](../../apps/studio-settings/README.md#undo)
-it sits beside **Customize**, and **Ctrl+Z** does the same when no edits are
-waiting. From a terminal, use
-[`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo).
+it sits at the end of the row of tabs, and **Ctrl+Z** does the same. From a
+terminal, use [`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo).
 Undo covers the desktop. It leaves theme files, favorites and hidden themes
 alone.
 

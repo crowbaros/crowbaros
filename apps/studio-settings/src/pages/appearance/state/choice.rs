@@ -166,6 +166,10 @@ impl AppearanceState {
     }
 
     pub(in super::super) fn choose_picture(&mut self, picture: PersonalPicture, file: PictureFile) {
+        if self.unreadable.is_some() {
+            self.error = Some(super::PICTURE_REFUSED.into());
+            return;
+        }
         self.waiting.change.wallpaper = Some(WallpaperChange::Personal(picture));
         self.picked = Some(file);
         self.error = None;

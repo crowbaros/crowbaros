@@ -3,7 +3,7 @@
 use crate::{Settings, layout, scroll, theme::Palette};
 use crowbar_theme::typography::TextSize;
 use crowbar_ui::{ButtonLabel, ButtonVariant, action_button, compact::focus_ring};
-use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(crate) fn short_window(window: &Window) -> bool {
     window.viewport_size().height < px(704.)
@@ -24,17 +24,23 @@ pub(super) struct Hint(pub(super) gpui::SharedString, pub(super) Palette);
 
 impl gpui::Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_2()
-            .rounded(px(7.))
-            .bg(rgb(self.1.surface_elevated))
-            .text_color(rgb(self.1.text))
-            .text_size(self.1.interface.px(13.))
-            .max_w(self.1.grow(276.))
-            .shadow_md()
-            .child(self.0.clone())
+        hint(self.0.clone(), self.1)
     }
+}
+
+fn hint(text: gpui::SharedString, p: Palette) -> Div {
+    div()
+        .px_3()
+        .py_2()
+        .rounded(px(7.))
+        .bg(rgb(p.surface_elevated))
+        .text_color(rgb(p.text))
+        .font(p.interface.font())
+        .text_size(p.interface.px(13.))
+        .line_height(p.interface.line(18.))
+        .max_w(p.grow(276.))
+        .shadow_md()
+        .child(text)
 }
 
 pub(super) struct Tools<'a, 'b> {
@@ -46,6 +52,26 @@ pub(super) struct Tools<'a, 'b> {
 impl Tools<'_, '_> {
     pub(super) fn width(&self) -> f32 {
         content_width(self.window, self.palette.text_size())
+    }
+
+    pub(super) fn lines(&self, text: &str, size: f32, weight: FontWeight, width: f32) -> usize {
+        let text = gpui::SharedString::from(text.to_owned());
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: gpui::Font {
+                weight,
+                ..self.palette.interface.font()
+            },
+            ..Default::default()
+        };
+        let size = self.palette.interface.px(size);
+        let shaped = self
+            .window
+            .text_system()
+            .shape_text(text, size, &[run], Some(px(width)), None);
+        shaped.map_or(1, |lines| {
+            lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum()
+        })
     }
 
     pub(super) fn status(&self, id: impl Into<gpui::ElementId>, text: impl Into<String>, color: u32) -> Stateful<Div> {
@@ -101,5 +127,17 @@ impl Tools<'_, '_> {
             .border_b_0()
             .when(self.width() < 400., |b| layout::small(self.palette, b))
             .when(focused, |b| focus_ring(b, self.palette))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tooltip_uses_the_font_of_the_page() {
+        let p = Palette::default();
+        let family = hint("Nightwatch".into(), p).style().text.font_family.clone();
+        assert_eq!(family, Some(p.interface.font().family));
     }
 }

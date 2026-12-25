@@ -5,7 +5,7 @@ use crate::{
     Settings,
     pages::common::{PageAction, page_action_button, tab_focus},
 };
-use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, div, prelude::*, px, rgb};
 
 pub(super) struct Controls {
     reset: FocusHandle,
@@ -20,10 +20,8 @@ impl Controls {
         }
     }
 
-    pub(super) fn leave(&self, shown: bool, next: &FocusHandle, window: &mut Window, cx: &mut Context<Settings>) {
-        if !shown && (self.reset.is_focused(window) || self.retry.is_focused(window)) {
-            window.focus(next, cx);
-        }
+    pub(super) fn first(&self, problem: &Unreadable) -> &FocusHandle {
+        if problem.resets { &self.reset } else { &self.retry }
     }
 
     pub(super) fn render(&self, problem: &Unreadable, state: &AppearanceState, tools: &Tools<'_, '_>) -> Div {
@@ -32,7 +30,7 @@ impl Controls {
         let advice = if problem.resets {
             "Reset it to choose themes again. The desktop returns to Nullkeel Dark, and the unreadable file is kept."
         } else {
-            "Nothing was changed. Try again once the file can be read."
+            "Nothing was changed, and the desktop keeps its look."
         };
         let action = |id: &'static str, focus, label: &'static str, primary, enabled| PageAction {
             id: id.into(),

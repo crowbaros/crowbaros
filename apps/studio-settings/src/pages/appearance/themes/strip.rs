@@ -15,7 +15,7 @@ pub(super) const GAP: f32 = 8.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tile {
-    Own,
+    Kept,
     Background(usize),
     Builtin,
 }
@@ -30,17 +30,18 @@ pub(super) struct Strip {
 
 pub(super) fn tiles(state: &AppearanceState) -> Vec<Tile> {
     let count = state.theme().map_or(0, |theme| theme.backgrounds.len());
-    let own = state.pinned().then_some(Tile::Own);
-    let builtin = (count == 0).then_some(Tile::Builtin);
-    own.into_iter()
+    let gone = state.theme().is_none();
+    let kept = (state.pinned() || gone).then_some(Tile::Kept);
+    let builtin = (count == 0 && !gone).then_some(Tile::Builtin);
+    kept.into_iter()
         .chain((0..count).map(Tile::Background))
         .chain(builtin)
         .collect()
 }
 
 fn selected(state: &AppearanceState, tiles: &[Tile]) -> Option<usize> {
-    let tile = if state.pinned() {
-        Tile::Own
+    let tile = if state.pinned() || state.theme().is_none() {
+        Tile::Kept
     } else if let Some(name) = state.selected_background() {
         let listed = &state.theme()?.backgrounds;
         Tile::Background(listed.iter().position(|entry| entry == name)?)
@@ -54,9 +55,8 @@ fn in_view(count: usize, room: usize, selected: Option<usize>, expanded: bool) -
     if expanded || count <= room {
         return 0..count;
     }
-    let shown = room.saturating_sub(1).max(1);
-    let first = selected.map_or(0, |index| (index + 1).saturating_sub(shown));
-    first..first + shown
+    let first = selected.map_or(0, |index| (index + 1).saturating_sub(room));
+    first..first + room
 }
 
 impl Strip {
@@ -74,7 +74,13 @@ impl Strip {
         self.choices.iter().position(|handle| handle.is_focused(window))
     }
 
-    pub(super) fn prepare(&mut self, state: &AppearanceState, window: &mut Window, cx: &mut Context<Settings>) {
+    pub(super) fn prepare(
+        &mut self,
+        state: &AppearanceState,
+        room: usize,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) {
         let theme = state.theme().map(|theme| theme.id.clone());
         let tiles = tiles(state);
         let selected = selected(state, &tiles);
@@ -88,7 +94,8 @@ impl Strip {
         if focused.is_none() {
             self.cursor = selected.unwrap_or(0);
         }
-        self.cursor = self.cursor.min(tiles.len() - 1);
+        let range = in_view(tiles.len(), room, selected, self.expanded);
+        self.cursor = self.cursor.clamp(range.start, range.end - 1);
         if focused.is_some_and(|index| index != self.cursor) {
             window.focus(&self.choices[self.cursor], cx);
         }
@@ -104,7 +111,7 @@ impl AppearancePage {
 
     fn tile_file(&self, tile: Tile) -> Option<&PictureFile> {
         match tile {
-            Tile::Own => self.state.picture_file(),
+            Tile::Kept => self.state.picture_file(),
             Tile::Background(index) => self.state.entry_on_show()?.pictures.get(index)?.as_ref(),
             Tile::Builtin => (!self.state.pinned()).then(|| self.state.picture_file()).flatten(),
         }
@@ -130,12 +137,12 @@ impl AppearancePage {
         self.themes.strip.cursor = index;
         window.focus(&self.themes.strip.choices[index], cx);
         let chosen = match *tile {
-            Tile::Own => false,
+            Tile::Kept => false,
             Tile::Background(index) => self.state.choose_background(index),
             Tile::Builtin => self.state.follow_theme(),
         };
         if chosen {
-            self.themes.strip.cursor -= usize::from(tiles[0] == Tile::Own);
+            self.themes.strip.cursor -= usize::from(tiles[0] == Tile::Kept);
             window.focus(&self.themes.strip.choices[self.themes.strip.cursor], cx);
             self.send(cx);
         }
@@ -163,7 +170,7 @@ impl AppearancePage {
 
     fn tile_name(&self, tile: Tile) -> String {
         match tile {
-            Tile::Own => super::picture_name(&self.state),
+            Tile::Kept => super::picture_name(&self.state),
             Tile::Builtin => self.state.saved().builtin_wallpaper().label().into(),
             Tile::Background(index) => {
                 let entry = self.state.entry_on_show();
@@ -188,8 +195,8 @@ impl AppearancePage {
             _ => false,
         };
         let hint = match tile {
-            Tile::Own => format!("{name}, kept across themes"),
-            Tile::Background(_) | Tile::Builtin => name.clone(),
+            Tile::Kept if self.state.pinned() => format!("{name}, kept across themes"),
+            _ => name.clone(),
         };
         let picture = div()
             .relative()
@@ -253,21 +260,58 @@ impl AppearancePage {
         .child(picture)
     }
 
+    pub(super) fn more_wallpapers(&self, room: usize, tools: &Tools<'_, '_>) -> Option<Stateful<Div>> {
+        let count = tiles(&self.state).len();
+        let expanded = self.themes.strip.expanded;
+        let short = tools.width() < tools.palette.text_size().grow(420.);
+        let (label, name) = match (expanded, short) {
+            (true, true) => ("Fewer".to_owned(), "Show fewer wallpapers".to_owned()),
+            (true, false) => ("Show fewer".to_owned(), "Show fewer wallpapers".to_owned()),
+            (false, true) => (format!("All {count}"), format!("Show all {count} wallpapers")),
+            (false, false) => (format!("Show all {count}"), format!("Show all {count} wallpapers")),
+        };
+        (count > room).then(|| {
+            tools
+                .link(
+                    "more-wallpapers",
+                    &self.themes.strip.more,
+                    label,
+                    true,
+                    |this, _, cx| {
+                        this.pages.appearance.themes.strip.expanded ^= true;
+                        cx.notify();
+                    },
+                )
+                .aria_label(name)
+                .aria_expanded(expanded)
+        })
+    }
+
+    pub(in super::super) fn keep_focus_in_header(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        if self.themes.strip.more.is_focused(window) {
+            self.focus_strip(window, cx);
+        } else if self.themes.apply_edits.is_focused(window) && self.customizable() {
+            window.focus(self.themes.studio.focus(), cx);
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub(super) fn wallpapers(&self, width: f32, room: usize, tools: &Tools<'_, '_>) -> Stateful<Div> {
         let cx = tools.cx;
         let tiles = tiles(&self.state);
         let chosen = selected(&self.state, &tiles);
-        let range = self.strip_range(room);
-        let hidden = tiles.len() - range.len();
-        let folds = tiles.len() > room;
-        let expanded = self.themes.strip.expanded;
+        let shown: Vec<_> = self.strip_range(room).collect();
+        let tile = |&index: &usize| self.tile(index, tiles[index], width, chosen == Some(index), tools);
         div()
             .id("theme-wallpapers")
             .role(Role::RadioGroup)
             .aria_label("Wallpapers of this theme")
-            .ml(px(-FRAME))
+            .m(px(-FRAME))
+            .mt_0()
             .flex()
-            .flex_wrap()
+            .flex_col()
             .gap(px(GAP))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let page = &mut this.pages.appearance;
@@ -278,39 +322,13 @@ impl AppearancePage {
                     cx.stop_propagation();
                 }
             }))
-            .children(range.map(|index| self.tile(index, tiles[index], width, chosen == Some(index), tools)))
-            .when(folds, |d| {
-                let label = if expanded {
-                    "Show fewer wallpapers".to_owned()
-                } else if hidden == 1 {
-                    "Show 1 more wallpaper".to_owned()
-                } else {
-                    format!("Show {hidden} more wallpapers")
-                };
-                d.child(
-                    tools
-                        .link(
-                            "more-wallpapers",
-                            &self.themes.strip.more,
-                            if expanded {
-                                "Fewer".to_owned()
-                            } else {
-                                format!("+{hidden}")
-                            },
-                            true,
-                            |this, _, cx| {
-                                this.pages.appearance.themes.strip.expanded ^= true;
-                                cx.notify();
-                            },
-                        )
-                        .aria_label(label)
-                        .aria_expanded(expanded)
-                        .m(px(FRAME))
-                        .w(px(width))
-                        .h(px(width * 9. / 16.))
-                        .rounded(px(6.)),
-                )
-            })
+            .children(shown.chunks(room).map(|row| {
+                div()
+                    .flex()
+                    .gap(px(GAP))
+                    .when(row.len() == room, gpui::Styled::justify_between)
+                    .children(row.iter().map(tile))
+            }))
     }
 }
 
@@ -330,7 +348,7 @@ mod tests {
                         "{count} {room} {selected:?} {range:?}"
                     );
                     assert!(selected.is_none_or(|index| range.contains(&index)));
-                    assert!(range.len() == count || range.len() < room.max(2));
+                    assert_eq!(range.len(), count.min(room));
                 }
             }
         }

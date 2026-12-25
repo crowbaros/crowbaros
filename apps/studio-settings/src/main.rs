@@ -108,6 +108,12 @@ impl Settings {
             }
         })
         .detach();
+        cx.on_focus_lost(window, |this, window, cx| {
+            if this.page == PageId::Appearance {
+                this.pages.appearance.restore_focus(window, cx);
+            }
+        })
+        .detach();
         let (tx, rx) = async_channel::bounded(1);
         let watch_settings = backends.watch_settings;
         let watched = paths.clone();

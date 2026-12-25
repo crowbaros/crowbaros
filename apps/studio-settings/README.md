@@ -96,7 +96,7 @@ reboot, as soon as you make it.
 The top of the page shows the theme on your desktop: a sample with your
 wallpaper, two windows, the bar and the dock, then its name, its tone and its
 wallpapers. Click a wallpaper to use it. Settings remembers it for that theme.
-**+3** shows the wallpapers that did not fit.
+**Show all** opens the ones that did not fit.
 
 **Customize** opens the theme in [Theme Studio](../theme-studio/README.md) in a
 separate window. If you save changes to the theme there, the line under its
@@ -133,6 +133,9 @@ the same.
 
 If a choice cannot be applied, the window returns to what the desktop shows
 and the message says why.
+
+Some open programs keep the old look until you reopen them. The line beside
+**Undo** names them and goes when you return to the look they started with.
 
 ### If the saved appearance cannot be read
 

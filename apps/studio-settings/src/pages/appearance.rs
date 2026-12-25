@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Appearance page: applies each choice at once, and hosts the Themes and Style & Text tabs.
 
+mod problem;
 mod recovery;
 mod state;
 mod style;
@@ -85,7 +86,9 @@ fn load(paths: &AppearancePaths) -> Loaded {
         }
     };
     Loaded {
-        latest: appearance::load_for_edit(paths).map(|(latest, _)| Desktop::read(paths, latest)),
+        latest: appearance::load_for_edit(paths)
+            .map(|(latest, _)| Desktop::read(paths, latest))
+            .map_err(|error| problem::explained(paths, error)),
         library: store.library().into_iter().map(entry).collect(),
         favorites: store.favorites().unwrap_or_default(),
     }
@@ -153,7 +156,8 @@ impl AppearancePage {
                         page.state.log("opened");
                     }
                     page.themes.refresh();
-                    cx.notify();
+                    page.send(cx);
+                    page.closing &= page.unsaved();
                 }
                 page.catch_up(cx);
             });
@@ -178,7 +182,11 @@ impl AppearancePage {
                 Step::Apply(change) => appearance::apply(&paths, &change),
                 Step::Undo => appearance::undo(&paths, Some(revision)),
                 Step::Reset => appearance::reset(&paths),
-            }?;
+            }
+            .map_err(|error| {
+                log::warn!("STUDIO event={event}-failed {error}");
+                problem::explained(&paths, error)
+            })?;
             let picture = PictureFile::read(saved.revision.wallpaper_file(&paths));
             Ok(Written { saved, picture })
         });
@@ -187,10 +195,7 @@ impl AppearancePage {
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
                 let refused = result.is_err();
-                if let Err(error) = &result {
-                    log::warn!("STUDIO event={event}-failed {error}");
-                    page.stale = true;
-                }
+                page.stale |= refused;
                 page.state.finish(result);
                 if !refused {
                     page.state.log(event);
@@ -215,8 +220,12 @@ impl AppearancePage {
         }
     }
 
+    fn unsaved(&self) -> bool {
+        self.wallpaper.reading || self.state.unsaved()
+    }
+
     pub(crate) fn close_after_saving(&mut self) -> bool {
-        self.closing = self.state.sending();
+        self.closing = self.unsaved();
         self.closing
     }
 
@@ -240,6 +249,16 @@ impl AppearancePage {
 
     pub(crate) fn initial_focus(&self) -> &FocusHandle {
         self.tabs.focus()
+    }
+
+    pub(crate) fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        let on_themes = self.tabs.current == Tab::Themes;
+        if let Some(problem) = self.state.unreadable() {
+            window.focus(self.recovery.first(problem), cx);
+        } else if !(on_themes && self.keep_focus_in_header(window, cx)) {
+            window.focus(self.tabs.focus(), cx);
+        }
+        window.defer(cx, |window, _| window.refresh());
     }
 
     pub(crate) fn palette(&self, book: &crowbar_ui::FontBook) -> Palette {
@@ -283,9 +302,6 @@ impl SettingsPage for AppearancePage {
     }
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
-        self.tabs.leave_undo(self.state.offers_undo(), window, cx);
-        self.recovery
-            .leave(self.state.unreadable().is_some(), self.tabs.focus(), window, cx);
         self.prepare_themes(self.tabs.current == Tab::Themes, window, cx);
         self.style.prepare(&self.state, window, cx);
     }

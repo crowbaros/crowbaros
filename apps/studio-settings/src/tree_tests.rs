@@ -18,6 +18,7 @@ mod storage;
 mod styles;
 mod tabs;
 mod text_size;
+mod theme_keys;
 mod themes;
 mod typography;
 mod windows;

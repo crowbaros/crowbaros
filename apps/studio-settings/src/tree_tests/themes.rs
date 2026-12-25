@@ -22,9 +22,9 @@ use std::{
     },
 };
 
-const UNDO: &str = "Undo the last change";
+pub(super) const UNDO: &str = "Undo the last change";
 
-fn open(
+pub(super) fn open(
     cx: &mut TestAppContext,
     paths: &AppearancePaths,
     backends: crate::pages::Backends,
@@ -38,11 +38,11 @@ fn open(
     (view, cx)
 }
 
-fn theme_on_desktop(paths: &AppearancePaths) -> String {
+pub(super) fn theme_on_desktop(paths: &AppearancePaths) -> String {
     appearance::get(paths).unwrap().theme_id
 }
 
-fn chosen(tree: &TreeReport, name: &str) -> bool {
+pub(super) fn chosen(tree: &TreeReport, name: &str) -> bool {
     tree.find(Role::RadioButton, name).unwrap().toggled == Some(Toggled::True)
 }
 
@@ -51,7 +51,7 @@ fn cards(tree: &TreeReport) -> usize {
     tree.controls.iter().filter(card).count()
 }
 
-fn personal(paths: &AppearancePaths, name: &str, pictures: &[PathBuf]) -> Theme {
+pub(super) fn personal(paths: &AppearancePaths, name: &str, pictures: &[PathBuf]) -> Theme {
     let nord = crowbar_theme::builtin::nord();
     paths
         .theme_store()
@@ -59,7 +59,7 @@ fn personal(paths: &AppearancePaths, name: &str, pictures: &[PathBuf]) -> Theme 
         .unwrap()
 }
 
-fn pictures(dir: &tempfile::TempDir, count: u8) -> Vec<PathBuf> {
+pub(super) fn pictures(dir: &tempfile::TempDir, count: u8) -> Vec<PathBuf> {
     (1..=count)
         .map(|i| {
             let file = dir.path().join(format!("evening-{i:02}.png"));
@@ -161,6 +161,65 @@ fn a_refused_theme_goes_back_and_says_why(cx: &mut TestAppContext) {
     let tree = assert_window_tree(cx);
     assert!(!tree.controls.iter().any(|item| refused(&item)));
     assert_eq!(theme_on_desktop(&paths), "warm-paper");
+}
+
+#[gpui::test]
+fn a_locked_settings_folder_is_named_with_the_remedy(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    apply_theme(&paths, "nord", None);
+    let folder = paths.theme_store().appearance_directory();
+    let (_, cx) = open(cx, &paths, backends);
+    let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    let locked = fs::write(folder.join("probe"), b"").is_err();
+    search_theme(cx, "warm");
+    allow(0o700);
+    if locked {
+        let message = format!(
+            "Warm Paper was not applied. CrowbarOS cannot use {}. Give your account read and write access to that \
+             folder, then try again.",
+            folder.display()
+        );
+        visible(cx, Role::Status, &message);
+    }
+}
+
+#[gpui::test]
+fn the_action_stays_beside_the_sample_and_the_pictures_end_level_with_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let name = "A quietly glowing harbor under the northern lights";
+    let evening = personal(&paths, name, &pictures(&dir, 16));
+    apply_theme(&paths, &evening.id, Some("evening-01.png"));
+    let (_, cx) = open(cx, &paths, backends);
+    for width in [1260., 1440., 1920., 2400., 3440.] {
+        resize(cx, width, 900.);
+        let place = |cx: &mut VisualTestContext, role: Role, name: &str| {
+            assert_window_tree(cx).find(role, name).unwrap().bounds.unwrap()
+        };
+        let sample = format!("Desktop preview: {name} · evening-01.png");
+        let sample = place(cx, Role::Image, &sample);
+        let folded = place(cx, Role::Button, "Customize");
+        let first = place(cx, Role::RadioButton, "Wallpaper: evening-01.png");
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!((folded.y1 - sample.y1).abs() < 1.5, "{width}: {folded:?} {sample:?}");
+        let past = first.y1 - sample.y1 - 4. * scale;
+        assert!(past.abs() < 2.5, "{width}: {first:?} {sample:?}");
+        let tree = assert_window_tree(cx);
+        let tiles = tree.controls.iter().filter(|item| item.name.starts_with("Wallpaper: "));
+        let end = tiles.filter_map(|item| item.bounds).map(|b| b.x1).fold(0., f64::max);
+        let search = cx.debug_bounds("Theme search field").unwrap().right();
+        let past = end - (f64::from(f32::from(search)) + 4.) * scale;
+        assert!(
+            past.abs() < 1.5,
+            "{width}: the last picture ends {past} past the search field"
+        );
+        click_control(cx, Role::Button, "Show all 16 wallpapers");
+        assert_eq!(place(cx, Role::Button, "Customize"), folded, "{width}");
+        click_control(cx, Role::Button, "Show fewer wallpapers");
+    }
 }
 
 #[gpui::test]
@@ -408,7 +467,7 @@ fn a_long_strip_folds_and_keeps_the_chosen_wallpaper_in_view(cx: &mut TestAppCon
     };
     let first = shown(cx);
     assert!((2..6).contains(&first), "{first}");
-    click_control(cx, Role::Button, &format!("Show {} more wallpapers", 16 - first));
+    click_control(cx, Role::Button, "Show all 16 wallpapers");
     assert_eq!(shown(cx), 16);
     click_control(cx, Role::RadioButton, "Wallpaper: evening-16.png");
     focused_radio(cx, "Wallpaper: evening-16.png");
@@ -574,7 +633,7 @@ fn customize_opens_theme_studio_on_the_theme_of_the_desktop(cx: &mut TestAppCont
         }
     });
     let (view, cx) = open(cx, &paths, backends);
-    let failed = "Theme Studio did not open. The launcher is not running.";
+    let failed = "Theme Studio did not open. Try again, or open it from the launcher.";
     click_control(cx, Role::Button, "Customize");
     visible(cx, Role::Status, failed);
     online.store(true, Ordering::SeqCst);

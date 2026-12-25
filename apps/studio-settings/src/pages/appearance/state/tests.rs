@@ -201,7 +201,7 @@ fn a_choice_shows_before_it_is_written_and_writes_what_the_shared_action_writes(
     assert_eq!(state.saved().revision(), 0);
     assert_eq!(ui.settle(&mut state), 1);
     assert_eq!(state.saved().revision(), 1);
-    assert!(state.reopen_apps() && state.error.is_none());
+    assert!(state.apps_to_reopen().is_some() && state.error.is_none());
     action.apply(AppearanceChange {
         preferences: motion(true),
         theme: Some("nullkeel-light".into()),
@@ -224,6 +224,47 @@ fn a_choice_shows_before_it_is_written_and_writes_what_the_shared_action_writes(
         let [mine, theirs] = [&ui, &action].map(|account| fs::read(account.paths.xdg_config_dir().join(name)).unwrap());
         assert_eq!(mine, theirs, "{name}");
     }
+}
+
+#[test]
+fn apps_to_reopen_are_named_until_the_desktop_looks_as_it_did_when_they_started() {
+    let account = Account::new();
+    account.apply_theme("nord", "signal-feather.png");
+    let mut state = account.open();
+    assert_eq!(state.apps_to_reopen(), None);
+    for id in ["nullkeel-light", "warm-paper"] {
+        assert!(choose(&mut state, id));
+        account.settle(&mut state);
+        assert_eq!(state.apps_to_reopen().as_deref(), Some("Foot and GTK apps"), "{id}");
+    }
+    assert!(choose(&mut state, "nord"));
+    account.settle(&mut state);
+    assert_eq!(state.apps_to_reopen(), None);
+
+    assert!(choose(&mut state, "warm-paper"));
+    account.settle(&mut state);
+    assert!(state.apps_to_reopen().is_some());
+    appearance::undo(&account.paths, None).unwrap();
+    account.read(&mut state);
+    assert_eq!(state.apps_to_reopen(), None, "undone from another app");
+}
+
+#[test]
+fn a_waiting_picture_is_given_up_aloud_when_the_record_turns_out_unreadable() {
+    let account = Account::new();
+    account.apply_theme("nord", "signal-feather.png");
+    let mut state = account.open();
+    let (picture, file) = account.picture();
+    assert!(state.reload());
+    state.choose_picture(picture.clone(), file.clone());
+    assert!(state.unsaved() && state.next().is_none());
+    fs::write(account.paths.theme_store().active_path(), b"partial").unwrap();
+    account.read(&mut state);
+    assert!(!state.unsaved());
+    assert_eq!(state.error.take().as_deref(), Some(PICTURE_REFUSED));
+    state.choose_picture(picture, file);
+    assert!(!state.unsaved());
+    assert_eq!(state.error.as_deref(), Some(PICTURE_REFUSED));
 }
 
 #[test]

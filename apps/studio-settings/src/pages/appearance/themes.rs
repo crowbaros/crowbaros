@@ -88,11 +88,11 @@ impl AppearancePage {
 
     pub(super) fn prepare_themes(&mut self, tab_shown: bool, window: &mut Window, cx: &mut Context<Settings>) {
         self.prepare_gallery(window, cx);
-        self.themes.strip.prepare(&self.state, window, cx);
         let text = self.state.preferences().text_size;
+        let header = Header::fit(window, text);
+        self.themes.strip.prepare(&self.state, header.room, window, cx);
         let scale = window.scale_factor();
         let sized = |width: f32| ThumbnailSize::for_width((width * scale) as u32);
-        let header = Header::fit(window, text, strip::tiles(&self.state).len());
         let shown = self.state.picture_file().into_iter();
         let mut wanted: Vec<_> = shown.map(|file| (file.clone(), sized(header.preview))).collect();
         if tab_shown {

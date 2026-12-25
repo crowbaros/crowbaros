@@ -13,6 +13,7 @@ use std::path::PathBuf;
 pub(super) struct Controls {
     focus: FocusHandle,
     choosing: bool,
+    pub(super) reading: bool,
 }
 
 fn read(
@@ -31,7 +32,12 @@ impl Controls {
         Self {
             focus: tab_focus(cx),
             choosing: false,
+            reading: false,
         }
+    }
+
+    fn busy(&self) -> bool {
+        self.choosing || self.reading
     }
 
     pub(super) fn choose(&self, enabled: bool, tools: &Tools<'_, '_>) -> Stateful<Div> {
@@ -40,7 +46,7 @@ impl Controls {
                 "choose-picture",
                 &self.focus,
                 "Choose image…",
-                enabled && !self.choosing,
+                enabled && !self.busy(),
                 |this, _, cx| this.pages.appearance.pick_wallpaper(cx),
             )
             .aria_description("Use a picture of your own across themes. Ctrl Shift W")
@@ -50,45 +56,49 @@ impl Controls {
 
 impl AppearancePage {
     pub(crate) fn pick_wallpaper(&mut self, cx: &mut Context<Settings>) {
-        if !self.state.editable() || self.wallpaper.choosing {
+        if !self.state.editable() || self.wallpaper.busy() {
             return;
         }
         self.wallpaper.choosing = true;
         cx.notify();
         let picker = crowbar_ui::choose_file("Use across themes", cx);
         cx.spawn(async move |this, cx| {
-            let picked = match picker.await {
-                Ok(Some(path)) => {
-                    let Ok((paths, shown)) = this.read_with(cx, |this, _| {
-                        let page = &this.pages.appearance;
-                        let state = &page.state;
-                        let shown = (!state.sending()).then(|| state.saved().wallpaper_status());
-                        (page.paths.clone(), shown)
-                    }) else {
-                        return;
-                    };
-                    let work = async move { read(&paths, shown, path) };
-                    Some(cx.background_executor().spawn(work).await)
-                }
-                Ok(None) => None,
-                Err(_) => Some(Err(ActionError::unavailable(
-                    "Could not choose a picture. Try Files or Viewer.",
-                ))),
-            };
+            let picked = picker.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
                 page.wallpaper.choosing = false;
                 match picked {
-                    Some(Ok((picture, file))) => {
+                    Ok(Some(path)) => page.use_picture(path, cx),
+                    Ok(None) => {}
+                    Err(_) => page.state.error = Some("Could not choose a picture. Try Files or Viewer.".into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn use_picture(&mut self, path: PathBuf, cx: &mut Context<Settings>) {
+        self.wallpaper.reading = true;
+        let paths = self.paths.clone();
+        let shown = (!self.state.sending()).then(|| self.state.saved().wallpaper_status());
+        let reading = cx.background_executor().spawn(async move { read(&paths, shown, path) });
+        cx.spawn(async move |this, cx| {
+            let picture = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.appearance;
+                page.wallpaper.reading = false;
+                match picture {
+                    Ok((picture, file)) => {
                         page.state.choose_picture(picture, file);
                         page.send(cx);
                     }
-                    Some(Err(error)) => {
+                    Err(error) => {
                         page.state.error = Some(error.message);
                         page.read_store(cx);
                     }
-                    None => {}
                 }
+                page.closing &= page.unsaved();
                 cx.notify();
             });
         })

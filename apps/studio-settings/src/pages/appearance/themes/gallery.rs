@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearancePage, Entry, Tools,
+    AppearancePage, Entry, Hint, Tools,
     grid::{FRAME, GAP, Grid},
     tab_focus, toggled,
 };
@@ -403,7 +403,9 @@ impl AppearancePage {
             )
         });
         let idle = clear.is_none() && !gallery.search.focus_handle(cx).is_focused(window);
-        search_field(&gallery.search, clear, p, window, cx)
+        let field = search_field(&gallery.search, clear, p, window, cx);
+        let pressed = gallery.search.focus_handle(cx).is_focused(window) && !window.last_input_was_keyboard();
+        crate::scroll::target(field, pressed)
             .debug_selector(|| "Theme search field".into())
             .when(idle && tools.width() >= 480., |field| {
                 field.child(crowbar_ui::compact::keycap("Ctrl+F", p).mr_1())
@@ -504,6 +506,10 @@ impl AppearancePage {
         let focus = gallery.cards[index].clone().tab_stop(index == gallery.cursor);
         let focused = focus.is_focused(window);
         let (x, y) = grid.origin(index);
+        let marks = [favorite, chosen].into_iter().filter(|shown| *shown).count() as f32;
+        let beside = if grid.inline { grid.scene + 12. } else { 2. * FRAME };
+        let room = grid.width - beside - marks * 22.;
+        let clipped = tools.lines(&name, 13., p.interface.emphasis(), room) > 1;
         let label = div()
             .group_hover(CARD, gpui::Styled::underline)
             .flex()
@@ -512,7 +518,6 @@ impl AppearancePage {
             .min_w_0()
             .h(p.grow(21.))
             .when(grid.inline, gpui::Styled::flex_1)
-            .when(favorite, |row| row.child(favorite_star(p)))
             .child(
                 div()
                     .flex_1()
@@ -522,6 +527,7 @@ impl AppearancePage {
                     .font_weight(p.interface.emphasis())
                     .child(name.clone()),
             )
+            .when(favorite, |row| row.child(favorite_star(p)))
             .when(chosen, |row| row.child(p.icon(Icon::Check, signal(p), 15.).flex_none()));
         choice_frame(
             div()
@@ -561,6 +567,10 @@ impl AppearancePage {
         )
         .cursor_pointer()
         .group(CARD)
+        .when(clipped, |card| {
+            let full = name.clone();
+            card.tooltip(move |_, cx| cx.new(|_| Hint(full.clone().into(), p)).into())
+        })
         .hover(move |s| s.bg(rgb(p.surface_elevated)))
         .on_click(cx.listener(move |this, _, window, cx| this.pages.appearance.choose_card(index, window, cx)))
         .child(desktop_scene_over(image, colors, grid.scene, style))
@@ -570,8 +580,9 @@ impl AppearancePage {
     fn cards(&self, tools: &Tools<'_, '_>) -> Stateful<Div> {
         let gallery = &self.themes.gallery;
         let grid = gallery.grid;
-        let kept = gallery
-            .focused_card(tools.window)
+        let focused = gallery.focused_card(tools.window);
+        let kept = std::iter::once(gallery.cursor)
+            .chain(focused.filter(|index| *index != gallery.cursor))
             .filter(|index| !gallery.drawn.contains(index) && *index < grid.count);
         let top = gallery.top.clone();
         let scroll = self.scroll.clone();
@@ -634,6 +645,16 @@ impl AppearancePage {
                     })
                     .child(body),
             );
-        crate::scroll::target(list, searching)
+        if !searching || !tools.window.last_input_was_keyboard() {
+            return list;
+        }
+        let first_page = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(1.))
+            .h(px(self.page_height(tools.window) + 1.))
+            .child(crate::scroll::target(div().size_full(), true));
+        list.relative().child(first_page)
     }
 }

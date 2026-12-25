@@ -15,14 +15,16 @@ use crowbar_actions::{
     },
 };
 use crowbar_theme::{
-    Theme,
+    Theme, ThemeColors,
     cursor::CursorEdits,
     icons::IconEdits,
     store::{LibraryTheme, SavedAppearance},
     style::StyleEdits,
     typography::FontEdits,
 };
-use std::{path::PathBuf, sync::LazyLock};
+use std::{collections::BTreeSet, path::PathBuf, sync::LazyLock};
+
+const PICTURE_REFUSED: &str = "The wallpaper was not applied. Choose it again once your saved appearance can be read.";
 
 static NOTHING_SAVED: LazyLock<SavedAppearance> = LazyLock::new(SavedAppearance::default);
 
@@ -90,6 +92,25 @@ pub(super) enum Step {
     Reset,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct AppLook(ThemeColors, AppearancePreferences);
+
+impl AppLook {
+    fn of(desktop: &Desktop) -> Self {
+        let saved = desktop.revision.choice();
+        let preferences = AppearancePreferences {
+            reduced_motion: false,
+            ..*saved.preferences()
+        };
+        Self(saved.colors().clone(), preferences)
+    }
+}
+
+struct Reopen {
+    apps: BTreeSet<&'static str>,
+    started_with: AppLook,
+}
+
 #[derive(Default)]
 struct Waiting {
     undo: bool,
@@ -112,7 +133,7 @@ pub(crate) struct AppearanceState {
     favorites: Vec<String>,
     loading: bool,
     unreadable: Option<Unreadable>,
-    reopen_apps: bool,
+    reopen: Option<Reopen>,
     pub(crate) error: Option<String>,
 }
 
@@ -165,9 +186,13 @@ impl AppearanceState {
             favorites: Vec::new(),
             loading: true,
             unreadable: None,
-            reopen_apps: false,
+            reopen: None,
             error: None,
         }
+    }
+
+    fn written(&self) -> Option<&Desktop> {
+        self.passing.as_ref().or(self.latest.as_ref())
     }
 
     pub(super) fn latest(&self) -> Option<&AppearanceRevision> {
@@ -242,8 +267,38 @@ impl AppearanceState {
         }
     }
 
-    pub(super) fn reopen_apps(&self) -> bool {
-        self.reopen_apps
+    pub(super) fn unsaved(&self) -> bool {
+        self.sending() || self.waiting.undo || !self.waiting.change.is_empty()
+    }
+
+    pub(super) fn apps_to_reopen(&self) -> Option<String> {
+        let apps = self.reopen.as_ref()?.apps.iter().copied().collect::<Vec<_>>();
+        let (last, others) = apps.split_last()?;
+        Some(match others {
+            [] => (*last).to_owned(),
+            _ => format!("{} and {last}", others.join(", ")),
+        })
+    }
+
+    fn note_apps(&mut self, before: Option<AppLook>, apps: Vec<&'static str>) {
+        let names = apps
+            .into_iter()
+            .map(|app| if app.starts_with("GTK") { "GTK apps" } else { app });
+        match (&mut self.reopen, before) {
+            (Some(reopen), _) => reopen.apps.extend(names),
+            (None, Some(started_with)) => {
+                let apps = names.collect();
+                self.reopen = Some(Reopen { apps, started_with });
+            }
+            (None, None) => {}
+        }
+        self.forget_reopened();
+    }
+
+    fn forget_reopened(&mut self) {
+        let shown = self.written().map(AppLook::of);
+        self.reopen
+            .take_if(|reopen| reopen.apps.is_empty() || shown.as_ref() == Some(&reopen.started_with));
     }
 
     pub(super) fn observe(&mut self, read: Loaded) {
@@ -254,8 +309,13 @@ impl AppearanceState {
             Ok(latest) => {
                 self.latest = Some(latest);
                 self.unreadable = None;
+                self.forget_reopened();
             }
             Err(error) => {
+                let waiting = std::mem::take(&mut self.waiting);
+                if waiting.change.wallpaper.is_some() {
+                    self.error = Some(PICTURE_REFUSED.into());
+                }
                 self.unreadable = Some(Unreadable {
                     resets: error.kind == ErrorKind::CorruptState,
                     message: error.message,

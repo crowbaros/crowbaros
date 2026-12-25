@@ -60,12 +60,6 @@ impl Tabs {
         &self.focus[self.current as usize]
     }
 
-    pub(super) fn leave_undo(&self, offered: bool, window: &mut Window, cx: &mut Context<Settings>) {
-        if !offered && self.undo.is_focused(window) {
-            window.focus(self.focus(), cx);
-        }
-    }
-
     fn tab(&self, tab: Tab, compact: bool, tools: &Tools<'_, '_>) -> Stateful<Div> {
         let Tools { palette: p, window, cx } = *tools;
         let selected = self.current == tab;
@@ -115,7 +109,9 @@ impl Tabs {
 
     pub(super) fn row(&self, state: &AppearanceState, tools: &Tools<'_, '_>) -> Div {
         let Tools { palette: p, window, cx } = *tools;
-        let reopen = state.reopen_apps() && tools.width() >= p.text_size().grow(560.);
+        let reopen = state
+            .apps_to_reopen()
+            .filter(|_| tools.width() >= p.text_size().grow(560.));
         let compact = !stays_in_view(window) || tools.width() < 336.;
         div()
             .flex_none()
@@ -148,12 +144,9 @@ impl Tabs {
                     .children(Tab::ALL.map(|tab| self.tab(tab, compact, tools))),
             )
             .child(div().flex_1())
-            .when(reopen, |row| {
-                row.child(
-                    tools
-                        .status("reopen-apps", "Reopen other apps to see the new colors.", p.muted)
-                        .mr_2(),
-                )
+            .when_some(reopen, |row, apps| {
+                let text = format!("Reopen {apps} to see the change.");
+                row.child(tools.status("reopen-apps", text, p.muted).mr_2())
             })
             .when(state.offers_undo(), |row| {
                 row.child(

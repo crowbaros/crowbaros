@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, Desktop, Step, Written};
+use super::{AppLook, AppearanceState, Desktop, Step, Written};
 use crowbar_actions::{
     ActionError, ErrorKind,
     appearance::{AppearanceChange, WallpaperChange},
@@ -18,10 +18,6 @@ impl AppearanceState {
             self.waiting.change = AppearanceChange::default();
         }
         true
-    }
-
-    fn written(&self) -> Option<&Desktop> {
-        self.passing.as_ref().or(self.latest.as_ref())
     }
 
     fn show_written(&mut self) {
@@ -86,9 +82,10 @@ impl AppearanceState {
         match result {
             Ok(Written { saved, picture }) => {
                 self.waiting.undo &= saved.changed;
-                self.reopen_apps |= saved.applications.restart_notice().is_some();
+                let before = self.written().map(AppLook::of);
                 self.error = saved.theme_sync_warning.or(self.error.take());
                 self.unreadable = None;
+                let apps = saved.applications.apps_to_reopen();
                 let desktop = Desktop {
                     revision: saved.revision,
                     picture,
@@ -99,6 +96,7 @@ impl AppearanceState {
                     self.passing = None;
                     self.latest = Some(desktop);
                 }
+                self.note_apps(before, apps);
             }
             Err(error) => {
                 self.error = Some(self.refusal(&step, &error));

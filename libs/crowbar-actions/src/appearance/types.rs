@@ -378,6 +378,13 @@ impl AppearancePaths {
         self.store.config_dir()
     }
 
+    /// The folder to repair when this account may not use its own settings.
+    pub fn refused_folder(&self) -> PathBuf {
+        let record = self.store.appearance_directory();
+        let locked = std::fs::metadata(&record).is_ok_and(|folder| folder.permissions().readonly());
+        if locked { record } else { self.config_dir().to_owned() }
+    }
+
     pub fn system_themes_dir(&self) -> &Path {
         self.store.system_dir()
     }
