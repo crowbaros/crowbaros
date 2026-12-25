@@ -575,7 +575,8 @@ fn real_codex_gives_work_down_three_levels_with_the_access_of_the_first() {
         let calls = json!([
             {"name":"exec_command","native":true,"delegate":true,"arguments":{"cmd":write,"shell":"/bin/bash"}},
             {"name":"delegate","delegate":true,"arguments":{"key":"on","assignments":[
-                {"instance":"real","model":model,"effort":"high","brief":"Give the rest on.","access":"parent"}]}}
+                {"instance":"real","model":model,"effort":"high","brief":"Give the rest on.","access":"parent"}]}},
+            {"name":"delegate_targets","delegate":true,"arguments":{}}
         ]);
         let (_model, instance) = real_codex(&dir.0, model, &calls);
         let lever = start_with_instances(&dir.0, vec![instance]);
@@ -584,6 +585,7 @@ fn real_codex_gives_work_down_three_levels_with_the_access_of_the_first() {
         let heard = three_levels(&lever, &mut person, &dir.0, model, "unrestricted", "Give the rest on.");
         for (level, given) in [(0, true), (1, true), (2, false)] {
             assert_eq!(heard[level][1]["reply"] == "delegated", given, "{heard:?}");
+            assert_eq!(heard[level][2]["capacity"].is_object(), given, "{heard:?}");
         }
         assert_eq!(fs::read_to_string(outside.0.join("made")).unwrap(), "ran\nran\nran\n");
     }

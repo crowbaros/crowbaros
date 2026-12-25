@@ -16,6 +16,7 @@ and the [desktop check](../../lab/void/README.md#the-desktop-check).
 | [Delegation in Lever](lever-delegation.md) | The first 16 deliveries, from turn ownership to one local assignment and a council of independent reviewers |
 | [Running the council](lever-council-2026-12-13.md) | Installed harnesses, scripted providers, three independent reviews, one stopped reviewer and the limits of the trials |
 | [One kind of delegate](lever-one-delegate-2026-12-24.md) | A live Antigravity parent with Full access, what its delegates could do, the faults the run found in new folders, and the offline runs on Codex, OpenCode and Claude Code |
+| [Delegates that delegate](lever-nested-delegates-2026-12-25.md) | Three levels of Full access and a delegate that only reads on the real Codex, OpenCode and Claude Code, offline with scripted Models, and what each level was offered |
 | [Results while the parent works](lever-result-notices-2026-12-24.md) | Codex and Claude Code as the parent of three tasks: a notice in the working turn, results already read, and waking for each result or the whole group |
 | [Fast modes and Ultracode](lever-switches-2026-12-23.md) | Codex Fast, Claude Code fast mode and Ultracode through Lever on the installed programs with scripted Models and two signed-in turns, what each needs, and what stays open |
 | [Checking review harnesses](lever-review-harnesses-2026-12-12.md) | Main sessions, helper calls, access, Model and effort checks, refusals and Stop across the five adapters |
