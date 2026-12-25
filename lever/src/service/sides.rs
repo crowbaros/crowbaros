@@ -523,9 +523,7 @@ impl Service {
         if above.is_empty() {
             return Ok(true);
         }
-        let Some(own) = record.meta(thread)? else {
-            return Ok(false);
-        };
+        let mut child = thread.to_owned();
         for parent in above {
             let Some(meta) = record.meta(&parent)? else {
                 return Ok(false);
@@ -534,11 +532,12 @@ impl Service {
             if record.archived(&parent)?
                 || record.being_deleted(&parent)
                 || record.stop_pending(Some(&parent))
-                || meta.cwd != own.cwd
+                || !record.in_place(&child)?
                 || !known(source.unwrap_or(&meta.mode))
             {
                 return Ok(false);
             }
+            child = parent;
         }
         Ok(true)
     }
@@ -617,8 +616,10 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::super::thread_access::within;
-    use super::{keeps_to_both, known, limited, reads_and_asks, while_planning};
+    use super::{Service, keeps_to_both, known, limited, reads_and_asks, while_planning};
+    use crate::store::Store;
     use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, Review, WriteScope};
+    use std::time::Duration;
 
     fn modes() -> Vec<String> {
         let mut modes: Vec<String> = ["plan", "ask-first", "accept-edits", "auto", "full-access"]
@@ -642,6 +643,95 @@ mod tests {
             }
         }
         modes
+    }
+
+    #[test]
+    fn work_has_its_parents_while_every_thread_above_is_where_it_gave_the_work() {
+        const LINE: [(&str, &str, Option<&str>); 5] = [
+            ("top", "/work", None),
+            ("own", "/copies/one", Some("one")),
+            ("shares", "/copies/one", None),
+            ("further", "/copies/two", Some("two")),
+            ("reads", "/copies/two", None),
+        ];
+        let dir = std::env::temp_dir().join(format!("crowbar-lever-parents-{}", crate::sys::random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lever.sqlite");
+        let service = Service::new(
+            Store::open(&path, 1).unwrap(),
+            None,
+            Box::new(crate::factory::ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tool.sock"),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "INSERT INTO projects(id,name) VALUES ('p','Notes');
+             INSERT INTO project_copies(id,project,request_key,request,source_identity,details)
+                 VALUES ('one','p','one','{}','1:1','{}'),('two','p','two','{}','1:1','{}');",
+        )
+        .unwrap();
+        for (level, (thread, cwd, copy)) in LINE.iter().enumerate() {
+            db.execute(
+                "INSERT INTO threads (id,title,cwd,copy_id,mode,created_at,updated_at) VALUES (?1,?1,?2,?3,'full-access',1,1)",
+                rusqlite::params![thread, cwd, copy],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO turns (thread_id,turn_number,message,state,created_at) VALUES (?1,1,'Go on','working',1)",
+                [thread],
+            )
+            .unwrap();
+            let Some((parent, given_from, _)) = level.checked_sub(1).map(|above| LINE[above]) else {
+                continue;
+            };
+            db.execute(
+                "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+                 VALUES (?1,?2,1,?1,'hash','collecting',1)",
+                [*thread, parent],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn,copy)
+                 VALUES (?1,?1,0,'claude-code','example',?2,'full-access',?3,'working',1,?1,1,
+                         iif(?4 IS NULL,NULL,json_object('copy_id',?4,'copy_path',?5,'copy_source','/work')))",
+                rusqlite::params![
+                    thread,
+                    given_from,
+                    if *thread == "reads" { "commands" } else { "parent" },
+                    copy,
+                    cwd
+                ],
+            )
+            .unwrap();
+        }
+        for moved in 0..=LINE.len() {
+            if let Some((thread, ..)) = LINE.get(moved) {
+                db.execute("UPDATE threads SET cwd='/elsewhere',copy_id=NULL WHERE id=?1", [thread])
+                    .unwrap();
+            }
+            for (level, (thread, ..)) in LINE.iter().enumerate() {
+                assert_eq!(
+                    service.parents_available(thread).unwrap(),
+                    level == 0 || level < moved,
+                    "{thread} after {moved}"
+                );
+            }
+            if let Some((thread, cwd, copy)) = LINE.get(moved) {
+                db.execute(
+                    "UPDATE threads SET cwd=?2,copy_id=?3 WHERE id=?1",
+                    rusqlite::params![thread, cwd, copy],
+                )
+                .unwrap();
+            }
+        }
+        drop(service);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

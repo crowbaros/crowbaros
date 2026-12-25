@@ -1,4 +1,7 @@
-use super::{CheckedFolder, DiscussionPage, DiscussionScope, DiscussionSeat, NewTaskMessage, PostResult, Store};
+use super::{
+    CHILD_FOLDER_ID, CheckedFolder, DiscussionPage, DiscussionScope, DiscussionSeat, IN_OWN_COPY, NewTaskMessage,
+    PostResult, Store,
+};
 use crowbar_protocol::lever::{TaskChild, TaskDiscussion, TaskMessage, TaskMessageKind, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 
@@ -64,11 +67,18 @@ impl Store {
                     "SELECT {OPEN} AND NOT p.waits_stopped,d.limited
              FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
              JOIN threads p ON p.id=g.parent_thread
-             WHERE g.id=?1 AND g.parent_thread=?2 AND same_folder(g.folder_id,?3)
-               AND NOT p.archived AND p.cwd=?4 AND NOT EXISTS(
-                 SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.cwd<>p.cwd)"
+             LEFT JOIN tasks t ON t.group_id=g.id AND t.child_thread=?5 LEFT JOIN threads c ON c.id=t.child_thread
+             WHERE g.id=?1 AND g.parent_thread=?2 AND same_folder({CHILD_FOLDER_ID},?3)
+               AND NOT p.archived AND coalesce(c.cwd,p.cwd)=?4 AND NOT EXISTS(
+                 SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd)"
                 ),
-                params![scope.group, scope.parent, folder.identity, folder.cwd],
+                params![
+                    scope.group,
+                    scope.parent,
+                    folder.identity,
+                    folder.cwd,
+                    scope.sender.thread
+                ],
                 |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
             )
             .optional()
@@ -78,17 +88,17 @@ impl Store {
         };
         let members = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT t.child_thread,t.child_turn FROM tasks t JOIN threads c ON c.id=t.child_thread
              JOIN turns a ON a.thread_id=c.id AND a.turn_number=t.child_turn
              WHERE t.group_id=?1 AND t.ended_at IS NULL AND t.stop_scope IS NULL
                AND NOT c.archived AND NOT c.waits_stopped AND a.state='working' AND a.origin IN ('assignment','task-result')
-               AND c.cwd=t.cwd AND c.harness_instance=t.instance AND c.model=t.model AND c.effort=t.effort
+               AND (c.cwd=t.cwd OR {IN_OWN_COPY}) AND c.harness_instance=t.instance AND c.model=t.model AND c.effort=t.effort
                AND (t.limited_to='parent' OR t.access=?2 AND c.mode=t.access AND a.mode=t.access)
                AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND NOT EXISTS(SELECT 1 FROM tasks later WHERE later.child_thread=c.id AND later.child_turn>t.child_turn)
-             ORDER BY t.position",
-            )
+             ORDER BY t.position"
+            ))
             .map_err(failed)?
             .query_map(params![scope.group, crate::harness::LIMITED_ACCESS.id()], |r| {
                 Ok(TaskChild {

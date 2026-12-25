@@ -435,6 +435,7 @@ impl Service {
                     mode: mode.clone(),
                     session_id: None,
                     why: None,
+                    copy: None,
                 })
             }
         }
@@ -554,6 +555,7 @@ impl Service {
             own_mode: self.child_link(child)?.own_mode,
             session_id: Some(session_id),
             why: None,
+            copy: None,
         })
     }
 

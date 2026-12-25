@@ -1,6 +1,7 @@
 mod access;
 mod branches;
 mod catalogs;
+mod copies;
 mod discussion;
 mod forks;
 mod generated_images;

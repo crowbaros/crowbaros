@@ -1,15 +1,16 @@
 use super::returns::{Arrival, CHOICE_CAN_STAND, HOLD_RETURNS, STILL_REPORTS, TO_REPORT};
 use super::{
-    AT_WORK, Admission, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop, NewThread, Store,
-    TASK_COLUMNS, TaskConditions, TaskEvidence, TaskProgress, TaskResult, TaskResultPage, TaskReturn, TurnOrigin,
-    first_line_preview, limited_to, task_summary,
+    AT_WORK, Admission, CHILD_FOLDER_ID, CheckedFolder, DELEGATE_THREADS, DelegateGroup, DelegatePlan, GroupStop,
+    IN_OWN_COPY, NewThread, Store, TASK_COLUMNS, TakenCopy, TaskConditions, TaskEvidence, TaskProgress, TaskResult,
+    TaskResultPage, TaskReturn, TurnOrigin, first_line_preview, limited_to, task_summary,
 };
 use crate::harness::{LIMITED_ACCESS, LimitedSession, task_failure};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
     Assignment, DelegateAccess, DelegateEvidence, DelegateMember, DelegateOutcome, DelegateReceipt, EvidenceTurn,
-    MAX_ACTIVE_DELEGATES, RESULT_EXCERPT_BYTES, TaskChild, TaskReport, TaskState, TaskSummary, TurnDelegate,
+    MAX_ACTIVE_DELEGATES, RESULT_EXCERPT_BYTES, Switches, TaskChild, TaskReport, TaskState, TaskSummary, ThreadLaunch,
+    ThreadState, TurnDelegate, thread_link,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -383,9 +384,12 @@ impl Store {
     ) -> Result<bool, String> {
         match evidence {
             TaskEvidence::Assignment(turn) => self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND same_folder(g.folder_id,?2)
-                 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1 AND child_turn=?3 AND same_folder(folder_id,?2))",
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 JOIN threads c ON c.id=t.child_thread
+                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND same_folder({CHILD_FOLDER_ID},?2)
+                 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1 AND child_turn=?3 AND same_folder(folder_id,?2))"
+                ),
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
@@ -641,19 +645,21 @@ impl Store {
     ) -> Result<Option<String>, String> {
         self.conn
             .query_row(
-                "SELECT c.harness_session_id FROM threads c
+                &format!(
+                    "SELECT c.harness_session_id FROM threads c
                  JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE c.id=?1 AND g.parent_thread=?2 AND t.limited_to='parent' AND t.ended_at IS NOT NULL
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                    AND NOT c.archived AND NOT c.waits_stopped AND NOT c.needs_history AND NOT c.needs_handoff
-                   AND same_folder(g.folder_id,?4) AND c.cwd=?3 AND t.cwd=c.cwd
+                   AND same_folder(g.folder_id,?4) AND t.cwd=?3 AND (c.cwd=t.cwd OR {IN_OWN_COPY})
                    AND c.harness_instance=?5 AND c.session_instance=c.harness_instance AND c.harness_session_id<>''
                    AND c.model=?6 AND c.effort=?7
                    AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=c.id AND state='working')
                    AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=c.id AND state IN ('queued','steering','confirming'))
                    AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=c.id AND state='waiting')
-                   AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')",
+                   AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')"
+                ),
                 params![
                     choice.continue_child,
                     parent,
@@ -829,10 +835,12 @@ impl Store {
                 child,
                 mode,
                 session_id: Some(session),
+                copy,
                 ..
             } => {
                 if choice.continue_child.as_ref() != Some(child)
                     || self.ordinary_session_id(&request.thread, choice, folder)?.as_ref() != Some(session)
+                    || self.own_copy(child)?.as_ref() != copy.as_ref().map(|taken| &taken.copy.id)
                 {
                     return Err(taken.into());
                 }
@@ -841,6 +849,43 @@ impl Store {
             _ => {}
         }
         Ok(())
+    }
+
+    fn own_copy(&self, thread: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row("SELECT copy_id FROM threads WHERE id=?1", [thread], |row| row.get(0))
+            .map_err(|e| format!("could not read the child's copy: {e}"))
+    }
+
+    fn take_copy(
+        &self,
+        parent: &str,
+        thread: (&str, &NewThread<'_>),
+        choice: &Assignment,
+        taken: &TakenCopy,
+    ) -> Result<(), String> {
+        let (child, new) = thread;
+        let copy = &taken.copy;
+        let receipt = ThreadLaunch {
+            thread_id: child.into(),
+            title: new.title.into(),
+            link: thread_link(child, new.title).unwrap_or_default(),
+            project_id: Some(copy.project.clone()),
+            cwd: new.cwd.into(),
+            copy: Some(Box::new(copy.into())),
+            copy_start: Some(copy.start.clone()),
+            copy_exclusions: copy.exclusions.iter().map(|e| (e.reason, e.count)).collect(),
+            instance: choice.instance.clone(),
+            harness_name: new.harness_name.unwrap_or_default().into(),
+            model: choice.model.clone(),
+            effort: Some(choice.effort.clone()),
+            switches: Switches::default(),
+            mode: new.mode.into(),
+            state: ThreadState::Working,
+            turn: Some(1),
+        };
+        self.claim_task_copy(parent, copy, &receipt, taken.folder)
+            .map_err(|e| e.message().to_owned())
     }
 
     pub(super) fn begin_child(
@@ -872,13 +917,18 @@ impl Store {
                 return Err("The selected child cannot be replaced by a new one.".into());
             }
             let title = choice.purpose.clone().unwrap_or_else(|| format!("Task with {name}"));
+            let copy = match plan {
+                DelegatePlan::Parent { copy, .. } => copy.as_deref(),
+                _ => None,
+            };
+            let mode = plan.mode();
             let thread = NewThread {
                 project: None,
                 title: &title,
-                cwd,
+                cwd: copy.map_or(cwd, |taken| &taken.copy.working.path),
                 harness_instance: Some(&choice.instance),
                 harness_name: Some(name),
-                mode: &plan.mode(),
+                mode: &mode,
             };
             self.create_thread(child, &thread, now)?;
             match plan {
@@ -895,6 +945,9 @@ impl Store {
                             params![parent, child],
                         )
                         .map_err(|e| format!("could not save the child's project: {e}"))?;
+                    if let Some(taken) = copy {
+                        self.take_copy(parent, (child, &thread), choice, taken)?;
+                    }
                 }
                 _ => {}
             }
@@ -922,15 +975,30 @@ impl Store {
         choice: &Assignment,
         plan: &DelegatePlan,
     ) -> Result<(), String> {
-        let DelegatePlan::Parent { own_mode, .. } = plan else {
+        let DelegatePlan::Parent {
+            own_mode,
+            copy,
+            session_id,
+            ..
+        } = plan
+        else {
             return Ok(());
         };
+        let copy = copy
+            .as_ref()
+            .filter(|_| session_id.is_none())
+            .map(|taken| taken.saved())
+            .transpose()
+            .map_err(|e| e.to_string())?;
         self.conn
             .execute(
-                "UPDATE tasks SET chosen=nullif(?1,access) WHERE id=?2",
-                params![own_mode, task],
+                "UPDATE tasks AS t SET chosen=nullif(?1,access),copy=coalesce(?3,(
+                     SELECT e.copy FROM tasks e WHERE e.child_thread=t.child_thread AND e.child_turn<t.child_turn
+                     ORDER BY e.child_turn DESC LIMIT 1))
+                 WHERE id=?2",
+                params![own_mode, task, copy],
             )
-            .map_err(|e| format!("could not save the child's own mode: {e}"))?;
+            .map_err(|e| format!("could not save where the child works and its own mode: {e}"))?;
         self.expect_files(parent, task, &choice.files)
     }
 

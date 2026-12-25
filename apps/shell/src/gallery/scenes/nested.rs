@@ -67,6 +67,7 @@ impl Given {
             access: DelegateAccess::Parent,
             mode: "full-access".into(),
             why: None,
+            copy: None,
             changes: None,
             discussion: None,
             recovery: None,

@@ -1606,6 +1606,7 @@ mod tests {
             access: crowbar_protocol::lever::DelegateAccess::Commands,
             mode: "read-only+never".into(),
             why: None,
+            copy: None,
             changes: None,
             discussion: None,
             recovery: None,

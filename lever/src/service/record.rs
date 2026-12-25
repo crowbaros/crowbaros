@@ -1184,6 +1184,10 @@ impl<'a> Recorded<'a> {
         self.store.threads_above(thread)
     }
 
+    pub(super) fn in_place(&self, child: &str) -> Result<bool, String> {
+        self.store.in_place(child)
+    }
+
     pub(super) fn level(&self, thread: &str) -> Result<u8, String> {
         Ok(self.store.lineage(thread)?.level)
     }

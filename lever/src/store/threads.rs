@@ -16,6 +16,7 @@ mod sides;
 
 pub(super) use branches::waiting_for_delegates;
 pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
+use branches::{CHILD_FOLDER_ID, IN_OWN_COPY, IN_PLACE};
 #[cfg(test)]
 pub(in crate::store) use order::ANY_WAITING;
 pub(crate) use order::{PrerequisiteResult, WaitingTask};
@@ -29,8 +30,8 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskHistory, TaskParent,
-    TaskPrerequisite, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
+    AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskCopy, TaskHistory,
+    TaskParent, TaskPrerequisite, TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -305,7 +306,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     END AS waited_for,
                     CASE WHEN t.state='starting' THEN
                         (SELECT n.need FROM start_needs n WHERE n.task=t.id)
-                    END AS needs";
+                    END AS needs,t.copy";
 
 pub(in crate::store::threads) const CHILD_MODE: &str =
     "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
@@ -408,10 +409,19 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         }
         _ => None,
     };
+    let copy: Option<Box<TaskCopy>> = r
+        .get::<_, Option<String>>("copy")?
+        .map(|saved| from_json(r, "copy", &saved))
+        .transpose()?;
+    let folder = match copy.as_ref().and_then(|copy| copy.made.as_ref()) {
+        Some(made) => made.copy_path.clone(),
+        None => r.get("work_folder")?,
+    };
     Ok(TaskSummary {
         access: limited_to(r)?,
         mode: r.get("mode")?,
         why: r.get("why")?,
+        copy,
         changes: None,
         discussion: r
             .get::<_, Option<String>>("discussion")?
@@ -445,7 +455,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         group_stopped: r.get("stopped")?,
         return_pending,
         report: r.get::<_, String>("report")?.into(),
-        overlaps: overlaps(r.get("overlaps")?, &r.get::<_, String>("work_folder")?).map_err(|error| {
+        overlaps: overlaps(r.get("overlaps")?, &folder).map_err(|error| {
             let column = r.as_ref().column_index("overlaps").unwrap_or_default();
             rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
         })?,
@@ -569,13 +579,13 @@ impl Store {
                 &format!("{DELEGATE_THREADS}
                  INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,access,
                                          child_turn,folder_id,discussion_profile,can_delegate)
-                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.limited_to,r.instance,r.model,r.effort,r.cwd,
-                        CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,g.folder_id,r.discussion_profile,r.can_delegate
+                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.limited_to,r.instance,r.model,r.effort,c.cwd,
+                        CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,{CHILD_FOLDER_ID},r.discussion_profile,r.can_delegate
                  FROM delegates r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
                    AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)
-                   AND c.harness_instance=r.instance AND c.cwd=r.cwd
+                   AND c.harness_instance=r.instance AND (c.cwd=r.cwd OR {IN_OWN_COPY})
                    AND (r.limited_to='parent' OR c.model=r.model AND c.effort=r.effort AND c.mode=r.access AND r.access=?3)"),
                 params![thread,task,crate::harness::LIMITED_ACCESS.id()],
             ).map_err(|e| format!("could not make the thread independent: {e}"))?;

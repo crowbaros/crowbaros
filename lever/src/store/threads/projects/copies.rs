@@ -202,6 +202,23 @@ impl Store {
         Ok(())
     }
 
+    pub(in crate::store::threads) fn claim_task_copy(
+        &self,
+        parent: &str,
+        copy: &ProjectCopy,
+        receipt: &ThreadLaunch,
+        folder: FolderFingerprint,
+    ) -> Result<(), ProjectError> {
+        if self.copy_setup(copy)? != Some(CopySetup::Task(parent.to_owned())) {
+            return Err(invalid("This copy was not made for this delegate."));
+        }
+        self.conn.execute(
+            "UPDATE threads SET project_state='chosen' WHERE id=?1 AND project_id=?2",
+            params![receipt.thread_id, copy.project],
+        )?;
+        self.claim_copy(receipt, folder)
+    }
+
     pub(crate) fn choose_fork_copy(
         &self,
         checked: &ForkChoice,

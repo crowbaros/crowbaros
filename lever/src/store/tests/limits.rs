@@ -45,6 +45,7 @@ pub(super) fn ordinary(child: &str, mode: &str) -> DelegatePlan {
         mode: mode.into(),
         own_mode: mode.into(),
         session_id: None,
+        copy: None,
     }
 }
 

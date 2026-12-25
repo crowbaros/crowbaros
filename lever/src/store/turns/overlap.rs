@@ -331,15 +331,44 @@ impl Store {
         Ok(saved)
     }
 
+    fn copied_folder(&self, task: &str, given_from: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
+        let Some((source, copy)) = self
+            .conn
+            .query_row(
+                "SELECT copy->>'$.copy_source',copy->>'$.copy_path' FROM tasks
+                 WHERE id=?1 AND copy->>'$.copy_path' IS NOT NULL",
+                [task],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let given_in = self
+            .copy_in_path(&given_from.to_string_lossy())
+            .map_err(|e| e.message().to_owned())?;
+        let read = given_in.map_or(source, |(copy, _)| copy.working.path);
+        Ok(Some((read.into(), copy.into())))
+    }
+
     /// Saves the files a parent expects a child to change.
     pub(in crate::store) fn expect_files(&self, parent: &str, task: &str, files: &[String]) -> Result<(), String> {
         if files.is_empty() {
             return Ok(());
         }
         let folder = self.working_folder(parent)?;
+        let copied = self.copied_folder(task, &folder)?;
         let files: BTreeSet<_> = files
             .iter()
             .filter_map(|file| full_path(&folder, Path::new(file)))
+            .filter_map(|file| match &copied {
+                Some((read, copy)) => match Path::new(&file).strip_prefix(read) {
+                    Ok(inside) => full_path(copy, inside),
+                    Err(_) => Some(file),
+                },
+                None => Some(file),
+            })
             .collect();
         self.conn
             .execute(
@@ -436,7 +465,8 @@ impl Store {
     fn task_folder(&self, child: &str, turn: u64) -> Result<PathBuf, String> {
         self.conn
             .prepare_cached(
-                "SELECT coalesce((SELECT cwd FROM tasks WHERE child_thread=?1 AND child_turn=?2),cwd)
+                "SELECT coalesce((SELECT coalesce(copy->>'$.copy_path',cwd) FROM tasks
+                     WHERE child_thread=?1 AND child_turn=?2),cwd)
                  FROM threads WHERE id=?1",
             )
             .and_then(|mut q| q.query_row(params![child, turn as i64], |row| row.get::<_, String>(0)))

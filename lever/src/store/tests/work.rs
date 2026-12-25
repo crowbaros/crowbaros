@@ -18,6 +18,7 @@ fn give(store: &Store, child: &str, mode: &str) -> String {
         mode: mode.into(),
         own_mode: mode.into(),
         session_id: None,
+        copy: None,
     };
     let folder = CheckedFolder {
         cwd: "/tmp".into(),
@@ -58,6 +59,7 @@ fn every_access_records_who_chose_its_target_and_a_failure_carries_the_choice_on
                     mode: "full-access".into(),
                     own_mode: "full-access".into(),
                     session_id: None,
+                    copy: None,
                 }
             } else {
                 DelegatePlan::Limited {
@@ -195,6 +197,7 @@ impl Family {
             mode: "full-access".into(),
             own_mode: "full-access".into(),
             session_id: None,
+            copy: None,
         };
         let folder = CheckedFolder {
             cwd: cwd.into(),

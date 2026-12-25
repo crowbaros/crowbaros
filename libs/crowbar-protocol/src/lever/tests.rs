@@ -2764,6 +2764,27 @@ fn videos_belong_to_the_text_that_embeds_them_and_open_by_id_only() {
     }
 }
 
+#[test]
+fn a_task_tells_whether_its_copy_is_made_and_why_it_has_one() {
+    let mut row = serde_json::to_value(held_assignment()).unwrap();
+    assert!(row.get("copy").is_none());
+    let place = json!({"copy_id":"c-1","copy_path":"/copies/c-1","copy_source":"/work","copy_branch":"lever/one"});
+    let why = json!({"why":"This project starts work in copies."});
+    let both = json!({"copy_id":"c-1","copy_path":"/copies/c-1","copy_source":"/work","why":"It was asked for."});
+    for (saved, made, chosen) in [
+        (place, true, false),
+        (why, false, true),
+        (both, true, true),
+        (json!({}), false, false),
+    ] {
+        row["copy"] = saved.clone();
+        let task: TaskSummary = serde_json::from_value(row.clone()).unwrap();
+        let copy = task.copy.as_ref().unwrap();
+        assert_eq!((copy.made.is_some(), copy.why.is_some()), (made, chosen), "{saved}");
+        assert_eq!(serde_json::to_value(&task).unwrap()["copy"], saved);
+    }
+}
+
 fn held_assignment() -> TaskSummary {
     serde_json::from_value(json!({
         "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,

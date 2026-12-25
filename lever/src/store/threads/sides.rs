@@ -1,4 +1,4 @@
-use super::Store;
+use super::{IN_PLACE, Store};
 use crate::excerpts;
 use crate::harness::{ForkTurn, LIMITED_ACCESS, NativeFork, STARTING_MODE, kept_access};
 use crate::store::{AttachedDelegate, CheckedFolder, HandoffKind, PriorMessage, SideLink, SideStart};
@@ -90,7 +90,7 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT c.id,g.parent_thread,t.instance,coalesce(c.mode,'{STARTING_MODE}'),t.chosen,
                         CASE WHEN p.id IS NOT NULL THEN coalesce(p.mode,'{STARTING_MODE}') END,
-                        coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE},
+                        coalesce(p.archived,0),{IN_PLACE},c.archived,{BEFORE_MOVE},
                         nullif(p.session_instance,''),coalesce((SELECT {PLANS} FROM threads WHERE id=p.id),0)
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads c ON c.id=t.child_thread
                  LEFT JOIN threads p ON p.id=g.parent_thread

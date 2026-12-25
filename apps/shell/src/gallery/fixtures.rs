@@ -992,6 +992,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             access: DelegateAccess::FilesOnly,
             mode: "read-only+never".into(),
             why: None,
+            copy: None,
             changes: None,
             discussion: None,
             recovery: None,
@@ -1033,6 +1034,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             access: DelegateAccess::Parent,
             mode: "full-access".into(),
             why: None,
+            copy: None,
             changes: Some(Box::new(TaskChanges {
                 reported: vec!["tests/retry.rs".into()],
                 reported_count: 1,

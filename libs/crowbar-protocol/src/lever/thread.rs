@@ -274,6 +274,10 @@ pub struct TaskSummary {
     /// its target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The child's own copy of the project, or none when it works in its
+    /// parent's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<Box<TaskCopy>>,
     /// Files that changed while a child with its parent's access worked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Box<TaskChanges>>,
@@ -350,6 +354,17 @@ pub struct TaskSummary {
     /// succeeded. None while it waits for something that passes by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<StartNeed>,
+}
+
+/// The copy of a project that a task works in by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCopy {
+    /// Where the copy is, or none while it is chosen and not made yet.
+    #[serde(flatten)]
+    pub made: Option<super::copies::ThreadCopy>,
+    /// Why Lever chose a copy, when nobody asked for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// A task that must succeed before another one starts.
@@ -2023,6 +2038,7 @@ mod proofs {
             access: DelegateAccess::Commands,
             mode: String::new(),
             why: None,
+            copy: None,
             changes: None,
             discussion: Some(Box::new(TaskDiscussion {
                 revision,

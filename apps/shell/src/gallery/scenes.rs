@@ -2388,6 +2388,7 @@ fn delegates(name: &str) -> Scene {
             mode: row.mode.clone().unwrap_or_default(),
             why: (name == "delegates-editing" && id == "restart")
                 .then(|| "This child has less access than this thread.".into()),
+            copy: None,
             changes: work
                 .then(|| match id {
                     "restart" => TaskChanges {
@@ -2817,6 +2818,7 @@ fn waiting_delegates(name: &str) -> Scene {
             access,
             mode: row.mode.unwrap_or_default(),
             why: None,
+            copy: None,
             changes: None,
             discussion: None,
             recovery,
