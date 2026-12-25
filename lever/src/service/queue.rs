@@ -2,7 +2,7 @@
 
 use super::ops::PendingTurnInput;
 use super::shares::AttachedSharePayload;
-use super::turns::{PendingSteer, TurnDispatch, Wanted};
+use super::turns::{PendingSteer, TurnDispatch};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply, ok_reply,
     queued_event, store_failed, unix_now,
@@ -30,6 +30,7 @@ pub(super) struct QueuedMessage<'a> {
     pub(super) images: Vec<ImageAttachmentWire>,
     pub(super) documents: Vec<DocumentAttachmentWire>,
     pub(super) delegate: Option<TurnDelegate>,
+    pub(super) mode: Option<&'a str>,
 }
 
 impl SendCaller {
@@ -205,6 +206,7 @@ impl Service {
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
             delegate: None,
+            mode: wanted.mode,
             state: if requires_confirmation {
                 QueuedState::Confirming
             } else {
@@ -226,7 +228,6 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
         };
-        self.keep_named_mode(thread_id, &wanted, log);
         let steer = self.turns.next_steer_number();
         let pre_strip_shares = attached.audits.clone();
         let saved_share_images = attached.images.clone();
@@ -328,14 +329,6 @@ impl Service {
         self.turns.working_turn(thread_id).is_some_and(|active| {
             active.stop_asked.is_none() && !matches!(active.dispatch, TurnDispatch::HarnessStarted { .. })
         }) && !self.session_change_pending(thread_id)
-    }
-
-    fn keep_named_mode(&mut self, thread_id: &str, wanted: &Wanted<'_>, log: &mut Log) {
-        if wanted.mode.is_some()
-            && let Err(err) = self.record().forget_side_choice(thread_id)
-        {
-            store_failed(log, &err);
-        }
     }
 
     /// Keeps a message to wait behind the thread's newest turn, and replies
@@ -445,7 +438,6 @@ impl Service {
         } else {
             request.pre_saved_documents.clone()
         };
-        self.keep_named_mode(thread_id, &wanted, log);
         let effects = self.queue(
             QueuedMessage {
                 peer_id: Some(client.peer_id),
@@ -461,6 +453,7 @@ impl Service {
                 images: wire_images,
                 documents: wire_documents,
                 delegate: request.resolved_delegate.clone(),
+                mode: wanted.mode,
             },
             log,
         );
@@ -694,6 +687,7 @@ impl Service {
             images,
             documents,
             delegate,
+            mode,
         } = msg;
         let had_shares = attached_shares
             .as_ref()
@@ -722,6 +716,7 @@ impl Service {
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
             delegate: delegate_json.as_deref(),
+            mode,
             state: QueuedState::Queued,
             now: unix_now(),
         }) {

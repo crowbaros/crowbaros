@@ -1,4 +1,4 @@
-mod reviews;
+mod delegates;
 
 use super::*;
 use crowbar_lever::channel::PeerProcess;
@@ -742,6 +742,7 @@ fn bridge_copy_waiter_stops_with_caller_and_relaunches_when_caller_stays_live() 
             afresh: false,
             catalog: Some(ModelCatalog {
                 modes: vec!["full-access".into()],
+                forbidden: Vec::new(),
                 ..one_model_catalog("fake-model")
             }),
             current_model: Some("fake-model".into()),

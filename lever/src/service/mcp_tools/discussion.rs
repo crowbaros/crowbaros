@@ -1,13 +1,14 @@
 use super::super::decode::{DiscussionAction, DiscussionCall};
-use super::super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
+use super::super::instances::{FolderRules, ProjectCheck, ProjectResult};
 use super::super::wire::Effects;
-use super::reviews::tool_json;
-use super::{McpCall, RequestOutcome, Service, mcp, mcp_result, review_reply};
-use crate::store::{DiscussionScope, NewTaskMessage, PostResult, ReviewFolder, TaskEvidence};
+use super::tasks::tool_json;
+use super::{McpCall, RequestOutcome, Service, mcp, mcp_result, task_reply};
+use crate::store::{CheckedFolder, DiscussionScope, NewTaskMessage, PostResult, TaskEvidence};
 use crowbar_protocol::lever::TaskChild;
 use std::time::{Duration, Instant};
 
 const UNAVAILABLE: &str = "This task discussion is unavailable. Continue without it.";
+const INDEPENDENT: &str = "This assignment works independently. Put what you found in your answer.";
 const MAX_WAITS: usize = 16;
 
 #[derive(serde::Deserialize)]
@@ -65,9 +66,13 @@ fn parse(call: &McpCall<'_>) -> Option<(Option<String>, DiscussionAction)> {
 }
 
 impl Service {
+    pub(super) fn may_discuss(&self, thread: &str) -> bool {
+        self.may_delegate(thread) || matches!(self.recorded().delegate_link(thread), Ok(Some(_)))
+    }
+
     pub(super) fn start_discussion(&mut self, peer: u64, thread: &str, call: &McpCall<'_>) -> RequestOutcome {
         let Some(caller) = self.claim_main_call(thread, call, None) else {
-            return review_reply(self.not_main(thread, super::reviews::STALE_REVIEW));
+            return task_reply(self.not_main(thread, super::tasks::STALE_CALLER));
         };
         if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
             return refused("Keep private input and shares out of task messages.");
@@ -79,23 +84,16 @@ impl Service {
             thread: thread.into(),
             turn: caller.turn,
         };
-        let (parent, group) = if self.review_slot(thread).is_some() {
-            let Ok(Some((parent, task))) = self.recorded().task_for_child(thread) else {
-                return refused(UNAVAILABLE);
-            };
-            if task.independent
-                || task.child.as_ref() != Some(&sender)
-                || task.ended.is_some()
-                || group.is_some_and(|id| id != task.group)
-            {
-                return refused(UNAVAILABLE);
-            }
-            (parent, task.group)
-        } else {
-            let Some(group) = group else {
-                return refused("Give the group ID from the assignment receipt.");
-            };
-            (thread.into(), group)
+        let Ok(seat) = self.recorded().discussion_seat(&sender) else {
+            return refused(UNAVAILABLE);
+        };
+        let seat = seat.filter(|seat| group.as_ref().is_none_or(|id| *id == seat.group));
+        let (parent, group) = match (seat, group) {
+            (Some(seat), _) if seat.exchanges => (seat.parent, seat.group),
+            (Some(_), _) => return refused(INDEPENDENT),
+            (None, _) if !self.may_delegate(thread) => return refused(UNAVAILABLE),
+            (None, Some(group)) => (thread.into(), group),
+            (None, None) => return refused("Give the group ID from the assignment receipt."),
         };
         let scope = DiscussionScope { parent, group, sender };
         self.check_discussion(peer, Box::new(DiscussionCall { caller, scope, action }))
@@ -105,8 +103,8 @@ impl Service {
         let Some(active) = self.turns.working_turn(&call.scope.sender.thread) else {
             return refused(UNAVAILABLE);
         };
-        let folders = self.review_folders(active.cwd.clone());
-        review_reply(self.check_project_folders(peer, ProjectCheck::Discussion { call, folders }))
+        let folders = self.folder_rules(active.cwd.clone());
+        task_reply(self.check_project_folders(peer, ProjectCheck::Discussion { call, folders }))
     }
 
     fn discussion_available(&self, scope: &DiscussionScope) -> bool {
@@ -121,9 +119,9 @@ impl Service {
     fn can_receive_discussion(
         &self,
         call: &DiscussionCall,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> bool {
         let scope = &call.scope;
         let thread = &scope.sender.thread;
@@ -145,25 +143,31 @@ impl Service {
                 )
                 .is_ok();
         }
-        let Some((instance, session, false)) = self.review_slot(thread) else {
-            return false;
+        let (instance, session) = match self.limited_slot(thread) {
+            Some((instance, session, false)) if session.collaborate => {
+                (instance, self.verified_limited_session(thread, active, folders, result))
+            }
+            Some(_) => return false,
+            None => {
+                let Some(instance) = self.ordinary_slot(thread) else {
+                    return false;
+                };
+                let session = self.verified_delegate_session(thread, active, folders, result);
+                (instance, session.map(Some))
+            }
         };
-        session.collaborate
-            && !active.from_person
+        !active.from_person
             && !self.session_disputed(instance, &caller.session)
             && !self.session_owned_or_loading_elsewhere(instance, thread, &caller.session)
             && self.task_session_available(instance, thread, &caller.session)
-            && matches!(
-                self.verified_review_session(thread, active, folders, result),
-                Ok(Some(sid)) if sid == caller.session
-            )
+            && matches!(session, Ok(Some(sid)) if sid == caller.session)
     }
 
     pub(in super::super) fn checked_discussion(
         &mut self,
         peer: u64,
         call: Box<DiscussionCall>,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
     ) -> RequestOutcome {
         let Some(folder) = result

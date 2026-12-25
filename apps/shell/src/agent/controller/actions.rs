@@ -24,7 +24,7 @@ impl AgentController {
         let accepted = if self.state.thread() == Some(thread) {
             self.state.begin_launch(id, started)
         } else {
-            self.in_hand.review.begin_launch(&self.state, thread, id, started)
+            self.in_hand.child.begin_launch(&self.state, thread, id, started)
         };
         accepted.then_some(started)
     }
@@ -1276,21 +1276,21 @@ impl AgentController {
                     request.action,
                     crowbar_protocol::lever::RecoveryAction::SendAgain { .. }
                 ) || self.stopping_threads().contains(&request.thread)
-                    || !self.in_hand.review.can_recover(&self.state, &request)
+                    || !self.in_hand.child.can_recover(&self.state, &request)
                 {
                     return false;
                 }
-                self.in_hand.review.repeat = Some(request);
+                self.in_hand.child.repeat = Some(request);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelRepeat => {
-                if self.in_hand.review.repeat.take().is_some() {
+                if self.in_hand.child.repeat.take().is_some() {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 }
             }
             ThreadAction::RecoverTasks(request) => {
                 if self.stopping_threads().contains(&request.thread)
-                    || !self.in_hand.review.recover(&self.state, request, effects)
+                    || !self.in_hand.child.recover(&self.state, request, effects)
                 {
                     return false;
                 }
@@ -1304,14 +1304,14 @@ impl AgentController {
                 let Some(source) = self.state.promotion_source() else {
                     return false;
                 };
-                self.in_hand.review.promotion = Some(source.to_owned());
+                self.in_hand.child.promotion = Some(source.to_owned());
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::ConfirmPromotion(thread) => {
                 if self.state.thread() != Some(&thread) || !self.confirm_promotion() {
                     return false;
                 }
-                let Some(source) = self.in_hand.review.promotion.take() else {
+                let Some(source) = self.in_hand.child.promotion.take() else {
                     return false;
                 };
                 let command = if self.state.side().is_some() {
@@ -1326,7 +1326,7 @@ impl AgentController {
                 if self.confirm_promotion() {
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
                 }
-                self.in_hand.review.promotion = None;
+                self.in_hand.child.promotion = None;
             }
             ThreadAction::Guidance { thread, show } => match show {
                 ShowGuidance::Hidden => self.fetches.hide_guidance(&thread),
@@ -1337,16 +1337,16 @@ impl AgentController {
                 _ if self.state.connected() => self.fetches.ask_guidance(thread, effects),
                 _ => return false,
             },
-            ThreadAction::ReviewDetails(thread) => {
+            ThreadAction::TaskDetails(thread) => {
                 if !self.open_assignment(&thread) {
                     return false;
                 }
-                let review = &mut self.in_hand.review;
-                review.details = !review.details;
-                if review.details {
+                let child = &mut self.in_hand.child;
+                child.details = !child.details;
+                if child.details {
                     effects.push(AgentEffect::ScrollToBottom);
-                    if !review.checking {
-                        review.check(&self.state, effects);
+                    if !child.checking {
+                        child.check(&self.state, effects);
                     }
                 }
             }
@@ -1356,7 +1356,7 @@ impl AgentController {
                 }
                 let Some(revision) = self
                     .in_hand
-                    .review
+                    .child
                     .evidence
                     .as_ref()
                     .and_then(|r| r.assigned.source.as_ref())
@@ -1366,11 +1366,11 @@ impl AgentController {
                 };
                 effects.push(AgentEffect::Copy(revision.clone()));
             }
-            ThreadAction::CheckReview(thread) => {
-                if !self.open_assignment(&thread) || self.in_hand.review.checking {
+            ThreadAction::CheckEvidence(thread) => {
+                if !self.open_assignment(&thread) || self.in_hand.child.checking {
                     return false;
                 }
-                self.in_hand.review.check(&self.state, effects);
+                self.in_hand.child.check(&self.state, effects);
             }
             ThreadAction::DraftRecheck(thread) => {
                 if !self.open_assignment(&thread)
@@ -1383,12 +1383,12 @@ impl AgentController {
                 {
                     return false;
                 }
-                let Some(record) = self.in_hand.review.evidence.as_ref() else {
+                let Some(record) = self.in_hand.child.evidence.as_ref() else {
                     return false;
                 };
                 let draft = RecheckDraft {
                     task: record.task.clone(),
-                    original: review::recheck_message(&self.state, review::recheck_target(record)),
+                    original: child::recheck_message(&self.state, child::recheck_target(record)),
                 };
                 self.set_composer_text(draft.original.clone(), effects);
                 self.composer.rechecks.insert(thread, draft);
@@ -1433,14 +1433,14 @@ impl AgentController {
                 } else if !self.apply_action(ThreadAction::Open(thread.clone()), effects) {
                     return false;
                 }
-                self.in_hand.review.details = false;
+                self.in_hand.child.details = false;
                 self.read_turn(thread, turn, None, effects);
             }
-            ThreadAction::ReviewSource { child, target } => {
+            ThreadAction::TaskSource { child, target } => {
                 if !self.open_assignment(&child) || !self.state.connected() {
                     return false;
                 }
-                let (thread, turn) = if target == ReviewTarget::Parent {
+                let (thread, turn) = if target == TaskPlace::Parent {
                     let Some(link) = self.state.visible_parent() else {
                         return false;
                     };
@@ -1450,19 +1450,19 @@ impl AgentController {
                     }
                     target
                 } else {
-                    let Some(record) = self.in_hand.review.evidence.as_ref() else {
+                    let Some(record) = self.in_hand.child.evidence.as_ref() else {
                         return false;
                     };
-                    let turn = if target == ReviewTarget::Answer {
-                        review::recheck_target(record).turn
+                    let turn = if target == TaskPlace::Answer {
+                        child::recheck_target(record).turn
                     } else {
                         record.assigned.turn
                     };
                     effects.push(AgentEffect::ResetScroll);
                     (child, turn)
                 };
-                if target == ReviewTarget::Answer {
-                    self.in_hand.review.details = false;
+                if target == TaskPlace::Answer {
+                    self.in_hand.child.details = false;
                     self.unfolded.opened_turns.remove(&turn);
                     self.unfolded.expanded_context.remove(&turn);
                 } else {
@@ -1688,7 +1688,7 @@ impl AgentController {
         }
         self.composer.restore_selection(&mut self.state, &saved);
         if let Some(side) = &saved.side {
-            self.in_hand.review.open_side(&side.thread, effects);
+            self.in_hand.child.open_side(&side.thread, effects);
         }
         let draft = self.composer.drafts.get(&saved.id).cloned().unwrap_or(saved.text);
         self.set_composer_text(draft, effects);
@@ -2050,7 +2050,7 @@ impl AgentController {
     }
 
     pub(super) fn stop_work(&mut self, thread: String, turn: Option<u64>, effects: &mut Vec<AgentEffect>) {
-        if self.in_hand.review.repeat.as_ref().is_some_and(|r| r.thread == thread) {
+        if self.in_hand.child.repeat.as_ref().is_some_and(|r| r.thread == thread) {
             self.apply_action(ThreadAction::CancelRepeat, effects);
         }
         self.in_hand.stop(&self.state, &thread, turn);
@@ -2058,7 +2058,7 @@ impl AgentController {
     }
 
     pub(super) fn stop_group(&mut self, thread: String, group: String, effects: &mut Vec<AgentEffect>) {
-        let beside = self.in_hand.review.parent(&self.state);
+        let beside = self.in_hand.child.parent(&self.state);
         let Some(record) = [Some(&self.state), beside.as_deref()]
             .into_iter()
             .flatten()
@@ -2082,7 +2082,7 @@ impl AgentController {
         }
         if self
             .in_hand
-            .review
+            .child
             .repeat
             .as_ref()
             .is_some_and(|r| r.thread == thread && r.group == group)

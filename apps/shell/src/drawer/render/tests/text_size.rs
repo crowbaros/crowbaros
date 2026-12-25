@@ -292,7 +292,7 @@ impl Nodes {
 }
 
 #[test]
-fn the_reviewer_picker_keeps_keyboard_help_in_a_narrow_drawer_at_large_text() {
+fn the_delegate_picker_keeps_keyboard_help_in_a_narrow_drawer_at_large_text() {
     let (mut cx, model) = super::large_text_drawer(new_thread_before_inventory);
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
@@ -361,7 +361,7 @@ fn staged(
                 AgentIntent::Pick(Run::PickDelegate {
                     prefix: String::new(),
                     delegate: TurnDelegate {
-                        tools: None,
+                        access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                         instance: "work".into(),
                         name: "Claude Code".into(),
                         model: "claude-collection-04".into(),

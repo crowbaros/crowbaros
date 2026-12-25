@@ -53,14 +53,10 @@ fn a_failed_start_drops_the_launch_choices_before_the_session_is_used_again() {
             servers: Vec::new(),
             recovered: false,
         },
-        Work::CheckPrompt(PromptCheck {
-            turn: 1,
-            require_review_access: false,
-        }),
+        Work::CheckPrompt(PromptCheck { turn: 1 }),
         Work::Send {
             message: "Read this".into(),
             input: json!([]),
-            require_review_access: false,
         },
     ] {
         let sending = matches!(work, Work::Send { .. });
@@ -596,6 +592,29 @@ fn has_unresolved_session_open_tracks_session_creating_opens() {
     finish_departing(Box::new(codex).stop());
 }
 
+#[test]
+fn a_live_session_keeps_the_request_lever_made_for_a_turn_and_takes_only_a_listed_mode_from_the_person() {
+    let mode = "workspace-write+never";
+    for (requested, turn, taken) in [
+        ("given:workspace-write+never", Some(1), true),
+        ("choose:workspace-write+never", Some(1), true),
+        ("workspace-write/workspace-write+never", Some(1), true),
+        ("unrestricted/workspace-write+never", Some(1), true),
+        ("given:workspace-write+never", None, false),
+    ] {
+        let mut codex = test_codex("exec sleep 30", None);
+        let access = Access::read(&json!({"config":{}})).unwrap().for_cwd("/tmp");
+        codex.protocol.access = Some(access);
+        codex.prepare_access(requested, None);
+        codex.set_session_mode("t-1", turn, "main", mode);
+        let events = &codex.protocol.events;
+        let set = matches!(events.as_slice(), [Event::ModeSet { .. }]);
+        assert_eq!(set, taken, "{requested} {turn:?} {events:?}");
+        assert_eq!(codex.protocol.mode == mode, taken, "{requested} {turn:?}");
+        assert_eq!(codex.protocol.requested, requested, "{turn:?}");
+    }
+}
+
 fn codex_with_closed_stdin() -> Codex {
     let codex = test_codex("exec 0<&-; exec sleep 30", None);
     let mut pipe = [libc::pollfd {
@@ -645,11 +664,11 @@ fn on_writable_epipe_during_fork_discard_preserves_verification_error() {
 fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first() {
     let mut codex = codex_with_closed_stdin();
     codex.protocol.initialized = false;
-    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+    codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         cwd: "/tmp".into(),
         model: "sample".into(),
         effort: "high".into(),
-        tools: None,
+        access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
         collaborate: false,
     }));
     codex.process.queue_line(&initialize());
@@ -660,7 +679,7 @@ fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first
         matches!(
             events.as_slice(),
             [Event::InitializeFailed { failure }, Event::Exited]
-                if failure.message == crate::harness::review_failure::STOPPED
+                if failure.message == crate::harness::task_failure::STOPPED
                     && failure.passing == Some(crowbar_protocol::lever::StartFailure::Exited)
         ),
         "{events:?}"
@@ -672,12 +691,12 @@ fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first
 fn a_helper_beside_an_unused_fork_ends_only_a_read_only_session() {
     for read_only in [false, true] {
         let mut codex = test_codex("cat >/dev/null", None);
-        codex.protocol.review = read_only.then(|| {
-            review::Review::new(crate::harness::ReviewSession {
+        codex.protocol.limited = read_only.then(|| {
+            review::Limited::new(crate::harness::LimitedSession {
                 cwd: "/tmp".into(),
                 model: "sample".into(),
                 effort: "high".into(),
-                tools: None,
+                access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
                 collaborate: false,
             })
         });
@@ -700,7 +719,7 @@ fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
         Access::read(&json!({"config":{"sandbox_mode":"read-only","approval_policy":"never"}}))
             .unwrap()
             .for_cwd("/tmp")
-            .for_review("/tmp")
+            .for_limited("/tmp")
             .unwrap(),
     );
     codex.protocol.work = Some(Work::Open {
@@ -729,10 +748,7 @@ fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
         .unwrap();
     assert!(codex.forked_session("fork-1"));
 
-    codex.protocol.work = Some(Work::CheckPrompt(PromptCheck {
-        turn: 1,
-        require_review_access: false,
-    }));
+    codex.protocol.work = Some(Work::CheckPrompt(PromptCheck { turn: 1 }));
     codex.protocol.fail("access check failed");
     assert!(codex.forked_session("fork-1"));
 
@@ -740,7 +756,6 @@ fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
     codex.protocol.work = Some(Work::Send {
         message: "hi".into(),
         input: json!([]),
-        require_review_access: false,
     });
     codex.protocol.fail("send failed");
     assert!(codex.forked_session("fork-1"));
@@ -866,7 +881,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
     let tools_id = codex.call(
         "mcpServerStatus/list",
         json!({"threadId": "fork-old"}),
-        Pending::ReviewTools(Box::new(json!({"thread": {"id": "fork-old"}}))),
+        Pending::LimitedTools(Box::new(json!({"thread": {"id": "fork-old"}}))),
     );
 
     codex.forget_session("t-1");
@@ -1089,9 +1104,9 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
 #[test]
 fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() {
     let mut codex = test_codex("cat >/dev/null", None);
-    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+    codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         collaborate: false,
-        tools: None,
+        access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
         cwd: "/tmp".into(),
         model: "fixture".into(),
         effort: "high".into(),
@@ -1246,7 +1261,6 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
     codex.protocol.work = Some(Work::Send {
         message: "next".into(),
         input: json!([]),
-        require_review_access: false,
     });
     codex.receive(Frame {
         id: Some(json!(bg_id)),
@@ -1339,9 +1353,9 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
     assert_eq!(discard_1.deadline, expected_1);
     codex.protocol.clear_discard();
 
-    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+    codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
         collaborate: false,
-        tools: None,
+        access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
         cwd: "/tmp".into(),
         model: "fixture".into(),
         effort: "high".into(),
@@ -1436,7 +1450,6 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
     codex.protocol.work = Some(Work::Send {
         message: "hello".into(),
         input: json!([]),
-        require_review_access: false,
     });
     codex.receive(Frame {
         id: Some(json!(bg_id)),
@@ -2009,9 +2022,9 @@ fn forget_session_preserves_background_and_abandoned_fork_archives() {
 fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_nothing_is_said() {
     let held = || {
         let mut codex = test_codex("cat >/dev/null", None);
-        codex.protocol.review = Some(review::Review::desktop(crate::harness::ReviewSession {
-            collaborate: false,
-            tools: None,
+        codex.protocol.limited = Some(review::Limited::new(crate::harness::LimitedSession {
+            collaborate: true,
+            access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
             cwd: "/tmp".into(),
             model: "fixture".into(),
             effort: "high".into(),
@@ -2022,7 +2035,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
             recovered: false,
         });
         codex.protocol.loading = Some("mine".into());
-        codex.list_review_tools(Box::new(json!({"thread":{"id":"mine"}})));
+        codex.list_limited_tools(Box::new(json!({"thread":{"id":"mine"}})));
         let id = *codex.protocol.pending.keys().next().unwrap();
         codex.receive(Frame {
             id: Some(json!(id)),
@@ -2069,7 +2082,7 @@ fn a_held_session_lists_its_tools_again_only_for_its_own_bridge_and_fails_when_n
     assert!(codex.has_pending_events());
     assert!(matches!(
         codex.on_readable().as_slice(),
-        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::review_failure::DESKTOP
+        [Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. }] if message == crate::harness::task_failure::DISCUSSION
     ));
     assert_eq!(codex.next_timeout(), None);
     finish_departing(Box::new(codex).stop());

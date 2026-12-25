@@ -3,7 +3,7 @@
 //! Fulcrum's connection brings, and its stop. Each is above the parts of the
 //! service it sets going.
 
-use super::delegation::ReviewRequester;
+use super::delegation::DelegateRequester;
 use super::{HarnessKey, Service, wire};
 use crate::log::Log;
 
@@ -113,6 +113,7 @@ impl Service {
             self.next_start_again(),
             self.next_steer_check(),
             self.next_catalog_search(),
+            self.next_copy_models(),
             self.next_change_wait(),
             self.next_launch_check(),
             self.next_compaction_wait(),
@@ -179,14 +180,6 @@ impl Service {
         effects.broadcasts.extend(self.expire_confirmations(log));
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
-        for (child, turn) in self.expired_desktop_tasks() {
-            effects
-                .broadcasts
-                .extend(self.withdraw_stopped_work(&child, Some(turn), false, log));
-            effects
-                .broadcasts
-                .extend(self.stop_turn_work(&child, Some(turn), false, false, log));
-        }
         let wait_effects = self.process_waits();
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
@@ -252,18 +245,19 @@ impl Service {
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
-            use super::mcp_tools::{review_reply, stale_review_caller};
+            use super::mcp_tools::{stale_caller, task_reply};
             let outcome = match check {
                 ProjectCheck::SendDelegate {
                     client,
                     request,
                     folders,
+                    models_read,
                 } => {
                     let draft = match request.as_ref() {
                         crowbar_protocol::lever::ClientRequest::Send { draft_key, .. } => draft_key.clone(),
                         _ => None,
                     };
-                    let mut outcome = self.checked_send_delegate(client, *request, &folders, &result, log);
+                    let mut outcome = self.checked_send_delegate(client, *request, &folders, models_read, &result, log);
                     outcome.reply = outcome.reply.map(|reply| reply.for_draft(draft));
                     outcome
                 }
@@ -345,13 +339,13 @@ impl Service {
                 ProjectCheck::Assign(check) => {
                     let Some(peer) = peer_id else { continue };
                     if let Some(caller) = &check.caller {
-                        review_reply(if caller.valid(self, &check.request.thread) {
-                            self.launch_review(peer, check, ReviewRequester::Agent, &result, log)
+                        task_reply(if caller.valid(self, &check.request.thread) {
+                            self.launch_group(peer, check, DelegateRequester::Agent, &result, log)
                         } else {
-                            stale_review_caller()
+                            stale_caller()
                         })
                     } else {
-                        self.launch_review(peer, check, ReviewRequester::Person, &result, log)
+                        self.launch_group(peer, check, DelegateRequester::Person, &result, log)
                     }
                 }
                 ProjectCheck::Steer {
@@ -359,9 +353,9 @@ impl Service {
                     turn,
                     request,
                     folders,
-                } => self.checked_review_steer(client, turn, &request, &folders, &result, log),
+                } => self.checked_task_steer(client, turn, &request, &folders, &result, log),
                 ProjectCheck::Evidence { child, task, cwd } => {
-                    self.review_evidence_reply(child, &task, &cwd, result.observation.as_ref())
+                    self.checked_task_evidence(child, &task, &cwd, result.observation.as_ref())
                 }
                 ProjectCheck::Result {
                     caller, thread, page, ..
@@ -386,13 +380,12 @@ impl Service {
                 ProjectCheck::Prompt { child, turn, folders } => {
                     effects
                         .broadcasts
-                        .extend(self.checked_review_prompt(&child, turn, &folders, &result, log));
+                        .extend(self.checked_task_prompt(&child, turn, &folders, &result, log));
                     continue;
                 }
-                ProjectCheck::Review {
-                    desktop,
-                    work,
+                ProjectCheck::Targets {
                     thread,
+                    in_copy,
                     parent_instance,
                     parent_mode,
                     instance,
@@ -401,12 +394,11 @@ impl Service {
                     caller,
                 } => {
                     let check = || {
-                        self.checked_review_targets(
-                            super::delegation::ReviewTargetsQuery {
-                                desktop,
-                                work,
+                        self.checked_targets(
+                            &super::delegation::TargetsQuery {
                                 thread: thread.as_deref(),
                                 cwd: Some(&cwd),
+                                in_copy,
                                 parent_instance: parent_instance.as_deref(),
                                 parent_mode: parent_mode.as_deref(),
                                 instance: instance.as_deref(),
@@ -417,10 +409,10 @@ impl Service {
                         )
                     };
                     if let Some(caller) = caller {
-                        self.review_targets_reply(if thread.as_deref().is_some_and(|id| caller.valid(self, id)) {
+                        Self::targets_reply(if thread.as_deref().is_some_and(|id| caller.valid(self, id)) {
                             check()
                         } else {
-                            stale_review_caller()
+                            stale_caller()
                         })
                     } else {
                         check()
@@ -465,6 +457,7 @@ impl Service {
             effects.push_outcome(peer_id, outcome);
         }
         self.advance_catalog_searches(log, &mut effects.replies);
+        self.advance_copy_models(log, &mut effects.replies);
         self.advance_launches(log, &mut effects.replies);
         effects.extend(self.advance_steers(std::time::Instant::now(), log));
         effects.broadcasts.extend(self.resume_authorized_prompts(log));
@@ -535,7 +528,9 @@ impl Service {
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
         effects.broadcasts.extend(self.record().changed_returns(log));
         let previous = effects.broadcasts.len();
-        for change in self.recorded().recovery_changes(log) {
+        let mut changes = self.recorded().recovery_changes(log);
+        changes.extend(self.recorded().mode_changes(log));
+        for change in changes {
             if !effects.broadcasts[..previous]
                 .iter()
                 .any(|event| event.message == change.message)
@@ -551,11 +546,9 @@ impl Service {
         effects.broadcasts.extend(self.take_video_broadcasts());
         self.take_fulcrum_input_on_wake();
         effects.extend(self.advance_closings(log));
-        self.cancel_expired_desktop_work();
         effects.extend(self.process_waits());
         self.finish_thread_waits(&mut effects.replies);
         self.finish_discussions(&mut effects);
-        self.cancel_expired_desktop_work();
         effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());

@@ -14,17 +14,18 @@ fn multi_model_catalog(models: &[(&str, &str)], default: &str) -> ModelCatalog {
             .collect(),
         default_model: Some(default.into()),
         modes: vec!["ask-first".into(), "full-access".into()],
+        forbidden: Vec::new(),
         efforts: Default::default(),
         switches: Default::default(),
     }
 }
 
-fn reviewer_catalog() -> ModelCatalog {
+fn delegate_catalog() -> ModelCatalog {
     multi_model_catalog(&[("gpt-5.4", "GPT 5.4"), ("gpt-5.4-mini", "GPT 5.4 Mini")], "gpt-5.4")
 }
 
-pub(super) fn add_reviewer(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cwd: &str) {
-    let add_reviewer = svc
+pub(super) fn add_delegate_instance(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, cwd: &str) {
+    let add_delegate_instance = svc
         .handle_request(
             1,
             true,
@@ -42,15 +43,19 @@ pub(super) fn add_reviewer(svc: &mut Service, handle: &FakeHarnessHandle, log: &
         )
         .reply
         .unwrap();
-    assert_eq!(add_reviewer["reply"], "instance", "{add_reviewer}");
+    assert_eq!(add_delegate_instance["reply"], "instance", "{add_delegate_instance}");
 
-    let read_reviewer = json!({"op":"models","instance":"review-codex","cwd":cwd});
-    assert!(svc.handle_request(3, true, false, &read_reviewer, log).reply.is_none());
+    let read_delegate_instance = json!({"op":"models","instance":"review-codex","cwd":cwd});
+    assert!(
+        svc.handle_request(3, true, false, &read_delegate_instance, log)
+            .reply
+            .is_none()
+    );
     handle.push_events([
         HarnessEvent::Initialized,
         HarnessEvent::ModelsProbed {
             cwd: cwd.to_string(),
-            result: Ok(reviewer_catalog()),
+            result: Ok(delegate_catalog()),
         },
         HarnessEvent::EffortsProbed {
             target: EffortTarget::new(cwd, "gpt-5.4"),
@@ -76,7 +81,7 @@ pub(super) fn add_reviewer(svc: &mut Service, handle: &FakeHarnessHandle, log: &
     svc.on_harness_readable(log);
 }
 
-fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, PathBuf, String, String) {
+fn setup_delegate_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, PathBuf, String, String) {
     let cwd = dir.0.to_str().unwrap().to_owned();
     let (mut svc, handle, mut log, db_path) = build_with_config(
         dir,
@@ -89,7 +94,7 @@ fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, 
             ..fake_config()
         },
     );
-    add_reviewer(&mut svc, &handle, &mut log, &cwd);
+    add_delegate_instance(&mut svc, &handle, &mut log, &cwd);
     let sent = svc
         .handle_request(
             1,
@@ -111,7 +116,7 @@ fn setup_review_environment(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, 
             1,
             true,
             false,
-            &json!({"op":"review-targets","thread":thread,"instance":"review-codex"}),
+            &json!({"op":"delegate-targets","thread":thread,"instance":"review-codex"}),
             &mut log,
         )
         .reply
@@ -192,10 +197,44 @@ fn task_count(db: &rusqlite::Connection) -> i64 {
 }
 
 #[test]
+fn a_read_only_child_works_on_under_any_known_mode_and_stops_under_one_lever_cannot_read() {
+    for (mode, stops) in [("ask-first", false), ("plan", false), ("custom", true)] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db_path, thread, _) = setup_delegate_environment(&dir);
+        let request = json!({"op":"delegate","thread":thread,"turn":1,"key":"one","assignments":[
+            {"instance":"review-codex","model":"gpt-5.4","effort":"high",
+             "brief":"Check the diff.","access":"commands"}]});
+        let given = svc
+            .handle_request(1, true, false, &request, &mut log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+        assert_eq!(given["reply"], "delegated", "{given}");
+        handle.push_event(HarnessEvent::CatalogUpdated {
+            thread_id: thread.clone(),
+            catalog: None,
+            current_model: None,
+            current_mode: Some(mode.into()),
+            effort_changed: false,
+        });
+        svc.on_harness_readable(&mut log);
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let state: String = db
+            .query_row(
+                "SELECT coalesce(stop_scope,state) FROM tasks WHERE id=?1",
+                [given["tasks"][0]["task"].as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state != "working", stops, "{mode} {state}");
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
 fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_starting_a_turn() {
     let dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
-    let (mut svc, handle, mut log, db_path, thread, _) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, _) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let threadless = svc
@@ -204,7 +243,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
             true,
             false,
             &json!({
-                "op": "review-targets",
+                "op": "delegate-targets",
                 "cwd": cwd,
                 "parent_instance": "fake",
                 "parent_mode": "full-access",
@@ -214,7 +253,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         )
         .reply
         .unwrap();
-    assert_eq!(threadless["reply"], "review-targets", "{threadless}");
+    assert_eq!(threadless["reply"], "delegate-targets", "{threadless}");
 
     let default_folder_targets = svc
         .handle_request(
@@ -222,7 +261,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
             true,
             false,
             &json!({
-                "op": "review-targets",
+                "op": "delegate-targets",
                 "parent_instance": "fake",
                 "parent_mode": "full-access"
             }),
@@ -231,12 +270,12 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         .reply
         .unwrap();
     assert_eq!(
-        default_folder_targets["reply"], "review-targets",
+        default_folder_targets["reply"], "delegate-targets",
         "{default_folder_targets}"
     );
     assert_eq!(default_folder_targets["thread"], "");
     assert_eq!(threadless["targets"][0]["status"], "available", "{threadless}");
-    assert_eq!(threadless["targets"][0]["capabilities"]["tools"], "commands");
+    assert_eq!(threadless["targets"][0]["read_only"]["access"], json!(["commands"]));
 
     let turns_before = turn_count(&db, &thread);
     handle.take_calls();
@@ -246,16 +285,16 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         ("ambiguous", json!({"kind":"named","name":"review-codex"})),
         ("ambiguous-model", json!({"kind":"named","name":"review-codex/gpt-5.4"})),
         (
-            "stale-tools",
-            json!({"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high","tools":"files-only"}),
+            "stale-access",
+            json!({"kind":"exact","access":"files-only","instance":"review-codex","model":"gpt-5.4","effort":"high"}),
         ),
         (
             "stale-model",
-            json!({"kind":"exact","instance":"review-codex","model":"removed-model","effort":"high"}),
+            json!({"kind":"exact","access":"commands","instance":"review-codex","model":"removed-model","effort":"high"}),
         ),
         (
             "stale-effort",
-            json!({"kind":"exact","instance":"review-codex","model":"gpt-5.4-mini","effort":"low"}),
+            json!({"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4-mini","effort":"low"}),
         ),
         ("file-ref", json!({"kind":"named","name":"\"/tmp/notes.md\""})),
     ] {
@@ -355,7 +394,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
-            "tools": "commands",
+            "access": "parent",
             "model": "gpt-5.4-mini",
             "effort": "high"
         })
@@ -372,7 +411,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
-            "tools": "commands",
+            "access": "parent",
             "model": "gpt-5.4-mini",
             "effort": "high"
         })
@@ -383,7 +422,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
 #[test]
 fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_parent_settings() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db_path, thread, auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, auth) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let whenever = json!({"when":"whenever-useful"});
@@ -421,7 +460,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
                 "text": "Review the parser",
                 "delegate": {
                     "kind": "exact",
-                    "tools": "commands",
+                    "access": "commands",
                     "instance": "review-codex",
                     "model": "gpt-5.4",
                     "effort": "high"
@@ -439,7 +478,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
     assert!(ctx.contains("<delegation-target>"), "{ctx}");
     assert!(ctx.contains("review-codex"), "{ctx}");
     assert!(ctx.contains("gpt-5.4"), "{ctx}");
-    assert!(ctx.contains("\"tools\":\"commands\""), "{ctx}");
+    assert!(ctx.contains("\"access\":\"commands\""), "{ctx}");
 
     let resumed = svc
         .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
@@ -449,7 +488,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
     assert_eq!(resumed["model"], parent_model);
     assert_eq!(resumed["effort"], parent_effort);
     assert_eq!(resumed["mode"], parent_mode);
-    assert_eq!(resumed["turns"][1]["delegate"]["tools"], "commands");
+    assert_eq!(resumed["turns"][1]["delegate"]["access"], "commands");
 
     let sub_call = delegate_call(
         &auth,
@@ -463,7 +502,11 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("substituting reviewer must ask person first");
-    assert_eq!(req.message["title"], "Replace requested delegate", "{}", req.message);
+    assert_eq!(
+        req.message["title"], "Give this work to another thread?",
+        "{}",
+        req.message
+    );
     let detail = req.message["detail"].as_str().unwrap();
     assert!(detail.contains("Review Codex · gpt-5.4 · high"), "{detail}");
     assert!(detail.contains("review-codex · gpt-5.4 · low"), "{detail}");
@@ -499,7 +542,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("expanding to a group must ask person first");
-    assert_eq!(group_req.message["title"], "Replace requested delegate");
+    assert_eq!(group_req.message["title"], "Give this work to 2 threads?");
     let group_req_id = group_req.message["request"].as_str().unwrap().to_owned();
     assert_eq!(
         svc.handle_request(
@@ -526,8 +569,8 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
     let exact_reply = exact.reply.unwrap_or_else(|| project_reply(&mut svc, &mut log, 4));
     assert_eq!(exact_reply["ok"], true, "{exact_reply}");
     let receipt: Value = serde_json::from_str(exact_reply["text"].as_str().unwrap()).unwrap();
-    let task_id = receipt["task"].as_str().expect("single assignment receipt");
-    assert!(receipt["child"].as_str().is_some(), "{receipt}");
+    let task_id = receipt["tasks"][0]["task"].as_str().expect("single assignment receipt");
+    assert!(receipt["tasks"][0]["child"].as_str().is_some(), "{receipt}");
     assert_eq!(task_count(&db), 1);
 
     let same_key_retry = svc.handle_request(5, false, true, &exact_call, &mut log);
@@ -554,7 +597,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("confirmation request expected for second assignment on the same turn");
-    assert_eq!(widen_req.message["title"], "Replace requested delegate");
+    assert_eq!(widen_req.message["title"], "Give this work to another thread?");
     assert!(
         widen_req.message["detail"]
             .as_str()
@@ -607,7 +650,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
 fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_capacity() {
     let dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
-    let (mut svc, handle, mut log, db_path, thread, auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, auth) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let ask_mode = json!({"when":"ask-before-delegating"});
@@ -633,7 +676,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Review under ask-before-delegating",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -654,7 +697,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
         .iter()
         .find(|b| b.message["event"] == "request")
         .expect("confirmation request expected");
-    assert_eq!(req.message["title"], "delegate");
+    assert_eq!(req.message["title"], "Give this work to another thread?");
     let req_id = req.message["request"].as_str().unwrap().to_owned();
     assert_eq!(
         svc.handle_request(
@@ -686,6 +729,8 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
     let narrow_thread = narrow["thread"].as_str().unwrap().to_owned();
     drive_init_and_session(&mut svc, &handle, &mut log, &narrow_thread, "narrow", "ask-first");
     finish_turn(&mut svc, &handle, &mut log, &narrow_thread, 1);
+    db.execute("UPDATE threads SET mode='configured' WHERE id=?1", [&narrow_thread])
+        .unwrap();
 
     let refused_access = svc
         .handle_request(
@@ -696,7 +741,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": narrow_thread,
                 "text": "Review from narrow parent",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -705,26 +750,26 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
     assert_eq!(refused_access["code"], "refused", "{refused_access}");
     assert_eq!(turn_count(&db, &narrow_thread), 1);
 
-    let turns_before_downgrade = turn_count(&db, &thread);
-    let refused_downgrade = svc
+    db.execute("UPDATE threads SET mode='ask-first' WHERE id=?1", [&narrow_thread])
+        .unwrap();
+    let named = svc
         .handle_request(
             1,
             true,
             false,
             &json!({
                 "op": "send",
-                "thread": thread,
-                "mode": "ask-first",
-                "text": "Downgrade mode while naming reviewer",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "thread": narrow_thread,
+                "text": "Review from narrow parent",
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
         .reply
         .unwrap();
-    assert_eq!(refused_downgrade["code"], "refused", "{refused_downgrade}");
-    assert_eq!(turn_count(&db, &thread), turns_before_downgrade);
+    assert_eq!(named["reply"], "sent", "{named}");
 
+    let turns_before = turn_count(&db, &thread);
     let refused_thread_caller = svc
         .handle_thread_request(
             9,
@@ -734,7 +779,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Non-person reviewer attempt",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -745,7 +790,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
         refused_thread_caller["message"],
         "Only the person can name a delegate target on a message."
     );
-    assert_eq!(turn_count(&db, &thread), turns_before_downgrade);
+    assert_eq!(turn_count(&db, &thread), turns_before);
 
     let restrict = json!([{"folder": cwd, "allowed": []}]);
     let set_limit = svc
@@ -769,7 +814,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Review blocked by folder limit",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -809,8 +854,8 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
         )
         .unwrap();
         db.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,child_thread,child_turn)
-             VALUES (?1,'cap-group',?2,'review-codex','gpt-5.4','high',?3,'read-only+never','working',10,?4,1)",
+            "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             VALUES (?1,'cap-group',?2,'review-codex','gpt-5.4','high',?3,'read-only+never','commands','working',10,?4,1)",
             rusqlite::params![format!("cap-task-{i}"), i, &cwd, &child_id],
         )
         .unwrap();
@@ -824,7 +869,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
                 "op": "send",
                 "thread": thread,
                 "text": "Review at capacity",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -838,7 +883,7 @@ fn composer_delegate_enforces_delegation_setting_access_limit_folder_limit_and_c
 #[test]
 fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_delivery() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db_path, thread, auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, auth) = setup_delegate_environment(&dir);
 
     let whenever = json!({"when":"whenever-useful"});
     assert_eq!(
@@ -867,7 +912,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
                 "cwd": cwd,
                 "mode": "full-access",
                 "text": "First message with draft key",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -886,7 +931,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
                 "cwd": cwd,
                 "mode": "full-access",
                 "text": "First message with draft key",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -906,7 +951,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
                 "op": "send",
                 "thread": thread,
                 "text": "Review persistence",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -927,7 +972,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
         .unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
     assert_eq!(first_reply["ok"], true, "{first_reply}");
     let first_receipt: Value = serde_json::from_str(first_reply["text"].as_str().unwrap()).unwrap();
-    let child_thread = first_receipt["child"].as_str().unwrap().to_owned();
+    let child_thread = first_receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
 
     let retry_reply = svc
         .handle_request(3, false, true, &call, &mut log)
@@ -997,18 +1042,18 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
-            "tools": "commands",
+            "access": "commands",
             "model": "gpt-5.4",
             "effort": "high"
         })
     );
     let tasks = turn2["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 1, "retry with same key must keep one task");
-    assert_eq!(tasks[0]["id"], first_receipt["task"]);
+    assert_eq!(tasks[0]["id"], first_receipt["tasks"][0]["task"]);
     assert_eq!(tasks[0]["instance"], "review-codex");
     assert_eq!(tasks[0]["model"], "gpt-5.4");
     assert_eq!(tasks[0]["effort"], "high");
-    assert_eq!(tasks[0]["child"]["thread"], first_receipt["child"]);
+    assert_eq!(tasks[0]["child"]["thread"], first_receipt["tasks"][0]["child"]);
 
     let db = rusqlite::Connection::open(&db_path).unwrap();
     assert_eq!(task_count(&db), 1);
@@ -1029,7 +1074,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
     let other_dir = TempDir::new();
     let cwd = dir.0.to_str().unwrap().to_owned();
     let other_cwd = other_dir.0.to_str().unwrap().to_owned();
-    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let unrelated_rule = json!([{"folder": other_cwd, "allowed": ["fake"]}]);
@@ -1081,7 +1126,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
                 "op": "send",
                 "thread": thread,
                 "text": "Queued review after busy turn",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1127,7 +1172,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
         .find(|t| t["turn"] == 3)
         .expect("turn 3 persisted");
     assert_eq!(turn3["delegate"]["instance"], "review-codex");
-    assert_eq!(turn3["delegate"]["tools"], "commands");
+    assert_eq!(turn3["delegate"]["access"], "commands");
 
     let queued_blocked = svc
         .handle_request(
@@ -1138,7 +1183,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
                 "op": "send",
                 "thread": thread,
                 "text": "Queued review that becomes disallowed",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1185,7 +1230,7 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
     let dir = TempDir::new();
     let other_dir = TempDir::new();
     let other_cwd = other_dir.0.to_str().unwrap().to_owned();
-    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_review_environment(&dir);
+    let (mut svc, handle, mut log, db_path, thread, _auth) = setup_delegate_environment(&dir);
     let db = rusqlite::Connection::open(&db_path).unwrap();
 
     let unrelated_rule = json!([{"folder": other_cwd, "allowed": ["fake"]}]);
@@ -1235,7 +1280,7 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
                 "op": "send",
                 "thread": thread,
                 "text": "Retryable queued review",
-                "delegate": {"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"}
+                "delegate": {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}
             }),
             &mut log,
         )
@@ -1293,8 +1338,9 @@ fn retryable_delegate_drain_defers_with_backoff_instead_of_spinning() {
 #[test]
 fn sending_a_message_again_asks_for_the_same_delegate_after_checking_it_afresh() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, _, thread, _) = setup_review_environment(&dir);
-    let delegate = json!({"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high"});
+    let (mut svc, handle, mut log, _, thread, _) = setup_delegate_environment(&dir);
+    let delegate =
+        json!({"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"});
     let ask = |svc: &mut Service, log: &mut Log, request: &Value| {
         let outcome = svc.handle_request(1, true, false, request, log);
         outcome.reply.unwrap_or_else(|| project_reply(svc, log, 1))
@@ -1342,12 +1388,12 @@ struct Parent {
 }
 
 fn target(model: &str) -> Value {
-    json!([{"instance":"review-codex","model":model,"effort":"high","brief":"Check the parser."}])
+    json!([{"instance":"review-codex","model":model,"effort":"high","brief":"Check the parser.","access":"commands"}])
 }
 
 impl Parent {
     fn new(dir: &TempDir) -> Self {
-        let (svc, handle, log, db_path, thread, auth) = setup_review_environment(dir);
+        let (svc, handle, log, db_path, thread, auth) = setup_delegate_environment(dir);
         Self {
             svc,
             handle,
@@ -1368,7 +1414,8 @@ impl Parent {
     fn begins(&mut self, turn: u64, delegate: Option<&str>) {
         let mut send = json!({"op":"send","thread":self.thread,"text":"Review the parser"});
         if let Some(model) = delegate {
-            send["delegate"] = json!({"kind":"exact","instance":"review-codex","model":model,"effort":"high"});
+            send["delegate"] =
+                json!({"kind":"exact","access":"commands","instance":"review-codex","model":model,"effort":"high"});
         }
         let sent = self.ask(&send);
         assert_eq!(sent["turn"], turn, "{sent}");
@@ -1405,7 +1452,8 @@ impl Parent {
             .find(|b| b.message["event"] == "request")
             .unwrap()
             .message;
-        assert_eq!(card["title"], "Replace requested delegate", "{key}: {card}");
+        let title = card["title"].as_str().unwrap();
+        assert!(title.starts_with("Give this work to "), "{key}: {card}");
         let detail = card["detail"].as_str().unwrap().to_owned();
         assert!(
             detail.starts_with("Requested: Review Codex · gpt-5.4 · high\nProposed: "),
@@ -1442,7 +1490,7 @@ impl Parent {
     }
 
     fn child_works(&mut self, receipt: &Value) {
-        let child = receipt["child"].as_str().unwrap();
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         let effort = EffortSelector {
             current: "high".into(),
             options: vec![EffortOption {
@@ -1460,7 +1508,7 @@ impl Parent {
                 thread_id: child.into(),
                 session_id: session,
                 afresh: false,
-                catalog: Some(reviewer_catalog()),
+                catalog: Some(delegate_catalog()),
                 current_model: Some("gpt-5.4".into()),
             },
         ]);
@@ -1468,7 +1516,7 @@ impl Parent {
     }
 
     fn child_exits(&mut self, receipt: &Value) {
-        self.handle.mark_exited(receipt["child"].as_str().unwrap());
+        self.handle.mark_exited(receipt["tasks"][0]["child"].as_str().unwrap());
         self.svc.on_harness_readable(&mut self.log);
         self.svc.on_wake(&mut self.log);
         let held = "SELECT count(*) FROM task_groups WHERE delivery='held'";
@@ -1476,20 +1524,8 @@ impl Parent {
         assert_eq!(held, 1);
     }
 
-    fn must_ask_for_desktop(&mut self) {
-        for model in ["gpt-5.4", "gpt-5.4-mini"] {
-            let key = format!("desktop {model}");
-            let mut desktop = delegate_call(&self.auth, &key, target(model));
-            desktop["arguments"]["desktop"] = json!({});
-            let detail = self.asks_for(&key, &desktop, "no").0;
-            let proposed =
-                format!("Proposed: A desktop task with its own windows and input (review-codex · {model} · high)");
-            assert!(detail.contains(&proposed), "{detail}");
-        }
-    }
-
     fn child_ends(&mut self, receipt: &Value, outcome: TurnOutcome) {
-        let child = receipt["child"].as_str().unwrap();
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         drive_init_and_session(
             &mut self.svc,
             &self.handle,
@@ -1522,12 +1558,9 @@ impl Parent {
     }
 
     fn chose(&self, receipt: &Value) -> Option<bool> {
+        let task = receipt["tasks"][0]["task"].as_str().unwrap();
         self.db
-            .query_row(
-                "SELECT person_chose FROM tasks WHERE id=?1",
-                [receipt["task"].as_str().unwrap()],
-                |row| row.get(0),
-            )
+            .query_row("SELECT person_chose FROM tasks WHERE id=?1", [task], |row| row.get(0))
             .unwrap()
     }
 }
@@ -1541,7 +1574,6 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     let dir = TempDir::new();
     let mut parent = Parent::new(&dir);
     parent.begins(2, Some("gpt-5.4"));
-    parent.must_ask_for_desktop();
     let first = parent.gives("first", target("gpt-5.4"));
     assert_eq!(parent.chose(&first), Some(true));
     parent.child_ends(&first, failed());
@@ -1553,13 +1585,12 @@ fn a_chosen_target_that_failed_is_replaced_only_with_approval_across_reports() {
     let mut mixed = target("gpt-5.4");
     mixed.as_array_mut().unwrap().push(target("gpt-5.4-mini")[0].clone());
     parent.must_ask("mixed", mixed, "no");
-    parent.must_ask_for_desktop();
 
     let again = parent.gives("again", target("gpt-5.4"));
     assert_eq!(parent.chose(&again), Some(true));
     parent.child_ends(&again, failed());
     let (_, result) = parent.reported(3);
-    assert_eq!(result["id"], again["task"]);
+    assert_eq!(result["id"], again["tasks"][0]["task"]);
     assert_eq!(result["person_chose_target"], true, "{result}");
     let approved = parent.must_ask("approved", target("gpt-5.4-mini"), "once");
     assert_eq!(parent.chose(&approved), Some(true));
@@ -1596,12 +1627,12 @@ fn a_direct_request_and_a_task_with_an_unknown_chooser_keep_their_target() {
     for known in [true, false] {
         let dir = TempDir::new();
         let mut parent = Parent::new(&dir);
-        let review = json!({"op":"review","thread":parent.thread,"turn":1,"key":"direct","instance":"review-codex",
-            "model":"gpt-5.4","effort":"high","brief":"Check the parser."});
-        let first = parent.ask(&review);
-        assert_eq!(first["reply"], "review-accepted", "{first}");
+        let direct = json!({"op":"delegate","thread":parent.thread,"turn":1,"key":"direct",
+            "assignments":target("gpt-5.4")});
+        let first = parent.ask(&direct);
+        assert_eq!(first["reply"], "delegated", "{first}");
         assert_eq!(parent.chose(&first), Some(true));
-        assert_eq!(parent.ask(&review), first);
+        assert_eq!(parent.ask(&direct), first);
         if !known {
             parent.db.execute("UPDATE tasks SET person_chose=NULL", []).unwrap();
         }
@@ -1653,11 +1684,9 @@ fn an_approval_replaces_a_chosen_target_only_if_its_card_said_so_and_its_work_wa
         let model = if what == "refused" { "missing" } else { "gpt-5.4-mini" };
         let (title, request) = parent.card("other", target(model));
         if unrelated {
-            assert_eq!(title, "delegate");
             parent.child_exits(&first);
-        } else {
-            assert_eq!(title, "Replace requested delegate", "{what}");
         }
+        assert_eq!(title, "Give this work to another thread?", "{what}");
         let given = parent.answers(&request, "once");
         assert_eq!(given["ok"], unrelated || what == "started", "{what}: {given}");
         if what == "not saved" {
@@ -1672,4 +1701,81 @@ fn an_approval_replaces_a_chosen_target_only_if_its_card_said_so_and_its_work_wa
         }
         parent.svc.shutdown(&mut parent.log).unwrap();
     }
+}
+
+fn chosen_target(model: &str) -> Value {
+    json!([{"instance":"review-codex","model":model,"effort":"high","brief":"Check the parser."}])
+}
+
+#[test]
+fn a_target_picked_as_read_only_stays_so_until_the_person_agrees_to_more() {
+    for queued in [false, true] {
+        let dir = TempDir::new();
+        let mut parent = Parent::new(&dir);
+        let send = json!({"op":"send","thread":parent.thread,"text":"Review the parser","delegate":
+            {"kind":"exact","access":"commands","instance":"review-codex","model":"gpt-5.4","effort":"high"}});
+        let mut turn = 2;
+        if queued {
+            parent.begins(2, None);
+            assert_eq!(parent.ask(&send)["reply"], "queued");
+            parent.ends(2);
+            turn = 3;
+        } else {
+            assert_eq!(parent.ask(&send)["reply"], "sent");
+        }
+        parent.prompted(turn);
+        let mut more = chosen_target("gpt-5.4");
+        more[0]["access"] = json!("parent");
+        let (_, request) = parent.card("more", more.clone());
+        assert_eq!(parent.answers(&request, "no")["ok"], false);
+        let first = parent.gives("first", chosen_target("gpt-5.4"));
+        assert_eq!(first["tasks"][0]["access"], "commands", "{queued} {first}");
+        parent.child_ends(&first, failed());
+        parent.reported(turn);
+        let call = delegate_call(&parent.auth, "again", more);
+        let asked = parent.svc.handle_request(2, false, true, &call, &mut parent.log);
+        let card = asked
+            .broadcasts
+            .iter()
+            .find(|event| event.message["event"] == "request")
+            .unwrap();
+        let detail = card.message["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(
+                "Access: Full access\nCan run commands and write anywhere your account can. Network enabled. \
+                 No sandbox requests.\nThis is more than you chose for it: Read-only commands"
+            ),
+            "{detail}"
+        );
+        let request = card.message["request"].clone();
+        assert_eq!(parent.answers(&request, "no")["ok"], false);
+        let again = parent.gives("retry", chosen_target("gpt-5.4"));
+        assert_eq!(again["tasks"][0]["access"], "commands", "{queued} {again}");
+        parent.svc.shutdown(&mut parent.log).unwrap();
+    }
+}
+
+#[test]
+fn a_queued_target_whose_access_changed_is_dropped_with_the_reason() {
+    let dir = TempDir::new();
+    let mut parent = Parent::new(&dir);
+    parent.begins(2, None);
+    let send = json!({"op":"send","thread":parent.thread,"text":"Review the parser","delegate":
+        {"kind":"exact","access":"parent","instance":"review-codex","model":"gpt-5.4","effort":"high"}});
+    assert_eq!(parent.ask(&send)["reply"], "queued");
+    parent.handle.set_session_mode("main", "ask-first");
+    parent.handle.push_event(HarnessEvent::CatalogUpdated {
+        thread_id: parent.thread.clone(),
+        catalog: None,
+        current_model: None,
+        current_mode: Some("ask-first".into()),
+        effort_changed: false,
+    });
+    parent.svc.on_harness_readable(&mut parent.log);
+    parent.ends(2);
+    parent.svc.on_wake(&mut parent.log);
+    let record = parent.ask(&json!({"op":"resume","thread":parent.thread})).to_string();
+    assert!(record.contains("This target’s access changed."), "{record}");
+    assert_eq!(turn_count(&parent.db, &parent.thread), 2);
+    parent.svc.shutdown(&mut parent.log).unwrap();
 }

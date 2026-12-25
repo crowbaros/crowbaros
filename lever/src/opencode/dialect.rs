@@ -86,7 +86,7 @@ impl OpenCodeAcpDialect {
 }
 
 impl AcpDialect for OpenCodeAcpDialect {
-    fn review_tool(&self, update: &Value, expected: &str) -> bool {
+    fn limited_tool(&self, update: &Value, expected: &str) -> bool {
         let meta = &update["_meta"];
         [
             &meta["toolName"],

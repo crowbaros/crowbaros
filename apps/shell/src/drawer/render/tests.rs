@@ -16,6 +16,7 @@ mod attachments;
 mod briefs;
 mod changes;
 mod closing;
+mod delegates;
 mod discussion;
 mod follow_ups;
 mod forks;
@@ -156,7 +157,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         changes: None,
         cut_message: None,
         cut_answer: None,
@@ -836,7 +837,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         from_harness: false,
         from_wait: false,
         from_task: false,
-        assignment: None,
+        assignment: false,
         changes: None,
         cut_message: None,
         cut_answer: None,
@@ -1550,7 +1551,7 @@ fn a_new_or_unsent_thread_opens_at_the_first_action_on_a_short_display(cx: &mut 
     use gpui::{Focusable, px, size};
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(360.), px(320.)));
@@ -2117,7 +2118,7 @@ fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentS
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(picker_instances(true));
         let models = (1..=18)
@@ -2274,7 +2275,7 @@ fn a_models_switches_turn_on_and_off_by_key_and_pointer_and_say_what_they_cost()
             "Can start many subagents on each task and use many more tokens.",
         ),
     ];
-    let (mut cx, model) = large_text_drawer(review_drawer);
+    let (mut cx, model) = large_text_drawer(child_drawer);
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let offer = json!({"reply":"models","instance":"work","supported":true,"models":[
@@ -2398,7 +2399,7 @@ fn a_switch_no_offer_lists_can_go_off_by_key_and_the_picker_keeps_the_keyboard()
     use gpui::{Role, px, size};
     use serde_json::json;
 
-    let (mut cx, model) = large_text_drawer(review_drawer);
+    let (mut cx, model) = large_text_drawer(child_drawer);
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     model.update(&mut cx, |m, _| {
@@ -2578,7 +2579,7 @@ fn a_finishing_turn_cannot_switch_stop_to_archive_under_a_command_gesture(cx: &m
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for input in ["click", "release", "enter", "tab", "after"] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             m.agent.handle_event(
                 parse_agent_event(&json!({
@@ -3176,7 +3177,7 @@ fn a_harness_stays_under_the_pointer_when_its_neighbors_models_arrive() {
         (800., 760., "opencode"),
     ] {
         let hosted = kind == "opencode";
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             let ctrl = &mut m.agent;
             ctrl.handle_event(AgentEvent::Instances(
@@ -3407,7 +3408,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
             }))
             .unwrap()
     };
-    let model = review_drawer(&mut cx);
+    let model = child_drawer(&mut cx);
     model.update(&mut cx, |m, _| {
         let ctrl = &mut m.agent;
         ctrl.handle_event(AgentEvent::Instances(
@@ -3627,7 +3628,7 @@ fn the_composer_keeps_the_model_effort_and_auto_review_legible_in_the_desktop_fo
                 parse_agent_event(&json!({"event":"threads","threads":[
                     {"thread":"parent","title":"Review the work"},
                     {"thread":"child","title":"Check the tests","working":true,
-                     "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+                     "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
                 ]}))
                 .unwrap(),
             );
@@ -4148,7 +4149,7 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
 #[gpui::test]
 fn a_narrow_move_keeps_both_endpoints_together_and_announces_the_mode(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let from = "Research and engineering in the main project folder";
     let to = "Research and engineering in the other project folder";
     model.update(cx, |m, _| {
@@ -4190,7 +4191,7 @@ fn a_narrow_move_keeps_both_endpoints_together_and_announces_the_mode(cx: &mut g
 fn a_pending_move_explains_how_to_stay_only_while_the_original_models_are_available(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentEvent, wire::parse_agent_event};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(AgentEvent::Instances(serde_json::from_value(json!({"instances":[
             {"id":"home","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
@@ -4812,10 +4813,11 @@ fn toggle_from_bar_restores_minimized_popped_out_agent_window_and_puts_visible_a
 
 #[test]
 fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
-    use super::reviews::task_status;
+    use super::tasks::task_status;
     use crowbar_protocol::lever::{TaskState, TaskSummary};
 
     let mut task: TaskSummary = serde_json::from_value(serde_json::json!({
+        "access":"files-only","mode":"read-only+never",
         "id":"review","group":"checks","turn":7,"position":0,"state":"working",
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     }))
@@ -4838,10 +4840,11 @@ fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
 
 #[test]
 fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
-    use super::reviews::task_preview;
+    use super::tasks::task_preview;
     use crowbar_protocol::lever::{TaskState, TaskSummary, ThreadSummary};
     use serde_json::json;
     let mut task: TaskSummary = serde_json::from_value(json!({
+        "access":"files-only","mode":"read-only+never",
         "id": "task-1", "group": "check", "purpose": "Council review",
         "turn": 1, "position": 0, "state": "working",
         "instance": "work", "model": "example", "started": 10,
@@ -4853,12 +4856,12 @@ fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
     task.activity = None;
     let child: ThreadSummary = serde_json::from_value(json!({
         "thread": "child-1", "turns": 1, "working": true,
-        "parent": { "thread": "parent", "turn": 1, "group": "check", "task": "task-1", "kind": "research", "activity": "waiting-for-research" }
+        "parent": { "access":"files-only","thread": "parent", "turn": 1, "group": "check", "task": "task-1", "activity": "waiting-for-results" }
     }))
     .unwrap();
     assert_eq!(
         task_preview(&task, Some(&child), true).as_deref(),
-        Some("Parent waiting for research")
+        Some("Parent waiting for results")
     );
     task.waiting = true;
     assert!(task_preview(&task, Some(&child), true).is_none());
@@ -4907,7 +4910,7 @@ fn connected() -> crate::agent::AgentEvent {
     }
 }
 
-fn review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+fn child_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use serde_json::json;
     let model = drawer_test_model(cx);
@@ -4918,16 +4921,16 @@ fn review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Mo
         ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
         ctrl.handle_event(
             parse_agent_event(&json!({"event":"threads","threads":[
-                {"thread":"parent","title":"Review the work"},
+                {"thread":"parent","title":"Review the work","mode":"ask-first"},
                 {"thread":"child","title":"Check the tests",
-                 "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+                 "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
             ]}))
             .unwrap(),
         );
         ctrl.handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":[
             {"turn":1,"message":"Review the work","state":"done","answer":"Done",
              "subagents":[{"subagent":"helper","title":"Compare","state":"done"}],
-             "tasks":[{"id":"test","group":"check","group_purpose":"Reviewing the change","purpose":"Check the tests",
+             "tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check","group_purpose":"Reviewing the change","purpose":"Check the tests",
               "turn":1,"position":0,"state":"done","instance":"work","model":"example","started":1,"ended":5,
               "child":{"thread":"child","turn":1}}]}
         ]})).unwrap());
@@ -4941,7 +4944,7 @@ fn visiting_threads_or_starting_a_draft_needs_a_new_key_press(cx: &mut gpui::Tes
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for (name, key) in [("New thread (Ctrl+N)", "space"), ("Threads", "enter")] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (view, win) = cx
             .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
         win.simulate_resize(size(px(427.), px(840.)));
@@ -5019,7 +5022,7 @@ fn send_identifies_the_material_in_one_message_without_moving_as_quotes_are_adde
     use crate::agent::{AgentIntent, StagedDocument, wire::parse_agent_event};
     use gpui::{Role, px, size};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(640.), px(800.)));
@@ -5105,7 +5108,7 @@ fn send_waits_for_an_access_choice_after_a_harness_change(cx: &mut gpui::TestApp
     use crate::agent::wire::parse_agent_event;
     use gpui::{Role, px, size};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
     win.simulate_resize(size(px(427.), px(720.)));
@@ -5158,7 +5161,7 @@ fn queued_follow_ups_show_their_delivery_state_and_only_waiting_messages_can_be_
     use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::AgentCommand, wire::parse_agent_event};
     use gpui::{Role, px, size};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(720.)));
@@ -5266,7 +5269,7 @@ fn reviewing_a_turns_shares_by_keyboard_does_not_reopen_or_grant_them(cx: &mut g
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for width in [360., 960.] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             m.agent.handle_event(
                 parse_agent_event(&json!({
@@ -5306,13 +5309,13 @@ fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui
     use serde_json::json;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"event":"threads","threads":[
                 {"thread":"parent","title":"Review the work"},
                 {"thread":"child","title":"Check the tests","working":true,
-                 "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+                 "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
             ]}))
             .unwrap(),
         );
@@ -5397,16 +5400,15 @@ fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui
 }
 
 #[gpui::test]
-fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx: &mut gpui::TestAppContext) {
-    use super::reviews::task_preview;
+fn a_task_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx: &mut gpui::TestAppContext) {
+    use super::tasks::task_preview;
     use crate::agent::wire::parse_agent_event;
-    use crowbar_protocol::lever::TaskKind;
     use gpui::{px, size};
     use serde_json::json;
 
-    let model = review_drawer(cx);
-    let link = json!({"thread":"parent","turn":1,"group":"lookup","task":"count","kind":"research"});
-    let task = json!({"id":"count","group":"lookup","kind":"research","turn":1,"position":0,
+    let model = child_drawer(cx);
+    let link = json!({"thread":"parent","turn":1,"group":"lookup","task":"count","access":"commands"});
+    let task = json!({"mode":"read-only+never","id":"count","group":"lookup","access":"commands","turn":1,"position":0,
         "state":"working","instance":"work","model":"example","started":10,"child":{"thread":"child","turn":1}});
     model.update(cx, |m, _| {
         let ctrl = &mut m.agent;
@@ -5418,7 +5420,7 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
         for (activity, expected) in [
             (Some("working"), Some("Parent working")),
             (Some("waiting-for-person"), Some("Parent waiting for you")),
-            (Some("waiting-for-research"), Some("Parent waiting for research")),
+            (Some("waiting-for-results"), Some("Parent waiting for results")),
             (None, None),
         ] {
             let mut parent_link = link.clone();
@@ -5465,7 +5467,7 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
             .unwrap(),
         );
         ctrl.handle_event(
-            parse_agent_event(&json!({"reply":"review-parent","thread":"child",
+            parse_agent_event(&json!({"reply":"task-parent","thread":"child",
             "parent":{"thread":"parent","turns":[{"turn":1,"message":"Check the count","state":"done",
                 "answer":"Checking","tasks":[task]}]}}))
             .unwrap(),
@@ -5487,7 +5489,7 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
         node.role() == gpui::Role::Button
             && node
                 .label()
-                .is_some_and(|v| v.contains("Research") && v.contains("Parent waiting for you"))
+                .is_some_and(|v| v.contains("Task 1") && v.contains("Parent waiting for you"))
     }));
     model.update(win, |m, _| {
         let ctrl = &mut m.agent;
@@ -5499,91 +5501,118 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
         }
         let snapshot = ctrl.render_snapshot();
         let turn = &snapshot.state.turns()[0];
-        assert_eq!(snapshot.state.task_parent().unwrap().kind, TaskKind::Research);
+        assert!(snapshot.state.is_assignment(turn));
         assert_eq!(turn.message, brief);
         assert_eq!(turn.answer, "Twelve pears");
-        assert_eq!(
-            snapshot.review_parent.unwrap().turns()[0].tasks[0].kind,
-            TaskKind::Research
-        );
+        assert_eq!(snapshot.parent_state.unwrap().turns()[0].tasks[0].id, "count");
     });
 }
 
 #[gpui::test]
-fn a_desktop_assignment_offers_one_launch_and_warns_before_detaching(cx: &mut gpui::TestAppContext) {
+fn a_child_offers_its_own_request_and_says_what_it_can_do_once_independent(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
-    use crowbar_protocol::lever::TaskKind;
+    use crowbar_protocol::lever::PROMOTION_EXPLANATION;
     use gpui::{px, size};
     use serde_json::json;
 
-    let model = review_drawer(cx);
-    model.update(cx, |m, _| {
-        let ctrl = &mut m.agent;
-        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
-        ctrl.handle_event(parse_agent_event(&json!({
-            "reply":"resumed","thread":"child","title":"Check the sum","working":true,
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":"desktop"},
-            "mode":"read-only+never",
-            "turns":[{"turn":1,"message":"Check the sum","state":"working","origin":"desktop",
-                "requests":[{"request":"app","title":"apps_start","kind":"other","detail":"Calculator",
-                "state":"waiting","answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Decline"}]}]}]
-        })).unwrap());
-        ctrl.handle_event(
-            parse_agent_event(&json!({
-                "reply":"review-parent","thread":"child","parent":{"thread":"parent",
-                "turns":[{"turn":1,"message":"Check the sum","answer":"Checking","state":"done",
-                    "tasks":[{"id":"test","group":"check","kind":"desktop","turn":1,"position":0,"state":"working",
-                        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}}]}]}
-            }))
-            .unwrap(),
-        );
-        assert_eq!(ctrl.state().turns()[0].assignment, Some(TaskKind::Desktop));
-    });
-    let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
-    win.simulate_resize(size(px(440.), px(900.)));
-    win.run_until_parked();
-    view.read_with(win, |view, _| {
-        let frame = view.frame.borrow();
-        for id in ["answer:app:once", "answer:app:no"] {
-            assert!(frame.controls.iter().any(|(name, _, _)| name == id), "{id}");
+    for (access, mode, shown, name, header) in [
+        (
+            "commands",
+            "read-only+never",
+            PROMOTION_EXPLANATION,
+            "Read-only commands",
+            "Can read files and run commands offline. The project stays read-only.",
+        ),
+        (
+            "files-only",
+            "read-only+never",
+            PROMOTION_EXPLANATION,
+            "Files only",
+            "Can read files. Cannot run commands or edit the project.",
+        ),
+        (
+            "parent",
+            "ask-first",
+            "This thread will keep the access it has now, unless Lever can’t compare it with the parent’s access or keep to both. In that case it asks first",
+            "Ask first",
+            "Has its parent’s access: Ask first.",
+        ),
+    ] {
+        let model = child_drawer(cx);
+        model.update(cx, |m, _| {
+            let ctrl = &mut m.agent;
+            ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+            ctrl.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"child","title":"Check the sum","working":true,
+                    "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":access},
+                    "mode":mode,
+                    "turns":[{"turn":1,"message":"Check the sum","state":"working","origin":"assignment",
+                        "requests":[{"request":"app","title":"apps_start","kind":"other","detail":"Calculator",
+                        "state":"waiting","answers":[{"answer":"once","name":"Allow once"},
+                            {"answer":"no","name":"Decline"}]}]}]
+                }))
+                .unwrap(),
+            );
+            ctrl.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"task-parent","thread":"child","parent":{"thread":"parent",
+                    "turns":[{"turn":1,"message":"Check the sum","answer":"Checking","state":"done",
+                        "tasks":[{"id":"test","group":"check","access":access,"mode":mode,"turn":1,"position":0,"state":"working",
+                            "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}}]}]}
+                }))
+                .unwrap(),
+            );
+            assert!(ctrl.state().turns()[0].assignment);
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
+        win.simulate_resize(size(px(440.), px(900.)));
+        win.run_until_parked();
+        view.read_with(win, |view, _| {
+            let frame = view.frame.borrow();
+            for id in ["answer:app:once", "answer:app:no"] {
+                assert!(frame.controls.iter().any(|(name, _, _)| name == id), "{access} {id}");
+            }
+        });
+        let says = |win: &mut gpui::VisualTestContext, text: &str| {
+            let tree = win.activate_a11y().unwrap();
+            tree.nodes.iter().any(|(_, node)| {
+                [node.label(), node.description()]
+                    .into_iter()
+                    .flatten()
+                    .any(|said| said.contains(text))
+            })
+        };
+        for text in [name, header, "Stop task"] {
+            assert!(says(win, text), "{access} {text}");
         }
-    });
-    model.update(win, |m, cx| {
-        m.agent
-            .handle_intent(AgentIntent::Action(ThreadAction::AskPromotion("child".into())));
-        cx.notify();
-    });
-    win.run_until_parked();
-    let tree = win.activate_a11y().unwrap();
-    assert!(tree.nodes.iter().any(|(_, n)| {
-        n.label()
-            .is_some_and(|text| text.contains("stops its active desktop task"))
-    }));
-    assert!(
-        !tree
-            .nodes
-            .iter()
-            .any(|(_, n)| n.label() == Some(crowbar_protocol::lever::PROMOTION_EXPLANATION))
-    );
+        model.update(win, |m, cx| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::AskPromotion("child".into())));
+            cx.notify();
+        });
+        win.run_until_parked();
+        assert!(says(win, shown), "{access}");
+    }
 }
 
 #[test]
-fn independent_review_timers_keep_their_position_as_the_digits_change() {
+fn independent_task_timers_keep_their_position_as_the_digits_change() {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Role, px, size};
     use serde_json::json;
-    let (mut cx, model) = large_text_drawer(review_drawer);
+    let (mut cx, model) = large_text_drawer(child_drawer);
     let now = crate::agent::unix_now();
-    let review = |position: usize, hours: i64| {
-        json!({"id":format!("review-{position}"),"group":"check","turn":1,"position":position,
+    let task = |position: usize, hours: i64| {
+        json!({"access":"files-only","mode":"read-only+never","id":format!("review-{position}"),"group":"check","turn":1,"position":position,
                "state":"working","instance":"work","model":"example","started":now - hours * 3600,
                "independent":true,"group_stopped":true,"child":{"thread":format!("child-{position}"),"turn":1}})
     };
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"resumed","thread":"parent",
-                "turns":[{"turn":1,"message":"Review","state":"done","tasks":[review(0,1),review(1,8)]}]}))
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":[task(0,1),task(1,8)]}]}))
             .unwrap(),
         );
     });
@@ -5610,16 +5639,16 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
     use crate::agent::wire::parse_agent_event;
     use gpui::{Focusable, px, size};
     use serde_json::json;
-    let (mut cx, model) = large_text_drawer(review_drawer);
+    let (mut cx, model) = large_text_drawer(child_drawer);
     cx.update(crate::ui::bind_keys);
-    let mut done = json!({"id":"test","group":"check","group_purpose":"Reviewing the change","turn":1,"position":0,
+    let mut done = json!({"access":"files-only","mode":"read-only+never","id":"test","group":"check","group_purpose":"Reviewing the change","turn":1,"position":0,
         "state":"done","instance":"work","model":"example","started":1,"ended":5,
         "child":{"thread":"child","turn":1},"excerpt":"Finding"});
     let started = crate::agent::unix_now() - 3_661;
-    let mut promoted = json!({"id":"promoted","group":"check","group_purpose":"Reviewing the change","turn":1,"position":1,
+    let mut promoted = json!({"access":"files-only","mode":"read-only+never","id":"promoted","group":"check","group_purpose":"Reviewing the change","turn":1,"position":1,
         "state":"working","instance":"work","model":"example","started":started,"independent":true,"return_pending":true,
         "child":{"thread":"promoted","turn":1}});
-    let active = json!({"id":"other","group":"second","group_purpose":"Reviewing the change","turn":1,"position":0,
+    let active = json!({"access":"files-only","mode":"read-only+never","id":"other","group":"second","group_purpose":"Reviewing the change","turn":1,"position":0,
         "state":"working","instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}});
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
@@ -5644,7 +5673,7 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
         })
     };
     let stop = control(win, "stop-group:check").unwrap();
-    let check_review = |win: &mut gpui::VisualTestContext, finished: bool| {
+    let check_task = |win: &mut gpui::VisualTestContext, finished: bool| {
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         let find = |role, prefix: &str| {
             tree.nodes
@@ -5653,11 +5682,11 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
                 .find(|node| node.role() == role && node.label().is_some_and(|s| s.starts_with(prefix)))
                 .unwrap()
         };
-        let review = find(gpui::Role::Button, "Review 2 · ");
-        let label = review.label().unwrap();
+        let task = find(gpui::Role::Button, "Task 2 · ");
+        let label = task.label().unwrap();
         if finished {
             assert!(
-                label.starts_with("Review 2 · Done · Second finding") && !label.contains("Independent"),
+                label.starts_with("Task 2 · Done · Second finding") && !label.contains("Independent"),
                 "{label}"
             );
             return;
@@ -5667,14 +5696,14 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
             "{label}"
         );
         let status = find(gpui::Role::Label, "Independent · ").bounds().unwrap();
-        let row = review.bounds().unwrap();
-        let completed = find(gpui::Role::Button, "Review 1 · Done · Finding").bounds().unwrap();
+        let row = task.bounds().unwrap();
+        let completed = find(gpui::Role::Button, "Task 1 · Done · Finding").bounds().unwrap();
         assert!(
             status.width() > 0. && status.x1 <= row.x1 && row.height() <= completed.height(),
             "{status:?} {row:?} {completed:?}"
         );
     };
-    check_review(win, false);
+    check_task(win, false);
     let status = win.debug_bounds("task-group-status").unwrap();
     assert!(
         status.size.height <= stop.size.height && status.right() <= stop.left(),
@@ -5699,7 +5728,7 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
     assert!(control(win, "stop-group:check").is_none());
     assert!(control(win, "stop-group:second").is_some());
     assert!(control(win, "task:promoted").is_some());
-    check_review(win, false);
+    check_task(win, false);
     promoted["state"] = json!("done");
     promoted["ended"] = json!(crate::agent::unix_now());
     promoted["excerpt"] = json!("Second finding");
@@ -5709,7 +5738,7 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
     });
     win.update(|w, _| w.refresh());
     win.run_until_parked();
-    check_review(win, true);
+    check_task(win, true);
     let result = control(win, "task:test").unwrap();
     win.simulate_click(result.center(), Default::default());
     win.run_until_parked();
@@ -5717,10 +5746,10 @@ fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_co
 }
 
 #[gpui::test]
-fn opening_a_review_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::TestAppContext) {
+fn opening_a_delegate_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
     win.simulate_resize(size(px(440.), px(950.)));
@@ -5748,9 +5777,9 @@ fn opening_a_review_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::
 }
 
 #[gpui::test]
-fn inline_review_rows_open_the_selected_child_and_keep_focus(cx: &mut gpui::TestAppContext) {
+fn inline_delegate_rows_open_the_selected_child_and_keep_focus(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let surface_model = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 440., false, cx));
@@ -5780,7 +5809,7 @@ fn inline_review_rows_open_the_selected_child_and_keep_focus(cx: &mut gpui::Test
         m.agent.handle_event(
             crate::agent::wire::parse_agent_event(&serde_json::json!({
                 "reply":"resumed","thread":"child","title":"Check the tests",
-                "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+                "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
                 "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"Checked the tests."}]
             }))
             .unwrap(),
@@ -5800,17 +5829,18 @@ fn inline_review_rows_open_the_selected_child_and_keep_focus(cx: &mut gpui::Test
 fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_latest_task(
     cx: &mut gpui::TestAppContext,
 ) {
-    use super::reviews::task_status;
+    use super::tasks::task_status;
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
     for (chosen, expected) in [("original", 1), ("later", 3)] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             let ctrl = &mut m.agent;
             let task = |id: &str, number: u64| {
                 json!({
-                    "id":id, "group":id, "kind":"research", "turn":1, "position":0,
+                    "mode":"read-only+never",
+                    "id":id, "group":id, "access":"commands", "turn":1, "position":0,
                     "state":"done", "instance":"work", "model":"example", "started":1, "ended":3,
                     "child":{"thread":"child","turn":number}
                 })
@@ -5824,7 +5854,7 @@ fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_l
             let list = |working: bool| {
                 parse_agent_event(&json!({"event":"threads","threads":[
                     {"thread":"parent"}, {"thread":"child","turns":4,"working":working,"waiting":working,
-                     "parent":{"thread":"parent","turn":1,"group":"later","task":"later","kind":"research"}}
+                     "parent":{"thread":"parent","turn":1,"group":"later","task":"later","access":"commands"}}
                 ]}))
                 .unwrap()
             };
@@ -5865,17 +5895,17 @@ fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_l
 }
 
 #[gpui::test]
-fn a_failed_review_leaves_room_for_the_reason_and_returns_to_the_row_by_keyboard(cx: &mut gpui::TestAppContext) {
+fn a_failed_delegate_leaves_room_for_the_reason_and_returns_to_the_row_by_keyboard(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Focusable, px, size};
     use serde_json::json;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let reason = "The harness exited unexpectedly. Check the child thread before trying again.";
     let parent = json!({
         "reply":"resumed","thread":"parent","turns":[{"turn":1,"message":"Review","state":"done",
-        "tasks":[{"id":"test","group":"check","turn":1,"position":0,"state":"failed",
+        "tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,"state":"failed",
         "purpose":"Review the retry policy for interrupted network requests and timeouts",
         "instance":"work","model":"example","started":1,"ended":5,"error":reason,
         "child":{"thread":"child","turn":1}}]}]
@@ -5910,7 +5940,7 @@ fn a_failed_review_leaves_room_for_the_reason_and_returns_to_the_row_by_keyboard
         win,
         json!({
             "reply":"resumed","thread":"child","title":"Check the tests",
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"message":"Review brief","state":"failed","answer":"Partial work","error":"The harness exited unexpectedly."}]
         }),
     );
@@ -5942,12 +5972,12 @@ fn recovery_controls_keep_an_uncertain_prompt_out_of_the_group_choice_and_requir
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for width in [360., 900.] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let tasks = ["unsent", "unsent", "uncertain"]
             .into_iter()
             .enumerate()
             .map(|(i, status)| {
-                json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                json!({"access":"files-only","mode":"read-only+never","id":format!("test-{i}"),"group":"check","turn":1,"position":i,
                 "state":"interrupted","instance":"work","model":"example","purpose":format!("Check {i}"),
                 "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":if i==2 {3} else {1}},
                 "activity":(i==2).then_some("Running cargo test"),"progress_turn":(i==2).then_some(1),
@@ -6018,10 +6048,10 @@ fn a_failed_repeat_shows_prior_uncertainty_without_offering_another_prompt(cx: &
     use serde_json::json;
 
     for width in [360., 900.] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let tasks = (0..3)
             .map(|i| {
-                json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                json!({"access":"files-only","mode":"read-only+never","id":format!("test-{i}"),"group":"check","turn":1,"position":i,
                     "state":"failed","instance":"work","model":"example","purpose":format!("Check {i}"),
                     "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":3},
                     "activity":(i==0).then_some("Running cargo test"),"progress_turn":(i==0).then_some(1),
@@ -6085,8 +6115,8 @@ fn an_unfinished_task_shows_its_reason_beside_its_saved_progress(cx: &mut gpui::
     ];
     for width in [360., 900.] {
         for progress in &saved {
-            let model = review_drawer(cx);
-            let mut task = json!({"id":"test","group":"check","turn":1,"position":0,"instance":"work",
+            let model = child_drawer(cx);
+            let mut task = json!({"access":"files-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,"instance":"work",
                 "model":"example","purpose":"Check the tests","started":1,"ended":5,"error":reason,
                 "child":{"thread":"child","turn":2}});
             task.as_object_mut()
@@ -6130,10 +6160,10 @@ fn a_watched_repeat_keeps_its_outcome_and_warning_when_the_child_is_deleted(cx: 
     use serde_json::json;
 
     for width in [360., 900.] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let mut tasks = (0..3)
             .map(|i| {
-                json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                json!({"access":"files-only","mode":"read-only+never","id":format!("test-{i}"),"group":"check","turn":1,"position":i,
                 "state":"working","instance":"work","model":"example","purpose":format!("Check {i}"),
                 "started":1,"child":{"thread":format!("child-{i}"),"turn":2},
                 "recovery":{"state":"resumed","revision":3}})
@@ -6200,11 +6230,11 @@ fn a_watched_repeat_keeps_its_outcome_and_warning_when_the_child_is_deleted(cx: 
 }
 
 #[gpui::test]
-fn a_partial_review_opens_its_only_available_result(cx: &mut gpui::TestAppContext) {
+fn a_partial_task_opens_its_only_available_result(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let surface = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 360., false, cx));
@@ -6212,7 +6242,7 @@ fn a_partial_review_opens_its_only_available_result(cx: &mut gpui::TestAppContex
     for available in [2, 0, 1] {
         let tasks = (0..3)
             .map(|i| {
-                let mut task = json!({"id":format!("test-{i}"), "group":"check","turn":1, "position":i,
+                let mut task = json!({"access":"files-only","mode":"read-only+never","id":format!("test-{i}"), "group":"check","turn":1, "position":i,
                 "state":if i == 2 {"failed"} else {"done"}, "instance":"work","model":"example",
                 "started":1,"ended":5});
                 if i < available || i == 2 {
@@ -6259,7 +6289,7 @@ fn a_side_or_assignment_with_a_missing_harness_offers_only_possible_recovery(cx:
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for side in [true, false] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             m.agent
                 .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
@@ -6269,7 +6299,8 @@ fn a_side_or_assignment_with_a_missing_harness_offers_only_possible_recovery(cx:
             if side {
                 child["side"] = json!({"thread":"parent","turn":1,"independent":false,"context":"handoff"});
             } else {
-                child["parent"] = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
+                child["parent"] =
+                    json!({"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"});
             }
             m.agent.handle_event(parse_agent_event(&child).unwrap());
             m.agent.handle_event(picker_instances(false));
@@ -6363,13 +6394,13 @@ fn a_side_or_assignment_with_a_missing_harness_offers_only_possible_recovery(cx:
 }
 
 #[gpui::test]
-fn the_narrow_review_composer_leaves_room_for_the_model_and_only_offers_possible_actions(
+fn the_narrow_delegate_composer_leaves_room_for_the_model_and_only_offers_possible_actions(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let surface = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., false, cx));
@@ -6408,7 +6439,8 @@ fn the_narrow_review_composer_leaves_room_for_the_model_and_only_offers_possible
         }
         model.update(win, |m, _| {
             let thread = if assigned { "child" } else { "parent" };
-            let parent = assigned.then(|| json!({"thread":"parent","turn":1,"group":"check","task":"test"}));
+            let parent = assigned
+                .then(|| json!({"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}));
             m.agent.handle_event(
                 parse_agent_event(&json!({"reply":"resumed","thread":thread,
                 "parent":parent,"instance":"work","model":"GPT 6.3 Astra","effort":"high",
@@ -6457,10 +6489,10 @@ fn the_narrow_review_composer_leaves_room_for_the_model_and_only_offers_possible
     }
 }
 
-fn earlier_review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+fn earlier_child_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
     use crate::agent::wire::parse_agent_event;
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"resumed","thread":"parent","more":true,
@@ -6471,7 +6503,7 @@ fn earlier_review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::m
             parse_agent_event(&json!({"event":"threads","threads":[
                 {"thread":"parent","title":"Review the work"},
                 {"thread":"child","turns":2,"title":"Check the tests","working":true,"waiting":true,
-                 "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+                 "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
             ]}))
             .unwrap(),
         );
@@ -6480,9 +6512,9 @@ fn earlier_review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::m
 }
 
 #[gpui::test]
-fn an_older_review_that_was_waiting_says_it_is_offline(cx: &mut gpui::TestAppContext) {
+fn an_older_delegate_that_was_waiting_says_it_is_offline(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
-    let model = earlier_review_drawer(cx);
+    let model = earlier_child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(crate::agent::AgentEvent::Disconnected);
     });
@@ -6498,11 +6530,11 @@ fn an_older_review_that_was_waiting_says_it_is_offline(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
-fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut gpui::TestAppContext) {
+fn delegate_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
-    let model = earlier_review_drawer(cx);
+    let model = earlier_child_drawer(cx);
     let surface_model = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 440., false, cx));
@@ -6523,7 +6555,7 @@ fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut
     model.update(win, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({"reply":"turns","thread":"parent","turns":[
-                {"turn":1,"message":"Review","tasks":[{"id":"test","group":"check","turn":1,"position":0,
+                {"turn":1,"message":"Review","tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,
                 "state":"done","instance":"work","model":"example","started":1,"ended":5,
                 "child":{"thread":"child","turn":1}}]},
                 {"turn":2,"message":"Two"},{"turn":3,"message":"Three"},{"turn":4,"message":"Four"}
@@ -6542,31 +6574,31 @@ fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut
     );
 }
 
-fn open_review(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
-    review_with_answer(cx, "Checked the tests.")
+fn open_child(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+    child_with_answer(cx, "Checked the tests.")
 }
 
-fn review_with_answer(cx: &mut gpui::TestAppContext, answer: &str) -> gpui::Entity<crate::model::Model> {
+fn child_with_answer(cx: &mut gpui::TestAppContext, answer: &str) -> gpui::Entity<crate::model::Model> {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let ctrl = &mut m.agent;
         ctrl.handle_intent(AgentIntent::DraftChanged("Note in the parent".into()));
         ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         ctrl.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"child","title":"Check the tests",
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"message":"Review brief","state":"done","answer":answer}]
         })).unwrap());
         ctrl.handle_event(parse_agent_event(&json!({
-            "reply":"review-parent","thread":"child","parent":{"thread":"parent","title":"Review the work",
+            "reply":"task-parent","thread":"child","parent":{"thread":"parent","title":"Review the work",
             "turns":[{"turn":1,"message":"Review the work","answer":"Looking at the change","state":"done",
-                "tasks":[{"id":"test","group":"check","turn":1,"position":0,"state":"done","purpose":"Check the tests",
+                "tasks":[{"access":"files-only","mode":"read-only+never","id":"test","group":"check","turn":1,"position":0,"state":"done","purpose":"Check the tests",
                     "instance":"work","model":"example","started":1,"ended":5,"child":{"thread":"child","turn":1}},
-                    {"id":"other","group":"check","turn":1,"position":1,"state":"working","purpose":"Check access",
+                    {"access":"files-only","mode":"read-only+never","id":"other","group":"check","turn":1,"position":1,"state":"working","purpose":"Check access",
                     "instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}}]},
-                {"turn":2,"origin":"task-result","message":"Review results for turn 1.\nPrivate return data","state":"done","answer":"One finding"}]}
+                {"turn":2,"origin":"task-result","message":"Results for turn 1.\nPrivate return data","state":"done","answer":"One finding"}]}
         })).unwrap());
         ctrl.handle_intent(AgentIntent::DraftChanged("Note in this review".into()));
     });
@@ -6578,7 +6610,7 @@ fn the_code_controls_wrap_and_copy_from_the_keyboard_without_sending_the_draft(c
     use gpui::{px, size};
 
     cx.update(crate::ui::bind_keys);
-    let model = review_with_answer(cx, "Here is the value.\n\n```text\nValue 42\n```");
+    let model = child_with_answer(cx, "Here is the value.\n\n```text\nValue 42\n```");
     let surface = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 900., false, cx));
@@ -6628,7 +6660,7 @@ fn clicking_code_controls_keeps_the_caret_ready_for_paste(cx: &mut gpui::TestApp
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     cx.update(crowbar_ui::bind_text_input_keys);
-    let model = review_with_answer(cx, "```sh\nprintf 'test'\n```");
+    let model = child_with_answer(cx, "```sh\nprintf 'test'\n```");
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 440., false, cx));
     win.simulate_resize(size(px(440.), px(820.)));
@@ -6662,11 +6694,11 @@ fn clicking_code_controls_keeps_the_caret_ready_for_paste(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
-fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_and_list(
+fn delegate_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_and_list(
     cx: &mut gpui::TestAppContext,
 ) {
     use gpui::{px, size};
-    let model = open_review(cx);
+    let model = open_child(cx);
     let surface_model = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1600., false, cx));
@@ -6756,11 +6788,11 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
 }
 
 #[gpui::test]
-fn leaving_a_review_with_a_slash_command_keeps_its_place(cx: &mut gpui::TestAppContext) {
+fn leaving_a_delegate_with_a_slash_command_keeps_its_place(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction};
     use gpui::Focusable;
     for command in ["/new", "/threads"] {
-        let model = open_review(cx);
+        let model = open_child(cx);
         let surface = model.clone();
         let (view, win) =
             cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., true, cx));
@@ -6781,10 +6813,10 @@ fn leaving_a_review_with_a_slash_command_keeps_its_place(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
-fn closing_a_review_externally_remembers_which_part_had_focus(cx: &mut gpui::TestAppContext) {
+fn closing_a_delegate_externally_remembers_which_part_had_focus(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, VisualContext};
     for composer in [false, true] {
-        let model = open_review(cx);
+        let model = open_child(cx);
         let surface = model.clone();
         let (view, win) =
             cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., true, cx));
@@ -6811,14 +6843,14 @@ fn closing_a_review_externally_remembers_which_part_had_focus(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
-fn cancelling_a_sidebar_deletion_restores_the_open_reviews_position_and_focus(cx: &mut gpui::TestAppContext) {
+fn cancelling_a_sidebar_deletion_restores_the_open_delegates_position_and_focus(cx: &mut gpui::TestAppContext) {
     use crate::agent::{ThreadAction, wire::parse_agent_event};
     use gpui::{point, px, size};
     use serde_json::json;
-    let model = open_review(cx);
+    let model = open_child(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&json!({
-            "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "reply":"resumed","thread":"child","parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"The answer wraps over many lines. ".repeat(300)}]
         })).unwrap());
     });
@@ -6851,11 +6883,11 @@ fn cancelling_a_sidebar_deletion_restores_the_open_reviews_position_and_focus(cx
 }
 
 #[gpui::test]
-fn going_back_from_a_review_restores_the_parent_and_keeps_the_child_place_separate(cx: &mut gpui::TestAppContext) {
+fn going_back_from_a_delegate_restores_the_parent_and_keeps_the_child_place_separate(cx: &mut gpui::TestAppContext) {
     use crate::agent::{ThreadAction, wire::parse_agent_event};
     use gpui::{Focusable, point, px, size};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let surface_model = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1600., false, cx));
@@ -6873,13 +6905,13 @@ fn going_back_from_a_review_restores_the_parent_and_keeps_the_child_place_separa
             .collect::<Vec<_>>();
         let mut record = json!({"reply":"resumed","thread":thread,"turns":turns});
         if thread == "child" {
-            record["parent"] = json!({"thread":"parent","turn":2,"group":"check","task":"test"});
+            record["parent"] = json!({"access":"files-only","thread":"parent","turn":2,"group":"check","task":"test"});
         }
         model.update(win, |m, _| {
             m.agent.handle_event(parse_agent_event(&record).unwrap());
             if thread == "child" {
                 m.agent.handle_event(
-                    parse_agent_event(&json!({"reply":"review-parent","thread":"child",
+                    parse_agent_event(&json!({"reply":"task-parent","thread":"child",
                     "parent":{"thread":"parent","turns":turns}}))
                     .unwrap(),
                 );
@@ -6972,11 +7004,11 @@ fn going_back_from_a_review_restores_the_parent_and_keeps_the_child_place_separa
 }
 
 #[gpui::test]
-fn a_waiting_review_can_be_opened_above_the_conversation_without_scrolling_back(cx: &mut gpui::TestAppContext) {
+fn a_waiting_delegate_can_be_opened_above_the_conversation_without_scrolling_back(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
-    let model = earlier_review_drawer(cx);
+    let model = earlier_child_drawer(cx);
     let turns = (5..=24)
         .map(|turn| json!({"turn":turn,"message":"More work","answer":"Ready","state":"done"}))
         .collect::<Vec<_>>();
@@ -6997,7 +7029,7 @@ fn a_waiting_review_can_be_opened_above_the_conversation_without_scrolling_back(
                 parse_agent_event(&json!({"event":"threads","threads":[
                     {"thread":"parent","title":"Review the work"},
                     {"thread":"child","title":"Check the tests","working":true,"waiting":waiting,
-                     "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+                     "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
                 ]}))
                 .unwrap(),
             );
@@ -7033,20 +7065,20 @@ fn a_waiting_review_can_be_opened_above_the_conversation_without_scrolling_back(
     model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("child")));
 }
 
-fn waiting_review_window(
+fn waiting_child_window(
     cx: &mut gpui::TestAppContext,
 ) -> (gpui::Entity<super::AgentSurface>, &mut gpui::VisualTestContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use serde_json::json;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
             .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"child","working":true,"instance":"work","model":"Sonnet 5.5","effort":"high","mode":"read-only",
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"state":"working","message":"Inspect the tests","answer":"A check is missing.",
                 "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
                     "questions":[{"id":"which","prompt":"Which files?", "options":[{"id":"first","label":"Tests"}]}]}]}]
@@ -7075,17 +7107,17 @@ fn click_drawer_control(view: &gpui::Entity<super::AgentSurface>, win: &mut gpui
 }
 
 #[gpui::test]
-fn a_key_held_while_reaching_hide_review_keeps_the_draft_open(cx: &mut gpui::TestAppContext) {
+fn a_key_held_while_reaching_hide_delegate_keeps_the_draft_open(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = open_review(cx);
+    let model = open_child(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1600., false, cx));
     win.simulate_resize(size(px(940.), px(860.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.run_until_parked();
-    focus_button(win, "Hide review");
+    focus_button(win, "Hide task");
     repeat_and_release(win, "enter");
     view.read_with(win, |v, cx| {
         let agent = &v.model.read(cx).agent;
@@ -7101,7 +7133,7 @@ fn a_key_held_while_reaching_hide_review_keeps_the_draft_open(cx: &mut gpui::Tes
 #[gpui::test]
 fn asking_to_detach_cancels_a_single_choice_before_auto_submit(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
-    let (view, win) = waiting_review_window(cx);
+    let (view, win) = waiting_child_window(cx);
     win.simulate_resize(size(px(480.), px(720.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.simulate_keystrokes("alt-1");
@@ -7121,7 +7153,7 @@ fn asking_to_detach_cancels_a_single_choice_before_auto_submit(cx: &mut gpui::Te
 #[gpui::test]
 fn stop_during_detach_keeps_escape_available(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
-    let (view, win) = waiting_review_window(cx);
+    let (view, win) = waiting_child_window(cx);
     win.simulate_resize(size(px(480.), px(720.)));
     win.run_until_parked();
     click_drawer_control(&view, win, "ask-promotion");
@@ -7139,7 +7171,7 @@ fn stop_during_detach_keeps_escape_available(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn confirming_detach_by_keyboard_returns_to_the_unfinished_answer(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
-    let (view, win) = waiting_review_window(cx);
+    let (view, win) = waiting_child_window(cx);
     win.simulate_resize(size(px(480.), px(720.)));
     win.update(|w, cx| {
         let input = view.read(cx).input.clone();
@@ -7171,9 +7203,9 @@ fn confirming_detach_by_keyboard_returns_to_the_unfinished_answer(cx: &mut gpui:
 }
 
 #[gpui::test]
-fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::TestAppContext) {
+fn a_short_delegate_keeps_its_question_close_to_the_conversation(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
-    let (view, win) = waiting_review_window(cx);
+    let (view, win) = waiting_child_window(cx);
     for (width, height) in [(360., 960.), (360., 480.), (360., 720.), (396., 480.), (480., 720.)] {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
@@ -7205,11 +7237,14 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
         let access = tree
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == gpui::Role::Label && node.description() == Some("Access to this folder"))
-            .expect("Folder access stays beside the reviewer at every width");
-        assert_eq!(access.1.label(), Some("Read only"));
+            .find(|(_, node)| {
+                node.role() == gpui::Role::Label
+                    && node.description() == Some("Can read files. Cannot run commands or edit the project.")
+            })
+            .expect("Folder access stays beside the Model at every width");
+        assert_eq!(access.1.label(), Some("Files only"));
         let access = access.1.bounds().unwrap();
-        let stop = at("Stop review");
+        let stop = at("Stop task");
         let detach = at("Detach from parent…");
         assert!(identity.x1 < access.x0 && access.x1 < detach.x0 && detach.x1 < stop.x0);
         assert!(access.y0 >= stop.y0 && access.y1 <= stop.y1);
@@ -7264,13 +7299,13 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(cx: &mut gpui::TestAppContext) {
+fn a_long_delegate_question_keeps_the_answer_and_both_navigation_controls_visible(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use gpui::{Focusable, px, size};
     use serde_json::json;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let options: Vec<_> = (1..=9)
         .map(|i| {
             json!({
@@ -7283,7 +7318,7 @@ fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(
         m.agent.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"child","working":true,
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"state":"working","message":"Inspect the tests","answer":"A check is missing. ".repeat(200),
                 "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
                     "questions":[{"id":"when","prompt":"When?"},
@@ -7421,16 +7456,16 @@ fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(
 }
 
 #[gpui::test]
-fn a_delayed_choice_cannot_answer_another_review_with_the_same_question(cx: &mut gpui::TestAppContext) {
+fn a_delayed_choice_cannot_answer_another_delegate_with_the_same_question(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let select = |m: &mut crate::model::Model, thread: &str| {
         m.agent
             .handle_intent(AgentIntent::Action(ThreadAction::Open(thread.into())));
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":thread,"working":true,
-            "parent":{"thread":"parent","turn":1,"group":"check","task":thread},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":thread},
             "turns":[{"turn":1,"state":"working","message":"Inspect",
                 "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
                     "questions":[{"id":"which","prompt":"Which files?", "options":[{"id":"first","label":"Tests"}]}]}]}]
@@ -7464,7 +7499,7 @@ fn column_drags_keep_the_active_draft_and_restore_the_preferred_widths(cx: &mut 
     use gpui::{Focusable, MouseButton, point, px, size};
     cx.update(crate::composer::bind);
     for popped in [true, false] {
-        let model = open_review(cx);
+        let model = open_child(cx);
         let surface = model.clone();
         let (view, win) =
             cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1600., popped, cx));
@@ -7527,7 +7562,7 @@ fn column_drags_keep_the_active_draft_and_restore_the_preferred_widths(cx: &mut 
         assert_eq!(divider(win, "resize-threads").unwrap(), list);
         assert_eq!(divider(win, "resize-review").unwrap(), review);
         let tree = win.activate_a11y().unwrap();
-        for (label, width) in [("Thread list width", 336.), ("Parent width beside review", 482.)] {
+        for (label, width) in [("Thread list width", 336.), ("Parent width beside task", 482.)] {
             assert!(
                 tree.nodes.iter().any(|(_, n)| n.role() == gpui::Role::Splitter
                     && n.label() == Some(label)
@@ -7541,7 +7576,7 @@ fn column_drags_keep_the_active_draft_and_restore_the_preferred_widths(cx: &mut 
 #[gpui::test]
 fn keyboard_and_double_click_resize_only_the_chosen_column(cx: &mut gpui::TestAppContext) {
     use gpui::{MouseButton, MouseDownEvent, px, size};
-    let model = open_review(cx);
+    let model = open_child(cx);
     let surface = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1600., true, cx));
@@ -7609,7 +7644,7 @@ fn keyboard_and_double_click_resize_only_the_chosen_column(cx: &mut gpui::TestAp
 #[gpui::test]
 fn a_column_drag_released_before_the_next_frame_finishes_at_the_pointer(cx: &mut gpui::TestAppContext) {
     use gpui::{MouseButton, point, px, size};
-    let model = open_review(cx);
+    let model = open_child(cx);
     let surface = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1600., false, cx));
@@ -7638,7 +7673,7 @@ fn a_column_drag_released_before_the_next_frame_finishes_at_the_pointer(cx: &mut
 #[gpui::test]
 fn a_narrow_parent_column_keeps_its_title_and_groups_the_actions(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let surface = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., false, cx));
@@ -7662,7 +7697,7 @@ fn a_narrow_parent_column_keeps_its_title_and_groups_the_actions(cx: &mut gpui::
 fn a_narrow_thread_list_prioritizes_a_disconnect_over_a_waiting_count(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
     for offline in [false, true] {
-        let model = earlier_review_drawer(cx);
+        let model = earlier_child_drawer(cx);
         model.update(cx, |m, _| {
             m.drawer_columns.threads = std::num::NonZeroU16::new(224);
             if offline {
@@ -7685,16 +7720,16 @@ fn a_narrow_thread_list_prioritizes_a_disconnect_over_a_waiting_count(cx: &mut g
 }
 
 #[gpui::test]
-fn a_recheck_explains_when_the_reviewer_is_busy_or_the_assignment_changed(cx: &mut gpui::TestAppContext) {
+fn a_recheck_explains_when_the_thread_is_busy_or_the_assignment_changed(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use gpui::{Role, px, size};
     use serde_json::json;
-    let model = review_with_answer(cx, "Check it");
+    let model = child_with_answer(cx, "Check it");
     model.update(cx, |m, _| {
         m.agent.handle_intent(AgentIntent::DraftChanged(String::new()));
         m.agent.handle_event(
             parse_agent_event(&json!({
-                "reply":"review-evidence","thread":"child",
+                "reply":"task-evidence","thread":"child",
                 "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":8},"checked":140}
             }))
             .unwrap(),
@@ -7710,8 +7745,8 @@ fn a_recheck_explains_when_the_reviewer_is_busy_or_the_assignment_changed(cx: &m
         (
             "test",
             true,
-            "Recheck · Reviewer busy",
-            "Wait for this reviewer to finish, then send the recheck again.",
+            "Recheck · Task busy",
+            "Wait for this thread to finish, then send the recheck again.",
         ),
         ("test", false, "Recheck draft", "Send recheck · Enter"),
         (
@@ -7725,7 +7760,7 @@ fn a_recheck_explains_when_the_reviewer_is_busy_or_the_assignment_changed(cx: &m
             m.agent.handle_event(
                 parse_agent_event(&json!({
                     "reply":"resumed","thread":"child","working":working,
-                    "parent":{"thread":"parent","turn":1,"group":"check","task":task},
+                    "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":task},
                     "turns":[{"turn":1,"message":"Review brief","state":if working {"working"} else {"done"}}]
                 }))
                 .unwrap(),
@@ -7758,15 +7793,15 @@ fn a_recheck_explains_when_the_reviewer_is_busy_or_the_assignment_changed(cx: &m
 }
 
 #[test]
-fn a_stale_review_keeps_the_status_inside_the_selected_row_at_large_text() {
+fn a_stale_delegate_keeps_the_status_inside_the_selected_row_at_large_text() {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Role, px, size};
     use serde_json::json;
-    let (mut cx, model) = large_text_drawer(|cx| review_with_answer(cx, "Check it"));
+    let (mut cx, model) = large_text_drawer(|cx| child_with_answer(cx, "Check it"));
     model.update(&mut cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
-                "reply":"review-evidence","thread":"child",
+                "reply":"task-evidence","thread":"child",
                 "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":8,
                     "source":{"observed":127,"access":"read-only+never","entries":10,
                     "folder_changed":true,"settings_changed":false}},"checked":140}
@@ -7806,16 +7841,16 @@ fn a_stale_review_keeps_the_status_inside_the_selected_row_at_large_text() {
 }
 
 #[gpui::test]
-fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx: &mut gpui::TestAppContext) {
+fn task_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, wire::parse_agent_event};
     use gpui::{Focusable, px, size};
     use serde_json::json;
     let answer = "**The retry count resets.** Reproduce it by restarting the worker after the second failure. Save the count with each job.";
-    let model = review_with_answer(cx, answer);
+    let model = child_with_answer(cx, answer);
     let surface_model = model.clone();
     let report = |settings: bool| {
         parse_agent_event(&json!({
-            "reply":"review-evidence","thread":"child",
+            "reply":"task-evidence","thread":"child",
             "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":answer.len(),
                 "source":{"observed":127,"access":"read-only+never","revision":"ab".repeat(20),"entries":10,
                 "folder_changed":!settings,"settings_changed":settings}},"checked":140,"revision":"ab".repeat(20)}
@@ -7857,7 +7892,7 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
     let show = control(win, "review-evidence").unwrap();
     win.simulate_click(show.center(), Default::default());
     win.run_until_parked();
-    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().checking_review));
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().checking_evidence));
     model.update(win, |m, _| {
         m.agent.handle_event(report(true));
     });
@@ -7894,7 +7929,7 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
     assert!(control(win, "review-answer").is_none());
     model.read_with(win, |m, _| {
         let snapshot = m.agent.render_snapshot();
-        assert!(!snapshot.review_details);
+        assert!(!snapshot.task_details);
         assert_eq!(snapshot.state.turns()[0].answer, answer);
         assert_eq!(snapshot.place.unwrap().turn, 1);
     });
@@ -7905,7 +7940,7 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
     });
     win.simulate_click(show.center(), Default::default());
     win.run_until_parked();
-    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().review_details));
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().task_details));
     model.update(win, |m, _| {
         m.agent.handle_event(report(true));
     });
@@ -7924,7 +7959,7 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     model.read_with(win, |m, _| {
         assert!(m.agent.current_draft().contains("turn 1"));
-        assert!(m.agent.render_snapshot().review_details);
+        assert!(m.agent.render_snapshot().task_details);
         assert_eq!(m.agent.state().turns().len(), 1);
         assert_eq!(m.agent.draft_for("parent"), Some("Note in the parent"));
     });
@@ -7967,9 +8002,9 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
 }
 
 #[gpui::test]
-fn the_review_footer_has_no_newest_overlay_on_the_frame_that_returns_to_the_end(cx: &mut gpui::TestAppContext) {
+fn the_delegate_footer_has_no_newest_overlay_on_the_frame_that_returns_to_the_end(cx: &mut gpui::TestAppContext) {
     use gpui::{point, px, size};
-    let model = review_with_answer(cx, &"Try a restart after the second failure. ".repeat(180));
+    let model = child_with_answer(cx, &"Try a restart after the second failure. ".repeat(180));
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
     win.simulate_resize(size(px(420.), px(480.)));
@@ -7999,17 +8034,18 @@ fn the_review_footer_has_no_newest_overlay_on_the_frame_that_returns_to_the_end(
 }
 
 #[gpui::test]
-fn the_review_confirmation_and_its_history_explain_what_cannot_be_recalled(cx: &mut gpui::TestAppContext) {
+fn the_card_for_giving_work_and_its_history_explain_what_cannot_be_recalled(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let panel = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(panel, "Virtual-1".into(), 0., 1280., true, cx));
     win.simulate_resize(size(px(420.), px(480.)));
-    for (title, waiting) in ["delegate", "crowbar_delegate", "mcp__crowbar__delegate"]
-        .into_iter()
+    for (title, waiting) in [1, 2, 3]
+        .map(crowbar_protocol::lever::give_work_title)
+        .iter()
         .flat_map(|t| [(t, true), (t, false)])
     {
         model.update(win, |m, _| {
@@ -8051,7 +8087,7 @@ fn prompt_suggestion_is_editable_only_after_tab_or_click(cx: &mut gpui::TestAppC
     use serde_json::json;
     cx.update(crate::composer::bind);
     for gesture in ["tab", "click", "escape"] {
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let hint = "Check the build and run the tests";
         let (view, win) =
             cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
@@ -8104,7 +8140,7 @@ fn spelling_menu_corrects_a_custom_answer_without_submitting_it(cx: &mut gpui::T
             cx,
         )
     });
-    let (view, win) = waiting_review_window(cx);
+    let (view, win) = waiting_child_window(cx);
     win.simulate_resize(size(px(360.), px(720.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.run_until_parked();
@@ -8192,7 +8228,7 @@ fn leaving_the_composer_cancels_pending_and_ready_spelling_menus(cx: &mut gpui::
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     for ready in [false, true] {
-        let model = open_review(cx);
+        let model = open_child(cx);
         let (view, win) = cx
             .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 480., false, cx));
         win.simulate_resize(size(px(480.), px(800.)));
@@ -8244,7 +8280,7 @@ fn interleaved_timeline_renders_prose_work_bursts_thoughts_compaction_and_paging
     let answer = format!("{intro}\n\n{ending}");
     let mid_at = intro.len() + 2;
 
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -8356,7 +8392,7 @@ fn clicking_a_native_subagent_opens_the_right_side_pane_on_wide_and_narrow_viewp
     use gpui::{px, size};
     use serde_json::json;
 
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -8453,7 +8489,7 @@ fn beside_parent_renders_background_compaction_without_user_bubble(cx: &mut gpui
     use gpui::{px, size};
     use serde_json::json;
 
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
             .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
@@ -8463,15 +8499,15 @@ fn beside_parent_renders_background_compaction_without_user_bubble(cx: &mut gpui
                 "thread": "child",
                 "title": "Child review",
                 "parent": {
+                    "access":"files-only",
                     "thread": "parent",
                     "turn": 1,
                     "group": "g-1",
-                    "task": "task-1",
-                    "kind": "review"
+                    "task": "task-1"
                 },
                 "turns": [{
                     "turn": 1,
-                    "origin": "review",
+                    "origin": "assignment",
                     "message": "Check retry bounds",
                     "state": "done",
                     "answer": "Looks good.",
@@ -8482,7 +8518,7 @@ fn beside_parent_renders_background_compaction_without_user_bubble(cx: &mut gpui
         );
         m.agent.handle_event(
             parse_agent_event(&json!({
-                "reply": "review-parent",
+                "reply": "task-parent",
                 "thread": "child",
                 "parent": {
                     "thread": "parent",
@@ -8533,7 +8569,7 @@ fn native_subagent_inside_delegated_child_opens_right_pane_and_escape_returns_to
     use gpui::{px, size};
     use serde_json::json;
 
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
             .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
@@ -8543,15 +8579,15 @@ fn native_subagent_inside_delegated_child_opens_right_pane_and_escape_returns_to
                 "thread": "child",
                 "title": "Child review",
                 "parent": {
+                    "access":"files-only",
                     "thread": "parent",
                     "turn": 1,
                     "group": "g-1",
-                    "task": "task-1",
-                    "kind": "review"
+                    "task": "task-1"
                 },
                 "turns": [{
                     "turn": 1,
-                    "origin": "review",
+                    "origin": "assignment",
                     "message": "Check lock screen",
                     "state": "working",
                     "answer": "Running nested helper.",
@@ -8568,7 +8604,7 @@ fn native_subagent_inside_delegated_child_opens_right_pane_and_escape_returns_to
         );
         m.agent.handle_event(
             parse_agent_event(&json!({
-                "reply": "review-parent",
+                "reply": "task-parent",
                 "thread": "child",
                 "parent": {
                     "thread": "parent",
@@ -8622,15 +8658,15 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
                 "event": "threads",
                 "threads": [
                     {"thread": "parent", "title": "Narrow layout", "working": true},
-                    {"thread": "child-wait", "title": "Waiting review", "working": true, "waiting": true, "parent": {"thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow-wait"}},
-                    {"thread": "child-done", "title": "Done review", "working": false, "waiting": false, "parent": {"thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow"}}
+                    {"thread": "child-wait", "title": "Waiting review", "working": true, "waiting": true, "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow-wait"}},
+                    {"thread": "child-done", "title": "Done review", "working": false, "waiting": false, "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "g-narrow", "task": "task-narrow"}}
                 ]
             }))
             .unwrap(),
@@ -8655,6 +8691,7 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                     }],
                     "tasks": [
                         {
+                            "access":"files-only","mode":"read-only+never",
                             "id": "task-narrow-wait",
                             "group": "g-narrow",
                             "turn": 1,
@@ -8668,6 +8705,7 @@ fn narrow_subagent_pane_shows_waiting_ask_and_narrow_agent_rows_do_not_clip(cx: 
                             "child": {"thread": "child-wait", "turn": 1}
                         },
                         {
+                            "access":"files-only","mode":"read-only+never",
                             "id": "task-narrow",
                             "group": "g-narrow",
                             "turn": 1,
@@ -8793,7 +8831,7 @@ fn truncated_act_detail_offers_read_more_and_keyboard_toggles_work_burst(cx: &mu
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -8913,7 +8951,7 @@ fn narrow_subagent_pane_blocks_shortcuts_for_hidden_requests_and_completes_own_q
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -9031,7 +9069,7 @@ fn historical_native_subagent_keeps_pre_move_harness_mark(cx: &mut gpui::TestApp
     use gpui::{px, size};
     use serde_json::json;
 
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -9114,7 +9152,7 @@ fn narrow_subagent_pane_selects_opened_subagents_waiting_ask_and_preserves_quest
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -9227,7 +9265,7 @@ fn narrow_subagent_show_all_toggle_keeps_escape_working_and_blocks_hidden_enter(
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let long_detail = (0..40)
         .map(|i| format!("line {i} of subagent command output"))
         .collect::<Vec<_>>()
@@ -9312,6 +9350,7 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
         .unwrap()
         .as_secs();
     let mut active = json!({
+        "access":"files-only","mode":"read-only+never",
         "id": "task-active",
         "group": "g-1",
         "turn": 1,
@@ -9325,15 +9364,15 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
         "started": now.saturating_sub(10),
         "child": {"thread": "other", "turn": 2}
     });
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
                 "event": "threads",
                 "threads": [
                     {"thread": "parent", "title": "Parent", "working": false},
-                    {"thread": "child", "title": "Check the tests", "working": true, "waiting": true, "parent": {"thread": "parent", "turn": 1, "group": "g-1", "task": "task-followup"}},
-                    {"thread": "other", "title": "Trace a restart", "working": true, "waiting": false, "parent": {"thread": "parent", "turn": 1, "group": "g-1", "task": "task-active"}}
+                    {"thread": "child", "title": "Check the tests", "working": true, "waiting": true, "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "g-1", "task": "task-followup"}},
+                    {"thread": "other", "title": "Trace a restart", "working": true, "waiting": false, "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "g-1", "task": "task-active"}}
                 ]
             }))
             .unwrap(),
@@ -9350,6 +9389,7 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
                     "answer": "Done.",
                     "state": "done",
                     "tasks": [{
+                        "access":"files-only","mode":"read-only+never",
                         "id": "task-followup",
                         "group": "g-1",
                         "turn": 1,
@@ -9420,7 +9460,7 @@ fn wide_subagent_pane_scrolls_by_keyboard_and_escape_from_child_preserves_readin
         .map(|i| format!("Paragraph {i}: detailed verification notes for keyboard scrolling."))
         .collect::<Vec<_>>()
         .join("\n\n");
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -9476,7 +9516,7 @@ fn wide_subagent_pane_scrolls_by_keyboard_and_escape_from_child_preserves_readin
         "reply": "resumed",
         "thread": "child",
         "title": "Check the tests",
-        "parent": {"thread": "parent", "turn": 1, "group": "check", "task": "test", "kind": "review"},
+        "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "check", "task": "test"},
         "turns": child_turns
     });
     let parent_resumed = json!({
@@ -9542,7 +9582,7 @@ fn turn_with_zero_file_changes_omits_inline_changes_link(cx: &mut gpui::TestAppC
     use gpui::{px, size};
     use serde_json::json;
 
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
             parse_agent_event(&json!({
@@ -9623,6 +9663,7 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
             "answers": [{"answer": "once", "name": "Allow once"}]
         }],
         "tasks": [{
+            "access":"files-only","mode":"read-only+never",
             "id": "test",
             "group": "check",
             "purpose": "Check the tests",
@@ -9643,7 +9684,7 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
         "title": "Mixed agents",
         "turns": [turn_1.clone()]
     });
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
             .handle_intent(crate::agent::AgentIntent::Action(crate::agent::ThreadAction::Open(
@@ -9654,14 +9695,14 @@ fn parent_beside_delegated_child_keeps_work_summaries_and_opens_native_sibling(c
                 "reply": "resumed",
                 "thread": "child",
                 "title": "Check the tests",
-                "parent": {"thread": "parent", "turn": 1, "group": "check", "task": "test", "kind": "review"},
+                "parent": {"access":"files-only","thread": "parent", "turn": 1, "group": "check", "task": "test"},
                 "turns": [{"turn": 1, "message": "Check the tests", "answer": "All good.", "state": "done"}]
             }))
             .unwrap(),
         );
         m.agent.handle_event(
             parse_agent_event(&json!({
-                "reply": "review-parent",
+                "reply": "task-parent",
                 "thread": "child",
                 "parent": parent_record
             }))
@@ -9882,7 +9923,7 @@ fn shimmer_ticker_starts_for_live_rows_and_stops_when_settled_hidden_collapsed_o
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.preferences.reduced_motion = false;
         m.agent.handle_intent(AgentIntent::DrawerOpened);
@@ -10293,7 +10334,7 @@ fn live_command_tail_pins_to_bottom_pauses_on_scroll_up_and_repins_via_jump_to_l
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let initial_output = (1..=32)
         .map(|i| format!("line {i:02}: compiling crate target"))
         .collect::<Vec<_>>()
@@ -10558,7 +10599,7 @@ fn active_footer_tracks_the_latest_phase_without_repeating_the_action(cx: &mut g
     use gpui::{Role, px, size};
     use serde_json::json;
 
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
     win.simulate_resize(size(px(420.), px(780.)));
@@ -10629,7 +10670,7 @@ fn a_declined_command_is_not_counted_as_executed_or_shown_as_approved(cx: &mut g
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
     use serde_json::json;
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
     win.simulate_resize(size(px(427.), px(960.)));
@@ -10685,7 +10726,7 @@ fn approval_keeps_the_command_out_of_live_output_and_next_to_the_choices(cx: &mu
     use serde_json::json;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1280., false, cx));
     win.simulate_resize(size(px(420.), px(960.)));
@@ -10784,7 +10825,7 @@ fn live_active_turn_footer_renders_below_settled_work_expands_reasoning_and_reda
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let now = crate::agent::unix_now();
     model.update(cx, |m, _| {
         m.preferences.reduced_motion = false;
@@ -10933,7 +10974,7 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let now = crate::agent::unix_now();
 
     model.update(cx, |m, _| {
@@ -11185,9 +11226,9 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                         "order": 1
                     }],
                     "tasks": [{
+                        "access":"files-only","mode":"read-only+never",
                         "id": "rev-1",
                         "group": "g-1",
-                        "kind": "review",
                         "purpose": "Audit waiting bar",
                         "turn": 3,
                         "position": 0,
@@ -11252,9 +11293,9 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                         "order": 1
                     }],
                     "tasks": [{
+                        "access":"files-only","mode":"read-only+never",
                         "id": "rev-1",
                         "group": "g-1",
-                        "kind": "review",
                         "purpose": "Audit waiting bar",
                         "turn": 3,
                         "position": 0,
@@ -11389,9 +11430,9 @@ fn unified_waiting_row_handles_lever_waits_in_turn_commands_details_scoped_stop_
                         "order": 1
                     }],
                     "tasks": [{
+                        "access":"files-only","mode":"read-only+never",
                         "id": "ä-1",
                         "group": "g-u",
-                        "kind": "review",
                         "purpose": "Unicode review",
                         "turn": 3,
                         "position": 0,
@@ -11564,9 +11605,7 @@ fn inline_commands_stand_out_from_the_line_and_remain_readable_in_each_theme() {
 #[gpui::test]
 fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::TestAppContext) {
     use crate::agent::AgentEvent;
-    use crowbar_protocol::lever::{
-        ReviewCapabilities, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools,
-    };
+    use crowbar_protocol::lever::{DelegateAccess, DelegateCapacity, DelegateModel, DelegateStatus, DelegateTarget};
     use gpui::{Focusable, px, size};
 
     cx.update(crate::ui::bind_keys);
@@ -11581,30 +11620,27 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
         win.run_until_parked();
         let before = projects::control_bounds(&view, win, "target:files").unwrap();
         model.update(win, |m, _| {
-            m.agent.handle_event(AgentEvent::ReviewTargets {
-                capacity: Some(ReviewCapacity {
+            m.agent.handle_event(AgentEvent::DelegateTargets {
+                parent_mode: "full-access".into(),
+                capacity: Some(DelegateCapacity {
                     limit: 3,
                     active: 1,
                     available: 2,
                 }),
-                key: m.agent.state().review_targets_key(),
-                targets: vec![ReviewTarget {
-                    capabilities: Some(ReviewCapabilities {
-                        tools: ReviewTools::CommandsWithScratch,
-                        file_reads: true,
-                        project_writes: false,
-                        session_in_folder: false,
-                        command_network: false,
-                        provider_network: true,
-                        free_hosted: false,
-                        integrations: vec![],
-                    }),
+                key: m.agent.state().delegate_targets_key(),
+                targets: vec![DelegateTarget {
+                    access: Some(DelegateAccess::CommandsWithScratch),
+                    mode: Some("read-only+never".into()),
+                    allows: None,
+                    why: None,
+                    messages: false,
+                    read_only: None,
                     instance: "other".into(),
                     name: "Other".into(),
                     detail: None,
-                    status: ReviewStatus::Available,
+                    status: DelegateStatus::Available,
                     models: (0..count)
-                        .map(|i| ReviewModel {
+                        .map(|i| DelegateModel {
                             id: format!("lamp-{i}"),
                             efforts: Some(vec!["high".into()]),
                         })
@@ -11634,7 +11670,7 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
         model.read_with(win, |m, _| {
             let choice = m.agent.render_snapshot().staged_delegate.unwrap();
             assert_eq!(choice.model, "lamp-0");
-            assert_eq!(choice.tools, Some(ReviewTools::CommandsWithScratch));
+            assert_eq!(choice.access, DelegateAccess::CommandsWithScratch);
             assert_eq!(m.agent.current_draft(), "Review ");
         });
     }

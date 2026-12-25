@@ -172,7 +172,7 @@ pub(crate) struct ShareGrant {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReviewTarget {
+pub(crate) enum TaskPlace {
     Answer,
     Assignment,
     Parent,
@@ -416,7 +416,7 @@ pub(crate) enum ThreadAction {
     CloseSubagent,
     LoadHistory(crowbar_protocol::lever::HistoryLink),
     EarlierTurns,
-    ReviewDetails(String),
+    TaskDetails(String),
     Guidance {
         thread: String,
         show: ShowGuidance,
@@ -427,13 +427,13 @@ pub(crate) enum ThreadAction {
     AskPromotion(String),
     ConfirmPromotion(String),
     CancelPromotion,
-    CheckReview(String),
+    CheckEvidence(String),
     CopyRevision(String),
     DraftRecheck(String),
     ClearRecheck(String),
-    ReviewSource {
+    TaskSource {
         child: String,
-        target: ReviewTarget,
+        target: TaskPlace,
     },
     ReadAnswer {
         thread: String,

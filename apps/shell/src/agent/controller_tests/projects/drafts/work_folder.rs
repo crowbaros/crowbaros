@@ -81,6 +81,76 @@ fn place(ctrl: &AgentController) -> DraftPlace {
     ctrl.render_snapshot().work_place.unwrap().workspace.place
 }
 
+#[test]
+fn a_draft_that_will_start_in_a_copy_asks_who_can_take_a_task_from_there() {
+    let wanted = |effects: &[AgentEffect]| {
+        effects.iter().find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets { key }) => Some(key.clone()),
+            _ => None,
+        })
+    };
+    let answer = |ctrl: &mut AgentController, why: Option<&str>| {
+        let access = if why.is_some() { "files-only" } else { "parent" };
+        let target = json!({"instance":"opencode","name":"OpenCode","status":"available","access":access,
+            "mode":"full-access","why":why,"models":[{"id":"zen/big-pickle","efforts":["high"]}]});
+        ctrl.handle_event(AgentEvent::DelegateTargets {
+            key: ctrl.state().delegate_targets_key(),
+            parent_mode: "full-access".into(),
+            capacity: None,
+            targets: vec![serde_json::from_value(target).unwrap()],
+        });
+        let menu = ctrl.menu().unwrap();
+        let offered = menu.items.iter().rfind(|item| item.refusal.is_none()).unwrap();
+        offered.detail.clone()
+    };
+    let only_reads = Some("A delegate from a project copy can only read for now.");
+    for by_default in [true, false] {
+        let mut ctrl = draft("");
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        let asked = wanted(&ctrl.handle_intent(AgentIntent::DraftChanged("Check it with @".into())));
+        assert!(!asked.expect("the list is asked for").in_copy);
+        assert_eq!(answer(&mut ctrl, None), "Full access");
+
+        let folder = WorkFolder {
+            copy_by_default: by_default,
+            ..found("one", "/work/Books")
+        };
+        let effects = ctrl.handle_event(AgentEvent::WorkFolder {
+            request: CheckWorkFolder {
+                project: "one".into(),
+                folder: Some("/work/Books".into()),
+                request_id: None,
+            },
+            found: Ok(Box::new(folder)),
+        });
+        let effects = if by_default {
+            effects
+        } else {
+            assert_eq!(wanted(&effects), None);
+            choose(&mut ctrl, FolderAction::Create(CopyStart::Current))
+        };
+        let asked = wanted(&effects).expect("the list is asked for again");
+        assert!(asked.in_copy && asked.thread.is_none());
+        assert_eq!(asked.cwd.as_deref(), Some("/work/Books"));
+        assert_eq!(answer(&mut ctrl, only_reads), "Files only · In a project copy");
+
+        let request = if by_default {
+            copying(&choose(&mut ctrl, FolderAction::Create(CopyStart::Current)))
+        } else {
+            copying(&effects)
+        };
+        finish(&mut ctrl, &request, Ok(()));
+        assert!(ctrl.state().delegate_targets_key().in_copy);
+        choose(&mut ctrl, FolderAction::Show);
+        ctrl.handle_event(AgentEvent::ProjectCopies {
+            copies: Vec::new(),
+            before: None,
+        });
+        choose(&mut ctrl, FolderAction::Folder);
+        assert!(!ctrl.state().delegate_targets_key().in_copy);
+    }
+}
+
 fn draft(text: &str) -> AgentController {
     let mut ctrl = restored();
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
@@ -509,7 +579,7 @@ fn models_are_looked_up_where_the_draft_works() {
     choose(&mut ctrl, FolderAction::Root("/work/Art".into()));
     let chosen = choose(&mut ctrl, FolderAction::Folder);
     looks_for_models_in(&ctrl, &chosen, "/work/Art");
-    assert_eq!(ctrl.state().review_targets_key().cwd.as_deref(), Some("/work/Art"));
+    assert_eq!(ctrl.state().delegate_targets_key().cwd.as_deref(), Some("/work/Art"));
     let scope = ctrl.state().catalog_scope();
     ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
 
@@ -518,7 +588,7 @@ fn models_are_looked_up_where_the_draft_works() {
     assert_eq!(ctrl.state().catalog_scope().cwd.as_deref(), Some("/work/Art"));
     let made = finish(&mut ctrl, &request, Ok(()));
     looks_for_models_in(&ctrl, &made, "/state/copies/c-one");
-    assert_eq!(ctrl.state().review_targets_key().cwd.as_deref(), Some("/work/Art"));
+    assert_eq!(ctrl.state().delegate_targets_key().cwd.as_deref(), Some("/work/Art"));
     let id = active(&ctrl);
     act(&mut ctrl, ThreadAction::New);
     assert_eq!(ctrl.state().catalog_scope().cwd, None);

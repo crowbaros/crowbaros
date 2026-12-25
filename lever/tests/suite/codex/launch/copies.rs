@@ -1,6 +1,6 @@
+mod delegates;
 mod forks;
 mod ownership;
-mod reviews;
 
 use super::*;
 use crate::common::mounted::{other_mount, parts, save_earlier_identities};
@@ -469,7 +469,7 @@ fn an_existing_copy_with_a_direct_thread_becomes_available_only_after_the_thread
     assert!(!root.join("draft").exists());
 }
 
-fn approval(peer: &mut UnixStream, title: &str, shown: &[&str]) -> Value {
+pub(super) fn approval(peer: &mut UnixStream, title: &str, shown: &[&str]) -> Value {
     let card = read_until(peer, |v| {
         (v["event"] == "request" && v["state"] == "waiting") || matches!(v["event"].as_str(), Some("failed" | "done"))
     });
@@ -482,7 +482,7 @@ fn approval(peer: &mut UnixStream, title: &str, shown: &[&str]) -> Value {
     card["request"].clone()
 }
 
-fn answer(peer: &mut UnixStream, parent: &str, card: &Value, choice: &str) -> Value {
+pub(super) fn answer(peer: &mut UnixStream, parent: &str, card: &Value, choice: &str) -> Value {
     call(
         peer,
         json!({"op":"answer","thread":parent,"request":card,"answer":choice}),
@@ -621,7 +621,7 @@ fn a_copy_is_a_project_member_with_its_own_session_and_retry_scope_even_after_re
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     repo(&root);
-    let (mut lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &root);
+    let (mut lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &root);
     let project = open(&mut peer, &root);
     wait_for_project(&mut peer, &parent, &project);
     let private = dir.0.join("Other");
@@ -1066,7 +1066,7 @@ fn replacing_the_copy_source_or_git_branch_at_session_open_withholds_the_prompt(
 }
 
 #[test]
-fn a_copy_follow_up_with_tighter_access_reports_the_unsent_message() {
+fn a_copy_follow_up_goes_on_with_the_access_codex_still_allows() {
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     fs::create_dir(&root).unwrap();
@@ -1084,16 +1084,9 @@ fn a_copy_follow_up_with_tighter_access_reports_the_unsent_message() {
     let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"Check chapter two"}));
     assert_eq!(sent["turn"], 2, "{sent}");
     let events = turn_events(&mut peer, id, 2);
-    let failure = events.last().unwrap();
-    assert_eq!(failure["event"], "failed", "{events:?}");
-    assert_eq!(
-        failure["message"],
-        "The session's access changed before the message could be sent."
-    );
-    assert_eq!(
-        fs::read_to_string(dir.0.join("parent-prompts")).unwrap(),
-        "[\"Read chapter one\"]\n"
-    );
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(resume(&mut peer, id)["mode"], "read-only");
+    assert_eq!(fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/on-request");
 }
 
 #[test]
@@ -1256,7 +1249,7 @@ fn stopping_the_caller_before_the_copy_catalog_finishes_leaves_one_recoverable_c
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     fs::create_dir(&root).unwrap();
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &root);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, Vec::new(), &root);
     let project = open(&mut peer, &root);
     wait_for_project(&mut peer, &parent, &project);
     let mut watcher = handshake(&lever.person);

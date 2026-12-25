@@ -158,6 +158,7 @@ impl Rig {
                     }],
                     default_model: Some(model.into()),
                     modes: vec!["ask-first".into()],
+                    forbidden: Vec::new(),
                     efforts: Default::default(),
                 }),
             },
@@ -173,12 +174,16 @@ impl Rig {
     }
 
     fn delegation(&mut self) -> Value {
+        self.target()["status"].clone()
+    }
+
+    fn target(&mut self) -> Value {
         let cwd = self.dir.0.to_str().unwrap().to_owned();
         let targets = self.ask(&json!({
-            "op": "review-targets", "cwd": cwd, "instance": ID,
+            "op": "delegate-targets", "cwd": cwd, "instance": ID,
             "parent_instance": "main", "parent_mode": "full-access",
         }));
-        targets["targets"][0]["status"].clone()
+        targets["targets"][0].clone()
     }
 
     fn signs_out(&mut self) {
@@ -368,7 +373,9 @@ fn an_antigravity_folder_the_cli_did_not_check_is_never_reported_signed_out() {
     rig.load_models();
     assert_eq!(rig.check()["state"], "ready");
     rig.add_main();
-    assert_eq!(rig.delegation(), "unsupported-settings");
+    let target = rig.target();
+    assert_eq!(target["status"], "available", "{target}");
+    assert_eq!(target["read_only"]["status"], "unsupported-settings", "{target}");
     rig.starts_a_thread();
 }
 
@@ -460,17 +467,19 @@ fn antigravity_shown_as_not_signed_in_still_takes_every_kind_of_work() {
     rig.signs_out();
     let asked = rig.times_asked();
     assert_eq!(rig.delegation(), "available");
-    let targets = rig.ask(&json!({"op": "review-targets", "thread": thread, "instance": ID}));
+    let targets = rig.ask(&json!({"op": "delegate-targets", "thread": thread, "instance": ID}));
     assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
 
     let target = json!({"instance": ID, "model": "gemini-4-neon", "effort": "high"});
     let mut exact = target.clone();
     exact["kind"] = "exact".into();
+    exact["access"] = "files-only".into();
     let queued = rig.ask(&json!({"op": "send", "thread": thread, "text": "Review this", "delegate": exact}));
     assert_eq!(queued["reply"], "queued", "{queued}");
 
     let mut assignment = target;
     assignment["brief"] = "Review the chapter.".into();
+    assignment["access"] = "files-only".into();
     let delegated = rig.call(
         &thread,
         "delegate",

@@ -693,7 +693,7 @@ fn check_swarm_bridge(dir: &TempDir, live: bool) {
         );
     }
     for (tool, args) in [
-        ("review_targets", json!({})),
+        ("delegate_targets", json!({})),
         (
             "delegate",
             json!({"key":"one","assignments":[{

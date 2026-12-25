@@ -154,7 +154,7 @@ fn taking_words_from_a_persons_message_keeps_its_literal_bullets_and_hashes(cx: 
 #[gpui::test]
 fn words_quoted_from_a_brief_read_as_the_brief_shows_them(cx: &mut TestAppContext) {
     let first = json!({"turn":1,"message":"Check the **worker** and `retry.py` for ~~old~~ limits.",
-        "state":"done","answer":"Ok.","origin":"review"});
+        "state":"done","answer":"Ok.","origin":"assignment"});
     let (view, win) = drawer_with(cx, json!([first]));
     click_drawer_control(&view, win, "brief:1");
     win.run_until_parked();
@@ -191,7 +191,7 @@ fn a_quote_of_a_brief_reads_the_same_before_the_brief_is_loaded(cx: &mut TestApp
     let (view, win) = drawer_with(cx, json!([first]));
     let child = |turns: serde_json::Value| {
         json!({"reply":"resumed","thread":THREAD,"turns":turns,
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","kind":"review"}})
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test","access":"files-only"}})
     };
     deliver(&view, win, child(json!([first])));
     click_drawer_control(&view, win, "brief:1");

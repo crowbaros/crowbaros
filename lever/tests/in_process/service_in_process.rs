@@ -699,6 +699,7 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
         ],
         default_model: Some("acme/fast".into()),
         modes: vec!["ask-first".into(), "full-access".into(), "plan".into()],
+        forbidden: Vec::new(),
     };
     handle.push_events([
         HarnessEvent::Commands {
@@ -1433,6 +1434,7 @@ fn in_process_mode_and_model_set_failures_preserve_prior_session_state() {
             ],
             default_model: Some("acme/a".into()),
             modes: vec!["ask-first".into(), "plan".into()],
+            forbidden: Vec::new(),
         }),
         current_model: Some("acme/a".into()),
     });
@@ -1610,6 +1612,7 @@ fn in_process_first_send_fails_cleanly_when_harness_cannot_honor_thread_mode() {
             }],
             default_model: Some("acme/a".into()),
             modes: vec!["full-access".into()],
+            forbidden: Vec::new(),
         }),
         current_model: Some("acme/a".into()),
     });
@@ -13565,6 +13568,7 @@ fn stuck_queued_message_does_not_spin_poll_timeout_at_zero() {
                 models: Vec::new(),
                 default_model: None,
                 modes: Vec::new(),
+                forbidden: Vec::new(),
             }),
         },
     ]);
@@ -13602,6 +13606,7 @@ fn one_model_catalog(id: &str) -> ModelCatalog {
         }],
         default_model: Some(id.into()),
         modes: Vec::new(),
+        forbidden: Vec::new(),
     }
 }
 
@@ -13841,7 +13846,7 @@ fn project_delegation_checks_leave_the_loop_free_and_discard_stale_results() {
         "ok"
     );
     assert_eq!(project_reply(&mut svc, &mut log, 2)["reply"], "ok");
-    let query = json!({"op":"review-targets","thread":thread,"instance":"fake"});
+    let query = json!({"op":"delegate-targets","thread":thread,"instance":"fake"});
     let checking = svc.handle_request(3, false, false, &query, &mut log);
     assert!(checking.reply.is_none() && checking.broadcasts.is_empty());
     let restrict = json!({"op":"set-project-delegation","expected":rules,"projects":[{"folder":dir.0,"allowed":[]}]});
@@ -13957,7 +13962,7 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
     assert_ne!(outer["project"], inner["project"]);
     let sent = ask(json!({"op":"send","text":"work","cwd":alias,"mode":"full-access"}));
     let thread = sent["thread"].as_str().unwrap();
-    let query = json!({"op":"review-targets","thread":thread,"instance":"fake","cwd":other});
+    let query = json!({"op":"delegate-targets","thread":thread,"instance":"fake","cwd":other});
     let set = |expected: &Value, projects: &Value| json!({"op":"set-project-delegation","expected":expected,"projects":projects});
     let alone = json!([{"folder":other,"allowed":[]}]);
     let limit = json!([{"folder":root,"allowed":[]},{"folder":nested,"allowed":["fake"]}]);
@@ -14019,7 +14024,7 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
     std::os::unix::fs::symlink(&other, &outside).unwrap();
     for cwd in [&nested, &outside] {
         let parent = ask(json!({"op":"send","cwd":cwd,"text":"work","mode":"full-access"}));
-        let read = json!({"op":"review-targets","thread":parent["thread"],"instance":"fake"});
+        let read = json!({"op":"delegate-targets","thread":parent["thread"],"instance":"fake"});
         assert_eq!(status(ask(read)), "project-restricted");
     }
     let denied = json!([{"folder":root,"allowed":[]}]);
@@ -14029,7 +14034,7 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
     std::os::unix::fs::symlink("link/outside", &indirect).unwrap();
     for cwd in [&through, &indirect] {
         let parent = ask(json!({"op":"send","cwd":cwd,"text":"work","mode":"full-access"}));
-        let read = json!({"op":"review-targets","thread":parent["thread"],"instance":"fake"});
+        let read = json!({"op":"delegate-targets","thread":parent["thread"],"instance":"fake"});
         assert_eq!(status(ask(read)), "project-restricted");
     }
     assert_eq!(ask(set(&denied, &alone))["reply"], "ok");
@@ -14041,17 +14046,17 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
 }
 
 #[test]
-fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_pick() {
+fn targets_read_the_parent_project_without_starting_work_or_changing_the_pick() {
     let dir = TempDir::new();
     let project = dir.0.to_str().unwrap();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
     let mut ask = |request| svc.handle_request(1, true, false, &request, &mut log).reply.unwrap();
     let sent = ask(json!({"op":"send", "text":"work", "cwd":project, "mode":"full-access"}));
     let thread = sent["thread"].as_str().unwrap();
-    let query = json!({"op":"review-targets","thread":thread,"instance":"fake","cwd":common::home_dir()});
+    let query = json!({"op":"delegate-targets","thread":thread,"instance":"fake","cwd":common::home_dir()});
     let pick = ask(json!({"op":"instances"}))["last_pick"].clone();
     let before = ask(query.clone());
-    assert_eq!(before["reply"], "review-targets", "{before}");
+    assert_eq!(before["reply"], "delegate-targets", "{before}");
     assert_eq!(before["targets"][0]["status"], "catalog-unknown");
     assert_eq!(handle.spawns(), 1);
     drive_init_and_session(&mut svc, &handle, &mut log, thread, "work", "full-access");
@@ -14071,7 +14076,7 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
     ]);
     svc.on_harness_readable(&mut log);
     let first = svc.handle_request(1, true, false, &query, &mut log).reply.unwrap();
-    assert_eq!(first["targets"][0]["models"], json!([{"id":"local"}]));
+    assert_eq!(first["targets"][0]["status"], "no-models", "{first}");
     handle.push_event(HarnessEvent::EffortsProbed {
         target: EffortTarget::new(project, "local"),
         result: Ok(vec![EffortOption {
@@ -14086,12 +14091,14 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
     let reply = result.reply.unwrap();
     assert_eq!(reply["thread"], thread);
     assert_eq!(reply["parent_mode"], "full-access");
-    assert_eq!(reply["required_access"], "read-only+never");
+    let models = json!([{"id":"local","efforts":["high"]}]);
     assert_eq!(
         reply["targets"],
         json!([{
-            "instance":"fake","name":"Fake","status":"unverified",
-            "models":[{"id":"local","efforts":["high"]}]
+            "instance":"fake","name":"Fake","status":"available","access":"parent","mode":"full-access",
+            "allows":"Can change files and run commands with network access. The harness can contact its provider.",
+            "messages":false,"models":models,
+            "read_only":{"status":"unverified","access":[],"messages":false,"models":models}
         }])
     );
     assert!(result.broadcasts.is_empty());
@@ -14108,6 +14115,7 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
                 models: vec![],
                 default_model: None,
                 modes: vec![],
+                forbidden: Vec::new(),
             }),
         });
         svc.on_harness_readable(&mut log);
@@ -14119,15 +14127,15 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
     assert_eq!(ask(json!({"op":"instances"}))["last_pick"], pick);
     assert_eq!(ask(json!({"op":"list"}))["threads"].as_array().unwrap().len(), 1);
     assert_eq!(
-        ask(json!({"op":"review-targets","thread":"absent"}))["code"],
+        ask(json!({"op":"delegate-targets","thread":"absent"}))["code"],
         "no-thread"
     );
     assert_eq!(
-        ask(json!({"op":"review-targets","thread":thread,"instance":"gone"}))["code"],
+        ask(json!({"op":"delegate-targets","thread":thread,"instance":"gone"}))["code"],
         "no-instance"
     );
     assert_eq!(
-        ask(json!({"op":"review-targets","thread":thread,"instance":""}))["code"],
+        ask(json!({"op":"delegate-targets","thread":thread,"instance":""}))["code"],
         "invalid-request"
     );
 }
@@ -14212,6 +14220,7 @@ fn a_directory_with_its_own_models_is_not_refused_for_the_homes_empty_ones() {
             models: Vec::new(),
             default_model: None,
             modes: Vec::new(),
+            forbidden: Vec::new(),
         }),
     });
     let effects = svc.on_harness_readable(&mut log);
@@ -15085,6 +15094,7 @@ fn an_empty_directorys_models_are_read_again_and_the_homes_are_kept() {
                 models: Vec::new(),
                 default_model: None,
                 modes: Vec::new(),
+                forbidden: Vec::new(),
             }),
         },
     ]);
@@ -15314,6 +15324,7 @@ fn an_empty_list_with_no_other_directorys_models_restarts_the_probe_harness() {
             models: Vec::new(),
             default_model: None,
             modes: Vec::new(),
+            forbidden: Vec::new(),
         }),
     });
     svc.on_harness_readable(&mut log);
@@ -15528,8 +15539,8 @@ fn assigned_turn_with(
     )
     .unwrap();
     db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-           VALUES ('check','group',0,'fake','example','/tmp','read-only','working',3,?1,1)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('check','group',0,'fake','example','/tmp','read-only','files-only','working',3,?1,1)",
         [&thread],
     )
     .unwrap();
@@ -15568,7 +15579,7 @@ fn task_events(svc: &mut Service, log: &mut Log) -> Vec<serde_json::Value> {
 fn task_outcomes_reach_the_parent_once_with_bounded_excerpt_only() {
     for (outcome, state) in [
         (TurnOutcome::Done, "done"),
-        (TurnOutcome::Failed("Private failure".into()), "failed"),
+        (TurnOutcome::Failed("Private failure".to_owned().into()), "failed"),
         (TurnOutcome::Stopped, "stopped"),
     ] {
         let dir = TempDir::new();
@@ -16062,8 +16073,8 @@ fn attached_work_stops_one_sibling_before_global_stop_reaches_the_rest() {
     db.execute_batch("UPDATE task_groups SET delivery='collecting'")
         .unwrap();
     db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-           VALUES ('second','group',1,'fake','example','/tmp','read-only','working',3,?1,1)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('second','group',1,'fake','example','/tmp','read-only','files-only','working',3,?1,1)",
         [&sibling],
     )
     .unwrap();
@@ -16304,8 +16315,8 @@ fn attached_wait(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::C
         json!({"on":"notification_arrived","repeat":true}),
     );
     db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-           VALUES ('other','group',1,'fake','example','/tmp','read-only','done',3,4,?1,1)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+           VALUES ('other','group',1,'fake','example','/tmp','read-only','files-only','done',3,4,?1,1)",
         [&child],
     ).unwrap();
     (svc, handle, log, db, child)

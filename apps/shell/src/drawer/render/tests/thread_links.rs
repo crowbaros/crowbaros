@@ -1,4 +1,4 @@
-use super::{click_drawer_control, review_drawer, web_links::Browser};
+use super::{child_drawer, click_drawer_control, web_links::Browser};
 use crate::{
     agent::{AgentEvent, AgentIntent, ThreadAction, wire::parse_agent_event},
     drawer::{AgentSurface, controls_on_display},
@@ -22,7 +22,7 @@ pub(super) fn drawer_with_turn(
 ) -> (Entity<AgentSurface>, &mut VisualTestContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         for event in [
             json!({"event":"threads","threads":[
@@ -386,21 +386,21 @@ fn thread_links_open_on_click_and_recheck_the_row_at_release(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn parent_and_review_links_use_the_same_visible_rows_and_preserve_both_drafts(cx: &mut TestAppContext) {
+fn parent_and_delegate_links_use_the_same_visible_rows_and_preserve_both_drafts(cx: &mut TestAppContext) {
     let citation = "[Old name](crowbar-thread://t-abc)";
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_intent(AgentIntent::DraftChanged("Parent draft".into()));
         m.agent.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         for event in [
             json!({"event":"threads","threads":[
                 {"thread":"parent","title":"Review the work"},
-                {"thread":"child","title":"Review","parent":{"thread":"parent","turn":1,"group":"check","task":"test"}},
+                {"thread":"child","title":"Review","parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}},
                 {"thread":"t-abc","title":"Tables","state":"failed"}
             ]}),
-            json!({"reply":"resumed","thread":"child","parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            json!({"reply":"resumed","thread":"child","parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"},
                 "turns":[{"turn":1,"message":"Review","state":"done","answer":citation}]}),
-            json!({"reply":"review-parent","thread":"child","parent":{"thread":"parent","turns":[
+            json!({"reply":"task-parent","thread":"child","parent":{"thread":"parent","turns":[
                 {"turn":1,"message":"Parent","state":"done","answer":format!("{citation} and {citation}")}
             ]}}),
         ] {
@@ -443,11 +443,11 @@ fn steering_inside_a_fence_keeps_the_example_literal_in_both_panes(cx: &mut Test
     let answer = format!("{start}[Example](crowbar-thread://t-123)\n```\n[Live](crowbar-thread://t-abc)");
     let turn = json!({"turn":1,"message":"Review","state":"done","answer":answer,
         "steered":[{"text":"More","at":start.len()}]});
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
             .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
-        let parent = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
+        let parent = json!({"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"});
         for event in [
             json!({"event":"threads","threads":[
                 {"thread":"parent","title":"Parent"},
@@ -456,7 +456,7 @@ fn steering_inside_a_fence_keeps_the_example_literal_in_both_panes(cx: &mut Test
                 {"thread":"t-123","title":"Example","state":"done"}
             ]}),
             json!({"reply":"resumed","thread":"child","parent":parent,"turns":[turn]}),
-            json!({"reply":"review-parent","thread":"child","parent":{"thread":"parent","turns":[turn]}}),
+            json!({"reply":"task-parent","thread":"child","parent":{"thread":"parent","turns":[turn]}}),
         ] {
             m.agent.handle_event(parse_agent_event(&event).unwrap());
         }
@@ -477,7 +477,7 @@ fn a_fence_split_by_steering_and_an_act_stays_literal_when_work_is_shown_or_hidd
     let example = "[Example](crowbar-thread://t-123)";
     let before = format!("{start}{example}\n");
     let answer = format!("{before}{example}\n~~~\n[Live](crowbar-thread://t-abc)");
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         for event in [
             json!({"event":"threads","threads":[

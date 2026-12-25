@@ -6,11 +6,11 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply,
-    RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK,
-    TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire,
-    TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint,
-    steer_offset,
+    ActWire, DelegateAccess, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS,
+    RecoveryState, Reply, RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire,
+    Switches, TAKE_BACK, TOOL_KEEP_NOTE, TOOL_REQUEST_THREAD, TaskChanges, TaskDiscussion, TaskOverlap, TaskParent,
+    TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure, TurnOrigin, TurnState, TurnWire,
+    canonical_mode_name, is_instance_sign_in_hint, steer_offset,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -140,24 +140,27 @@ pub(crate) fn mode_name(mode: &str) -> String {
         .map_or_else(|| plain(mode).into_owned(), str::to_string)
 }
 
-fn task_prefix(kind: &crowbar_protocol::lever::TaskKind) -> String {
-    if kind.is_review() {
-        String::new()
+pub(crate) fn access_name(access: DelegateAccess, mode: &str) -> String {
+    if access.limited() {
+        access.label().to_owned()
+    } else if mode.is_empty() {
+        "Access unknown".to_owned()
     } else {
-        format!("{} · ", kind.label())
+        mode_name(mode)
     }
 }
 
 pub(crate) fn task_origin(parent: &TaskParent) -> String {
     let status = if parent.independent { "Independent · " } else { "" };
-    let tools = parent.tools.map_or_default(|tools| format!(" · {}", tools.label()));
+    let known = parent.access.limited() || !parent.independent && !parent.mode.is_empty();
+    let access = known.then(|| access_name(parent.access, &parent.mode));
     format!(
-        "{status}{}{} from {} · turn {} · {}{tools}",
-        task_prefix(&parent.kind),
+        "{status}{} from {} · turn {} · {}{}",
         plain(&parent.task),
         plain(&parent.thread),
         parent.turn,
-        plain(&parent.group)
+        plain(&parent.group),
+        access.map_or_else(String::new, |access| format!(" · {access}"))
     )
 }
 
@@ -189,9 +192,8 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
         .purpose
         .as_deref()
         .map_or_else(String::new, |label| format!("{} · ", plain(label)));
-    let kind = task_prefix(&task.kind);
     let mut line = format!(
-        "{kind}{purpose}{}  {} · {} · {}{result}",
+        "{purpose}{}  {} · {} · {}{result}",
         plain(&task.id),
         plain(&task.instance),
         target,
@@ -200,9 +202,9 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     if task.independent {
         line.push_str(" · independent");
     }
-    if let Some(tools) = task.tools {
+    if task.state != TaskState::Refused {
         line.push_str(" · ");
-        line.push_str(tools.label());
+        line.push_str(&access_name(task.access, &task.mode));
     }
     if task.waiting {
         line.push_str(" · Waiting for you");
@@ -231,9 +233,16 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
         line.push_str("\n    ");
         line.push_str(warning);
     }
-    for overlap in &task.overlaps {
+    let changes = task.changes.as_deref().map_or_default(TaskChanges::lines);
+    for file in task
+        .why
+        .iter()
+        .cloned()
+        .chain(changes)
+        .chain(task.overlaps.iter().map(TaskOverlap::warning))
+    {
         line.push_str("\n    ");
-        line.push_str(&plain(&overlap.warning()));
+        line.push_str(&plain(&file));
     }
     if let Some(progress) = task.activity.as_deref()
         && (task.state == TaskState::Interrupted || warning.is_some())
@@ -264,12 +273,14 @@ fn task_update(task: &TaskSummary) -> String {
     } else {
         ("", None)
     };
-    format!(
-        "[task] turn {} · {} · {}{label}",
-        task.turn,
-        task_line(task, status),
-        plain(&task.group)
-    )
+    let line = if task.state.is_active() && task.changes.is_some() {
+        let mut shown = task.clone();
+        shown.changes = None;
+        task_line(&shown, status)
+    } else {
+        task_line(task, status)
+    };
+    format!("[task] turn {} · {line} · {}{label}", task.turn, plain(&task.group))
 }
 
 pub(crate) fn discussion_lines<'a>(
@@ -805,12 +816,7 @@ fn show_thread_request(tag: &str, request: &RequestWire, thread: &str, asking: b
 }
 
 fn delegate_label(delegate: &TurnDelegate) -> String {
-    let mut label = plain(&delegate.label()).into_owned();
-    if let Some(tools) = delegate.tools {
-        label.push_str(" · ");
-        label.push_str(tools.label());
-    }
-    label
+    format!("{} · {}", plain(&delegate.label()), delegate.access.label())
 }
 
 /// Prints a queued message's state change to standard error.
@@ -975,10 +981,7 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
         Some(TurnOrigin::Harness) if text == "/compact" => "[background compaction]".into(),
         Some(TurnOrigin::Harness) => "[the Agent went on after a subagent reported]".to_string(),
         Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
-        Some(TurnOrigin::Review) => format!("[Review brief] > {}", plain(text)),
-        Some(TurnOrigin::Research) => format!("[Research brief] > {}", plain(text)),
-        Some(TurnOrigin::Desktop) => format!("[Desktop brief] > {}", plain(text)),
-        Some(TurnOrigin::Work) => format!("[Work brief] > {}", plain(text)),
+        Some(origin) if origin.is_assignment() => format!("[Brief] > {}", plain(text)),
         Some(TurnOrigin::Launch) => format!("[Agent launch] > {}", plain(text)),
         _ => format!("> {}", plain(text)),
     }
@@ -992,16 +995,15 @@ mod tests {
     #[test]
     fn every_assignment_is_marked_as_a_brief_and_not_as_the_persons_words() {
         use crowbar_protocol::lever::TurnOrigin;
-        let mut kinds = 0;
+        assert!(TurnOrigin::KNOWN.iter().any(TurnOrigin::is_assignment));
         for origin in TurnOrigin::KNOWN {
             let line = super::message_line(Some(origin), "Fix the count");
-            let brief = origin
-                .assignment()
-                .map(|kind| format!("[{} brief] > Fix the count", kind.label()));
-            assert_eq!(brief.as_ref() == Some(&line), brief.is_some(), "{origin} {line}");
-            kinds += usize::from(brief.is_some());
+            assert_eq!(
+                line == "[Brief] > Fix the count",
+                origin.is_assignment(),
+                "{origin} {line}"
+            );
         }
-        assert_eq!(kinds, 4);
         assert_eq!(super::message_line(None, "Fix the count"), "> Fix the count");
     }
 
@@ -1187,19 +1189,21 @@ mod tests {
     #[test]
     fn a_pending_start_stopped_before_launch_has_no_missing_child() {
         let mut task: super::TaskSummary = serde_json::from_value(serde_json::json!({
+            "access":"files-only","mode":"read-only+never",
             "id":"check","group":"group","turn":1,"position":0,"state":"starting",
             "instance":"work","model":"example","started":1
         }))
         .unwrap();
-        assert!(super::task_line(&task, None).ends_with(" · starting"));
+        assert!(super::task_line(&task, None).ends_with(" · starting · Files only"));
         task.state = super::TaskState::Stopped;
         task.group_stopped = true;
-        assert!(super::task_line(&task, None).ends_with(" · stopped"));
+        assert!(super::task_line(&task, None).ends_with(" · stopped · Files only"));
     }
 
     #[test]
     fn an_interrupted_assignment_can_have_a_saved_answer() {
         let task: super::TaskSummary = serde_json::from_value(serde_json::json!({
+            "access":"files-only","mode":"read-only+never",
             "id":"check","group":"group","turn":1,"position":0,"state":"interrupted",
             "instance":"work","model":"example","started":1,"ended":5,
             "child":{"thread":"reviewer","turn":2},"excerpt":"The ending fits.",
@@ -1208,7 +1212,10 @@ mod tests {
         }))
         .unwrap();
         let line = super::task_line(&task, None);
-        assert!(line.contains("interrupted · reviewer turn 2 · Answer saved"), "{line}");
+        assert!(
+            line.contains("interrupted · reviewer turn 2 · Files only · Answer saved"),
+            "{line}"
+        );
         assert!(!line.contains("prompt may have been sent"));
         assert!(!line.contains("Last progress"));
     }
@@ -1219,6 +1226,7 @@ mod tests {
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let mut task: TaskSummary = serde_json::from_value(serde_json::json!({
+            "access":"files-only","mode":"read-only+never",
             "id":"check","group":"group","turn":1,"position":0,"state":"stopped",
             "instance":"work","model":"example","started":1,"ended":5,
             "child":{"thread":"reviewer","turn":2},"group_stopped":true,
@@ -1254,7 +1262,8 @@ mod tests {
         use super::{Answer, TaskDiscussion, TaskSummary, ThreadActivity, discussion_lines};
         use serde_json::json;
         let original: TaskSummary = serde_json::from_value(json!({
-            "id":"draft","group":"work","turn":1,"position":0,"state":"done","kind":"research",
+            "access":"files-only","mode":"read-only+never",
+            "id":"draft","group":"work","turn":1,"position":0,"state":"done",
             "purpose":"Draft","instance":"work","model":"example","started":1,"ended":5,
             "child":{"thread":"child","turn":1},
             "discussion":{"revision":1,"limited":false,"messages":[
@@ -1302,6 +1311,7 @@ mod tests {
         let task = |state: &str, attempt: u32, retry: &str| -> TaskSummary {
             let ended = state != "working";
             serde_json::from_value(json!({
+                "access":"files-only","mode":"read-only+never",
                 "id":"check","group":"group","turn":1,"position":0,"state":state,
                 "instance":"work","model":"example","started":1,"ended":ended.then_some(5),
                 "child":{"thread":"reviewer","turn":1},
@@ -1313,19 +1323,21 @@ mod tests {
         let head = "check  work · example ·";
         let waits = |n| {
             format!(
-                "{head} working · reviewer turn 1 · Trying again, attempt {n} of 3\n    {REASON} No prompt was sent."
+                "{head} working · reviewer turn 1 · Files only · Trying again, attempt {n} of 3\n    {REASON} No prompt was sent."
             )
         };
         let steps = [
             (task("working", 2, "waiting"), waits(2)),
             (
                 task("working", 2, "started"),
-                format!("{head} working · reviewer turn 1 · Attempt 2 of 3"),
+                format!("{head} working · reviewer turn 1 · Files only · Attempt 2 of 3"),
             ),
             (task("working", 3, "waiting"), waits(3)),
             (
                 task("failed", 3, "unsent"),
-                format!("{head} failed · reviewer turn 1\n    {REASON} {NEXT}\n    Tried 3 times. No prompt was sent."),
+                format!(
+                    "{head} failed · reviewer turn 1 · Files only\n    {REASON} {NEXT}\n    Tried 3 times. No prompt was sent."
+                ),
             ),
         ];
         let mut activity = ThreadActivity::default();
@@ -1343,17 +1355,116 @@ mod tests {
         }
         assert_eq!(
             task_line(&task("done", 2, "started"), None),
-            format!("{head} done · reviewer turn 1 · Finished on attempt 2")
+            format!("{head} done · reviewer turn 1 · Files only · Finished on attempt 2")
         );
         let mut stopped = task("working", 2, "waiting");
         stopped.group_stopped = true;
-        assert_eq!(task_line(&stopped, None), format!("{head} working · reviewer turn 1"));
+        assert_eq!(
+            task_line(&stopped, None),
+            format!("{head} working · reviewer turn 1 · Files only")
+        );
         stopped.state = super::TaskState::Stopped;
         stopped.retry = task("stopped", 1, "unsent").retry;
         assert_eq!(
             task_line(&stopped, None),
-            format!("{head} stopped · reviewer turn 1\n    Tried once. No prompt was sent.")
+            format!("{head} stopped · reviewer turn 1 · Files only\n    Tried once. No prompt was sent.")
         );
+    }
+
+    #[test]
+    fn a_task_says_what_its_child_can_do_and_which_files_changed() {
+        use super::{Answer, DelegateAccess, TaskState, TaskSummary, ThreadActivity, task_line, task_origin};
+        use crowbar_protocol::lever::TaskParent;
+        use serde_json::json;
+        let task = |access: DelegateAccess, mode: &str| -> TaskSummary {
+            serde_json::from_value(json!({
+                "id":"count","group":"group","turn":1,"position":0,"state":"working","access":access,"mode":mode,
+                "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
+            }))
+            .unwrap()
+        };
+        let head = "count  work · example · working · child turn 1 ·";
+        for (mode, name) in [
+            ("ask-first", "Ask first"),
+            ("full-access", "Full access"),
+            ("plan", "Plan"),
+        ] {
+            assert_eq!(
+                task_line(&task(DelegateAccess::Parent, mode), None),
+                format!("{head} {name}")
+            );
+        }
+        for access in DelegateAccess::ALL.into_iter().filter(|access| access.limited()) {
+            let line = task_line(&task(access, "read-only+never"), None);
+            assert_eq!(line, format!("{head} {}", access.label()));
+        }
+        let mut refused = task(DelegateAccess::Parent, "full-access");
+        refused.state = TaskState::Refused;
+        refused.child = None;
+        assert_eq!(task_line(&refused, None), "count  work · example · refused");
+
+        let mut less = task(DelegateAccess::Parent, "ask-first");
+        less.why = Some("This child has less\u{1b}[2J access than this thread.".into());
+        let line = task_line(&less, None);
+        assert_eq!(
+            line,
+            format!("{head} Ask first\n    This child has less␛[2J access than this thread.")
+        );
+        assert_eq!(
+            task_line(&task(DelegateAccess::Parent, ""), None),
+            format!("{head} Access unknown")
+        );
+
+        let origin = |access: DelegateAccess, independent: bool| {
+            let parent: TaskParent = serde_json::from_value(json!({
+                "thread":"parent","turn":1,"group":"group","task":"count","access":access,"independent":independent,
+                "mode":"ask-first"
+            }))
+            .unwrap();
+            task_origin(&parent)
+        };
+        let from = "count from parent · turn 1 · group";
+        assert_eq!(origin(DelegateAccess::Parent, false), format!("{from} · Ask first"));
+        assert_eq!(origin(DelegateAccess::Parent, true), format!("Independent · {from}"));
+        for independent in [false, true] {
+            assert!(origin(DelegateAccess::Commands, independent).ends_with(" · Read-only commands"));
+        }
+
+        let changed = |count: u32| {
+            let mut task = task(DelegateAccess::Parent, "ask-first");
+            task.changes = serde_json::from_value(json!({"reported":["src/a\u{1b}[2J.rs"],"reported_count":count,
+                "unattributed":["Cargo.lock"],"unattributed_count":1}))
+            .unwrap();
+            task.overlaps = serde_json::from_value(json!([
+                {"thread":"other","title":"Notes","evidence":"reported","files":["src/b.rs"],"count":1}
+            ]))
+            .unwrap();
+            task
+        };
+        let line = task_line(&changed(3), None);
+        let lines: Vec<_> = line.lines().map(str::trim).collect();
+        assert_eq!(
+            lines[2..],
+            [
+                "Cargo.lock changed while this thread worked. Lever can’t tell who changed it.",
+                "src/b.rs also edited by “Notes”."
+            ]
+        );
+        assert!(lines[1].starts_with("Changed src/a") && lines[1].ends_with("and 2 other files."));
+        assert!(!line.contains('\u{1b}'), "{line:?}");
+
+        let mut activity = ThreadActivity::default();
+        let mut answer = Answer::new();
+        activity.show_task(&mut answer, "parent", &changed(1)).unwrap();
+        assert!(!activity.should_print_task(&changed(2)));
+        let mut ended = changed(2);
+        ended.state = TaskState::Done;
+        ended.ended = Some(5);
+        assert!(activity.should_print_task(&ended));
+        activity.show_task(&mut answer, "parent", &ended).unwrap();
+        let mut later = ended.clone();
+        later.changes.as_mut().unwrap().reported_count = 3;
+        assert!(activity.should_print_task(&later));
     }
 
     #[test]
@@ -1362,8 +1473,11 @@ mod tests {
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let base = TaskSummary {
+            access: crowbar_protocol::lever::DelegateAccess::Commands,
+            mode: "read-only+never".into(),
+            why: None,
+            changes: None,
             discussion: None,
-            tools: Some(crowbar_protocol::lever::ReviewTools::Commands),
             recovery: None,
             retry: None,
             waiting: false,
@@ -1372,7 +1486,6 @@ mod tests {
             report: Default::default(),
             id: "t-1".into(),
             group: "g-1".into(),
-            kind: crowbar_protocol::lever::TaskKind::Review,
             turn: 1,
             position: 0,
             state: TaskState::Working,
@@ -1431,7 +1544,7 @@ mod tests {
         assert!(activity.should_print_task(&finished));
 
         let mut shared = updated.clone();
-        shared.overlaps = vec![crowbar_protocol::lever::WorkOverlap {
+        shared.overlaps = vec![crowbar_protocol::lever::TaskOverlap {
             thread: "c-2".into(),
             title: Some("Notes\u{1b}[2J".into()),
             evidence: crowbar_protocol::lever::OverlapEvidence::Reported,

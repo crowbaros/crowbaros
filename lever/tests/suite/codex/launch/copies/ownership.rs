@@ -47,7 +47,7 @@ fn a_reserved_copy_stays_with_its_caller_across_a_restart_and_a_change_of_choice
     let dir = TempDir::new();
     let root = dir.0.join("Book");
     fs::create_dir(&root).unwrap();
-    let (mut lever, mut peer, caller) = review_parent_in(&dir.0, Vec::new(), &root);
+    let (mut lever, mut peer, caller) = delegate_parent_in(&dir.0, Vec::new(), &root);
     let project = open(&mut peer, &root);
     wait_for_project(&mut peer, &caller, &project);
     let other = send_in_mode(&mut peer, &root, "unrestricted", "Another thread");

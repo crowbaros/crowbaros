@@ -12,7 +12,7 @@ pub(crate) mod probe;
 mod protocol;
 mod review;
 pub(crate) mod sandbox;
-pub(crate) use review::supports_review;
+pub(crate) use review::supports_limited;
 mod session;
 mod switches;
 mod transcript;
@@ -129,7 +129,7 @@ pub(crate) fn private_session_matches(config: &HarnessConfig, saved: &str) -> bo
     saved == private_store_key(&configured_dir(config))
 }
 
-pub(crate) fn review_store_key(config: &HarnessConfig, sensitive_env: &[String]) -> String {
+pub(crate) fn limited_store_key(config: &HarnessConfig, sensitive_env: &[String]) -> String {
     let dir = configured_dir(config);
     if private_account(sensitive_env) {
         private_store_key(&dir)
@@ -156,14 +156,11 @@ pub(crate) fn instance_only_key(key: &str) -> bool {
 }
 
 fn continuation_error(options: &HarnessLaunchOptions) -> &'static str {
-    if options.review.is_none() {
-        return "Restore the original Claude Code account folder to continue this thread.";
-    }
-    match options.session_continuation_key.as_deref() {
-        Some(key) if !key.is_empty() && !instance_only_key(key) => {
-            "Restore the original Claude Code account folder to continue this review."
-        }
-        _ => "Lever can’t identify the original Claude Code session folder. Start a new assignment.",
+    let key = options.session_continuation_key.as_deref();
+    if options.limited.is_none() || key.is_some_and(|key| !key.is_empty() && !instance_only_key(key)) {
+        "Restore the original Claude Code account folder to continue this thread."
+    } else {
+        "Lever can’t identify the original Claude Code session folder. Start a new assignment."
     }
 }
 
@@ -176,8 +173,8 @@ fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) ->
 
 /// Description of the Claude Code harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    identifies_review_caller: true,
-    review_efforts: &["low", "medium", "high", "xhigh", "max"],
+    identifies_task_caller: true,
+    limited_efforts: &["low", "medium", "high", "xhigh", "max"],
     default_accent: HarnessKind::ClaudeCode.default_accent(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
     allow_builtin_suffix: false,
@@ -366,7 +363,7 @@ pub(crate) struct ClaudeHarness {
     pending_controls: HashMap<String, PendingControl>,
     pending_session: Option<PendingSessionSpawn>,
     instructions: Option<String>,
-    review: Option<review::Review>,
+    limited: Option<review::Limited>,
     caller: caller::ParentCalls,
     resuming_existing: bool,
     retried_fresh: bool,
@@ -438,8 +435,8 @@ impl ClaudeHarness {
     ) -> Result<Self, HarnessSpawnError> {
         let home = config.home_dir();
         let dir = configured_dir(config);
-        let session_store = if options.review.is_some() {
-            let key = review_store_key(config, &options.sensitive_env);
+        let session_store = if options.limited.is_some() {
+            let key = limited_store_key(config, &options.sensitive_env);
             if options
                 .session_continuation_key
                 .as_ref()
@@ -472,7 +469,7 @@ impl ClaudeHarness {
             pending_controls: HashMap::new(),
             pending_session: None,
             instructions: None,
-            review: None,
+            limited: None,
             caller: caller::ParentCalls::default(),
             resuming_existing: false,
             retried_fresh: false,
@@ -640,8 +637,8 @@ impl Harness for ClaudeHarness {
                         turn: spawn.turn,
                         failure: Failure {
                             passing: self.fault().is_none().then_some(StartFailure::Exited),
-                            ..if self.review.as_ref().is_some_and(review::Review::commands) {
-                                crate::harness::review_failure::START.into()
+                            ..if self.limited.as_ref().is_some_and(review::Limited::commands) {
+                                crate::harness::task_failure::START.into()
                             } else {
                                 "Claude Code exited before starting the session.".into()
                             }
@@ -764,7 +761,7 @@ impl Harness for ClaudeHarness {
         self.caller.request_session(evidence?, arguments)
     }
 
-    fn review_calls_ready(&self) -> std::task::Poll<bool> {
+    fn task_calls_ready(&self) -> std::task::Poll<bool> {
         if self.pending_session.is_some()
             && self.pending_controls.values().any(|control| {
                 matches!(
@@ -782,11 +779,11 @@ impl Harness for ClaudeHarness {
         }
     }
 
-    fn claim_review_call(&mut self, evidence: &str, tool: &str, arguments: &Value, has_token: bool) -> bool {
+    fn claim_task_call(&mut self, evidence: &str, tool: &str, arguments: &Value, has_token: bool) -> bool {
         has_token && self.caller.claim(evidence, tool, arguments)
     }
 
-    fn review_call_current(&self, session: &str, evidence: &str) -> bool {
+    fn task_call_current(&self, session: &str, evidence: &str) -> bool {
         self.active_turn.is_some() && !self.stop_requested && self.caller.current(session, evidence)
     }
 
@@ -847,10 +844,10 @@ impl Harness for ClaudeHarness {
     }
 
     fn opening_session(&self) -> bool {
-        self.review.is_some() && self.pending_session.is_some()
+        self.limited.is_some() && self.pending_session.is_some()
     }
 
-    fn review_process_cwd(&self) -> Option<PathBuf> {
+    fn session_process_cwd(&self) -> Option<PathBuf> {
         self.pid().map(|pid| PathBuf::from(format!("/proc/{pid}/cwd")))
     }
 
@@ -881,7 +878,8 @@ impl Harness for ClaudeHarness {
                 let saved = self.options.session_continuation_key.as_deref();
                 let matches = match self.session_store.as_deref() {
                     Some(current) => {
-                        saved == Some(current) && current == review_store_key(&self.config, &self.options.sensitive_env)
+                        saved == Some(current)
+                            && current == limited_store_key(&self.config, &self.options.sensitive_env)
                     }
                     None => saved.is_none_or(|key| key == store_key(&configured_dir(&self.config))),
                 };
@@ -931,7 +929,7 @@ impl Harness for ClaudeHarness {
     ) -> bool {
         if self.options.thread_id.as_deref() != Some(thread_id)
             || self.options.unsaved
-            || self.options.review.is_some()
+            || self.options.limited.is_some()
             || self.session_store.is_some()
             || self.options.image_generation.is_some()
             || self.transport.is_some()
@@ -1032,7 +1030,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn can_steer(&self, session_id: &str) -> bool {
-        self.options.review.is_none()
+        self.options.limited.is_none()
             && self.active_turn.is_some()
             && self.deferred_turn_finish.is_none()
             && !self.stop_requested
@@ -1376,7 +1374,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn needs_turn_references(&self) -> bool {
-        !self.options.unsaved && self.options.review.is_none()
+        !self.options.unsaved && self.options.limited.is_none()
     }
 
     fn remember_turn_references(&mut self, references: Option<Vec<String>>) {

@@ -1,4 +1,4 @@
-use super::{click_drawer_control, review_drawer};
+use super::{child_drawer, click_drawer_control};
 use crate::{
     agent::{AgentIntent, wire::parse_agent_event},
     drawer::{AgentSurface, controls_on_display, selection::selection_rects},
@@ -46,7 +46,7 @@ fn tab_to(win: &mut VisualTestContext, key: &str, label: &str) {
 fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let answer = "An answer that fills the narrow drawer. ".repeat(100);
     model.update(cx, |m, _| {
         m.agent.handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":[
@@ -181,7 +181,7 @@ fn the_narrow_drawer_opens_changes_by_keyboard_and_wraps_plain_diffs_on_request(
 fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(640.)));
     receive(
@@ -273,7 +273,7 @@ fn short_paths_fit_one_row_and_the_last_file_scrolls_above_the_composer(cx: &mut
 
 #[gpui::test]
 fn a_large_comparison_stays_selectable_as_one_wrapped_block(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(760.)));
     receive(
@@ -313,7 +313,7 @@ fn a_large_comparison_stays_selectable_as_one_wrapped_block(cx: &mut TestAppCont
 
 #[gpui::test]
 fn a_gap_in_saved_comparisons_explains_how_far_previous_looked(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(640.)));
     receive(
@@ -359,7 +359,7 @@ fn a_gap_in_saved_comparisons_explains_how_far_previous_looked(cx: &mut TestAppC
 fn the_change_view_browses_turns_without_showing_details_in_the_conversation(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(760.)));
     receive(

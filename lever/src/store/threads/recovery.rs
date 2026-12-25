@@ -1,8 +1,8 @@
 use super::returns::Arrival;
-use super::{RecoveryPlan, RecoveryTurn, ReviewFolder, ReviewReturn, Store, TASK_COLUMNS, TaskSummary, task_summary};
-use crate::harness::REVIEW_ACCESS;
+use super::{CheckedFolder, RecoveryPlan, RecoveryTurn, Store, TASK_COLUMNS, TaskReturn, TaskSummary, task_summary};
+use crate::harness::LIMITED_ACCESS;
 use crowbar_protocol::lever::{
-    MAX_ACTIVE_REVIEWS, RecoverTasks, RecoveryAction, RecoveryState, TaskKind, TaskRecovery, TurnOrigin,
+    MAX_ACTIVE_DELEGATES, RecoverTasks, RecoveryAction, RecoveryState, TaskRecovery, TurnOrigin,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -35,6 +35,7 @@ pub(super) fn summary(
                 RecoveryState::Uncertain
             }
         }
+        ("held", _) if row.get("resumed")? => RecoveryState::Resumed,
         ("held", _) if matches!(arrival, Arrival::Next | Arrival::Later) => RecoveryState::Returning,
         ("held", _) => RecoveryState::Held,
         ("collecting", _) if arrival == Arrival::OnHold => RecoveryState::Held,
@@ -74,13 +75,39 @@ impl Store {
         self.conn
             .execute("DELETE FROM changed_recoveries", [])
             .map_err(failed)?;
-        Ok(changes)
+        self.with_changes(changes)
+    }
+
+    pub(crate) fn take_changed_children(&self) -> Result<Vec<(String, TaskSummary)>, String> {
+        let failed = |e| format!("could not read the children whose mode changed: {e}");
+        let changed = self
+            .conn
+            .prepare_cached("SELECT 1 FROM changed_children LIMIT 1")
+            .and_then(|mut q| q.exists([]))
+            .map_err(failed)?;
+        if !changed {
+            return Ok(Vec::new());
+        }
+        let tasks = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS} FROM changed_children c
+                 CROSS JOIN tasks t ON t.child_thread=c.id JOIN task_groups g ON g.id=t.group_id
+                 ORDER BY g.seq,t.position"
+            ))
+            .and_then(|mut q| {
+                q.query_map([], |r| Ok((r.get(0)?, task_summary(r)?)))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(failed)?;
+        self.conn.execute("DELETE FROM changed_children", []).map_err(failed)?;
+        self.with_changes(tasks)
     }
 
     pub(crate) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .query_row(
-                "SELECT COALESCE(review_admission IN ('resume','send-again'),0)
+                "SELECT COALESCE(assignment_start IN ('resume','send-again'),0)
                  FROM turns WHERE thread_id=?1 AND turn_number=?2",
                 params![child, turn as i64],
                 |row| row.get(0),
@@ -88,9 +115,23 @@ impl Store {
             .map_err(|e| format!("could not check the assignment's recovery decision: {e}"))
     }
 
+    pub(crate) fn unchecked_assignment(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT assignment_start IS NOT NULL AND started_from IS NULL
+                 FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|unchecked| unchecked.unwrap_or(true))
+            .map_err(|e| format!("could not check the assignment: {e}"))
+    }
+
     pub(crate) fn recovery_tasks(&self, request: &RecoverTasks) -> Result<Vec<TaskSummary>, String> {
         let tasks = self.group_tasks(&request.thread, &request.group)?;
-        if tasks.len() > MAX_ACTIVE_REVIEWS || request.action.request(&request.thread, &tasks).as_ref() != Some(request)
+        if tasks.len() > MAX_ACTIVE_DELEGATES
+            || request.action.request(&request.thread, &tasks).as_ref() != Some(request)
         {
             return Ok(Vec::new());
         }
@@ -100,7 +141,7 @@ impl Store {
     pub(crate) fn recovery_plan(
         &self,
         request: &RecoverTasks,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> Result<Option<RecoveryPlan>, String> {
         let failed = |e| format!("could not check the interrupted group: {e}");
         let target = self
@@ -120,7 +161,7 @@ impl Store {
                     folder.cwd
                 ],
                 |row| {
-                    Ok(ReviewReturn {
+                    Ok(TaskReturn {
                         tasks: Vec::new(),
                         recovered: true,
                         parent: request.thread.clone(),
@@ -142,19 +183,13 @@ impl Store {
         if !matches!(request.action, RecoveryAction::ReturnResults {}) {
             for task in tasks.iter().filter(|task| request.action.selects(task)) {
                 let Some(child) = &task.child else { return Ok(None) };
-                let origin = match task.kind {
-                    TaskKind::Review => TurnOrigin::Review,
-                    TaskKind::Research => TurnOrigin::Research,
-                    TaskKind::Desktop => TurnOrigin::Desktop,
-                    TaskKind::Work | TaskKind::Other(_) => return Ok(None),
-                };
                 let turn = self.conn.query_row(
                     "SELECT c.message,c.done_when,c.stop_when,h.harness_session_id,h.session_continuation_key,
                          c.turn_number=(SELECT count(*) FROM unsent_assignments u WHERE u.thread_id=h.id
                                          AND u.mode=t.access AND u.turn_number BETWEEN 1 AND c.turn_number)
                      FROM tasks t JOIN threads h ON h.id=t.child_thread
                      JOIN turns c ON c.thread_id=h.id AND c.turn_number=t.child_turn
-                     WHERE t.id=?1 AND t.access=?2 AND h.mode=t.access AND h.cwd=t.cwd
+                     WHERE t.id=?1 AND t.limited_to<>'parent' AND t.access=?2 AND h.mode=t.access AND h.cwd=t.cwd
                        AND h.harness_instance=t.instance AND h.session_instance=t.instance
                        AND h.model=t.model AND h.effort=t.effort
                        AND NOT h.needs_history AND NOT h.needs_handoff AND c.ended_at IS NOT NULL
@@ -162,14 +197,14 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=h.id AND state='waiting')
                        AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=h.id AND state IN ('queued','steering','confirming','uncertain'))
                        AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=h.id AND state='working')",
-                    params![task.id, REVIEW_ACCESS.id()],
+                    params![task.id, LIMITED_ACCESS.id()],
                     |r| Ok(RecoveryTurn {
                         child: child.clone(),
                         task: task.id.clone(),
                         instance: task.instance.clone(),
                         model: task.model.clone(),
                         effort: task.effort.clone().unwrap_or_default(),
-                        origin,
+                        access: task.access,
                         message: r.get(0)?,
                         done_when: r.get(1)?,
                         stop_when: r.get(2)?,
@@ -191,7 +226,7 @@ impl Store {
     pub(crate) fn recover_assignments(
         &self,
         request: &RecoverTasks,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
         plan: &RecoveryPlan,
         now: i64,
     ) -> Result<Vec<TaskSummary>, String> {
@@ -199,7 +234,7 @@ impl Store {
         self.all_or_none("resume the assignments", || {
             if self.recovery_plan(request, folder)?.as_ref() != Some(plan)
                 || !plan.turns.is_empty()
-                    && self.active_reviews(&request.thread)?.len() + plan.turns.len() > MAX_ACTIVE_REVIEWS
+                    && self.active_delegates(&request.thread)?.len() + plan.turns.len() > MAX_ACTIVE_DELEGATES
             {
                 return Err(changed.into());
             }
@@ -219,7 +254,7 @@ impl Store {
             }
             for saved in &plan.turns {
                 let child = &saved.child;
-                let turn = self.create_turn(&child.thread, &saved.message, None, Some(saved.origin.clone()), now)?;
+                let turn = self.create_turn(&child.thread, &saved.message, None, Some(TurnOrigin::Assignment), now)?;
                 let admission = match request.action {
                     RecoveryAction::SendAgain { .. } => "send-again",
                     _ => "resume",

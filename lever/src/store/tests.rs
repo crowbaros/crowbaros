@@ -1,9 +1,10 @@
+mod access;
 mod catalogs;
-mod desktop;
 mod discussion;
 mod forks;
 mod generated_images;
 mod launches;
+mod limits;
 mod notes;
 mod projects;
 mod promotion;
@@ -1595,6 +1596,7 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
                 harness_name: Some("Claude Code"),
                 model: Some("claude-sonnet-4"),
                 mode: Some("plan"),
+                mode_named: false,
                 effort: Some("high"),
             },
             11,
@@ -1730,6 +1732,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
                 target_mode: "ask-first",
                 target_effort: None,
                 mode_tightened: true,
+                mode_named: false,
                 task_handoff: true,
                 pre_move_harness_name: Some("Claude Code"),
                 pre_move_kind: Some(HarnessKind::ClaudeCode),
@@ -1790,6 +1793,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
                 target_mode: "ask-first",
                 target_effort: Some("medium"),
                 mode_tightened: true,
+                mode_named: false,
                 task_handoff: false,
                 pre_move_harness_name: Some("OpenCode"),
                 pre_move_kind: Some(HarnessKind::OpenCode),
@@ -2544,8 +2548,8 @@ fn reopening_twice_changes_no_finished_task_or_turn() {
         .execute_batch(
             "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
          VALUES ('group','parent',1,'key','hash',21);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,error)
-         VALUES ('task','group',0,'second','two','/tmp','read-only+never','refused',21,22,'Unavailable');",
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,error)
+         VALUES ('task','group',0,'second','two','/tmp','read-only+never','commands','refused',21,22,'Unavailable');",
         )
         .unwrap();
     store.close().unwrap();
@@ -2581,10 +2585,10 @@ fn a_refused_assignment_rolls_back_its_group_child_and_first_turn() {
             .unwrap();
         store.create_turn("child", "Check", None, None, 11)?;
         store.conn.execute_batch(
-            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-             VALUES ('task','group',0,'second','two','/tmp','read-only+never','starting',11,'child',1);
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
-             VALUES ('other','group',0,'third','three','/tmp','read-only+never','refused',11,11);"
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             VALUES ('task','group',0,'second','two','/tmp','read-only+never','commands','starting',11,'child',1);
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+             VALUES ('other','group',0,'third','three','/tmp','read-only+never','commands','refused',11,11);"
         ).map_err(|e| e.to_string())
     });
     assert!(
@@ -2667,19 +2671,19 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
            ('fourth','parent',1,'d','hash','ready',NULL,10),
            ('fifth','parent',1,'e','hash','delivered',1,10),
            ('sixth','parent',1,'f','hash','collecting',NULL,10);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn) VALUES
-           ('done','first',0,'one','example','/tmp','read-only','working',10,NULL,'done',1),
-           ('failed','first',1,'one','example','/tmp','read-only','starting',10,NULL,'failed',1),
-           ('stopped','first',2,'one','example','/tmp','read-only','working',10,NULL,'stopped',1),
-           ('running','second',0,'one','example','/tmp','read-only','starting',10,NULL,'running',1),
-           ('worker','second',1,'one','example','/tmp','read-only','working',10,NULL,'worker',1),
-           ('question','second',2,'one','example','/tmp','read-only','working',10,NULL,'question',1),
-           ('removed','third',0,'one','example','/tmp','read-only','working',10,NULL,'removed',1),
-           ('again','third',1,'one','example','/tmp','read-only','working',10,NULL,'again',1),
-           ('lost-helper','sixth',0,'one','example','/tmp','read-only','working',10,NULL,'lost-helper',1),
-           ('lost-turn','sixth',1,'one','example','/tmp','read-only','working',10,NULL,'lost-turn',1),
-           ('saved','fourth',0,'one','example','/tmp','read-only','done',10,18,NULL,NULL),
-           ('refusal','fifth',0,'one','example','/tmp','read-only','refused',10,11,NULL,NULL);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn) VALUES
+           ('done','first',0,'one','example','/tmp','read-only','commands','working',10,NULL,'done',1),
+           ('failed','first',1,'one','example','/tmp','read-only','commands','starting',10,NULL,'failed',1),
+           ('stopped','first',2,'one','example','/tmp','read-only','commands','working',10,NULL,'stopped',1),
+           ('running','second',0,'one','example','/tmp','read-only','commands','starting',10,NULL,'running',1),
+           ('worker','second',1,'one','example','/tmp','read-only','commands','working',10,NULL,'worker',1),
+           ('question','second',2,'one','example','/tmp','read-only','commands','working',10,NULL,'question',1),
+           ('removed','third',0,'one','example','/tmp','read-only','commands','working',10,NULL,'removed',1),
+           ('again','third',1,'one','example','/tmp','read-only','commands','working',10,NULL,'again',1),
+           ('lost-helper','sixth',0,'one','example','/tmp','read-only','commands','working',10,NULL,'lost-helper',1),
+           ('lost-turn','sixth',1,'one','example','/tmp','read-only','commands','working',10,NULL,'lost-turn',1),
+           ('saved','fourth',0,'one','example','/tmp','read-only','commands','done',10,18,NULL,NULL),
+           ('refusal','fifth',0,'one','example','/tmp','read-only','commands','refused',10,11,NULL,NULL);
          DELETE FROM threads WHERE id='removed';"
     ).unwrap();
     for task in store.task_history("parent", None).unwrap().tasks {
@@ -2753,8 +2757,8 @@ fn a_suppressed_return_is_not_a_group_stop() {
         .execute_batch(
             "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
            VALUES ('group','parent',1,'key','hash','suppressed',10);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
-           VALUES ('checked','group',0,'one','example','/tmp','read-only','done',10,11);",
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+           VALUES ('checked','group',0,'one','example','/tmp','read-only','commands','done',10,11);",
         )
         .unwrap();
     store.close().unwrap();
@@ -2781,9 +2785,9 @@ fn task_recovery_keeps_saved_stops_without_changing_a_finished_sibling() {
     store.conn.execute_batch(
         "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
            VALUES ('group','parent',1,'key','hash','collecting',10);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-           VALUES ('checked','group',0,'one','example','/tmp','read-only','done',10,15,'one',1),
-                  ('stopping','group',1,'two','example','/tmp','read-only','working',10,NULL,'two',1);"
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+           VALUES ('checked','group',0,'one','example','/tmp','read-only','commands','done',10,15,'one',1),
+                  ('stopping','group',1,'two','example','/tmp','read-only','commands','working',10,NULL,'two',1);"
     ).unwrap();
     store.stop_tasks(Some("parent"), None, None).unwrap();
     store.close().unwrap();
@@ -2901,6 +2905,7 @@ fn pending_move_cancellation_only_restores_the_original_access_confirmation() {
         target_mode: "ask-first",
         target_effort: None,
         mode_tightened: true,
+        mode_named: false,
         task_handoff: false,
         pre_move_harness_name: Some("Codex"),
         pre_move_kind: Some(crowbar_protocol::lever::HarnessKind::Codex),
@@ -2934,6 +2939,7 @@ fn switching_instances_before_a_session_opens_drops_the_previous_access_confirma
                 harness_name: Some("Other"),
                 model: None,
                 mode: Some("unrestricted"),
+                mode_named: false,
                 effort: None,
             },
             12,
@@ -2958,6 +2964,7 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
                 target_mode: "read-only+never",
                 target_effort: None,
                 mode_tightened: false,
+                mode_named: false,
                 task_handoff: false,
                 pre_move_harness_name: Some("Codex"),
                 pre_move_kind: Some(crowbar_protocol::lever::HarnessKind::Codex),
@@ -3001,10 +3008,10 @@ fn three_assignments_with_queued_questions() -> Store {
         .execute_batch(
             "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
            VALUES ('group','parent',1,'key','hash','collecting',10);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-           VALUES ('first','group',0,'one','example','/tmp','read-only','working',10,'one',1),
-                  ('second','group',1,'two','example','/tmp','read-only','working',10,'two',1),
-                  ('third','group',2,'three','example','/tmp','read-only','working',10,'three',1);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('first','group',0,'one','example','/tmp','read-only','commands','working',10,'one',1),
+                  ('second','group',1,'two','example','/tmp','read-only','commands','working',10,'two',1),
+                  ('third','group',2,'three','example','/tmp','read-only','commands','working',10,'three',1);
          INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
            SELECT id,child_thread,child_turn,'A later question','queued',11 FROM tasks;",
         )
@@ -3019,7 +3026,7 @@ fn a_restart_keeps_group_stops_and_queue_boundaries_and_holds_unproven_prompts()
     store.close().unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "UPDATE turns SET review_admission=NULL;
+        "UPDATE turns SET assignment_start=NULL;
          UPDATE task_groups SET delivery='suppressed',stopped=1 WHERE id='group';
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,stopped,created_at)
            VALUES ('cancelled','parent',1,'cancel','hash','suppressed',1,11),
@@ -3027,7 +3034,7 @@ fn a_restart_keeps_group_stops_and_queue_boundaries_and_holds_unproven_prompts()
          UPDATE tasks SET stop_scope='task',stop_queue_through=(SELECT max(seq) FROM queued) WHERE id='first';
          UPDATE tasks SET group_id='cancelled',position=0,stop_scope='task' WHERE id='second';
          UPDATE tasks SET group_id='lost',position=0,state='interrupted',ended_at=14 WHERE id='third';
-         UPDATE turns SET origin='review',mode='read-only',state='interrupted',ended_at=14 WHERE thread_id='three';
+         UPDATE turns SET origin='assignment',mode='read-only',state='interrupted',ended_at=14 WHERE thread_id='three';
          INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
            SELECT child_thread,child_thread,child_turn,'After Stop','queued',15 FROM tasks WHERE stop_scope='task';",
     )
@@ -3063,7 +3070,7 @@ fn a_restart_keeps_group_stops_and_queue_boundaries_and_holds_unproven_prompts()
 }
 
 #[test]
-fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_thread() {
+fn a_saved_delegate_cancellation_keeps_the_queue_unless_the_person_also_stops_the_thread() {
     let store = three_assignments_with_queued_questions();
     let path = store.path().to_owned();
     for id in ["one", "two", "three"] {
@@ -3136,18 +3143,23 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
-    let mut request = ReviewGroup {
+    let mut request = DelegateGroup {
+        messages: false,
+        earlier_turns: false,
+        history: None,
         report: crowbar_protocol::lever::TaskReport::Each,
-        assignment: AssignmentKind::Review,
         thread: "parent".into(),
         turn: 1,
         key: "check".into(),
         purpose: None,
         assignments: ["one", "two", "three"]
             .into_iter()
-            .map(|instance| crowbar_protocol::lever::ReviewAssignment {
-                tools: None,
+            .map(|instance| crowbar_protocol::lever::Assignment {
+                access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
                 purpose: None,
+                continue_child: None,
+                context: None,
+                files: Vec::new(),
                 instance: instance.into(),
                 model: "selected".into(),
                 effort: "high".into(),
@@ -3158,29 +3170,35 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
             .collect(),
         replaces: Vec::new(),
     };
-    let launch = |name: &str| ReviewPlan::Launch {
-        tools: crowbar_protocol::lever::ReviewTools::FilesOnly,
+    let launch = |name: &str| DelegatePlan::Limited {
+        why: None,
+        access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
+        session_id: None,
         continuation_key: None,
         child: name.into(),
         name: name.into(),
     };
-    let plans = [launch("one"), ReviewPlan::Refused("Unavailable"), launch("three")];
-    let folder = crate::store::ReviewFolder {
+    let refused = DelegatePlan::Refused {
+        access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
+        reason: "Unavailable".into(),
+    };
+    let plans = [launch("one"), refused, launch("three")];
+    let folder = crate::store::CheckedFolder {
         cwd: "/tmp".into(),
         identity: "1:2".into(),
     };
-    let (receipt, tasks) = store.begin_review(&request, &folder, &plans, true, 12).unwrap();
+    let (receipt, tasks) = store.begin_group(&request, &folder, &plans, true, 12).unwrap();
     assert_eq!(tasks.len(), 3);
     assert_eq!(
-        store.review_session("one", "one").unwrap().unwrap().tools,
-        Some(crowbar_protocol::lever::ReviewTools::FilesOnly)
+        store.limited_session("one", "one").unwrap().unwrap().access,
+        Some(crowbar_protocol::lever::DelegateAccess::FilesOnly)
     );
     assert_eq!(
         store
             .conn
             .query_row("SELECT request_hash FROM task_groups", [], |r| r.get::<_, String>(0))
             .unwrap(),
-        "ad980d66a91b28409e50973a286356310b02d571bcf3b26fac4ce4b390a97bbb"
+        "7e4ac5905cc54c2a266186c4b4755d2ae64d8c00a1123a1c9a71e6b692c62914"
     );
     store.conn.execute("UPDATE task_groups SET report='group'", []).unwrap();
     store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();
@@ -3193,10 +3211,10 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     for now in [14, 15] {
         let store = Store::open(&path, now).unwrap();
         assert_eq!(
-            store.review_session("one", "one").unwrap().unwrap().tools,
-            Some(crowbar_protocol::lever::ReviewTools::FilesOnly)
+            store.limited_session("one", "one").unwrap().unwrap().access,
+            Some(crowbar_protocol::lever::DelegateAccess::FilesOnly)
         );
-        assert_eq!(store.prior_review(&request).unwrap().unwrap(), (receipt.clone(), true));
+        assert_eq!(store.prior_group(&request).unwrap().unwrap(), (receipt.clone(), true));
         assert!(
             store
                 .task_result("parent", &first)
@@ -3205,11 +3223,9 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
                 .conditions
                 .is_none()
         );
-        let link = store.task_parent("one").unwrap().unwrap();
-        assert!(link.kind.is_review());
-        assert!(serde_json::to_value(&link).unwrap().get("kind").is_none());
+        assert!(store.task_parent("one").unwrap().unwrap().access.limited());
         request.assignments.swap(0, 2);
-        assert!(!store.prior_review(&request).unwrap().unwrap().1);
+        assert!(!store.prior_group(&request).unwrap().unwrap().1);
         request.assignments.swap(0, 2);
         let after = store.task_history("parent", None).unwrap().tasks;
         assert_eq!(
@@ -3219,10 +3235,9 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         for (i, task) in after.iter().enumerate() {
             assert_eq!(task.id, tasks[i].id);
             assert_eq!(task.child, tasks[i].child);
-            assert!(task.kind.is_review());
-            assert!(serde_json::to_value(task).unwrap().get("kind").is_none());
+            assert!(task.access.limited());
         }
-        assert!(store.active_reviews("parent").unwrap().is_empty());
+        assert!(store.active_delegates("parent").unwrap().is_empty());
         assert_eq!(
             store
                 .conn
@@ -3397,8 +3412,8 @@ fn review_results_omit_task_previews() {
                ('child',1,'Brief','Finished finding','working',20,NULL);
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id) VALUES
                ('g-1','parent',1,'k-1','h-1',20,'folder-1');
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn) VALUES
-               ('task-1','g-1',0,'codex','gpt','/tmp','read-only','working',20,'child',1);",
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn) VALUES
+               ('task-1','g-1',0,'codex','gpt','/tmp','read-only','commands','working',20,'child',1);",
         )
         .unwrap();
     store
@@ -3586,8 +3601,8 @@ fn rows_with_no_recorded_place_have_none_and_review_results_omit_at_and_order() 
                ('sub-1','parent',1,'hs-1','Helper','done',10,1);
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id) VALUES
                ('g-1','parent',1,'k-1','h-1',20,'folder-1');
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn) VALUES
-               ('task-1','g-1',0,'codex','gpt','/tmp','read-only','working',20,'child',1);
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn) VALUES
+               ('task-1','g-1',0,'codex','gpt','/tmp','read-only','commands','working',20,'child',1);
              INSERT INTO steers (thread_id,turn_number,text,at,created_at) VALUES
                ('parent',1,'Earlier steer',3,15);",
         )

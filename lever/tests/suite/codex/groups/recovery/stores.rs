@@ -44,8 +44,8 @@ fn interrupted_workspace(dir: &Path, source: &Value, initial: &str) -> (RunningL
     std::fs::write(dir.join("workspace"), "fixture").unwrap();
     let hold = dir.join("hold-review");
     std::fs::write(&hold, "").unwrap();
-    let task = call(&mut peer, review(&parent, "check", "part 1"));
-    assert_eq!(task["reply"], "review-accepted", "{task}");
+    let task = call(&mut peer, limited_task(&parent, "check", "part 1"));
+    assert_eq!(task["reply"], "delegated", "{task}");
     wait_until("checking the other instance", || dir.join("checking-review").exists());
     lever.kill_and_wait();
     std::fs::remove_file(hold).unwrap();
@@ -407,14 +407,14 @@ fn stopping_a_return_check_frees_the_parent_for_another_group() {
     expect_delivery(&store(&lever), "suppressed");
     let mut drawer = handshake(&lever.surface);
     resume(&mut drawer, &parent);
-    let other = call(&mut peer, review(&parent, "other", "Private review"));
-    assert_eq!(other["reply"], "review-accepted", "{other}");
+    let other = call(&mut peer, limited_task(&parent, "other", "Private review"));
+    assert_eq!(other["reply"], "delegated", "{other}");
     drawer
         .set_read_timeout(Some(std::time::Duration::from_secs(3)))
         .unwrap();
     let results = report(&mut drawer, &parent, 2);
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0]["id"], other["task"]);
+    assert_eq!(results[0]["id"], other["tasks"][0]["task"]);
     assert_eq!(results[0]["answer"], "Independent answer");
     std::fs::remove_file(dir.0.join("hold-account")).unwrap();
     wait_until("the old response", || dir.0.join("answered-account").exists());
@@ -618,7 +618,7 @@ fn a_timed_out_account_check_leaves_an_unsent_recovery_for_a_new_decision() {
     std::fs::write(dir.0.join("hold-account"), "").unwrap();
     std::fs::remove_file(dir.0.join("hold-review")).unwrap();
     wait_until("checking the reviewer", || dir.0.join("checking-account").exists());
-    let task = review_ended(&mut drawer, &json!({"task":held["id"]}));
+    let task = task_ended(&mut drawer, &json!({"task":held["id"]}));
     assert_eq!(task["state"], "interrupted", "{task}");
     assert_eq!(task["recovery"]["state"], "unsent", "{task}");
     assert_eq!(task["child"]["turn"], 2);
@@ -692,7 +692,7 @@ fn losing_the_working_parent_before_dispatch_keeps_the_approved_prompt_unsent() 
 }
 
 #[test]
-fn a_missing_parent_answer_holds_the_recovery_but_a_changed_reviewer_fails_it() {
+fn a_missing_parent_answer_holds_the_recovery_but_a_changed_delegate_fails_it() {
     for change in [false, true] {
         let dir = TempDir::new();
         let (lever, mut peer, parent, held) = checking_recovered_prompt(&dir.0);
@@ -766,9 +766,9 @@ fn block_repeat(dir: &Path, lever: &RunningLever, peer: &mut UnixStream, parent:
 }
 
 fn blocked_repeat(dir: &TempDir) -> (RunningLever, UnixStream, String, Value) {
-    let (mut lever, mut peer, parent) = review_parent(&dir.0);
-    let receipt = call(&mut peer, review(&parent, "wait", "wait"));
-    let child = receipt["child"].as_str().unwrap();
+    let (mut lever, mut peer, parent) = delegate_parent(&dir.0);
+    let receipt = call(&mut peer, limited_task(&parent, "wait", "wait"));
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_until("the original partial answer", || {
         resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
     });
@@ -802,7 +802,7 @@ fn a_blocked_repeat_returns_the_previous_attempts_progress_once() {
     let result = &results[0];
     assert_eq!(result["partial"], "waiting", "{result}");
     assert_eq!(result["progress_turn"], 1);
-    assert_eq!(result["child"], json!({"thread":receipt["child"],"turn":2}));
+    assert_eq!(result["child"], json!({"thread":receipt["tasks"][0]["child"],"turn":2}));
     assert_eq!(result["prompt_may_have_been_sent"], true);
     assert!(result["answer"].is_null());
     assert_eq!(held[0]["activity"], "waiting");
@@ -818,9 +818,9 @@ fn a_blocked_repeat_returns_the_previous_attempts_progress_once() {
 #[test]
 fn a_blocked_repeat_keeps_the_last_act_without_copying_later_work_or_a_private_question() {
     let dir = TempDir::new();
-    let (mut lever, mut peer, parent) = review_parent(&dir.0);
-    let first = call(&mut peer, review(&parent, "first", "long command"));
-    let child = first["child"].as_str().unwrap();
+    let (mut lever, mut peer, parent) = delegate_parent(&dir.0);
+    let first = call(&mut peer, limited_task(&parent, "first", "long command"));
+    let child = first["tasks"][0]["child"].as_str().unwrap();
     wait_until("the first command", || {
         tasks(&mut peer, &parent)[0]["activity"]
             .as_str()
@@ -831,15 +831,15 @@ fn a_blocked_repeat_keeps_the_last_act_without_copying_later_work_or_a_private_q
     block_repeat(&dir.0, &lever, &mut peer, &parent, original);
     let (mut lever, mut peer) = restart(&dir.0, &mut lever);
     let mut next = reassign(&parent, child, "second");
-    next["brief"] = json!("Which change?");
+    next["assignments"][0]["brief"] = json!("Which change?");
     let second = call(&mut peer, next);
-    assert_eq!(second["child"], child, "{second}");
+    assert_eq!(second["tasks"][0]["child"], child, "{second}");
     wait_until("a private question on the second assignment", || {
         tasks(&mut peer, &parent)[0]["waiting"] == true
     });
     let (mut lever, mut peer) = restart(&dir.0, &mut lever);
     let held = &tasks(&mut peer, &parent)[0];
-    assert_eq!(held["id"], second["task"]);
+    assert_eq!(held["id"], second["tasks"][0]["task"]);
     block_repeat(&dir.0, &lever, &mut peer, &parent, held);
     let (lever, mut peer) = restart(&dir.0, &mut lever);
     let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Private review"}));
@@ -872,7 +872,7 @@ fn a_blocked_repeat_keeps_the_last_act_without_copying_later_work_or_a_private_q
         &dir.0,
         &mut peer,
         &parent,
-        json!([read(&first["task"]), read(&second["task"])]),
+        json!([read(&first["tasks"][0]["task"]), read(&second["tasks"][0]["task"])]),
     );
     let results = tool_results(&mut peer, &parent, n);
     assert_eq!(results["replies"][0]["partial"], original["activity"]);
@@ -889,7 +889,7 @@ fn a_blocked_repeat_keeps_the_last_act_without_copying_later_work_or_a_private_q
 }
 
 #[test]
-fn repeated_checks_keep_the_source_turn_until_a_new_prompt_reaches_the_reviewer() {
+fn repeated_checks_keep_the_source_turn_until_a_new_prompt_reaches_the_delegate() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent, receipt) = blocked_repeat(&dir);
     let held = tasks(&mut peer, &parent);
@@ -903,7 +903,11 @@ fn repeated_checks_keep_the_source_turn_until_a_new_prompt_reaches_the_reviewer(
     assert_eq!(call(&mut peer, stale)["code"], "refused");
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
     std::fs::write(dir.0.join("finding"), "New finding").unwrap();
-    let fresh = decision(&parent, task, json!({"kind":"send-again","task":receipt["task"]}));
+    let fresh = decision(
+        &parent,
+        task,
+        json!({"kind":"send-again","task":receipt["tasks"][0]["task"]}),
+    );
     let mut drawer = handshake(&lever.surface);
     resume(&mut drawer, &parent);
     assert_eq!(call(&mut peer, fresh)["reply"], "ok");
@@ -924,9 +928,13 @@ fn repeated_checks_keep_the_source_turn_until_a_new_prompt_reaches_the_reviewer(
 fn an_unverified_repeat_still_needs_individual_confirmation_after_restart() {
     let dir = TempDir::new();
     let (lever, mut peer, parent, receipt) = blocked_repeat(&dir);
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let held = tasks(&mut peer, &parent);
-    let fresh = decision(&parent, &held[0], json!({"kind":"send-again","task":receipt["task"]}));
+    let fresh = decision(
+        &parent,
+        &held[0],
+        json!({"kind":"send-again","task":receipt["tasks"][0]["task"]}),
+    );
     assert_eq!(call(&mut peer, fresh)["reply"], "ok");
     wait_until("the newly confirmed attempt", || {
         resume(&mut peer, child)["turns"][2]["answer"] == "waiting"
@@ -940,16 +948,16 @@ fn an_unverified_repeat_still_needs_individual_confirmation_after_restart() {
 #[test]
 fn a_timed_out_account_check_on_first_use_still_requires_a_matching_live_session() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut drawer = handshake(&lever.surface);
     resume(&mut drawer, &parent);
     peer.set_read_timeout(Some(std::time::Duration::from_secs(15))).unwrap();
     std::fs::write(dir.0.join("hold-account"), "").unwrap();
-    let receipt = call(&mut peer, review(&parent, "first", "Private review"));
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    let receipt = call(&mut peer, limited_task(&parent, "first", "Private review"));
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     assert!(dir.0.join("checking-account").exists());
     assert!(!dir.0.join("answered-account").exists());
-    let task = review_ended(&mut drawer, &receipt);
+    let task = task_ended(&mut drawer, &receipt);
     assert_eq!(task["state"], "done", "{task}");
     assert_eq!(
         std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
@@ -969,7 +977,7 @@ fn a_child_workspace_switch_during_session_start_blocks_the_recovered_prompt() {
     assert!(!dir.0.join("reviews").exists());
     let sent: bool = store(&lever)
         .query_row(
-            "SELECT review_source IS NOT NULL FROM turns WHERE thread_id=?1 AND turn_number=2",
+            "SELECT started_from IS NOT NULL FROM turns WHERE thread_id=?1 AND turn_number=2",
             [held["child"]["thread"].as_str().unwrap()],
             |row| row.get(0),
         )
@@ -994,16 +1002,16 @@ fn a_first_account_response_cannot_authorize_a_different_live_child() {
 
 fn hold_first_check(change: &str) {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut client = handshake(&lever.person);
     let hold = dir.0.join("hold-account");
     let checking = dir.0.join("checking-account");
     std::fs::write(&hold, "").unwrap();
-    let mut unavailable = review(&parent, "invalid", "Never sent");
-    unavailable["model"] = json!("missing");
+    let mut unavailable = limited_task(&parent, "invalid", "Never sent");
+    unavailable["assignments"][0]["model"] = json!("missing");
     assert_eq!(call(&mut client, unavailable)["code"], "refused");
     assert!(!checking.exists());
-    write_frame(&mut client, &review(&parent, "first", "part 1")).unwrap();
+    write_frame(&mut client, &limited_task(&parent, "first", "part 1")).unwrap();
     wait_until("checking a first assignment", || {
         checking.exists() || dir.0.join("reviews").exists()
     });
@@ -1031,7 +1039,7 @@ fn hold_first_check(change: &str) {
     wait_until("the old account response", || dir.0.join("answered-account").exists());
     if change != "stop" {
         let reply = read_until(&mut client, |v| v.get("reply").is_some());
-        if change == "silent" && reply["reply"] == "review-accepted" {
+        if change == "silent" && reply["reply"] == "delegated" {
             wait_until("the live child to verify its own account", || {
                 dir.0.join("reviews").exists() || tasks(&mut peer, &parent)[0]["state"] != "working"
             });
@@ -1051,16 +1059,16 @@ fn hold_first_check(change: &str) {
 fn a_failed_account_check_leaves_first_use_to_the_matching_live_child_only() {
     for switched in [false, true] {
         let dir = TempDir::new();
-        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
         let mut drawer = handshake(&lever.surface);
         resume(&mut drawer, &parent);
         std::fs::write(dir.0.join("fail-account"), "").unwrap();
         if switched {
             std::fs::write(dir.0.join("workspace"), "other").unwrap();
         }
-        let receipt = call(&mut peer, review(&parent, "first", "Private review"));
-        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-        let task = review_ended(&mut drawer, &receipt);
+        let receipt = call(&mut peer, limited_task(&parent, "first", "Private review"));
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
+        let task = task_ended(&mut drawer, &receipt);
         if switched {
             assert_eq!(task["state"], "failed", "{task}");
             assert!(!dir.0.join("reviews").exists());

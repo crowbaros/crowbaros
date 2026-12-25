@@ -3,8 +3,8 @@
 
 use super::wait_until;
 use fulcrum_wire::protocol::crowbar_agent_v1::{
-    crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_op_v1, crowbar_agent_ops_v1,
-    crowbar_thread_socket_v1,
+    crowbar_agent_clipboard_read_v1, crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_op_v1,
+    crowbar_agent_ops_v1, crowbar_thread_socket_v1,
 };
 use fulcrum_wire::protocol::wayland::{wl_callback, wl_display, wl_registry};
 use fulcrum_wire::{ArgReader, ArgWriter, Connection, ConnectionError, DynamicNewId, Encode, NewId};
@@ -60,6 +60,7 @@ pub(crate) struct FakeFulcrumState {
     pub fill_new_thread_queues: bool,
     pub thread_socket_paths: HashMap<String, PathBuf>,
     pub window_owners: HashMap<String, String>,
+    pub shares: Option<HashSet<(String, String)>>,
     pub locked: bool,
     pub disconnect_thread: Option<String>,
     pub simulated_cgroups: Option<PathBuf>,
@@ -77,6 +78,14 @@ impl FakeFulcrumState {
     pub(crate) fn close_window(&mut self, id: &str) {
         self.windows.retain(|(w, _)| w.id != id);
         self.version += 1;
+    }
+
+    fn may_use(&self, thread: &str, target: &str) -> bool {
+        self.window_owners.get(target).is_some_and(|owner| owner == thread)
+            || self
+                .shares
+                .as_ref()
+                .is_none_or(|shares| shares.contains(&(thread.to_owned(), target.to_owned())))
     }
 
     pub(crate) fn windows_for(&self, thread_id: Option<&str>) -> Vec<FakeWindow> {
@@ -637,6 +646,17 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
                     | Request::Text { id, window_id, .. }
                     | Request::Click { id, window_id, .. } => {
                         let mut st = state.lock().unwrap();
+                        if !st.may_use(&thread_id, &window_id) {
+                            wl_send(
+                                &mut conn,
+                                id.0,
+                                crowbar_agent_op_v1::Event::Refused {
+                                    reason: crowbar_agent_op_v1::reason::NOT_SHARED,
+                                    message: "Not shared.".into(),
+                                },
+                            );
+                            continue;
+                        }
                         let stepped_in = st.step_in_after == Some(st.input.len());
                         st.input.push((thread_id.clone(), window_id));
                         let reply = if stepped_in {
@@ -648,6 +668,16 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
                             crowbar_agent_op_v1::Event::Done { drawn: 1 }
                         };
                         wl_send(&mut conn, id.0, reply);
+                    }
+                    Request::ReadClipboard { id, .. } if !state.lock().unwrap().may_use(&thread_id, "clipboard") => {
+                        wl_send(
+                            &mut conn,
+                            id.0,
+                            crowbar_agent_clipboard_read_v1::Event::Refused {
+                                reason: crowbar_agent_clipboard_read_v1::reason::NOT_SHARED,
+                                message: "Not shared.".into(),
+                            },
+                        );
                     }
                     _ => {}
                 }

@@ -88,12 +88,13 @@ the path and the grader. It says nothing about a Model's judgment.
 
 **Live reviewer.** Use an eligible, verified read-only reviewer. Establish
 a parent turn in the isolated project, record it and query
-`crowbar-agent reviewers THREAD`. Use the selected instance, Model and
+`crowbar-agent targets THREAD`. Use the selected instance, Model and
 effort exactly. If unavailable, record the blocked trial. The
 [Codex qualification](lever-codex-review-2026-12-13.md) is a starting
 point. Recheck eligibility during the run.
 
-Submit one `crowbar-agent review` with a stable key for that assignment.
+Submit one `crowbar-agent delegate` with a stable key for that assignment
+and a read-only `--access` that the target lists.
 Exit status zero means the assignment was saved. Follow `tasks` to a
 terminal outcome and read the child turn itself. The parent's copy can
 stop at 4,096 bytes. Match the assignment, child and answering turn.

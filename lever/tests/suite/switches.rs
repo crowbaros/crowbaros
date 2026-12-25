@@ -689,10 +689,11 @@ fn work_a_thread_hands_out_starts_with_its_switches_off() {
     let before = live_log_entries(&log).len();
     let receipt = ask_lever(
         &mut peer,
-        json!({"op":"review","thread":parent,"turn":2,"key":"look","instance":"claude-code","model":"quick","effort":"high","brief":"Read it"}),
+        json!({"op":"delegate","thread":parent,"turn":2,"key":"look","assignments":[
+            {"instance":"claude-code","model":"quick","effort":"high","brief":"Read it","access":"files-only"}]}),
     );
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     let record = resume(&mut peer, child);
     assert_eq!(task["task"]["state"], "done", "{task} {record}");
@@ -729,9 +730,10 @@ fn codex_runs_at_the_speed_the_switch_shows_whatever_its_own_settings_say() {
     assert_eq!(next(&mut peer, &thread, "Which speed?"), "priority");
     let receipt = ask_lever(
         &mut peer,
-        json!({"op":"review","thread":thread,"turn":2,"key":"look","instance":"fixture","model":"fixture","effort":"high","brief":"Read it"}),
+        json!({"op":"delegate","thread":thread,"turn":2,"key":"look","assignments":[
+            {"instance":"fixture","model":"fixture","effort":"high","brief":"Read it","access":"commands"}]}),
     );
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(std::fs::read_to_string(dir.0.join("review-tier")).unwrap(), "None");
     assert_eq!(offered(&mut peer, "fixture"), models);

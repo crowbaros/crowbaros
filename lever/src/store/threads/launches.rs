@@ -1,4 +1,6 @@
-use super::{CopyLaunch, LaunchRecord, NewThread, Store, ThreadProject, ThreadState, TurnOrigin, switches_column};
+use super::{
+    CopyLaunch, LaunchRecord, NewThread, SavedAccess, Store, ThreadProject, ThreadState, TurnOrigin, switches_column,
+};
 use crate::project::actions::CopySetup;
 use crate::project::{Folder, FolderFingerprint, ProjectError, SavedFolder};
 use crowbar_protocol::lever::{
@@ -187,7 +189,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT coalesce(l.folder_fingerprint,f.folder_fingerprint),l.receipt,t.project_id,
-                    coalesce(l.configured_access,0),l.project_baseline,
+                    coalesce(l.configured_access,0),
                     t.cwd=?2 AND t.project_state='chosen' AND (t.project_id IS NULL OR t.copy_id IS NOT NULL OR EXISTS(
                         SELECT 1 FROM project_folders f WHERE f.project=t.project_id
                         AND f.path=t.cwd AND same_folder(f.identity,l.folder_identity))),
@@ -202,21 +204,20 @@ impl Store {
                     Ok((
                         SavedFolder {
                             fingerprint: r.get(0)?,
-                            identity: r.get(8)?,
+                            identity: r.get(7)?,
                         },
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, bool>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, bool>(5)?,
-                        r.get::<_, Option<String>>(6)?,
-                        r.get::<_, bool>(7)?,
+                        r.get::<_, bool>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, bool>(6)?,
                     ))
                 },
             )
             .optional()
             .map_err(|e| format!("could not check the launch folder: {e}"))?;
-        let Some((saved, receipt, project, configured, baseline, current, copy, first)) = row else {
+        let Some((saved, receipt, project, configured, current, copy, first)) = row else {
             return Ok(None);
         };
         if !first && copy.is_none() {
@@ -231,7 +232,6 @@ impl Store {
                 saved,
                 access_matches: false,
                 configured_access: false,
-                project_baseline: None,
             }));
         };
         let launch: ThreadLaunch =
@@ -253,7 +253,6 @@ impl Store {
             saved,
             access_matches,
             configured_access: configured && access_matches,
-            project_baseline: baseline.filter(|_| access_matches),
         }))
     }
 
@@ -374,6 +373,8 @@ impl Store {
                 },
                 now,
             )?;
+            let configured = launch.configured_access.then_some(receipt.mode.as_str());
+            self.save_access(thread, &SavedAccess::begun(launch.project_baseline.or(configured)))?;
             let title_by = launch
                 .request
                 .title
@@ -394,8 +395,8 @@ impl Store {
             let json = serde_json::to_string(receipt).map_err(|_| "Could not record the launch receipt.")?;
             self.conn
                 .execute(
-                    "INSERT INTO thread_launches (thread,source,source_turn,folder_identity,folder_fingerprint,configured_access,project_baseline,receipt)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                    "INSERT INTO thread_launches (thread,source,source_turn,folder_identity,folder_fingerprint,configured_access,receipt)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7)",
                     params![
                         thread,
                         source,
@@ -403,7 +404,6 @@ impl Store {
                         folder.identity,
                         fingerprint.saved(),
                         launch.configured_access,
-                        launch.project_baseline,
                         json
                     ],
                 )

@@ -10,6 +10,7 @@ mod closing;
 mod compaction;
 mod coords;
 mod decode;
+mod delegate_access;
 mod delegation;
 mod discovery;
 mod dispatch;
@@ -29,6 +30,7 @@ mod notices;
 mod ops;
 mod own_act;
 mod projects;
+mod proposed;
 mod queue;
 mod record;
 mod record_parts;
@@ -329,8 +331,8 @@ mod tests {
                 ('parent',1,'Parent message','done',{now}), ('child',1,'Message','working',{now});
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
                 VALUES ('group','parent',1,'caller','hash',{now});
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-                VALUES ('task','group',0,'instance','model','/','read-only','working',{now},NULL,'child',1);"
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+                VALUES ('task','group',0,'instance','model','/','read-only','commands','working',{now},NULL,'child',1);"
         ))
         .unwrap();
         drop(db);
@@ -464,8 +466,8 @@ mod tests {
                 VALUES ('sub','child',1,'session','Helper','working',{now},1);
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
                 VALUES ('group','parent',1,'caller','hash',{now});
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-                VALUES ('task','group',0,'instance','model','/','read-only','working',{now},NULL,'child',1);"
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+                VALUES ('task','group',0,'instance','model','/','read-only','commands','working',{now},NULL,'child',1);"
         ))
         .unwrap();
         drop(db);
@@ -894,7 +896,7 @@ impl Service {
         for (side, parent) in service.store.attached_sides().unwrap_or_default() {
             service.turns.remember_side(&side, Some(&parent));
         }
-        for child in service.store.attached_work().unwrap_or_default() {
+        for child in service.store.attached_delegates().unwrap_or_default() {
             let assignment = service.store.task_for_child(&child).ok().flatten();
             service.turns.remember_parent(&child, assignment.as_ref());
         }
@@ -1375,71 +1377,11 @@ impl Service {
         self.instances.project_revision()
     }
 
-    fn review_settings_current(&self, revision: u64) -> bool {
-        self.instances.review_settings_current(revision)
-    }
-
-    fn desktop_workspace_available(&self) -> bool {
-        self.cgroups.is_enabled() && self.fulcrum.is_configured()
-    }
-
-    fn desktop_slot(&self, child: &str) -> Option<&slots::DesktopAssignment> {
-        self.harnesses.desktop_slot(child)
-    }
-
-    fn watched_workspace(&self, child: &str) -> bool {
-        self.waits.has_thread_watcher(child)
-    }
-
-    fn desktop_workspace_live(&self, child: &str) -> bool {
-        let Some(scope) = self.desktop_slot(child) else {
-            return false;
-        };
-        let record = self.recorded();
-        self.harnesses.desktop_slot_ready(child)
-            && self.turns.working_turn(child).is_some_and(|turn| {
-                !turn.from_person
-                    && turn.turn == scope.turn
-                    && turn.stop_asked.is_none()
-                    && !turn.unsaved
-                    && (!matches!(turn.dispatch, turns::TurnDispatch::PromptInFlight { .. })
-                        || self.watched_workspace(child))
-            })
-            && self
-                .cgroups
-                .thread_dir(child)
-                .and_then(|dir| crate::actions::DesktopWorkspace::at(&scope.socket, &dir))
-                == Some(scope.workspace)
-            && self.fulcrum.thread_socket_path(child).as_ref() == Some(&scope.socket)
-            && self.review_settings_current(scope.revision)
-            && !record.being_deleted(child)
-            && !record.stop_pending(Some(child))
-            && !record.being_deleted(&scope.parent)
-            && !record.stop_pending(Some(&scope.parent))
-            && record
-                .desktop_assignment(child)
-                .is_ok_and(|current| current.is_some_and(|(parent, turn)| parent == scope.parent && turn == scope.turn))
-    }
-
-    fn active_desktop_tasks(&self) -> impl Iterator<Item = (&String, u64)> {
-        self.turns
-            .working_turns()
-            .filter(|(child, active)| {
-                active.stop_asked.is_none()
-                    && matches!(active.dispatch, turns::TurnDispatch::PromptInFlight { .. })
-                    && self.desktop_slot(child).is_some_and(|scope| scope.turn == active.turn)
-            })
-            .map(|(child, active)| (child, active.turn))
+    fn project_settings_current(&self, revision: u64) -> bool {
+        self.instances.project_settings_current(revision)
     }
 
     fn operation_socket(&mut self, thread: &str, timeout: Duration) -> Option<Result<PathBuf, String>> {
-        if let Some(scope) = self.desktop_slot(thread) {
-            return Some(if self.desktop_workspace_live(thread) {
-                Ok(scope.socket.clone())
-            } else {
-                Err("The desktop task no longer has its workspace.".into())
-            });
-        }
         self.fulcrum.ensure_thread_socket(thread, timeout)
     }
 
@@ -1719,9 +1661,9 @@ impl Service {
             && !(runs_code(&act.kind, &act.title) && shares.pictures().shown_by(&call.thread, act.turn))
     }
 
-    /// The only folder a review's harness sees, while it runs and after.
-    fn review_sees_only(&self, thread: &str) -> Option<PathBuf> {
-        let (instance, folder) = match self.harnesses.review_folder(thread) {
+    /// The only folder a limited session's harness sees, while it runs and after.
+    fn limited_sees_only(&self, thread: &str) -> Option<PathBuf> {
+        let (instance, folder) = match self.harnesses.limited_folder(thread) {
             Some((instance, folder)) => (instance.to_owned(), folder.to_owned()),
             None => {
                 let (_, instance) = self.recorded().read_only_thread(thread).ok()??;
@@ -1731,7 +1673,7 @@ impl Service {
         self.instances
             .settings()
             .instance(&instance)
-            .is_some_and(|instance| crate::factory::review_sees_only_its_folder(instance.kind))
+            .is_some_and(|instance| crate::factory::limited_sees_only_its_folder(instance.kind))
             .then(|| folder.into())
     }
 
@@ -1746,7 +1688,7 @@ impl Service {
         Sight {
             refused,
             folder: self.recorded().meta(thread).ok().flatten().map(|meta| meta.cwd.into()),
-            only_beneath: self.review_sees_only(thread),
+            only_beneath: self.limited_sees_only(thread),
             shown_a_share: self.turns.shares().pictures().shown_by(thread, turn),
         }
     }

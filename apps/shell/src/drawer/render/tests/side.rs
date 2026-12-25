@@ -1,4 +1,4 @@
-use super::{click_drawer_control, review_drawer};
+use super::{child_drawer, click_drawer_control};
 use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
 use crate::drawer::AgentSurface;
 use gpui::{Entity, Focusable, MouseButton, TestAppContext, VisualTestContext, px, size};
@@ -17,7 +17,7 @@ fn setup(cx: &mut TestAppContext, side: bool) -> Entity<crate::model::Model> {
 fn setup_with(cx: &mut TestAppContext, side: bool, record: Value) -> Entity<crate::model::Model> {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     model.update(cx, |m, _| {
         let mut source = parent();
         source["reply"] = json!("resumed");
@@ -43,7 +43,7 @@ fn setup_with(cx: &mut TestAppContext, side: bool, record: Value) -> Entity<crat
                     "side":{"thread":"parent","turn":1,"independent":false,"context":"handoff"},
                     "instance":"work","model":"example","effort":"high","mode":"read-only+never",
                     "turns":[{"turn":1,"message":"Which week?","answer":"The first week of May.","state":"working"}]}),
-                json!({"reply":"review-parent","thread":"parent","parent":record}),
+                json!({"reply":"task-parent","thread":"parent","parent":record}),
             ] {
                 m.agent.handle_event(parse_agent_event(&frame).unwrap());
             }
@@ -385,7 +385,7 @@ fn a_quote_from_the_parent_beside_side_names_the_parent_thread_and_its_message(c
 
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let parent = json!({"thread":"t-9a","title":"Plan","cwd":"/work","working":false,
         "instance":"work","model":"example","effort":"high",
         "turns":[{"turn":1,"message":"Check dates","answer":"Our meeting is on Monday.","state":"done",
@@ -405,7 +405,7 @@ fn a_quote_from_the_parent_beside_side_names_the_parent_thread_and_its_message(c
                 "side":{"thread":"t-9a","turn":1,"independent":false,"context":"handoff"},
                 "instance":"work","model":"example","effort":"high","mode":"read-only+never",
                 "turns":[{"turn":1,"message":"Which week?","answer":"May.","state":"working"}]}),
-            json!({"reply":"review-parent","thread":"t-9a","parent":parent}),
+            json!({"reply":"task-parent","thread":"t-9a","parent":parent}),
         ] {
             m.agent.handle_event(parse_agent_event(&frame).unwrap());
         }

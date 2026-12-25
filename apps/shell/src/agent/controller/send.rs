@@ -442,7 +442,7 @@ impl AgentController {
                 .map(|draft| (id.to_owned(), draft.task.clone()))
         });
         if let Some((_, task)) = &recheck
-            && let Some(reason) = review::RecheckState::for_task(&self.state, task).blocker()
+            && let Some(reason) = child::RecheckState::for_task(&self.state, task).blocker()
         {
             return self.refuse(reason.into(), effects);
         }
@@ -651,7 +651,7 @@ impl AgentController {
         let send_delegate = staged_delegate
             .as_ref()
             .map(|r| crowbar_protocol::lever::SendDelegate::Exact {
-                tools: r.tools,
+                access: r.access,
                 instance: r.instance.clone(),
                 model: r.model.clone(),
                 effort: r.effort.clone(),

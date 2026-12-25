@@ -16,6 +16,8 @@ use crate::harness::{
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
 use access::Access;
+#[cfg(test)]
+pub(crate) use access::opened_mode;
 use crowbar_protocol::lever::{CODEX_HOME_ENV, StartFailure};
 pub(crate) use discovery::discoverer;
 use extras::{Ability, Control, Extras, SettingsChange};
@@ -48,9 +50,9 @@ const SCRUB: &[&str] = &[
     mcp::ENV_MCP_META_SESSION_KEY,
 ];
 
-fn args(config: &HarnessConfig, review: bool) -> Vec<String> {
+fn args(config: &HarnessConfig, limited: bool) -> Vec<String> {
     let mut args = config.args.clone();
-    if review {
+    if limited {
         review::restrict(&mut args);
     }
     args.extend(["app-server".into(), "--stdio".into()]);
@@ -82,7 +84,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
             env.push(("WAYLAND_DISPLAY".into(), display.to_string_lossy().into_owned()));
         }
     }
-    let cmd = config.command(&args(config, options.review.is_some()), &env, SCRUB);
+    let cmd = config.command(&args(config, options.limited.is_some()), &env, SCRUB);
     let mut process = HarnessProcess::launch(&config.name, cmd, options.cgroup_dir.as_deref())?;
     process.require_json();
     process.queue_line(&initialize());
@@ -92,13 +94,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
         unsaved: options.unsaved,
         protocol: Protocol {
             background_compaction: options.background_compaction,
-            review: options.review.map(|session| {
-                if options.desktop_assignment {
-                    review::Review::desktop(session)
-                } else {
-                    review::Review::new(session)
-                }
-            }),
+            limited: options.limited.map(review::Limited::new),
             instance: config.id.clone(),
             store,
             account: options.session_continuation_key,
@@ -118,7 +114,7 @@ struct Codex {
 #[derive(Default)]
 struct Protocol {
     background_compaction: Option<bool>,
-    review: Option<review::Review>,
+    limited: Option<review::Limited>,
     bridge_start: review::BridgeStart,
     checked_prompt: Option<(String, PromptCheck)>,
     launch: Option<LaunchSession>,
@@ -217,7 +213,7 @@ enum DiscardPhase {
 
 struct ForkDiscard {
     phase: DiscardPhase,
-    message: String,
+    message: Failure,
     after: AfterDiscard,
     deadline: Instant,
 }
@@ -316,8 +312,8 @@ enum Pending {
     ForkTurns,
     ForkGoal(Box<Value>),
     Open,
-    ReviewFeatures(Box<Value>),
-    ReviewTools(Box<Value>),
+    LimitedFeatures(Box<Value>),
+    LimitedTools(Box<Value>),
     History,
     Turn(u64),
     Instructions(Box<Value>),
@@ -342,7 +338,6 @@ enum Work {
     Send {
         message: String,
         input: Value,
-        require_review_access: bool,
     },
     History,
 }
@@ -380,6 +375,7 @@ impl Protocol {
                 .collect(),
             default_model: self.models.iter().find(|m| m.is_default).map(|m| m.id.clone()),
             modes: self.access.as_ref().map_or_else(Vec::new, Access::modes),
+            forbidden: self.access.as_ref().map_or_else(Vec::new, Access::forbidden),
         }
     }
 
@@ -478,8 +474,8 @@ impl Protocol {
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
                     | Pending::Instructions(_)
-                    | Pending::ReviewFeatures(_)
-                    | Pending::ReviewTools(_)
+                    | Pending::LimitedFeatures(_)
+                    | Pending::LimitedTools(_)
             )
         });
     }
@@ -501,8 +497,8 @@ impl Protocol {
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
                     | Pending::Instructions(_)
-                    | Pending::ReviewFeatures(_)
-                    | Pending::ReviewTools(_)
+                    | Pending::LimitedFeatures(_)
+                    | Pending::LimitedTools(_)
             )
         });
     }
@@ -519,9 +515,9 @@ impl Protocol {
         let _ = self.take_discard();
     }
 
-    fn fail(&mut self, message: &str) {
+    fn fail(&mut self, failure: impl Into<Failure>) {
         let thread_id = self.thread.clone();
-        let message = message.to_string();
+        let failure = failure.into();
         self.loading = None;
         self.fork = None;
         self.fork_candidate = None;
@@ -530,24 +526,27 @@ impl Protocol {
         let event = match self.work.take() {
             Some(Work::Probe(cwd)) => Event::ModelsProbed {
                 cwd,
-                result: Err(message),
+                result: Err(failure.message),
             },
             Some(Work::Effort(target)) => Event::EffortsProbed {
                 target,
-                result: Err(message),
+                result: Err(failure.message),
             },
             Some(Work::Open { turn, .. } | Work::CheckPrompt(PromptCheck { turn, .. })) => {
                 self.launch = None;
                 Event::SessionFailed {
                     thread_id,
                     turn,
-                    failure: message.into(),
+                    failure,
                     no_models: false,
                 }
             }
-            Some(Work::History) => Event::HistoryLoadFailed { thread_id, message },
+            Some(Work::History) => Event::HistoryLoadFailed {
+                thread_id,
+                message: failure.message,
+            },
             Some(Work::Send { .. }) | None => {
-                self.finish(TurnOutcome::Failed(message.into()));
+                self.finish(TurnOutcome::Failed(failure));
                 return;
             }
         };
@@ -582,7 +581,7 @@ impl Protocol {
         if !self.extras.lose(ability) || self.thread.is_empty() {
             return;
         }
-        if self.review.is_none() {
+        if self.limited.is_none() {
             self.events.push(self.extras.commands(Some(&self.thread)));
         }
         if ability == Ability::Fast {
@@ -616,11 +615,11 @@ impl Protocol {
     }
 }
 
-fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, Failure> {
     value[key]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("Codex omitted {key}."))
+        .ok_or_else(|| format!("Codex omitted {key}.").into())
 }
 
 fn input(context: Option<&str>, attachments: PromptAttachments<'_>, message: &str) -> Value {
@@ -658,7 +657,7 @@ impl Harness for Codex {
             if self.protocol.discarding_fork.is_some() {
                 self.finish_fork_discard(DiscardEnd::Exited);
                 self.push_exited();
-            } else if self.protocol.review.is_some() && !self.protocol.initialized {
+            } else if self.protocol.limited.is_some() && !self.protocol.initialized {
                 self.push_exited();
             }
             return false;
@@ -698,9 +697,9 @@ impl Harness for Codex {
         } else if self.protocol.discard_timed_out() {
             self.finish_fork_discard(DiscardEnd::TimedOut);
         } else if self.protocol.bridge_start.timed_out()
-            && let Some(review) = &self.protocol.review
+            && let Some(limited) = &self.protocol.limited
         {
-            let failure = review.tools_failure();
+            let failure = limited.tools_failure();
             self.protocol.fail(failure);
         }
         if !matches!(self.protocol.events.last(), Some(Event::Exited)) && self.protocol.background_archive_timed_out() {
@@ -832,6 +831,7 @@ impl Harness for Codex {
             mode.into()
         };
         self.protocol.launch = launch;
+        self.protocol.checked_prompt = None;
     }
     fn prepare_prompt_access(&mut self, check: PromptCheck) -> std::task::Poll<()> {
         self.protocol.checked_prompt = None;
@@ -992,9 +992,9 @@ impl Harness for Codex {
                 self.protocol.fork = None;
                 if discard.after == AfterDiscard::StopForAccess {
                     self.protocol.deferred_archive = Some(session_id.to_string());
-                    self.stop_for_access(&discard.message);
+                    self.stop_for_access(discard.message);
                 } else {
-                    self.protocol.fail(&discard.message);
+                    self.protocol.fail(discard.message);
                     if self.can_start_background_archive() {
                         let request_id = self.queue_fork_archive(session_id, Some(Pending::BackgroundDiscard));
                         self.protocol
@@ -1189,13 +1189,12 @@ impl Harness for Codex {
         p.work = Some(Work::Send {
             message: text.into(),
             input: input(context, attachments, text),
-            require_review_access: checked.as_ref().is_some_and(|(_, check)| check.require_review_access),
         });
         if (p.launch.is_some() || checked.is_some()) && !matches {
             p.fail("The checked session changed before sending.");
-        } else if p.review.is_some() || matches {
+        } else if p.limited.is_some() || matches {
             if let Err(message) = self.submit() {
-                self.protocol.fail(&message);
+                self.protocol.fail(message);
             }
         } else {
             self.config();
@@ -1227,7 +1226,7 @@ impl Harness for Codex {
             return;
         };
         let mut blocks = input(context, attachments, text);
-        if self.protocol.review.is_none() {
+        if self.protocol.limited.is_none() {
             self.protocol.extras.add_skills(text, &mut blocks);
         }
         self.call(
@@ -1280,25 +1279,34 @@ impl Harness for Codex {
     }
     fn set_session_mode(&mut self, tid: &str, turn: Option<u64>, _: &str, mode: &str) {
         let p = &mut self.protocol;
+        if turn.is_some() {
+            mode.clone_into(&mut p.mode);
+            p.events.push(Event::ModeSet {
+                thread_id: tid.into(),
+                turn,
+            });
+            return;
+        }
+        let requested = format!("choose:{mode}");
         let selected = p
             .access
             .as_ref()
-            .ok_or_else(|| "Codex access is unknown.".to_string())
-            .and_then(|a| a.select(&format!("choose:{mode}"), &p.cwd));
+            .ok_or_else(|| "Codex access is unknown.".into())
+            .and_then(|a| a.select(&requested, &p.cwd));
         match selected {
             Ok(a) => {
                 p.mode = a.id();
-                p.requested = format!("choose:{mode}");
+                p.requested = requested;
                 p.access = Some(a);
                 p.events.push(Event::ModeSet {
                     thread_id: tid.into(),
                     turn,
                 });
             }
-            Err(message) => p.events.push(Event::ModeSetFailed {
+            Err(failure) => p.events.push(Event::ModeSetFailed {
                 thread_id: tid.into(),
                 turn,
-                message,
+                message: failure.message,
             }),
         }
     }

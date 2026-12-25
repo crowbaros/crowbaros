@@ -4,7 +4,7 @@
 //! or `waiting` state.
 
 use super::wire::unix_now;
-use crate::store::{GroupStop, ReviewReturn, Store, SubagentRecord, ThreadRecord, ThreadSummary};
+use crate::store::{GroupStop, Store, SubagentRecord, TaskReturn, ThreadRecord, ThreadSummary};
 use crowbar_protocol::lever::{RequestState, SubagentState, TaskChild, ThreadState, TurnState};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -40,7 +40,7 @@ struct RequestEnd {
 pub(super) enum PendingStop {
     AllQueues,
     Queue(String),
-    Review(TaskChild),
+    Delegate(TaskChild),
     Group(GroupStop),
     Waits(Option<String>),
     NewWaits(Option<String>),
@@ -57,7 +57,7 @@ impl PendingStop {
         match self {
             Self::AllQueues => true,
             Self::Queue(thread) => thread == id,
-            Self::Review(child) => child.thread == id,
+            Self::Delegate(child) => child.thread == id,
             Self::Group(stop) => stop.children.iter().any(|child| child.thread == id),
             Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),
             Self::Tasks { thread, children, .. } => {
@@ -78,7 +78,7 @@ pub(super) struct WriteBehindJournal {
     unsaved_request_ends: Vec<RequestEnd>,
     task_endings: BTreeSet<(String, u64)>,
     retry_tasks: bool,
-    returns: Vec<(ReviewReturn, Option<Instant>)>,
+    returns: Vec<(TaskReturn, Option<Instant>)>,
     announced_returns: HashSet<(String, String)>,
     changed_groups: HashSet<(String, String)>,
     retry_return_updates: bool,
@@ -116,7 +116,7 @@ impl WriteBehindJournal {
             .min()
     }
 
-    pub(super) fn keep_return(&mut self, target: ReviewReturn, retry: bool) {
+    pub(super) fn keep_return(&mut self, target: TaskReturn, retry: bool) {
         if self.group_stop_pending(&target.group) {
             return;
         }
@@ -142,7 +142,7 @@ impl WriteBehindJournal {
         }
     }
 
-    pub(super) fn take_returns(&mut self) -> Vec<ReviewReturn> {
+    pub(super) fn take_returns(&mut self) -> Vec<TaskReturn> {
         let now = Instant::now();
         self.returns
             .extract_if(.., |(_, at)| at.is_none_or(|t| t <= now))

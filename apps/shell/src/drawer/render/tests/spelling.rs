@@ -20,7 +20,7 @@ fn setup(cx: &mut TestAppContext) -> async_channel::Sender<Option<crowbar_protoc
 }
 
 fn drawer(cx: &mut TestAppContext) -> (Entity<AgentSurface>, &mut VisualTestContext) {
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 480., false, cx));
     win.simulate_resize(size(px(480.), px(800.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
@@ -207,7 +207,7 @@ fn shell_search_project_and_path_fields_never_request_spelling(cx: &mut TestAppC
 #[gpui::test]
 fn spelling_exceptions_stay_with_a_custom_answer_during_a_rename(cx: &mut TestAppContext) {
     let _updates = setup(cx);
-    let (view, win) = super::waiting_review_window(cx);
+    let (view, win) = super::waiting_child_window(cx);
     win.simulate_resize(size(px(1580.), px(825.)));
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     win.run_until_parked();

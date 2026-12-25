@@ -109,6 +109,7 @@ impl Store {
         &self,
         target: &ChangeTarget,
         result: &Comparison,
+        compared_at: i64,
     ) -> Result<ChangeSummary, ProjectError> {
         let files: Vec<_> = result.files.iter().map(|(file, _)| file).collect();
         let mut summary = ChangeSummary {
@@ -120,9 +121,16 @@ impl Store {
             .map_err(|_| ProjectError::Storage("Could not encode file changes.".into()))?;
         let tx = self.conn.unchecked_transaction()?;
         if tx.execute(
-            "UPDATE turn_changes SET files=?1, file_count=?2, incomplete=?3
+            "UPDATE turn_changes SET files=?1, file_count=?2, incomplete=?3, compared_at=?6
                        WHERE turn_id=?4 AND project=?5 AND files IS NULL",
-            params![encoded, summary.files, summary.incomplete, target.id, target.project],
+            params![
+                encoded,
+                summary.files,
+                summary.incomplete,
+                target.id,
+                target.project,
+                compared_at
+            ],
         )? != 1
         {
             return Err(ProjectError::Storage("Missing or settled file comparison.".into()));

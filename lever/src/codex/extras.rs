@@ -52,7 +52,7 @@ impl Ability {
 
     pub(super) fn missing(self) -> String {
         if self == Self::ReadOnlyChecks {
-            return crate::harness::review_failure::VERSION.into();
+            return crate::harness::task_failure::VERSION.into();
         }
         let what = match self {
             Self::Skills => "listing skills",

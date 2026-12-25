@@ -90,7 +90,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::MoveToProject(_)
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
-        | ClientRequest::ReviewTargets { .. }
+        | ClientRequest::DelegateTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetFreeModels { .. }
         | ClientRequest::SetModel { .. }
@@ -115,10 +115,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetInstanceSecret { .. }
         | ClientRequest::RemoveInstanceSecret { .. }
         | ClientRequest::SetNewThread { .. }
-        | ClientRequest::Review(_)
-        | ClientRequest::Research(_)
-        | ClientRequest::Desktop(_)
-        | ClientRequest::Work(_)
+        | ClientRequest::Delegate(_)
         | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::SetDelegation { .. }
@@ -148,8 +145,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::OpenRequest { .. }
         | ClientRequest::SideParent { .. }
         | ClientRequest::AskSide(_)
-        | ClientRequest::ReviewParent { .. }
-        | ClientRequest::ReviewEvidence { .. }
+        | ClientRequest::TaskParent { .. }
+        | ClientRequest::TaskEvidence { .. }
         | ClientRequest::Recheck { .. } => SURFACE,
         ClientRequest::McpListTools { .. } | ClientRequest::McpCall { .. } => TOOL,
     }
@@ -225,7 +222,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             parent: "source".into(),
         },
         ClientRequest::SideParent { thread: thread() },
-        ClientRequest::ReviewParent { thread: thread() },
+        ClientRequest::TaskParent { thread: thread() },
         ClientRequest::RecoverTasks(crowbar_protocol::lever::RecoverTasks {
             thread: thread(),
             group: "group".into(),
@@ -236,7 +233,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             task: "assigned".into(),
         },
-        ClientRequest::ReviewEvidence { thread: thread() },
+        ClientRequest::TaskEvidence { thread: thread() },
         ClientRequest::Recheck {
             thread: thread(),
             task: "assigned".into(),
@@ -511,64 +508,35 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             project: Some("absent".into()),
             ..Default::default()
         }),
-        ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
-            tools: None,
+        ClientRequest::Delegate(crowbar_protocol::lever::DelegateRequest {
             thread: thread(),
             turn: 1,
             key: "key".into(),
-            instance: "work".into(),
-            model: "chosen".into(),
-            effort: "high".into(),
-            brief: "Check.".into(),
-            done_when: Some("Report missing tests.".into()),
-            stop_when: None,
+            purpose: None,
+            messages: false,
+            earlier_turns: false,
+            report: crowbar_protocol::lever::TaskReport::Each,
+            assignments: vec![crowbar_protocol::lever::Assignment {
+                instance: "work".into(),
+                model: "chosen".into(),
+                effort: "high".into(),
+                purpose: None,
+                brief: "Fix the count.".into(),
+                access: Some(crowbar_protocol::lever::DelegateAccess::Parent),
+                continue_child: None,
+                context: None,
+                files: vec!["src/a.rs".into()],
+                done_when: None,
+                stop_when: None,
+            }],
         }),
-        ClientRequest::Desktop(crowbar_protocol::lever::ReviewRequest {
-            tools: None,
-            thread: thread(),
-            turn: 1,
-            key: "workspace".into(),
-            instance: "work".into(),
-            model: "chosen".into(),
-            effort: "high".into(),
-            brief: "Open Calculator.".into(),
-            done_when: None,
-            stop_when: Some("Stop when someone takes over.".into()),
-        }),
-        ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
-            tools: None,
-            thread: thread(),
-            turn: 1,
-            key: "key".into(),
-            instance: "work".into(),
-            model: "chosen".into(),
-            effort: "high".into(),
-            brief: "Check.".into(),
-            done_when: None,
-            stop_when: Some("Stop at a missing file.".into()),
-            context: Some("Example context".into()),
-            reuse_child: None,
-        }),
-        ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
-            thread: thread(),
-            turn: 1,
-            key: "key".into(),
-            instance: "work".into(),
-            model: "chosen".into(),
-            effort: "high".into(),
-            brief: "Fix the count.".into(),
-            done_when: Some("The test passes.".into()),
-            stop_when: None,
-            reuse_child: Some("t-51c79fa368ab".into()),
-            files: vec!["src/a.rs".into()],
-        }),
-        ClientRequest::ReviewTargets {
+        ClientRequest::DelegateTargets {
             thread: Some(thread()),
             cwd: None,
+            in_copy: false,
             parent_instance: None,
             parent_mode: None,
             instance: None,
-            work: true,
         },
         ClientRequest::Models {
             instance: None,

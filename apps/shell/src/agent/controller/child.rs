@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState, FocusTarget};
-use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
-use crowbar_protocol::lever::{RecoverTasks, RecoveryAction, ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary};
+use crate::agent::types::{ActState, AgentCommand, AgentEvent, ResumedThread};
+use crowbar_protocol::lever::{
+    DelegateEvidence, EvidenceSource, EvidenceTurn, OverlapEvidence, RecoverTasks, RecoveryAction, TaskSummary,
+};
+use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,13 +28,13 @@ impl RecheckState {
     pub(crate) fn blocker(self) -> Option<&'static str> {
         match self {
             Self::Ready => None,
-            Self::Busy => Some("Wait for this reviewer to finish, then send the recheck again."),
+            Self::Busy => Some("Wait for this thread to finish, then send the recheck again."),
             Self::Unavailable => Some("This assignment is no longer available."),
         }
     }
 }
 
-pub(crate) fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Option<&'static str> {
+pub(crate) fn changed(source: &EvidenceSource, evidence: &DelegateEvidence) -> Option<&'static str> {
     if revision_changed(source, evidence) {
         Some("Revision changed")
     } else {
@@ -39,11 +42,11 @@ pub(crate) fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Optio
     }
 }
 
-pub(crate) fn revision_changed(source: &ReviewSource, evidence: &ReviewEvidence) -> bool {
+pub(crate) fn revision_changed(source: &EvidenceSource, evidence: &DelegateEvidence) -> bool {
     source.revision.is_some() && evidence.revision.is_some() && source.revision != evidence.revision
 }
 
-pub(crate) fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
+pub(crate) fn metadata_change(source: &EvidenceSource) -> Option<&'static str> {
     if source.folder_changed == Some(true) && source.settings_changed == Some(true) {
         Some("Files and settings changed")
     } else if source.folder_changed == Some(true) {
@@ -55,12 +58,12 @@ pub(crate) fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
+pub(crate) fn recheck_target(record: &DelegateEvidence) -> &EvidenceTurn {
     let assigned = &record.assigned;
     let Some(latest) = record.latest.as_ref().filter(|turn| turn.answer_bytes > 0) else {
         return assigned;
     };
-    let differs = |turn: &ReviewTurn| {
+    let differs = |turn: &EvidenceTurn| {
         turn.source
             .as_ref()
             .is_some_and(|source| changed(source, record).is_some())
@@ -72,10 +75,10 @@ pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
     }
 }
 
-pub(super) fn recheck_message(state: &AgentState, target: &ReviewTurn) -> String {
+pub(super) fn recheck_message(state: &AgentState, target: &EvidenceTurn) -> String {
     let turn = target.turn;
     if target.answer_bytes == 0 {
-        return format!("Review the assignment from turn {turn} against the current files. What did you find?");
+        return format!("Check the assignment from turn {turn} against the current files. What did you find?");
     }
     let finding = state
         .turns()
@@ -96,20 +99,20 @@ enum ParentRequest {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Review {
+pub(super) struct OpenChild {
     pub(super) promotion: Option<String>,
     pub(super) repeat: Option<RecoverTasks>,
     pub(super) recovering: Option<RecoverTasks>,
     waiting: Option<ParentRequest>,
     parent: Option<Arc<AgentState>>,
-    pub(super) evidence: Option<Arc<ReviewEvidence>>,
+    pub(super) evidence: Option<Arc<DelegateEvidence>>,
     pub(super) details: bool,
     pub(super) checking: bool,
     in_flight: Option<String>,
     again: bool,
 }
 
-impl Review {
+impl OpenChild {
     pub(super) fn can_recover(&self, state: &AgentState, request: &RecoverTasks) -> bool {
         if !state.connected()
             || state.is_busy()
@@ -205,7 +208,7 @@ impl Review {
             return;
         }
         self.in_flight = Some(thread.to_owned());
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewEvidence {
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::TaskEvidence {
             thread: thread.to_owned(),
         }));
     }
@@ -228,7 +231,7 @@ impl Review {
                 child: child.thread.clone(),
                 parent: link.thread.clone(),
             });
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::TaskParent {
                 thread: child.thread.clone(),
             }));
             if !child.working {
@@ -315,7 +318,7 @@ impl Review {
                 self.again = false;
                 return true;
             }
-            AgentEvent::ReviewEvidence { thread, evidence } => {
+            AgentEvent::TaskEvidence { thread, evidence } => {
                 if self.in_flight.as_deref() != Some(thread) {
                     return false;
                 }
@@ -338,7 +341,7 @@ impl Review {
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
                 return true;
             }
-            AgentEvent::ReviewParent { thread, parent } => return self.receive(state, thread, parent.as_deref()),
+            AgentEvent::TaskParent { thread, parent } => return self.receive(state, thread, parent.as_deref()),
             AgentEvent::Connected { resumed: None, .. } if let Some(side) = state.side_draft() => {
                 self.open_side(&side.thread, effects);
             }
@@ -368,7 +371,7 @@ impl Review {
 fn assigned_task<'a>(
     parent: Option<&'a AgentState>,
     state: &AgentState,
-    evidence: &ReviewEvidence,
+    evidence: &DelegateEvidence,
 ) -> Option<&'a TaskSummary> {
     assignment(parent, state, evidence.assigned.turn).filter(|task| task.id == evidence.task)
 }
@@ -376,6 +379,41 @@ fn assigned_task<'a>(
 /// The assignment a turn of the thread in front works on, from its parent's
 /// record.
 pub(super) fn assignment<'a>(parent: Option<&'a AgentState>, state: &AgentState, turn: u64) -> Option<&'a TaskSummary> {
+    task_in_front(parent, state).filter(|task| task.child.as_ref().is_some_and(|child| child.turn == turn))
+}
+
+pub(super) fn may_have_evidence(parent: Option<&AgentState>, state: &AgentState) -> bool {
+    state.task_parent().is_some_and(|link| {
+        link.access.limited()
+            || !link.independent
+                && !task_in_front(parent, state).is_some_and(reported_a_change)
+                && !edited_since_assigned(state)
+    })
+}
+
+fn reported_a_change(task: &TaskSummary) -> bool {
+    let in_folder =
+        |files: &[String], count: u32| count as usize > files.len() || files.iter().any(|file| !file.starts_with('/'));
+    task.changes
+        .as_ref()
+        .is_some_and(|changes| in_folder(&changes.reported, changes.reported_count))
+        || task
+            .overlaps
+            .iter()
+            .any(|overlap| overlap.evidence == OverlapEvidence::Reported && in_folder(&overlap.files, overlap.count))
+}
+
+fn edited_since_assigned(state: &AgentState) -> bool {
+    let turns = state.turns();
+    let assigned = turns.iter().rposition(|turn| state.is_assignment(turn)).unwrap_or(0);
+    let folder = state.cwd().map(Path::new);
+    turns[assigned..]
+        .iter()
+        .flat_map(|turn| &turn.acts)
+        .any(|act| act.state == ActState::Done && act.may_have_edited(folder))
+}
+
+fn task_in_front<'a>(parent: Option<&'a AgentState>, state: &AgentState) -> Option<&'a TaskSummary> {
     let link = state.task_parent()?;
     let parent = parent.filter(|p| p.thread() == Some(&link.thread))?;
     let tasks = parent
@@ -387,8 +425,6 @@ pub(super) fn assignment<'a>(parent: Option<&'a AgentState>, state: &AgentState,
         t.id == link.task
             && t.group == link.group
             && t.turn == link.turn
-            && t.child
-                .as_ref()
-                .is_some_and(|c| c.turn == turn && state.thread() == Some(&c.thread))
+            && t.child.as_ref().is_some_and(|c| state.thread() == Some(&c.thread))
     })
 }

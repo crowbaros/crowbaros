@@ -20,7 +20,7 @@ pub(super) fn open_side(store: &Store, turn: u64) {
         child: "aside",
         parent_turn: turn,
         title: "Side question",
-        folder: &ReviewFolder {
+        folder: &CheckedFolder {
             cwd: "/tmp".into(),
             identity: "folder".into(),
         },
@@ -136,7 +136,7 @@ fn a_side_in_a_project_stays_out_of_automatic_discovery_and_outlives_its_parent(
     assert_eq!(count, 1);
     assert_eq!(page[0].id, "parent");
     assert!(store.agent_history_page("parent", &[], 1, 1).unwrap().0.is_empty());
-    assert!(store.promote_side("aside", "parent", "ask-first").unwrap());
+    assert!(store.promote_side("aside", "parent", "ask-first", &[]).unwrap());
     assert!(store.attached_children("parent", None).unwrap().is_empty());
     assert!(store.agent_history_access("parent", "aside").unwrap().is_some());
     assert_eq!(store.agent_history_page("parent", &[], 0, 1).unwrap().1, 2);
@@ -240,7 +240,7 @@ fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
     for _ in 0..2 {
         let store = Store::open(&path, 14).unwrap();
         assert!(store.side_origin("aside").unwrap().unwrap().read_only);
-        assert!(store.review_session("aside", "claude-code").unwrap().is_some());
+        assert!(store.limited_session("aside", "claude-code").unwrap().is_some());
         assert!(store.agent_history_access("aside", "parent").unwrap().is_none());
         assert!(store.sides_to_keep().unwrap().is_empty());
         store.close().unwrap();
@@ -250,15 +250,43 @@ fn a_read_only_side_stays_read_only_until_the_person_changes_its_mode() {
     assert!(!store.release_side("aside", "full-access", true, 21).unwrap());
     let meta = store.thread_meta("aside").unwrap().unwrap();
     assert_eq!(meta.mode, "ask-first");
+    assert!(store.saved_access("aside").unwrap().named);
     assert!(meta.harness_session_id.is_none());
     assert_eq!(meta.effective_handoff_kind(), Some(HandoffKind::Side));
-    assert!(store.review_session("aside", "claude-code").unwrap().is_none());
+    assert!(store.limited_session("aside", "claude-code").unwrap().is_none());
     assert!(!store.side_origin("aside").unwrap().unwrap().read_only);
     assert_eq!(store.sides_to_keep().unwrap()[0].side, "aside");
     assert_eq!(
         store.retired_sessions_for_thread("aside").unwrap(),
         [("claude-code".to_owned(), "restricted".to_owned())]
     );
+}
+
+#[test]
+fn a_mode_counts_as_named_from_the_persons_choice_until_the_harness_says_otherwise() {
+    let store = store_in_temp("named-mode");
+    begin_thread(&store, "thread", "Check");
+    let named = || store.saved_access("thread").unwrap().named;
+    let message = |mode: &str, from_person: bool| {
+        let attachments = TurnAttachments {
+            from_person,
+            ..TurnAttachments::default()
+        };
+        store
+            .begin_turn_with_attachments("thread", None, "Go on", Some(mode), attachments, 20)
+            .unwrap();
+    };
+    message("read-only", false);
+    assert!(!named(), "another thread named it");
+    for pick in [&(|| message("workspace-write", true)) as &dyn Fn(), &|| {
+        store.choose_thread_mode("thread", "workspace-write", 20).unwrap();
+    }] {
+        pick();
+        store.set_thread_mode("thread", "workspace-write", 21).unwrap();
+        assert!(named(), "the session took it and Codex has not confirmed it");
+        store.set_thread_mode("thread", "read-only", 21).unwrap();
+        assert!(!named(), "the harness reported another");
+    }
 }
 
 #[test]
@@ -307,6 +335,7 @@ fn a_message_counts_as_sent_until_the_side_turn_that_sent_it_is_done() {
                 images: None,
                 documents: None,
                 delegate: None,
+                mode: None,
                 state: QueuedState::Queued,
                 now: 20,
             })
@@ -357,7 +386,7 @@ fn a_side_keeps_its_folder_when_its_drive_gets_another_device_number() {
         ("fs-00000000000000a1:257:9", true),
         ("fs-00000000000000a1:257:8", false),
     ] {
-        let folder = ReviewFolder {
+        let folder = CheckedFolder {
             cwd: "/tmp".into(),
             identity: identity.into(),
         };

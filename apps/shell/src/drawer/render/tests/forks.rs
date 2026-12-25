@@ -632,6 +632,27 @@ fn an_attached_side_offers_neither_fork_nor_branch_from_here_until_it_is_indepen
 }
 
 #[gpui::test]
+fn a_side_says_when_independence_leaves_it_less_access_before_it_is_confirmed(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx, 360., "source", Some(2));
+    let mut side = rows(Some(2));
+    side["threads"][0]["side"] = json!({"thread":"child","turn":1,"independent":false,"context":"handoff"});
+    receive(&view, win, side);
+    click_drawer_control(&view, win, "ask-promotion");
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    for said in [
+        "keeps its current access, unless Lever can’t keep to both its mode and the parent’s",
+        "In that case it asks first and only reads until you pick another mode",
+    ] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label().is_some_and(|label| label.contains(said))),
+            "{said}"
+        );
+    }
+}
+
+#[gpui::test]
 fn an_active_root_allowance_can_be_ended_from_the_keyboard(cx: &mut TestAppContext) {
     for (width, key) in [(360., "enter"), (1100., "space")] {
         let (view, win) = drawer(cx, width, "source", Some(2));
@@ -1030,7 +1051,7 @@ fn ctrl_k_replaces_the_header_and_share_menus_and_waits_out_a_confirmation_or_a_
 
 #[gpui::test]
 fn ctrl_k_waits_out_the_question_before_a_side_is_made_independent(cx: &mut TestAppContext) {
-    let (view, win) = super::waiting_review_window(cx);
+    let (view, win) = super::waiting_child_window(cx);
     win.simulate_resize(size(px(480.), px(720.)));
     win.run_until_parked();
     click_drawer_control(&view, win, "ask-promotion");
@@ -1152,7 +1173,8 @@ fn a_dimmed_fork_says_what_to_do_first(cx: &mut TestAppContext) {
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     let mut task = rows(Some(2));
-    task["threads"][0]["parent"] = json!({"thread":"boss","turn":1,"group":"check","task":"test"});
+    task["threads"][0]["parent"] =
+        json!({"access":"files-only","thread":"boss","turn":1,"group":"check","task":"test"});
     receive(&view, win, task);
     win.simulate_keystrokes("ctrl-k f o r k");
     win.run_until_parked();

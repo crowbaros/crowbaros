@@ -38,7 +38,7 @@ impl Desk {
             },
         );
         svc.set_idle_windows_timeout_for_test(IDLE);
-        super::composer_delegate::add_reviewer(&mut svc, &handle, &mut log, project.to_str().unwrap());
+        super::composer_delegate::add_delegate_instance(&mut svc, &handle, &mut log, project.to_str().unwrap());
         let [thread, busy] = ["idle", "busy"].map(|session| {
             let send = json!({ "op": "send", "text": "open a page", "cwd": project, "mode": "full-access" });
             let sent = svc.handle_request(1, false, false, &send, &mut log);

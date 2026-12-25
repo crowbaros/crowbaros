@@ -7,14 +7,14 @@ fn group() -> Store {
     store
         .conn
         .execute_batch(
-            "UPDATE task_groups SET kind='research',folder_id='folder';
+            "UPDATE task_groups SET folder_id='folder';
          INSERT INTO task_discussions(group_id) VALUES ('group');
          UPDATE threads SET harness_instance=id,model='example',effort='high' WHERE id<>'parent';
          UPDATE tasks SET effort='high';
-         UPDATE turns SET origin='research' WHERE thread_id<>'parent';",
+         UPDATE turns SET origin='assignment' WHERE thread_id<>'parent';",
         )
         .unwrap();
-    let mode = crate::harness::REVIEW_ACCESS.id();
+    let mode = crate::harness::LIMITED_ACCESS.id();
     for statement in [
         "UPDATE tasks SET access=?1",
         "UPDATE threads SET mode=?1 WHERE id<>'parent'",
@@ -25,8 +25,8 @@ fn group() -> Store {
     store
 }
 
-fn folder() -> ReviewFolder {
-    ReviewFolder {
+fn folder() -> CheckedFolder {
+    CheckedFolder {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     }
@@ -241,8 +241,8 @@ fn membership_requires_the_same_live_attached_assignment_and_folder() {
     let mut previous = member("two");
     previous.sender.turn += 1;
     assert!(store.discussion(&previous, &folder()).unwrap().is_none());
-    store.conn.execute_batch("INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id,kind)
-                                VALUES ('other','parent',1,'other','hash','collecting',10,'folder','research');
+    store.conn.execute_batch("INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id)
+                                VALUES ('other','parent',1,'other','hash','collecting',10,'folder');
                               INSERT INTO task_discussions(group_id) VALUES ('other');
                               UPDATE tasks SET group_id='other',position=0 WHERE child_thread='three';").unwrap();
     for (thread, group) in [("one", "other"), ("three", "group"), ("outside", "group")] {
@@ -264,9 +264,8 @@ fn membership_requires_the_same_live_attached_assignment_and_folder() {
     ));
     for change in [
         "UPDATE tasks SET stop_scope='task' WHERE child_thread='two'",
-        "UPDATE turns SET origin='review' WHERE thread_id='two'",
+        "UPDATE turns SET origin=NULL WHERE thread_id='two'",
         "UPDATE threads SET mode='full-access' WHERE id='two'",
-        "UPDATE task_groups SET kind='review' WHERE id='group'",
         "DELETE FROM task_discussions",
     ] {
         store.conn.execute_batch("SAVEPOINT policy").unwrap();
@@ -277,6 +276,130 @@ fn membership_requires_the_same_live_attached_assignment_and_folder() {
         );
         store.conn.execute_batch("ROLLBACK TO policy; RELEASE policy").unwrap();
     }
+}
+
+#[test]
+fn one_rule_of_membership_holds_for_every_access_but_for_the_mode_of_an_ordinary_member() {
+    let modes = [
+        "UPDATE tasks SET access='full-access' WHERE child_thread='two'",
+        "UPDATE threads SET mode='ask-first' WHERE id='two'",
+        "UPDATE turns SET mode='ask-first' WHERE thread_id='two'",
+    ];
+    let leaves = [
+        "UPDATE tasks SET stop_scope='task' WHERE child_thread='two'",
+        "UPDATE tasks SET ended_at=12,state='done' WHERE child_thread='two'",
+        "UPDATE tasks SET instance='other' WHERE child_thread='two'",
+        "UPDATE tasks SET model='other' WHERE child_thread='two'",
+        "UPDATE tasks SET effort='low' WHERE child_thread='two'",
+        "UPDATE threads SET archived=1 WHERE id='two'",
+        "UPDATE turns SET origin=NULL WHERE thread_id='two'",
+        "UPDATE turns SET state='done',ended_at=12 WHERE thread_id='two'",
+        "UPDATE task_groups SET stopped=1,delivery='suppressed'",
+        "DELETE FROM task_discussions",
+    ];
+    for limit in ["parent", "files-only", "commands", "commands-with-scratch"] {
+        let store = group();
+        store
+            .conn
+            .execute("UPDATE tasks SET limited_to=?1 WHERE child_thread='two'", [limit])
+            .unwrap();
+        for (change, stays) in std::iter::once(("", true))
+            .chain(modes.map(|change| (change, limit == "parent")))
+            .chain(leaves.map(|change| (change, false)))
+        {
+            store.conn.execute_batch("SAVEPOINT member").unwrap();
+            store.conn.execute_batch(change).unwrap();
+            let case = format!("{limit}: {change}");
+            assert_eq!(
+                store.discussion(&member("two"), &folder()).unwrap().is_some(),
+                stays,
+                "{case}"
+            );
+            let listed = store
+                .discussion(&member("parent"), &folder())
+                .unwrap()
+                .is_some_and(|page| page.open && page.members.contains(&member("two").sender));
+            assert_eq!(listed, stays, "{case}");
+            store.conn.execute_batch("ROLLBACK TO member; RELEASE member").unwrap();
+        }
+    }
+}
+
+#[test]
+fn members_that_work_talk_whatever_the_groups_report_waits_for_until_the_group_is_closed() {
+    for (change, open) in [
+        ("UPDATE task_groups SET delivery='collecting'", true),
+        ("UPDATE task_groups SET delivery='held'", true),
+        ("UPDATE task_groups SET delivery='held',on_hold=1", true),
+        ("UPDATE task_groups SET delivery='suppressed'", false),
+        ("UPDATE task_groups SET delivery='suppressed',stopped=1", false),
+        (
+            "UPDATE task_groups SET delivery='held'; UPDATE threads SET waits_stopped=1 WHERE id='parent'",
+            false,
+        ),
+    ] {
+        for report in ["each", "group"] {
+            let store = group();
+            store
+                .conn
+                .execute_batch(&format!(
+                    "UPDATE tasks SET state='interrupted',ended_at=12 WHERE child_thread='one';
+                     UPDATE turns SET state='interrupted',ended_at=12 WHERE thread_id='one';
+                     UPDATE task_groups SET report='{report}'; {change};"
+                ))
+                .unwrap();
+            let case = format!("{report} {change}");
+            let own = store.discussion(&member("two"), &folder()).unwrap();
+            assert_eq!(own.is_some(), open, "{case}");
+            assert!(store.discussion(&member("one"), &folder()).unwrap().is_none(), "{case}");
+            let seen = page(&store, "parent");
+            assert_eq!(seen.open, open, "{case}");
+            assert!(!seen.members.contains(&member("one").sender), "{case}");
+            if !change.contains("waits_stopped") {
+                for reader in ["two", "parent"] {
+                    assert_eq!(store.waiting_for_message(&member(reader), 0), open, "{case} {reader}");
+                }
+            }
+            for (key, to) in ["three", "parent", "group", "one"].into_iter().enumerate() {
+                let (result, _) = store.post_message(&member("two"), &folder(), &post(key, to)).unwrap();
+                let sent = matches!(result, PostResult::Sent(_));
+                assert_eq!(sent, open && to != "one", "{case} {to}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_seat_is_the_open_attached_assignment_of_that_very_turn() {
+    let store = group();
+    let seat = |thread: &str, turn: u64| {
+        store
+            .discussion_seat(&TaskChild {
+                thread: thread.into(),
+                turn,
+            })
+            .unwrap()
+    };
+    let expected = |exchanges| {
+        Some(DiscussionSeat {
+            parent: "parent".into(),
+            group: "group".into(),
+            exchanges,
+        })
+    };
+    assert_eq!(seat("one", 1), expected(true));
+    assert_eq!(seat("one", 2), None);
+    assert_eq!(seat("parent", 1), None);
+    store.conn.execute_batch("DELETE FROM task_discussions").unwrap();
+    assert_eq!(seat("one", 1), expected(false));
+    store.promote("one", "first").unwrap();
+    assert_eq!(seat("one", 1), None);
+    store
+        .conn
+        .execute_batch("UPDATE tasks SET ended_at=12,state='done' WHERE child_thread='two'")
+        .unwrap();
+    assert_eq!(seat("two", 1), None);
+    assert_eq!(seat("three", 1), expected(false));
 }
 
 #[test]
@@ -309,7 +432,7 @@ fn inheritance_selects_only_completed_person_and_agent_text() {
         )
         .unwrap();
     assert_eq!(
-        store.research_history("parent", 13).unwrap(),
+        store.parent_history("parent", 13).unwrap(),
         json!([
             {"turn":1,"person":"Read","agent":"A"},{"turn":8,"person":"Another turn","agent":""}
         ])
@@ -325,7 +448,7 @@ fn inherited_turns_fit_the_prompt_after_json_escaping_and_keep_their_order() {
             [turn],
         ).unwrap();
     }
-    let history = || store.research_history("parent", 11).unwrap();
+    let history = || store.parent_history("parent", 11).unwrap();
     let recent = history();
     let turns: Vec<_> = recent
         .as_array()
@@ -364,7 +487,7 @@ fn inherited_turns_fit_the_prompt_after_json_escaping_and_keep_their_order() {
 #[test]
 fn promotion_keeps_the_read_only_profile_after_parent_deletion_but_removes_membership() {
     let store = group();
-    let session = store.review_session("one", "one").unwrap().unwrap();
+    let session = store.limited_session("one", "one").unwrap().unwrap();
     assert!(session.collaborate);
     let post = post(1, "two");
     send(&store, "one", &post);
@@ -373,7 +496,7 @@ fn promotion_keeps_the_read_only_profile_after_parent_deletion_but_removes_membe
         if deleted {
             store.delete_thread("parent", 20).unwrap();
         }
-        assert_eq!(store.review_session("one", "one").unwrap().as_ref(), Some(&session));
+        assert_eq!(store.limited_session("one", "one").unwrap().as_ref(), Some(&session));
         assert!(store.discussion(&member("one"), &folder()).unwrap().is_none());
         assert!(matches!(
             store.post_message(&member("one"), &folder(), &post).unwrap(),
@@ -403,7 +526,7 @@ fn children_of_a_group_without_a_discussion_stay_out_of_one() {
         assert!(tasks[0].independent && !tasks[1].independent);
         assert!(tasks.iter().all(|t| t.discussion.is_none()));
         for id in ["one", "two", "three"] {
-            assert!(!store.review_session(id, id).unwrap().unwrap().collaborate);
+            assert!(!store.limited_session(id, id).unwrap().unwrap().collaborate);
             assert!(store.discussion(&member(id), &folder()).unwrap().is_none());
         }
         store.close().unwrap();
@@ -429,7 +552,7 @@ fn assignments_keep_their_folder_when_its_drive_gets_another_device_number() {
         ("fs-00000000000000a1:257:8", false),
         ("2050:257:9", false),
     ] {
-        let folder = ReviewFolder {
+        let folder = CheckedFolder {
             identity: identity.into(),
             ..folder()
         };

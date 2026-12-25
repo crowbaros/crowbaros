@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 const TOLD: &str = "Lever told the Agent: “Check the ending” finished. 1 other task is still running.";
 
 fn task(id: &str, position: u64, state: &str, report: &str) -> Value {
-    json!({"id":id,"group":"council","group_purpose":"Check the book","purpose":format!("Check the {id}"),
+    json!({"access":"files-only","mode":"read-only+never","id":id,"group":"council","group_purpose":"Check the book","purpose":format!("Check the {id}"),
         "report":report,"turn":1,"position":position,"state":state,"instance":"work","model":"example",
         "started":1,"ended":(state == "done").then_some(2),"at":0,"order":position + 1})
 }
@@ -95,6 +95,27 @@ fn a_task_that_still_works_beside_an_interrupted_one_says_nothing_about_its_repo
 }
 
 #[gpui::test]
+fn a_resumed_task_says_so_while_the_report_waits_for_one_that_cannot_resume(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 360.);
+    for report in ["each", "group"] {
+        let mut tasks = [
+            task("ending", 0, "interrupted", report),
+            task("names", 1, "working", report),
+        ];
+        tasks[0]["ended"] = json!(2);
+        tasks[0]["child"] = json!({"thread":"child","turn":1});
+        tasks[0]["recovery"] = json!({"state":"held","revision":3});
+        tasks[1]["child"] = json!({"thread":"other","turn":2});
+        tasks[1]["recovery"] = json!({"state":"resumed","revision":3});
+        drawer.hear(&json!({"reply":"resumed","thread":"parent","instance":"work","turns":[{
+            "turn":1,"message":"Run the council","state":"done","answer":"I gave it to two reviewers.","tasks":tasks}]}));
+        for says in ["Resumed", "Report on hold", "Report on hold while work continues."] {
+            assert!(drawer.shows(says), "{report} {says}: {:?}", drawer.labels());
+        }
+    }
+}
+
+#[gpui::test]
 fn a_group_that_waits_for_all_of_its_work_says_so(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     drawer.hear(&working("group"));
@@ -120,7 +141,7 @@ fn a_group_says_where_its_reports_stand_once_when_they_agree_and_for_each_task_w
         ([&interrupted, &saved], vec![INTERRUPTED, SAVED]),
         ([&saved, &read], vec![SAVED, READ]),
         ([&saved, &waits], vec![SAVED, WAITS]),
-        ([&saved, &resumed], vec![SAVED, "Group resumed"]),
+        ([&saved, &resumed], vec![SAVED, "Resumed"]),
         ([&saved, &saved], vec![SAVED]),
         ([&waits, &waits], vec![]),
     ] {
@@ -143,7 +164,7 @@ fn a_group_says_where_its_reports_stand_once_when_they_agree_and_for_each_task_w
                 "turn":1,"message":"Run the council","state":"done","answer":"I gave it to two reviewers.",
                 "tasks":tasks}]}));
             let mut shown = drawer.labels();
-            shown.retain(|label| [INTERRUPTED, SAVED, READ, WAITS, "Group resumed"].contains(&label.as_str()));
+            shown.retain(|label| [INTERRUPTED, SAVED, READ, WAITS, "Resumed"].contains(&label.as_str()));
             let mut said = said.clone();
             if turned {
                 said.reverse();

@@ -6,9 +6,9 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, PERSON_SWITCHES, StartRequest, turned_off};
 use super::decode::SendRequest;
-use super::delegation::{DelegateCheck, ReviewDelivery, ReviewPlans, ReviewRequester};
+use super::delegation::{DelegateCheck, DelegatePlans, DelegateRequester, TaskDelivery};
 use super::instances::{
-    AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders,
+    AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, FolderRules, ProjectCheck, ProjectResult,
 };
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
@@ -25,26 +25,28 @@ use super::wire::{
 use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::attachments::{self, PreparedDocument, PreparedImage};
 use crate::handoff;
-use crate::harness::REVIEW_ACCESS;
+use crate::harness::LIMITED_ACCESS;
 use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory, Switches};
 use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::copies::CopyLimits;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    HandoffKind, NewThread, QueuedFolder, QueuedRecord, ReviewFolder, ReviewPlan, ReviewReturn, TaskEvidence,
-    ThreadMeta, ThreadRecord, WaitRecord,
+    CheckedFolder, DelegatePlan, HandoffKind, NewThread, QueuedFolder, QueuedRecord, SavedAccess, TaskEvidence,
+    TaskReturn, ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
-    HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, RequestLink,
-    ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate,
-    TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DelegateAccess, DocumentAttachmentWire, ErrorCode,
+    Event as WireEvent, HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_DELEGATES, QueuedState,
+    Reply as WireReply, RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire,
+    ThreadSummary, TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
+const ALLOWS_LESS: &str = "The harness now allows less than the access this work was given. Nothing was sent.";
+const CHOOSE_FIRST: &str = "Choose access in the drawer or pass --mode before continuing this thread.";
 pub(super) struct CheckedStart {
     pub(super) start: AutomaticStart,
     pub(super) result: ProjectResult,
@@ -65,14 +67,14 @@ pub(super) enum Drain<'a> {
     Delegate {
         queued_id: &'a str,
         person_retry: bool,
-        folders: &'a ReviewFolders,
+        folders: &'a FolderRules,
         result: &'a ProjectResult,
     },
 }
 
 fn exact_delegate(delegate: &TurnDelegate) -> SendDelegate {
     SendDelegate::Exact {
-        tools: delegate.tools,
+        access: delegate.access,
         instance: delegate.instance.clone(),
         model: delegate.model.clone(),
         effort: delegate.effort.clone(),
@@ -103,8 +105,8 @@ enum SendOrigin<'a> {
         person_retry: bool,
     },
     Wait(&'a WaitRecord),
-    TaskResult(&'a ReviewReturn),
-    Review(&'a TurnOrigin),
+    TaskResult(&'a TaskReturn),
+    Assignment(DelegateAccess),
     Launch {
         record: &'a crate::store::LaunchRecord<'a>,
         revision: u64,
@@ -117,7 +119,9 @@ impl SendOrigin<'_> {
             Self::Client(client) => client.from_surface,
             Self::Side => false,
             Self::Queued { from_surface, .. } => from_surface,
-            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
+            Self::Launch { .. } | Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Assignment(_) => {
+                false
+            }
         }
     }
 
@@ -127,7 +131,7 @@ impl SendOrigin<'_> {
             Self::Side => true,
             Self::Queued { from_person, .. } => from_person,
             Self::Launch { record, .. } => record.source.is_none(),
-            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
+            Self::Action { .. } | Self::Wait(_) | Self::TaskResult(_) | Self::Assignment(_) => false,
         }
     }
 
@@ -311,7 +315,7 @@ impl SendTarget {
             desired_effort: Some(effort.into()),
             effort_required: false,
             switches: Switches::new(),
-            mode: REVIEW_ACCESS.id(),
+            mode: LIMITED_ACCESS.id(),
             project_baseline: None,
             new_thread: false,
             mode_changed: false,
@@ -334,6 +338,7 @@ struct PreparedTurn<'a> {
     target: SendTarget,
     attached: AttachedSharePayload,
     access: Option<String>,
+    begun: Option<SavedAccess>,
     pre_resolved_cfg: Option<HarnessConfig>,
     images: Vec<PreparedImage>,
     documents: Vec<PreparedDocument>,
@@ -354,6 +359,7 @@ impl<'a> RecordedTurn<'a> {
                 origin,
                 request,
                 access: Some(target.mode.clone()),
+                begun: None,
                 target,
                 attached: AttachedSharePayload::default(),
                 pre_resolved_cfg: None,
@@ -614,11 +620,11 @@ impl Service {
         broadcasts
     }
 
-    fn uses_review_access(&self, thread: &str, instance: &str, cwd: &str, mode: &str) -> Result<bool, String> {
-        Ok(mode == REVIEW_ACCESS.id()
+    fn uses_limited_access(&self, thread: &str, instance: &str, cwd: &str, mode: &str) -> Result<bool, String> {
+        Ok(mode == LIMITED_ACCESS.id()
             && self
                 .recorded()
-                .review_session(thread, instance)?
+                .limited_session(thread, instance)?
                 .is_some_and(|review| review.cwd == cwd))
     }
 
@@ -626,7 +632,7 @@ impl Service {
         Ok(self.configured_access(instance)
             && (meta.session_instance.as_deref() != Some(instance)
                 || !self.recorded().source_access(thread, &meta.cwd)?)
-            && !self.uses_review_access(thread, instance, &meta.cwd, &meta.mode)?)
+            && !self.uses_limited_access(thread, instance, &meta.cwd, &meta.mode)?)
     }
 
     fn queue_needs_person(&self, thread: &str) -> Result<bool, String> {
@@ -910,7 +916,7 @@ impl Service {
                     result,
                     ..
                 } if queued_id == queued.id => {
-                    if self.delegation_settings().is_some() && !self.review_settings_current(folders.revision) {
+                    if self.delegation_settings().is_some() && !self.project_settings_current(folders.revision) {
                         self.retry_delegate_drain(thread_id, person_retry);
                         return;
                     }
@@ -1012,7 +1018,7 @@ impl Service {
                                 thread: thread_id.to_owned(),
                                 queued_id: queued.id.clone(),
                                 person_retry,
-                                folders: self.review_folders(query_cwd),
+                                folders: self.folder_rules(query_cwd),
                             },
                         );
                         if outcome.reply.is_some() {
@@ -1118,6 +1124,11 @@ impl Service {
                 request.queued_id = Some(queued.id.clone());
                 request.catalog_folder = folder;
                 request.resolved_delegate = resolved_delegate;
+                request.mode = queued
+                    .mode
+                    .clone()
+                    .filter(|_| queued.from_person)
+                    .filter(|mode| self.check_side_choice(thread_id, None, Some(mode)).is_ok());
                 self.send_message(origin, &request, effective_share, None, log)
             }
             Err(outcome) => outcome,
@@ -1151,9 +1162,9 @@ impl Service {
         broadcasts.extend(outcome.broadcasts);
     }
 
-    fn return_reviews(
+    fn return_results(
         &mut self,
-        ready: Vec<ReviewReturn>,
+        ready: Vec<TaskReturn>,
         checked: &CheckedStarts,
         started: &mut HashSet<String>,
         broadcasts: &mut Vec<Broadcast>,
@@ -1172,8 +1183,8 @@ impl Service {
                 self.record().keep_return(target, false);
                 continue;
             }
-            let delivery = match self.review_delivery(&target) {
-                Ok(ReviewDelivery::Send(text, tasks)) => {
+            let delivery = match self.task_delivery(&target) {
+                Ok(TaskDelivery::Send(text, tasks)) => {
                     match self.automatic_folder(parent, None, target.recovered.then_some(&target.group), checked) {
                         StartFolder::Ready(folder) => Some((text, tasks, folder)),
                         StartFolder::Changed => None,
@@ -1183,18 +1194,18 @@ impl Service {
                         }
                     }
                 }
-                Ok(ReviewDelivery::Wait) => {
+                Ok(TaskDelivery::Wait) => {
                     self.record().keep_return(target, false);
                     continue;
                 }
-                Ok(ReviewDelivery::Heard) => {
+                Ok(TaskDelivery::Heard) => {
                     if let Err(err) = self.record().close_heard_group(&target) {
                         store_failed(log, &err);
                         self.record().keep_return(target, true);
                     }
                     continue;
                 }
-                Ok(ReviewDelivery::Hold) => None,
+                Ok(TaskDelivery::Hold) => None,
                 Err(err) => {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);
@@ -1202,7 +1213,7 @@ impl Service {
                 }
             };
             let Some((text, tasks, folder)) = delivery else {
-                if let Err(err) = self.record().hold_review(&target) {
+                if let Err(err) = self.record().hold_group(&target) {
                     store_failed(log, &err);
                     self.record().keep_return(target, true);
                 }
@@ -1237,7 +1248,7 @@ impl Service {
                     Ok(Some((_, _, Some(TurnOrigin::TaskResult))))
                 )
         });
-        self.return_reviews(before, checked, &mut started_threads, &mut broadcasts, log);
+        self.return_results(before, checked, &mut started_threads, &mut broadcasts, log);
         for id in due {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
@@ -1257,7 +1268,7 @@ impl Service {
                 started_threads.insert(thread_id);
             }
         }
-        self.return_reviews(after, checked, &mut started_threads, &mut broadcasts, log);
+        self.return_results(after, checked, &mut started_threads, &mut broadcasts, log);
         self.tell_working_parents(log);
         broadcasts
     }
@@ -1641,7 +1652,8 @@ impl Service {
                     ProjectCheck::SendDelegate {
                         client,
                         request: Box::new(request),
-                        folders: self.review_folders(query_cwd),
+                        folders: self.folder_rules(query_cwd),
+                        models_read: false,
                     },
                 );
             }
@@ -1649,7 +1661,7 @@ impl Service {
         }
         let cwd = if let Some((thread, instance, mode)) = selection(&request) {
             if let Err((code, message)) =
-                self.check_review_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
+                self.check_delegate_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
             {
                 return error_outcome(code, &message);
             }
@@ -1726,7 +1738,7 @@ impl Service {
                 };
                 let target = if let Some((thread, instance, mode)) = selected {
                     if let Err((code, message)) =
-                        self.check_review_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
+                        self.check_delegate_selection(thread, instance, mode, None, client.caller == SendCaller::Person)
                     {
                         return error_outcome(code, &message);
                     }
@@ -1798,7 +1810,8 @@ impl Service {
         &mut self,
         client: SendClient,
         request: ClientRequest,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
+        models_read: bool,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -1810,6 +1823,13 @@ impl Service {
         let limits = match self.check_first_copy(result) {
             Ok(limits) => limits,
             Err(outcome) => return outcome,
+        };
+        let request = match checked_folders.filter(|_| !models_read && result.checked_copy.is_some()) {
+            Some(copy) => match self.wait_for_copy_models(client, request, &folders.cwd, copy) {
+                Some(request) => request,
+                None => return RequestOutcome::default(),
+            },
+            None => request,
         };
         self.send_or_query_inner(client, request, checked_folders, Some((folders, result)), limits, log)
     }
@@ -1829,7 +1849,7 @@ impl Service {
         client: SendClient,
         request: ClientRequest,
         folders: Option<&[Folder]>,
-        review_check: Option<(&ReviewFolders, &ProjectResult)>,
+        folder_check: Option<(&FolderRules, &ProjectResult)>,
         copy_limits: Option<CopyLimits>,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -1965,8 +1985,8 @@ impl Service {
                         parent_instance,
                         parent_mode,
                         delegate: send_delegate,
-                        folders: review_check.map(|(f, _)| f),
-                        result: review_check.map(|(_, r)| r),
+                        folders: folder_check.map(|(f, _)| f),
+                        result: folder_check.map(|(_, r)| r),
                     }) {
                         Ok(resolved) => Some(resolved),
                         Err(outcome) => return outcome,
@@ -2075,18 +2095,14 @@ impl Service {
                 Ok(assignment) => assignment.filter(|_| self.side_to_release(client, request).is_none()),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
-            if let Some(expected) = &request.recheck {
-                if assignment.as_ref().is_none_or(|(source, _)| {
-                    source.task.as_ref() != Some(expected) || !self.recorded().review_available(&source.thread, thread)
-                }) {
-                    return error_outcome(ErrorCode::Refused, "This assignment is no longer available.");
-                }
-                if self.thread_busy(thread) || self.recorded().holds_work(thread) {
-                    return error_outcome(
-                        ErrorCode::Working,
-                        "Wait for this reviewer to finish, then send the recheck again.",
-                    );
-                }
+            if let Some(expected) = &request.recheck
+                && let Err(outcome) =
+                    self.check_recheck(thread, expected, assignment.as_ref().map(|(source, _)| source))
+            {
+                return outcome;
+            }
+            if let Err(outcome) = self.check_place_for_message(thread) {
+                return outcome;
             }
             if let Some((source, instance)) = &assignment {
                 if client.caller == SendCaller::Thread {
@@ -2096,21 +2112,9 @@ impl Service {
                     );
                 }
                 if let Some(instance) = self.instance_config(instance)
-                    && let Err(message) = crate::factory::check_review_program(instance)
+                    && let Err(message) = crate::factory::check_limited_program(instance)
                 {
                     return error_outcome(ErrorCode::Refused, message);
-                }
-                if source.task.is_some() && !source.independent {
-                    match self.recorded().review_count(&source.thread, Some(thread)) {
-                        Ok(n) if n >= MAX_ACTIVE_REVIEWS => {
-                            return error_outcome(
-                                ErrorCode::Refused,
-                                "Three other reviews are working for this parent.",
-                            );
-                        }
-                        Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-                        Ok(_) => {}
-                    }
                 }
                 if request.delegate.is_some() || request.resolved_delegate.is_some() {
                     return error_outcome(ErrorCode::Refused, "A read-only child cannot delegate another task.");
@@ -2124,10 +2128,8 @@ impl Service {
                         ErrorCode::Refused,
                         if source.task.is_none() {
                             "Send text only to Side."
-                        } else if source.desktop {
-                            "Send text only to a desktop task."
                         } else {
-                            "Send text only to a reviewer."
+                            "Send text only to a thread that can only read."
                         },
                     );
                 }
@@ -2140,7 +2142,7 @@ impl Service {
                     && (request.model.is_some()
                         || request.effort.is_some()
                         || request.switches.as_ref().is_some_and(|asked| !asked.is_empty())))
-                && let Err((code, message)) = self.check_review_selection(
+                && let Err((code, message)) = self.check_delegate_selection(
                     thread,
                     request.instance.as_deref(),
                     request.mode.as_deref(),
@@ -2153,7 +2155,7 @@ impl Service {
             if assignment.is_some()
                 && let Some((turn, _)) = self.steerable_turn(thread)
             {
-                let Some((_, session, false)) = self.review_slot(thread) else {
+                let Some((_, session, false)) = self.limited_slot(thread) else {
                     return error_outcome(ErrorCode::Refused, "The child’s harness changed.");
                 };
                 return self.check_project_folders(
@@ -2162,12 +2164,27 @@ impl Service {
                         client,
                         turn,
                         request: Box::new(request.clone()),
-                        folders: self.review_folders(session.cwd.clone()),
+                        folders: self.folder_rules(session.cwd.clone()),
                     },
                 );
             }
         }
         self.send_client_message(client, request, attached, pre_thread_id, log)
+    }
+
+    fn check_place_for_message(&self, thread: &str) -> Result<(), RequestOutcome> {
+        let storage = |err: String| error_outcome(ErrorCode::StorageError, &err);
+        let record = self.recorded();
+        let Some(parent) = record.task_parent(thread).map_err(storage)?.filter(|p| !p.independent) else {
+            return Ok(());
+        };
+        if record.delegate_count(&parent.thread, Some(thread)).map_err(storage)? < MAX_ACTIVE_DELEGATES {
+            return Ok(());
+        }
+        Err(error_outcome(
+            ErrorCode::Refused,
+            "The parent already has three other delegates working. Wait for one to finish.",
+        ))
     }
 
     fn side_to_release<'a>(&self, client: SendClient, request: &'a SendRequest) -> Option<(&'a str, &'a str)> {
@@ -2424,32 +2441,18 @@ impl Service {
                 None
             })
         };
-        self.parent_reply(thread, parent)
+        parent_reply(thread, parent)
     }
 
-    pub(super) fn handle_review_parent(&self, thread: String, log: &mut Log) -> RequestOutcome {
-        let parent = self.review_parent_snapshot(&thread).unwrap_or_else(|err| {
+    pub(super) fn handle_task_parent(&self, thread: String, log: &mut Log) -> RequestOutcome {
+        let parent = self.delegate_parent_snapshot(&thread).unwrap_or_else(|err| {
             store_failed(log, &err);
             None
         });
-        self.parent_reply(thread, parent)
+        parent_reply(thread, parent)
     }
 
-    fn parent_reply(&self, thread: String, parent: Option<ResumedWire>) -> RequestOutcome {
-        RequestOutcome {
-            subscribe: parent.as_ref().map(|p| p.thread.clone()),
-            reply: Some(
-                WireReply::ReviewParent {
-                    thread,
-                    parent: parent.map(Box::new),
-                }
-                .into(),
-            ),
-            broadcasts: Vec::new(),
-        }
-    }
-
-    fn review_parent_snapshot(&self, child: &str) -> Result<Option<ResumedWire>, String> {
+    fn delegate_parent_snapshot(&self, child: &str) -> Result<Option<ResumedWire>, String> {
         let Some((parent, _)) = self.recorded().task_for_child(child)? else {
             return Ok(None);
         };
@@ -2902,7 +2905,8 @@ impl Service {
                 ));
             }
         }
-        if let Some(m) = parsed.requested_mode {
+        let waited = matches!(origin, SendOrigin::Queued { .. });
+        if let Some(m) = parsed.requested_mode.filter(|_| !waited) {
             self.check_mode(Some(&instance_id), Some(&meta.cwd), m)?;
         }
 
@@ -2924,10 +2928,7 @@ impl Service {
                     && (meta.mode == CHOOSE_ACCESS
                         || inst.kind.configured_access() && AccessMode::parse(&meta.mode).is_none()))
         {
-            return Err(error_outcome(
-                ErrorCode::InvalidMode,
-                "Choose access in the drawer or pass --mode before continuing this thread.",
-            ));
+            return Err(error_outcome(ErrorCode::InvalidMode, CHOOSE_FIRST));
         }
 
         let moves_tasks = is_cross_instance_move
@@ -2936,8 +2937,7 @@ impl Service {
                 .needs_task_handoff(tid)
                 .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?;
         if moves_tasks
-            && (!origin.can_choose_access()
-                || !super::delegation::access_covers_review(inst.kind, parsed.requested_mode.unwrap_or(&meta.mode)))
+            && (!origin.can_choose_access() || !super::sides::known(parsed.requested_mode.unwrap_or(&meta.mode)))
         {
             return Err(error_outcome(
                 ErrorCode::Refused,
@@ -3157,7 +3157,7 @@ impl Service {
                         shares: &parsed.shares,
                         pre_attached: pre_attached_for_queue,
                         wanted: Wanted {
-                            mode: None,
+                            mode: parsed.requested_mode,
                             model: None,
                             effort: None,
                             switches: None,
@@ -3525,7 +3525,7 @@ impl Service {
         let parsed = ParsedSend::of(request);
         if parsed.requested_mode.is_some()
             && !origin.can_choose_access()
-            && !matches!(origin, SendOrigin::Action { .. })
+            && !matches!(origin, SendOrigin::Action { .. } | SendOrigin::Queued { .. })
         {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
@@ -3661,47 +3661,12 @@ impl Service {
         }
         let chose_mode = parsed.requested_mode.is_some() && !matches!(origin, SendOrigin::Action { .. });
         let launch = self.launch_prompt(origin, &target, chose_mode, request)?;
+        let begun = target.new_thread.then(|| {
+            let baseline = launch.as_ref().and_then(|start| start.project_baseline.as_deref());
+            SavedAccess::begun(baseline.or(target.project_baseline.as_deref()))
+        });
         let access = if self.configured_access(&target.instance_id) {
-            let project_baseline = launch
-                .as_ref()
-                .and_then(|start| start.project_baseline.as_deref())
-                .or(target.project_baseline.as_deref());
-            let requested = if let Some(baseline) = project_baseline {
-                format!("{baseline}/{}", target.mode)
-            } else if target.new_thread && target.mode == CONFIGURED_ACCESS {
-                self.model_catalog(&target.instance_id, &target.cwd)
-                    .and_then(|c| c.modes.first())
-                    .cloned()
-                    .unwrap_or_else(|| CONFIGURED_ACCESS.to_string())
-            } else if chose_mode || target.new_thread {
-                format!("choose:{}", target.mode)
-            } else {
-                match self.recorded().access_config(&target.thread_id) {
-                    Ok(Some((baseline, cwd))) if cwd == target.cwd => format!("{baseline}/{}", target.mode),
-                    Ok(None)
-                        if self
-                            .uses_review_access(&target.thread_id, &target.instance_id, &target.cwd, &target.mode)
-                            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))? =>
-                    {
-                        target.mode.clone()
-                    }
-                    Ok(None)
-                        if let SendOrigin::Action { permit, .. } = origin
-                            && let Some(access) = permit.idle_launch_access(self) =>
-                    {
-                        access
-                    }
-                    Ok(None) if origin.can_choose_access() => format!("choose:{}", target.mode),
-                    Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
-                    _ => {
-                        return Err(error_outcome(
-                            ErrorCode::InvalidMode,
-                            "Choose access for this folder before continuing.",
-                        ));
-                    }
-                }
-            };
-            Some(requested)
+            Some(self.access_for_turn(origin, &target, begun.as_ref(), chose_mode)?)
         } else {
             None
         };
@@ -3725,11 +3690,57 @@ impl Service {
             target,
             attached,
             access,
+            begun,
             pre_resolved_cfg,
             images: prepared_images,
             documents: prepared_documents,
             started_at,
         })
+    }
+
+    fn access_for_turn(
+        &self,
+        origin: SendOrigin<'_>,
+        target: &SendTarget,
+        begun: Option<&SavedAccess>,
+        chose_mode: bool,
+    ) -> Result<String, RequestOutcome> {
+        let storage = |err: String| error_outcome(ErrorCode::StorageError, &err);
+        let asks = || error_outcome(ErrorCode::InvalidMode, CHOOSE_FIRST);
+        if let Some(begun) = begun {
+            if begun.named && target.mode == CONFIGURED_ACCESS {
+                let default = self
+                    .model_catalog(&target.instance_id, &target.cwd)
+                    .and_then(|catalog| catalog.modes.first());
+                return Ok(default.map_or(CONFIGURED_ACCESS, String::as_str).to_owned());
+            }
+            return begun.next_request(&target.mode, begun.named).ok_or_else(asks);
+        }
+        let (thread, mode) = (target.thread_id.as_str(), target.mode.as_str());
+        let confirmed = self.recorded().access_config(thread).map_err(storage)?;
+        if !chose_mode && confirmed.is_none_or(|(_, cwd)| cwd != target.cwd) {
+            if self
+                .uses_limited_access(thread, &target.instance_id, &target.cwd, mode)
+                .map_err(storage)?
+            {
+                return Ok(mode.to_owned());
+            }
+            let idle = matches!(origin, SendOrigin::Action { permit, .. } if permit.to_idle_launch(self));
+            if !idle && !origin.can_choose_access() {
+                return Err(asks());
+            }
+        }
+        let mut saved = self.recorded().saved_access(thread).map_err(storage)?;
+        saved.named |= chose_mode;
+        let waited = matches!(origin, SendOrigin::Queued { .. });
+        saved.next_request(mode, chose_mode && !waited).ok_or_else(asks)
+    }
+
+    fn access_begun(&self, target: &SendTarget) -> Option<String> {
+        match self.recorded().saved_access(&target.thread_id) {
+            Ok(saved) => saved.next_request(&target.mode, false),
+            Err(_) => Some(target.mode.clone()),
+        }
     }
 
     fn record_turn<'a>(
@@ -3793,6 +3804,7 @@ impl Service {
                     from_person: prepared.origin.is_person_message(),
                     retried_turn: request.retry.map(|retry| retry.turn),
                     copy: copy.as_ref().zip(request.catalog_folder),
+                    access: prepared.begun.as_ref(),
                 },
                 prepared.started_at,
             ),
@@ -3884,9 +3896,7 @@ impl Service {
 
     pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
         self.turns.working_turns().filter(|(thread, active)| {
-            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck)
-                && !self.recovery_parent_starting(active)
-                && !self.desktop_parent_starting(thread)
+            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck) && !self.parent_starting(thread, active)
         })
     }
 
@@ -3919,9 +3929,9 @@ impl Service {
                     thread: child.clone(),
                     turn,
                     session: session.to_owned(),
-                    folders: self.review_folders(cwd),
+                    folders: self.folder_rules(cwd),
                 }
-            } else if context.is_some_and(|context| context != TaskContext::Work) {
+            } else if context.is_some_and(|context| context != TaskContext::Delegate) {
                 let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
                     events.extend(self.fail_turn(&child, turn, "The parent session ended before the handoff.", log));
                     continue;
@@ -3940,7 +3950,7 @@ impl Service {
                 ProjectCheck::Prompt {
                     child: child.clone(),
                     turn,
-                    folders: self.review_folders(cwd),
+                    folders: self.folder_rules(cwd),
                 }
             };
             let check = self.start_project_check(None, project);
@@ -3952,7 +3962,7 @@ impl Service {
                 events.extend(self.fail_turn(
                     &child,
                     turn,
-                    reply.refusal_message().unwrap_or("Cannot check the working folder."),
+                    refusal(Some(&reply), "Cannot check the working folder."),
                     log,
                 ));
             } else if let Some(active) = self.turns.working_turn_mut(&child) {
@@ -3967,7 +3977,7 @@ impl Service {
         thread: &str,
         turn: u64,
         session: String,
-        folder: Option<&ReviewFolder>,
+        folder: Option<&CheckedFolder>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(thread).filter(|active| {
@@ -3983,7 +3993,7 @@ impl Service {
         let evidence = match active.task_context {
             Some(TaskContext::Report) => TaskEvidence::Report(turn),
             Some(TaskContext::Handoff) => TaskEvidence::Handoff(turn),
-            Some(TaskContext::Work) | None => return Vec::new(),
+            Some(TaskContext::Delegate) | None => return Vec::new(),
         };
         if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
             return self.fail_turn(thread, turn, &message, log);
@@ -4006,16 +4016,16 @@ impl Service {
         events
     }
 
-    pub(super) fn checked_review_steer(
+    pub(super) fn checked_task_steer(
         &mut self,
         client: SendClient,
         turn: u64,
         request: &SendRequest,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let changed = || error_outcome(ErrorCode::Refused, "This review turn has ended or is stopping.");
+        let changed = || error_outcome(ErrorCode::Refused, "This turn has ended or is stopping.");
         let Some(child) = request.thread.as_deref() else {
             return changed();
         };
@@ -4029,22 +4039,22 @@ impl Service {
         let TurnDispatch::PromptInFlight { session_id } = &active.dispatch else {
             return changed();
         };
-        match self.verified_review_session(child, active, folders, result) {
+        match self.verified_limited_session(child, active, folders, result) {
             Ok(Some(id)) if id == *session_id => self.send_client_message(client, request, None, None, log),
             Ok(_) => changed(),
             Err(outcome) => outcome,
         }
     }
 
-    pub(super) fn verified_review_session(
+    pub(super) fn verified_limited_session(
         &self,
         child: &str,
         active: &WorkingTurn,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
     ) -> Result<Option<String>, RequestOutcome> {
         let refused = |message| error_outcome(ErrorCode::Refused, message);
-        let Some((instance, session, false)) = self.review_slot(child) else {
+        let Some((instance, session, false)) = self.limited_slot(child) else {
             return Err(refused("The child’s harness changed before the message was sent."));
         };
         let Some((harness, sid)) = self
@@ -4054,7 +4064,7 @@ impl Service {
             return Err(refused("The read-only session ended before the message was sent."));
         };
         if active.cwd != session.cwd
-            || active.mode != REVIEW_ACCESS.id()
+            || active.mode != LIMITED_ACCESS.id()
             || active.desired_model.as_ref() != Some(&session.model)
             || active.desired_effort.as_ref() != Some(&session.effort)
             || harness.session_current_mode(sid) != Some(&active.mode)
@@ -4067,7 +4077,7 @@ impl Service {
                 "The live session does not match the requested read-only settings.",
             ));
         }
-        let ready = self.review_prompt_ready(child, active, instance, session, folders, result)?;
+        let ready = self.limited_prompt_ready(child, active, instance, session, folders, result)?;
         let Some(folder) = result.folder() else {
             return Err(refused("The task folder could not be checked."));
         };
@@ -4082,11 +4092,11 @@ impl Service {
         Ok(ready.then(|| sid.to_owned()))
     }
 
-    pub(super) fn checked_review_prompt(
+    pub(super) fn checked_task_prompt(
         &mut self,
         child: &str,
         turn: u64,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
         log: &mut Log,
     ) -> Vec<Broadcast> {
@@ -4097,16 +4107,16 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        if self.recovery_parent_starting(active) || self.desktop_parent_starting(child) {
+        if self.parent_starting(child, active) {
             if let Some(active) = self.turns.working_turn_mut(child) {
                 active.dispatch = TurnDispatch::ReadyForFolderCheck;
             }
             return Vec::new();
         }
-        if active.task_context == Some(TaskContext::Work) {
-            return self.checked_work_prompt(child, turn, folders, result, log);
+        if active.task_context == Some(TaskContext::Delegate) {
+            return self.checked_delegate_prompt(child, turn, folders, result, log);
         }
-        let session_id = match self.verified_review_session(child, active, folders, result) {
+        let session_id = match self.verified_limited_session(child, active, folders, result) {
             Ok(Some(sid)) => sid,
             Ok(None) => return self.interrupt_recovery_prompt(child, turn, log),
             Err(_) if self.recovery_verification_incomplete(child, active, result) => {
@@ -4114,22 +4124,15 @@ impl Service {
             }
             Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
-                let why = outcome
-                    .reply
-                    .as_ref()
-                    .and_then(|r| r.refusal_message())
-                    .unwrap_or("The read-only session is unavailable.");
+                let why = refusal(outcome.reply.as_ref(), "The read-only session is unavailable.");
                 return self.fail_turn(child, turn, why, log);
             }
         };
         let mut message = active.message.clone();
-        if self.desktop_slot(child).is_some() {
-            self.prime_turn_waits(child);
-            if !self.watched_workspace(child) || !self.desktop_current(child) {
-                return self.fail_turn(child, turn, crate::harness::review_failure::WORKSPACE, log);
-            }
-            self.turns.shares_mut().turn_reached_fulcrum(child);
-        }
+        let guide = match self.delegate_guide(child, turn) {
+            Ok(guide) => guide,
+            Err(err) => return self.fail_turn(child, turn, &err, log),
+        };
         let side = match self.recorded().side_origin(child) {
             Ok(side) => side,
             Err(err) => return self.fail_turn(child, turn, &err, log),
@@ -4150,7 +4153,7 @@ impl Service {
             let Some(source) = result.observation.as_ref() else {
                 return self.fail_turn(child, turn, "Could not check the read-only session’s folder.", log);
             };
-            if let Err(err) = self.record().record_review_source(child, turn, source) {
+            if let Err(err) = self.record().record_delegate_source(child, turn, source) {
                 return self.fail_turn(child, turn, &err, log);
             }
         }
@@ -4159,7 +4162,7 @@ impl Service {
                 child,
                 turn,
                 &session_id,
-                None,
+                guide.as_deref(),
                 crate::harness::PromptAttachments {
                     images: &[],
                     documents: &[],
@@ -4173,50 +4176,48 @@ impl Service {
         events
     }
 
-    fn checked_work_prompt(
+    fn checked_delegate_prompt(
         &mut self,
         child: &str,
         turn: u64,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(child) else {
             return Vec::new();
         };
-        let session = match self.verified_work_session(child, active, folders, result) {
+        let session = match self.verified_delegate_session(child, active, folders, result) {
             Ok(session) => session,
             Err(_) if result.unanswered => return self.fail_turn(child, turn, folder_unchecked(), log),
             Err(outcome) => {
-                let why = outcome
-                    .reply
-                    .as_ref()
-                    .and_then(|r| r.refusal_message())
-                    .unwrap_or("The session for this work is unavailable.");
+                let why = refusal(outcome.reply.as_ref(), "The session for this work is unavailable.");
                 return self.fail_turn(child, turn, why, log);
             }
         };
+        match self.recorded().assigned_mode(child, turn) {
+            Ok(Some(given)) if !super::thread_access::within(&given, &active.mode) => {
+                return self.fail_turn(child, turn, ALLOWS_LESS, log);
+            }
+            Ok(_) => {}
+            Err(err) => return self.fail_turn(child, turn, &err, log),
+        }
         let Some(source) = result.observation.as_ref() else {
             return self.fail_turn(child, turn, "Could not check the folder for this work.", log);
         };
-        if let Err(err) = self.record().record_review_source(child, turn, source) {
+        if let Err(err) = self.record().record_delegate_source(child, turn, source) {
             return self.fail_turn(child, turn, &err, log);
         }
-        let expected = match self.recorded().work_files(child, turn) {
-            Ok(files) => files.expected,
-            Err(err) => return self.fail_turn(child, turn, &err, log),
-        };
-        let guide = match self.recorded().work_link(child) {
-            Ok(link) => link.map(|link| handoff::work_guide(&link.parent, &expected)),
-            Err(err) => return self.fail_turn(child, turn, &err, log),
-        };
-        self.send_ready_prompt(child, session, guide, log)
+        match self.delegate_guide(child, turn) {
+            Ok(guide) => self.send_ready_prompt(child, session, guide, log),
+            Err(err) => self.fail_turn(child, turn, &err, log),
+        }
     }
 
     pub(super) fn launch_side(
         &mut self,
         request: &crowbar_protocol::lever::AskSide,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -4254,7 +4255,7 @@ impl Service {
         );
         target.mode = plan.mode;
         let mut recorded = RecordedTurn::ready(SendOrigin::Side, &message, target, turn, now);
-        recorded.prepared.access = plan.access;
+        recorded.prepared.access = self.access_begun(&recorded.prepared.target);
         let shown = thread_updated(
             &recorded.prepared.target.thread_id,
             ThreadChange {
@@ -4267,15 +4268,15 @@ impl Service {
         outcome
     }
 
-    pub(super) fn launch_review(
+    pub(super) fn launch_group(
         &mut self,
         peer: u64,
         mut check: AssignmentCheck,
-        requester: ReviewRequester,
+        requester: DelegateRequester,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let parent = match self.admit_review(&check.request) {
+        let parent = match self.admit_group(&check.request) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
@@ -4285,42 +4286,30 @@ impl Service {
                 "Check the task folders. The parent needs a real folder without links.",
             );
         };
-        let by_person = matches!(requester, ReviewRequester::Person);
-        let planned = if check.request.is_work() {
-            self.plan_work(&check, requester, &parent, result, folder)
-        } else {
-            self.plan_reviews(&mut check, requester, &parent, result, folder)
-        };
-        let (plans, catalog_folder) = match planned {
-            Ok(ReviewPlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
-            Ok(ReviewPlans::Ready(plans, catalog)) => (plans, catalog),
+        let by_person = matches!(requester, DelegateRequester::Person);
+        let (plans, catalog_folder) = match self.plan_delegates(&mut check, &requester, &parent, result, folder) {
+            Ok(DelegatePlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
+            Ok(DelegatePlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
         };
         let request = &check.request;
         let mut launches = Vec::new();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
-            let (child, name, existing_session_id) = match plan {
-                ReviewPlan::Launch { child, name, .. } => (child, name, None),
-                ReviewPlan::Resume {
+            let (child, name, existing_session_id, mode) = match plan {
+                DelegatePlan::Limited {
                     child,
                     name,
                     session_id,
                     ..
-                } => (child, name, Some(session_id.clone())),
-                ReviewPlan::Work {
+                } => (child, name, session_id, LIMITED_ACCESS.id()),
+                DelegatePlan::Parent {
                     child,
                     name,
+                    mode,
                     session_id,
                     ..
-                } => (child, name, session_id.clone()),
-                ReviewPlan::Refused(_) => continue,
-            };
-            let (mode, access) = match plan {
-                ReviewPlan::Work { mode, .. } => match self.work_access(&request.thread, &choice.instance, mode) {
-                    Ok(access) => (mode.clone(), access),
-                    Err(outcome) => return outcome,
-                },
-                _ => (REVIEW_ACCESS.id(), Some(REVIEW_ACCESS.id())),
+                } => (child, name, session_id, mode.clone()),
+                DelegatePlan::Refused { .. } => continue,
             };
             let mut message = match SendRequest::to_thread(child, &request.prompt(choice)) {
                 Ok(message) => message,
@@ -4330,8 +4319,8 @@ impl Service {
             message.catalog_folder = catalog_folder;
             let target = SendTarget {
                 new_thread: existing_session_id.is_none(),
-                mode_changed: request.is_work() && existing_session_id.is_some(),
-                existing_session_id,
+                mode_changed: !plan.access().limited() && existing_session_id.is_some(),
+                existing_session_id: existing_session_id.clone(),
                 effort_required: true,
                 mode,
                 ..SendTarget::read_only(
@@ -4343,28 +4332,29 @@ impl Service {
                     &choice.effort,
                 )
             };
-            launches.push((target, message, access));
+            launches.push((target, message, plan.access()));
         }
         let started_at = unix_now();
-        let super::record::RecordedReviews {
+        let super::record::RecordedGroup {
             receipt,
             mut broadcasts,
             turns,
         } = match self
             .record()
-            .begin_review(request, folder, &plans, by_person, started_at, log)
+            .begin_group(request, folder, &plans, by_person, started_at, log)
         {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        for ((target, message, access), turn) in launches.into_iter().zip(turns) {
-            let origin = request.origin();
-            let mut recorded = RecordedTurn::ready(SendOrigin::Review(&origin), &message, target, turn, started_at);
-            recorded.prepared.access = access;
+        for ((target, message, given), turn) in launches.into_iter().zip(turns) {
+            let mut recorded = RecordedTurn::ready(SendOrigin::Assignment(given), &message, target, turn, started_at);
+            if !given.limited() {
+                recorded.prepared.access = self.access_begun(&recorded.prepared.target);
+            }
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
-            reply: Some(request.accepted(receipt).into()),
+            reply: Some(WireReply::Delegated(receipt).into()),
             subscribe: None,
             broadcasts,
         }
@@ -4374,7 +4364,7 @@ impl Service {
         &mut self,
         request: &crowbar_protocol::lever::RecoverTasks,
         parent: &ThreadMeta,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -4414,7 +4404,7 @@ impl Service {
                     &saved.effort,
                 )
             };
-            launches.push((target, message, &saved.origin));
+            launches.push((target, message, saved.access));
         }
         let now = unix_now();
         let turns = match self.record().begin_recovery(request, folder, &plan, now) {
@@ -4425,8 +4415,8 @@ impl Service {
         if plan.turns.is_empty() {
             self.record().keep_return(plan.target, false);
         }
-        for ((target, message, origin), turn) in launches.into_iter().zip(turns) {
-            let recorded = RecordedTurn::ready(SendOrigin::Review(origin), &message, target, turn, now);
+        for ((target, message, given), turn) in launches.into_iter().zip(turns) {
+            let recorded = RecordedTurn::ready(SendOrigin::Assignment(given), &message, target, turn, now);
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
@@ -4463,7 +4453,7 @@ impl Service {
                 turn,
                 text: request.text.clone(),
                 origin: match origin {
-                    SendOrigin::Review(origin) => Some(origin.clone()),
+                    SendOrigin::Assignment(_) => Some(TurnOrigin::Assignment),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
                     SendOrigin::TaskResult(_) => Some(TurnOrigin::TaskResult),
                     _ => request.origin.clone(),
@@ -4490,7 +4480,10 @@ impl Service {
         broadcasts.extend(self.save_switches(&target.thread_id, &target.switches, log));
         if !matches!(
             origin,
-            SendOrigin::Review(_) | SendOrigin::TaskResult(_) | SendOrigin::Launch { .. } | SendOrigin::Action { .. }
+            SendOrigin::Assignment(_)
+                | SendOrigin::TaskResult(_)
+                | SendOrigin::Launch { .. }
+                | SendOrigin::Action { .. }
         ) {
             self.remember_send_pick(&target, request, log);
         }
@@ -4498,7 +4491,7 @@ impl Service {
             thread_id: target.thread_id.clone(),
             message: msg_event,
         });
-        if target.new_thread && launch.is_none() && !matches!(origin, SendOrigin::Review(_)) {
+        if target.new_thread && launch.is_none() && !matches!(origin, SendOrigin::Assignment(_)) {
             broadcasts.extend(self.ask_for_first_title(
                 &target.thread_id,
                 super::titles::FirstTitleAt::FirstMessage,
@@ -4551,14 +4544,17 @@ impl Service {
             self.revoke_alias_shares(&evicted_alias);
         }
 
-        let task_context = if (target.move_commit.is_some() || target.needs_handoff)
+        let ordinary = matches!(origin, SendOrigin::Assignment(DelegateAccess::Parent));
+        let rechecks =
+            request.recheck.is_some() && matches!(self.recorded().read_only_thread(&target.thread_id), Ok(None));
+        let task_context = if ordinary || rechecks {
+            Some(TaskContext::Delegate)
+        } else if (target.move_commit.is_some() || target.needs_handoff)
             && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff)
         } else if matches!(origin, SendOrigin::TaskResult(_)) {
             Some(TaskContext::Report)
-        } else if matches!(origin, SendOrigin::Review(TurnOrigin::Work)) {
-            Some(TaskContext::Work)
         } else {
             None
         };
@@ -4569,8 +4565,8 @@ impl Service {
         if origin.uses_surface() || !attached.audits.is_empty() {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
         }
-        if self.review_slot(&target.thread_id).is_some() {
-            self.stop_harness_slot(&thread_key, "to verify the review session again", log);
+        if self.limited_slot(&target.thread_id).is_some() {
+            self.stop_harness_slot(&thread_key, "to verify the read-only session again", log);
         }
         let harness_start = if target.handoff_kind == Some(HandoffKind::Fork) && !is_slash && handoff_prompt.is_none() {
             Err("Lever could not read the saved fork history. No message was sent.".into())
@@ -4589,8 +4585,7 @@ impl Service {
         } else {
             Default::default()
         };
-        let given_by_person = matches!(origin, SendOrigin::Review(TurnOrigin::Work))
-            && self.recorded().person_gave_work(&target.thread_id);
+        let given_by_person = ordinary && self.recorded().person_gave_work(&target.thread_id);
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
@@ -4694,9 +4689,34 @@ impl Service {
     }
 }
 
+fn parent_reply(thread: String, parent: Option<ResumedWire>) -> RequestOutcome {
+    let subscribe = parent.as_ref().map(|parent| parent.thread.clone());
+    RequestOutcome {
+        subscribe,
+        reply: Some(
+            WireReply::TaskParent {
+                thread,
+                parent: parent.map(Box::new),
+            }
+            .into(),
+        ),
+        broadcasts: Vec::new(),
+    }
+}
+
+fn refusal(reply: Option<&ReplyFrame>, unexplained: &'static str) -> crate::harness::Failure {
+    let Some(reason) = reply.and_then(ReplyFrame::refusal_message) else {
+        return unexplained.into();
+    };
+    crate::harness::Failure {
+        ours: reply.and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::Refused),
+        ..reason.to_owned().into()
+    }
+}
+
 fn folder_unchecked() -> crate::harness::Failure {
     crate::harness::Failure::passing(
-        crate::harness::review_failure::FOLDER_CHECK,
+        crate::harness::task_failure::FOLDER_CHECK,
         crowbar_protocol::lever::StartFailure::FolderCheck,
     )
 }

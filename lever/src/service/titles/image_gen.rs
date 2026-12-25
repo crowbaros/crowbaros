@@ -540,7 +540,7 @@ impl Service {
             return None;
         }
         if let Some(act) = &run.act
-            && (!self.review_settings_current(run.revision) || self.image_mode(&act.thread, act.turn).is_none())
+            && (!self.project_settings_current(run.revision) || self.image_mode(&act.thread, act.turn).is_none())
         {
             return Some(ImageGenError::new(
                 ImageGenErrorKind::Refused,

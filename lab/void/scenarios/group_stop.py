@@ -65,24 +65,22 @@ def exercise(stub, parent):
         session.check('the terminal agrees on the groups and each task',
                       in_terminal(stub.crowbar_agent('tasks ' + parent), expected))
 
-    target = dict(instance='fixture', model='fixture', effort='high')
-    reviews = [dict(target, brief='Private review', purpose='Check the ending'),
-               dict(target, brief='wait', purpose='Check the title')]
+    assignments = [dict(side.TARGET, brief='Private review', purpose='Check the ending'),
+                   dict(side.TARGET, brief='wait', purpose='Check the title')]
     side.fixture_file(stub, 'council', json.dumps(dict(key='check', purpose='Review the draft', report='group',
-                                                       assignments=reviews)))
+                                                       assignments=assignments)))
     side.send(stub, 'Run the council', parent)
-    pair = session.wait('one review has answered and the other is working',
+    pair = session.wait('one task has its answer and the other is working',
                         lambda: (items := tasks()) and sorted(t['state'] for t in items) == ['done', 'working'] and items)
     done = next(t for t in pair if t['state'] == 'done')
     live = next(t for t in pair if t['state'] == 'working')
     group = done['group']
     session.check('the saved answer and live assignment belong together',
                   live['group'] == group and done['excerpt'] == 'Independent answer')
-    other = side.person(stub, op='review', thread=parent, turn=1, key='other', brief='part 3', **target)
-    session.check('the same parent starts a separate group',
-                  other['reply'] == 'review-accepted' and other['group'] != group)
+    other = side.delegate(stub, parent, 'other', 'part 3')
+    session.check('the same parent starts a separate group', other['group'] != group)
     sibling = other['task']
-    session.wait('the sibling review starts', lambda: any(t['id'] == sibling and t['state'] == 'working' for t in tasks()))
+    session.wait('the sibling task starts', lambda: any(t['id'] == sibling and t['state'] == 'working' for t in tasks()))
     button = 'stop-group:' + group
     session.wait('the selected group offers Stop', lambda: button in side.controls(session.agent_view()))
     drawer.frame(session, 'group-01-active', min_canvas=0.20)
@@ -130,20 +128,19 @@ def pending_only(view, parent, receipt, stopped):
 def cancel_report(stub):
     session = stub.session
     parent = open_parent(stub, 'Review the notes')
-    receipt = side.person(stub, op='review', thread=parent, turn=1, key='notes', brief='part 1',
-                          instance='fixture', model='fixture', effort='high')
-    session.wait('the reviewer is working', lambda: 'part 1' in side.read(stub, 'reviews').splitlines())
+    receipt = side.delegate(stub, parent, 'notes', 'part 1')
+    session.wait('the delegate is working', lambda: 'part 1' in side.read(stub, 'briefs').splitlines())
     promoted = side.person(stub, op='promote', thread=receipt['child'], task=receipt['task'])
-    session.check('the person makes the reviewer independent', promoted['reply'] == 'ok')
+    session.check('the person makes the delegate independent', promoted['reply'] == 'ok')
     session.wait('only the report can be stopped', lambda: pending_only(session.agent_view(), parent, receipt, False))
     before = stub.crowbar_agent('tasks ' + parent)
     session.check('the terminal shows a pending return', 'Return pending' in before and ' · independent' in before)
     drawer.frame(session, 'group-05-pending', min_canvas=0.20)
     stub.click_control('stop-group:' + receipt['group'], click=session.click)
-    session.wait('the report stops and the reviewer works on',
+    session.wait('the report stops and the independent thread works on',
                  lambda: pending_only(session.agent_view(), parent, receipt, True))
     after = stub.crowbar_agent('tasks ' + parent)
-    session.check('the terminal shows the reviewer still working',
+    session.check('the terminal shows the independent thread still working',
                   in_terminal(after, {receipt['task']: (receipt['group'], 'working', True, None)})
                   and ' · independent' in after and 'Return pending' not in after)
     drawer.frame(session, 'group-06-independent', min_canvas=0.20)
@@ -152,7 +149,7 @@ def cancel_report(stub):
     session.wait('the independent answer arrives', lambda: in_drawer(session.agent_view(), parent, expected))
     saved = side.record(stub, parent)
     listed = stub.crowbar_agent('tasks ' + parent)
-    session.check('the independent reviewer finishes without a return',
+    session.check('the independent thread finishes without a return',
                   len(saved['turns']) == 1 and in_terminal(listed, expected) and receipt['child'] in listed.split()
                   and side.record(stub, receipt['child'])['turns'][0]['answer'] == 'Finding 1')
     answer = stub.crowbar_agent('--resume ' + receipt['child'] + ' </dev/null')

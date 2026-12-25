@@ -7,11 +7,11 @@
 use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
-    ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
-    LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES, MAX_SEND_DOCUMENTS,
-    MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY,
-    SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument, SendImage, SendRetry, SendShare,
-    Switches, TitleModel, TurnDelegate, TurnText,
+    ClientRequest, DelegateAccess, DelegateRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig,
+    ImageAttachmentWire, LastPick, LaunchWorkspace, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_DELEGATE_NAME_BYTES,
+    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY,
+    SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDelegate, SendDocument,
+    SendImage, SendRetry, SendShare, Switches, TaskReport, TitleModel, TurnDelegate, TurnText,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -287,10 +287,10 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::AskSide(_)
         | ClientRequest::SideParent { .. }
         | ClientRequest::PromoteSide { .. }
-        | ClientRequest::ReviewParent { .. }
+        | ClientRequest::TaskParent { .. }
         | ClientRequest::RecoverTasks(_)
         | ClientRequest::Promote { .. }
-        | ClientRequest::ReviewEvidence { .. }
+        | ClientRequest::TaskEvidence { .. }
         | ClientRequest::Recheck { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
@@ -346,11 +346,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
         | ClientRequest::LaunchThread(_)
-        | ClientRequest::Review(_)
-        | ClientRequest::Research(_)
-        | ClientRequest::Desktop(_)
-        | ClientRequest::Work(_)
-        | ClientRequest::ReviewTargets { .. }
+        | ClientRequest::Delegate(_)
+        | ClientRequest::DelegateTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetModel { .. }
         | ClientRequest::Efforts { .. }
@@ -517,79 +514,87 @@ const INSTANCE_OR_NULL: &str = "Expected instance to be a non-empty string or nu
 const MAX_EXPECTED_FILES: usize = 32;
 const MAX_EXPECTED_FILE_BYTES: usize = 1024;
 
-pub(super) fn research_fields(value: &Value) -> bool {
-    value.is_object()
-        && value.get("context").is_none_or(Value::is_string)
-        && value.get("reuse_child").is_none_or(Value::is_string)
+const DELEGATE_FIELDS: &str = "Give a key and one to three assignments, each with an instance, Model, effort and brief. \
+     Access, continue_child, context, files, done_when and stop_when belong to one assignment. \
+     Messages, earlier_turns and report belong to the whole request.";
+
+pub(super) fn delegate_request(value: Value) -> Result<DelegateRequest, RequestOutcome> {
+    let invalid = |message: &str| error_outcome(ErrorCode::InvalidRequest, message);
+    let assignments = value.get("assignments").and_then(Value::as_array);
+    if !assignments.is_some_and(|assignments| assignments.iter().all(Value::is_object)) {
+        return Err(invalid("Give assignments as a list of objects."));
+    }
+    let asked = assignments
+        .into_iter()
+        .flatten()
+        .filter_map(|choice| choice.get("access"));
+    for access in asked {
+        if access.as_str().and_then(DelegateAccess::parse).is_none() {
+            return Err(invalid(
+                "Give access as parent, files-only, commands or commands-with-scratch.",
+            ));
+        }
+    }
+    let request: DelegateRequest = serde_json::from_value(value).map_err(|_| invalid(DELEGATE_FIELDS))?;
+    if matches!(request.report, TaskReport::Other(_)) {
+        return Err(invalid(
+            "Choose each or group for report, or omit it to hear each result.",
+        ));
+    }
+    Ok(request)
 }
 
-pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
+pub(super) fn validate_group(group: &crate::store::DelegateGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
-    if matches!(review.assignment, crate::store::AssignmentKind::Desktop) && review.assignments.len() != 1 {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Give one desktop task in a fresh child thread.",
-        ));
-    }
-    if matches!(review.assignment, crate::store::AssignmentKind::Desktop)
-        && review.assignments.iter().any(|a| a.tools.is_some())
-    {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Omit tools for a desktop task. Its commands stay read-only.",
-        ));
-    }
-    if review.is_work() && (review.assignments.len() != 1 || review.assignments.iter().any(|a| a.tools.is_some())) {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Give one work task at a time and omit tools. The child works with the parent’s access.",
-        ));
-    }
-    if review.is_work() && review.reuse_child().is_some_and(|child| !valid(child, 128)) {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Give the child thread ID or omit reuse_child to start fresh.",
-        ));
-    }
+    let invalid = |message: &str| Err(error_outcome(ErrorCode::InvalidRequest, message));
     let named = |file: &String| {
         valid(file, MAX_EXPECTED_FILE_BYTES)
             && std::path::Path::new(file)
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))
     };
-    let expected = review.expected_files();
-    if expected.len() > MAX_EXPECTED_FILES || !expected.iter().all(named) {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Give files as up to 32 paths inside this thread’s folder, such as src/main.rs or docs. Omit it when you don’t know.",
-        ));
+    if group.earlier_turns && !group.messages {
+        return invalid(
+            "Earlier turns go only to delegates that exchange messages. Turn messages on or choose text for context.",
+        );
     }
-    if let Some(research) = review.research() {
-        if (review.assignments.len() != 1 && (!research.collaborate || research.reuse_child.is_some()))
-            || (research.inherit && (!research.collaborate || research.context.is_some()))
-            || research
-                .context
-                .as_ref()
-                .is_some_and(|context| !text(context, MAX_ASSIGNMENT_BYTES))
+    let mut continued = std::collections::HashSet::new();
+    for choice in &group.assignments {
+        if group.earlier_turns && choice.context.is_some() {
+            return invalid("Choose selected text or earlier turns for context, not both.");
+        }
+        if choice
+            .context
+            .as_ref()
+            .is_some_and(|context| !text(context, MAX_ASSIGNMENT_BYTES))
         {
-            return Err(error_outcome(
-                ErrorCode::InvalidRequest,
-                "Give one research assignment or opt into collaboration for a group. Reuse one child at a time. Choose selected text or earlier turns for context.",
-            ));
+            return invalid("Give context as nonempty text of up to 64 KiB, or omit it.");
         }
-        if research.reuse_child.as_deref().is_some_and(|child| !valid(child, 128)) {
-            return Err(error_outcome(
-                ErrorCode::InvalidRequest,
-                "Give the child thread ID or omit reuse_child to start fresh.",
-            ));
+        if let Some(child) = &choice.continue_child {
+            if !valid(child, 128) {
+                return invalid("Give the child thread ID or omit continue_child to start fresh.");
+            }
+            if !continued.insert(child) {
+                return invalid("Give each child one assignment at a time.");
+            }
+        }
+        if choice.files.len() > MAX_EXPECTED_FILES || !choice.files.iter().all(named) {
+            return invalid(
+                "Give files as up to 32 paths inside this thread’s folder, such as src/main.rs or docs. Omit it when you don’t know.",
+            );
+        }
+        if !choice.files.is_empty() && choice.access.is_some_and(DelegateAccess::limited) {
+            return invalid(
+                "This assignment names files to change but asks for read-only access. Leave out one of them.",
+            );
         }
     }
-    let max = crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS;
-    for purpose in review
+    let max = crowbar_protocol::lever::MAX_TASK_PURPOSE_CHARS;
+    for purpose in group
         .purpose
         .iter()
-        .chain(review.assignments.iter().filter_map(|a| a.purpose.as_ref()))
+        .chain(group.assignments.iter().filter_map(|a| a.purpose.as_ref()))
     {
         if purpose.is_empty()
             || purpose.chars().count() > max
@@ -602,11 +607,11 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
             ));
         }
     }
-    if !(1..=i64::MAX as u64).contains(&review.turn)
-        || !valid(&review.thread, 128)
-        || !valid(&review.key, 128)
-        || !(1..=crowbar_protocol::lever::MAX_ACTIVE_REVIEWS).contains(&review.assignments.len())
-        || review.assignments.iter().any(|choice| {
+    if !(1..=i64::MAX as u64).contains(&group.turn)
+        || !valid(&group.thread, 128)
+        || !valid(&group.key, 128)
+        || !(1..=crowbar_protocol::lever::MAX_ACTIVE_DELEGATES).contains(&group.assignments.len())
+        || group.assignments.iter().any(|choice| {
             !valid(&choice.instance, 128)
                 || !valid(&choice.model, 512)
                 || !valid(&choice.effort, 64)
@@ -618,7 +623,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
             "Choose a turn, key and one to three assignments with a harness, Model, effort and brief of up to 64 KiB.",
         ));
     }
-    for choice in &review.assignments {
+    for choice in &group.assignments {
         if choice
             .done_when
             .iter()
@@ -630,7 +635,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
                 "Give done_when and stop_when as nonempty text of up to 4 KiB each, or omit them.",
             ));
         }
-        if review.prompt(choice).len() > MAX_ASSIGNMENT_BYTES {
+        if group.prompt(choice).len() > MAX_ASSIGNMENT_BYTES {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
                 "Keep the brief, conditions and selected context within 64 KiB including formatting.",
@@ -815,7 +820,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 parent: parent.into(),
             }
         }
-        "review-parent" => ClientRequest::ReviewParent { thread: thread(value)? },
+        "task-parent" => ClientRequest::TaskParent { thread: thread(value)? },
         "recover-tasks" => {
             let Ok(ClientRequest::RecoverTasks(request)) = serde_json::from_value(value.clone()) else {
                 return refused("Choose an assignment or group and how to continue.");
@@ -840,7 +845,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 task: task.into(),
             }
         }
-        "review-evidence" => ClientRequest::ReviewEvidence { thread: thread(value)? },
+        "task-evidence" => ClientRequest::TaskEvidence { thread: thread(value)? },
         "recheck" => {
             let (Some(task), Some(text)) = (filled(value, "task"), filled(value, "text")) else {
                 return refused("A recheck needs a task and a message.");
@@ -1164,18 +1169,6 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 exact,
             }
         }
-        "research" => {
-            if !research_fields(value) {
-                return refused("Give context and reuse_child as text, or omit them.");
-            }
-            let Ok(ClientRequest::Research(task)) = serde_json::from_value(value.clone()) else {
-                return refused(
-                    "Specify the parent thread and turn, key, harness, Model, effort, research brief and optional context or child thread.",
-                );
-            };
-            validate_review(&task.clone().into()).map_err(Box::new)?;
-            ClientRequest::Research(task)
-        }
         "launch-thread" => {
             if !crate::mcp::launch_fields_present(value) {
                 return refused("Omit launch options you have not chosen.");
@@ -1185,30 +1178,16 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             };
             ClientRequest::LaunchThread(launch)
         }
-        "desktop" => {
-            let Ok(ClientRequest::Desktop(task)) = serde_json::from_value(value.clone()) else {
-                return refused("Specify a parent thread and turn, key, harness, Model, effort and desktop brief.");
-            };
-            validate_review(&crate::store::ReviewGroup::desktop(task.clone())).map_err(Box::new)?;
-            ClientRequest::Desktop(task)
+        "delegate" => {
+            let mut fields = value.clone();
+            if let Some(fields) = fields.as_object_mut() {
+                fields.remove("op");
+            }
+            let request = delegate_request(fields).map_err(Box::new)?;
+            validate_group(&request.clone().into()).map_err(Box::new)?;
+            ClientRequest::Delegate(request)
         }
-        "work" => {
-            let Ok(ClientRequest::Work(task)) = serde_json::from_value(value.clone()) else {
-                return refused(
-                    "Specify the parent thread and turn, key, harness, Model, effort, a brief for the work and an optional child to continue.",
-                );
-            };
-            validate_review(&task.clone().into()).map_err(Box::new)?;
-            ClientRequest::Work(task)
-        }
-        "review" => {
-            let Ok(ClientRequest::Review(review)) = serde_json::from_value(value.clone()) else {
-                return refused("Specify a parent thread and turn, key, harness, Model, effort and review brief.");
-            };
-            validate_review(&review.clone().into()).map_err(Box::new)?;
-            ClientRequest::Review(review)
-        }
-        "review-targets" => {
+        "delegate-targets" => {
             let thread = optional_filled(value, "thread", "Expected thread to be a non-empty string or null.")?;
             let cwd = optional_absolute(value, "cwd")?;
             let parent_instance = optional_filled(value, "parent_instance", INSTANCE_OR_NULL)?;
@@ -1226,13 +1205,14 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                     &format!("There is no mode {mode}."),
                 )));
             }
-            ClientRequest::ReviewTargets {
+            let instance = optional_filled(value, "instance", INSTANCE_OR_NULL)?;
+            ClientRequest::DelegateTargets {
                 thread,
                 cwd,
+                in_copy: optional_bool(value, "in_copy", "Expected in_copy to be a boolean.")?,
                 parent_instance,
                 parent_mode,
-                instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
-                work: optional_bool(value, "work", "Expected work to be a boolean.")?,
+                instance,
             }
         }
         "models" => {
@@ -1896,7 +1876,7 @@ mod tests {
                 parent: "source".into(),
             },
             ClientRequest::SideParent { thread: thread() },
-            ClientRequest::ReviewParent { thread: thread() },
+            ClientRequest::TaskParent { thread: thread() },
             ClientRequest::RecoverTasks(crowbar_protocol::lever::RecoverTasks {
                 thread: thread(),
                 group: "group".into(),
@@ -1907,7 +1887,7 @@ mod tests {
                 thread: thread(),
                 task: "task".into(),
             },
-            ClientRequest::ReviewEvidence { thread: thread() },
+            ClientRequest::TaskEvidence { thread: thread() },
             ClientRequest::Recheck {
                 thread: thread(),
                 task: "task".into(),
@@ -2017,7 +1997,7 @@ mod tests {
                     name: some("notes.pdf"),
                 }],
                 delegate: Some(crowbar_protocol::lever::SendDelegate::Exact {
-                    tools: None,
+                    access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
                     instance: "claude-code".into(),
                     model: "claude-opus-4-6".into(),
                     effort: "high".into(),
@@ -2347,80 +2327,43 @@ mod tests {
                 request_id: Some("ending".into()),
                 ..Default::default()
             }),
-            ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
-                tools: None,
-                thread: thread(),
-                turn: 3,
-                key: "check".into(),
-                instance: "work".into(),
-                model: "chosen".into(),
-                effort: "high".into(),
-                brief: "Read the change.".into(),
-                done_when: some("Identify the cause."),
-                stop_when: None,
-            }),
-            ClientRequest::Desktop(crowbar_protocol::lever::ReviewRequest {
-                tools: None,
-                thread: thread(),
-                turn: 3,
-                key: "workspace".into(),
-                instance: "work".into(),
-                model: "chosen".into(),
-                effort: "high".into(),
-                brief: "Open Calculator.".into(),
-                done_when: None,
-                stop_when: some("Stop when someone takes over."),
-            }),
-            ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
-                tools: None,
-                thread: thread(),
-                turn: 3,
-                key: "check".into(),
-                instance: "work".into(),
-                model: "chosen".into(),
-                effort: "high".into(),
-                brief: "Read the change.".into(),
-                done_when: None,
-                stop_when: some("Stop if the source is missing."),
-                context: Some("Example context".into()),
-                reuse_child: some("t-child"),
-            }),
-            ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
+            ClientRequest::Delegate(crowbar_protocol::lever::DelegateRequest {
                 thread: thread(),
                 turn: 4,
-                key: "work".into(),
-                instance: "work".into(),
-                model: "chosen".into(),
-                effort: "high".into(),
-                brief: "Fix the count.".into(),
-                done_when: some("The test passes."),
-                stop_when: None,
-                reuse_child: some("t-child"),
-                files: vec!["src/a.rs".into()],
+                key: "council".into(),
+                purpose: some("Check the count"),
+                messages: true,
+                earlier_turns: false,
+                report: crowbar_protocol::lever::TaskReport::Group,
+                assignments: vec![crowbar_protocol::lever::Assignment {
+                    instance: "work".into(),
+                    model: "chosen".into(),
+                    effort: "high".into(),
+                    purpose: some("Read the change"),
+                    brief: "Read the change.".into(),
+                    access: Some(crowbar_protocol::lever::DelegateAccess::Commands),
+                    continue_child: some("t-child"),
+                    context: some("Only this."),
+                    files: Vec::new(),
+                    done_when: some("Name a line."),
+                    stop_when: some("Stop before pushing."),
+                }],
             }),
-            ClientRequest::ReviewTargets {
+            ClientRequest::DelegateTargets {
                 thread: Some(thread()),
                 cwd: None,
-                parent_instance: None,
-                parent_mode: None,
-                instance: None,
-                work: true,
-            },
-            ClientRequest::ReviewTargets {
-                thread: Some(thread()),
-                cwd: None,
+                in_copy: false,
                 parent_instance: None,
                 parent_mode: None,
                 instance: some("work"),
-                work: false,
             },
-            ClientRequest::ReviewTargets {
+            ClientRequest::DelegateTargets {
                 thread: None,
                 cwd: some("/tmp/project"),
+                in_copy: true,
                 parent_instance: some("opencode"),
                 parent_mode: some("full-access"),
                 instance: None,
-                work: false,
             },
             ClientRequest::Models {
                 instance: some("opencode"),
@@ -2726,35 +2669,40 @@ mod tests {
 
     #[test]
     fn assignment_conditions_must_fit_alongside_the_formatted_brief_and_context() {
-        for op in ["review", "research", "desktop", "work"] {
-            let mut frame = json!({
-                "op":op,"thread":"parent","turn":1,"key":"one","instance":"work","model":"example",
-                "effort":"high","brief":"x".repeat(64 * 1024)
-            });
-            assert_eq!(request(op, &frame).is_ok(), op != "desktop");
-            frame["done_when"] = json!("Check both files.");
-            assert!(request(op, &frame).is_err());
-            frame["brief"] = json!("Verify the count.");
-            frame["stop_when"] = json!("é".repeat(2048));
-            if op == "research" {
-                frame["context"] = json!("<".repeat(1000));
+        let decode = |assignment: &serde_json::Value| {
+            request(
+                "delegate",
+                &json!({"op":"delegate","thread":"parent","turn":1,"key":"one","assignments":[assignment]}),
+            )
+        };
+        for extra in [
+            json!({}),
+            json!({"access":"commands","context":"<".repeat(1000)}),
+            json!({"files":["src/main.rs"],"continue_child":"t-child"}),
+        ] {
+            let mut assignment =
+                json!({"instance":"work","model":"example","effort":"high","brief":"x".repeat(64 * 1024)});
+            assert!(decode(&assignment).is_ok());
+            assignment["done_when"] = json!("Check both files.");
+            assert!(decode(&assignment).is_err());
+            for (field, value) in extra.as_object().unwrap() {
+                assignment[field] = value.clone();
             }
-            let group: crate::store::ReviewGroup = match request(op, &frame).ok().unwrap() {
-                ClientRequest::Review(review) => review.into(),
-                ClientRequest::Research(research) => research.into(),
-                ClientRequest::Desktop(task) => crate::store::ReviewGroup::desktop(task),
-                ClientRequest::Work(task) => task.into(),
-                _ => unreachable!(),
+            assignment["brief"] = json!("Verify the count.");
+            assignment["stop_when"] = json!("é".repeat(2048));
+            let Ok(ClientRequest::Delegate(whole)) = decode(&assignment) else {
+                panic!("expected a request to delegate")
             };
-            let [assignment] = group.assignments.as_slice() else {
+            let group: crate::store::DelegateGroup = whole.into();
+            let [choice] = group.assignments.as_slice() else {
                 panic!("expected one assignment")
             };
-            let spare = 64 * 1024 - group.prompt(assignment).len();
-            frame["brief"] = json!(format!("{}{}", assignment.brief, "x".repeat(spare)));
-            assert!(request(op, &frame).is_ok());
-            frame["brief"] = json!(format!("{}<", frame["brief"].as_str().unwrap()));
-            assert!(request(op, &frame).is_err());
-            frame["brief"] = json!("Verify the count.");
+            let spare = 64 * 1024 - group.prompt(choice).len();
+            assignment["brief"] = json!(format!("{}{}", choice.brief, "x".repeat(spare)));
+            assert!(decode(&assignment).is_ok());
+            assignment["brief"] = json!(format!("{}<", assignment["brief"].as_str().unwrap()));
+            assert!(decode(&assignment).is_err());
+            assignment["brief"] = json!("Verify the count.");
             for field in ["done_when", "stop_when"] {
                 for value in [
                     json!(null),
@@ -2763,9 +2711,9 @@ mod tests {
                     json!("é".repeat(2049)),
                     json!({"access":"full"}),
                 ] {
-                    let mut invalid = frame.clone();
+                    let mut invalid = assignment.clone();
                     invalid[field] = value;
-                    assert!(request(op, &invalid).is_err(), "{op} {field}");
+                    assert!(decode(&invalid).is_err(), "{extra} {field}");
                 }
             }
         }

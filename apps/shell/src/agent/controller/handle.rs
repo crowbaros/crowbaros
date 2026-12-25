@@ -42,8 +42,8 @@ impl AgentController {
         self.composer.current_draft.clear();
         self.in_hand.clear_results();
         self.in_hand.cancel_delete();
-        self.in_hand.review.promotion = None;
-        self.in_hand.review.repeat = None;
+        self.in_hand.child.promotion = None;
+        self.in_hand.child.repeat = None;
         self.project.close();
         self.unfolded.fold_all();
         self.slash_menu.drawer_reset();
@@ -367,6 +367,10 @@ impl AgentController {
             } else {
                 self.move_draft(|state| state.work_in(folder, source), effects);
             }
+        }
+        let in_copy = self.composer.starts_in_copy(&self.state);
+        if self.state.start_in_copy(in_copy) {
+            self.reconcile_ui(effects);
         }
         self.composer.tend_folders(&self.state, self.drawer_up, effects);
     }
@@ -831,7 +835,7 @@ impl AgentController {
             event,
             AgentEvent::Instances(_) | AgentEvent::ModeSet { .. } | AgentEvent::Resumed(_) | AgentEvent::Recovered(_)
         ) {
-            self.fetches.forget_review_targets();
+            self.fetches.forget_delegate_targets();
         }
         if let AgentEvent::ThreadRestored(thread) = &event
             && matches!(&self.project.panel, ProjectPanel::ArchivedThread { thread: id, project: None, .. } if thread == id)
@@ -908,7 +912,7 @@ impl AgentController {
             (missing_thread || matches!(event, AgentEvent::Lifecycle { .. })) && !self.state.list_view();
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
-        let review_changed = self.in_hand.review.update(&self.state, &event, &mut effects);
+        let review_changed = self.in_hand.child.update(&self.state, &event, &mut effects);
         let prev_results = self.in_hand.result_revision;
         let previous_targets = self.mark_revision();
         let was_stopping = self.stopping();
@@ -980,7 +984,7 @@ impl AgentController {
             AgentEvent::Connected { resumed: Some(_), .. }
                 | AgentEvent::Resumed(_)
                 | AgentEvent::Recovered(_)
-                | AgentEvent::ReviewParent { .. }
+                | AgentEvent::TaskParent { .. }
                 | AgentEvent::EarlierTurns { .. }
         );
         let opening = connected && self.drawer_up && self.state.thread().is_none();
@@ -1025,8 +1029,8 @@ impl AgentController {
                     != self.state.active_tasks().any(|old| old.id == task.id && !old.independent));
         let changed = self.state.apply(event, self.drawer_up);
         if changed && place_changed && self.state.connected() {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets {
-                key: self.state.review_targets_key(),
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets {
+                key: self.state.delegate_targets_key(),
             }));
         }
         if missing_thread {
@@ -1079,14 +1083,14 @@ impl AgentController {
             if changed {
                 self.in_hand.restore_history(&self.state, &mut effects);
             }
-            if review_changed && let Some(parent) = self.in_hand.review.parent(&self.state) {
+            if review_changed && let Some(parent) = self.in_hand.child.parent(&self.state) {
                 self.in_hand.restore_history(&parent, &mut effects);
             }
         }
         let sign_in_finished =
             self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched() && self.state.error().is_none();
         if changed && turn_ended && self.drawer_up && !self.state.working() {
-            self.in_hand.review.check(&self.state, &mut effects);
+            self.in_hand.child.check(&self.state, &mut effects);
         }
         let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started()));
         if needs_status_refresh && self.state.configured() {
@@ -1451,7 +1455,7 @@ impl AgentController {
                 }
                 self.reset_ephemeral_drawer_ui();
                 if !self.state.working() {
-                    self.in_hand.review.check(&self.state, &mut effects);
+                    self.in_hand.child.check(&self.state, &mut effects);
                 }
                 let prev_mark = self.state.mark();
                 if self.state.on_drawer_opened() {
@@ -1690,7 +1694,7 @@ impl AgentController {
             }
             AgentIntent::StopParent { child, parent } => {
                 if self.composer.active_key(&self.state) == child
-                    && let Some(record) = self.in_hand.review.parent(&self.state)
+                    && let Some(record) = self.in_hand.child.parent(&self.state)
                     && record.thread() == Some(parent.as_str())
                     && self.state.can_stop_parent(&record)
                 {

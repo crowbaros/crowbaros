@@ -15,15 +15,16 @@ use super::wire::{
     subagent_event, thread_moved, thread_updated, turn_ended, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::harness::Failure;
+use crate::harness::{Failure, task_failure};
 use crate::log::Log;
 use crate::store::{
     CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, Speaker, SubagentRecord,
     ThreadMeta, ThreadPlace,
 };
 use crowbar_protocol::lever::{
-    ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, FailureCause, HarnessKind, RequestState,
-    ShareAudit, ShareRequestState, StartFailure, SubagentState, TaskSummary, TurnDelegate, TurnOrigin, TurnState,
+    ActState, ChangeSummary, CompactionState, DelegateAccess, ErrorCode, Event as WireEvent, FailureCause, HarnessKind,
+    RequestState, ShareAudit, ShareRequestState, StartFailure, SubagentState, TaskSummary, TurnDelegate, TurnOrigin,
+    TurnState,
 };
 pub(super) use instructions::{Given, SessionStart};
 use retries::AfterFailure;
@@ -34,7 +35,7 @@ use std::time::{Duration, Instant};
 pub(super) enum TaskContext {
     Handoff,
     Report,
-    Work,
+    Delegate,
 }
 
 pub(super) enum TurnDispatch {
@@ -1312,6 +1313,10 @@ impl TurnTracker {
         }
     }
 
+    pub(super) fn attached_task_parent(&self, child: &str) -> Option<&str> {
+        self.task_parents.get(child).map(|(parent, _)| parent.as_str())
+    }
+
     pub(super) fn attached_task_children(&self) -> impl Iterator<Item = &str> {
         self.task_parents.keys().map(String::as_str)
     }
@@ -1656,7 +1661,7 @@ impl Service {
             || self.session_change_pending(thread)
             || self.turns.session_reset_pending(thread)
             || !self.is_thread_instance_runnable(thread)
-            || self.review_slot(thread).is_some()
+            || self.limited_slot(thread).is_some()
         {
             return Vec::new();
         }
@@ -1823,9 +1828,9 @@ impl Service {
             .turns
             .attached_task_children()
             .filter(|child| live(child))
-            .filter_map(|child| self.recorded().work_link(child).ok().flatten())
+            .filter_map(|child| self.recorded().delegate_link(child).ok().flatten())
             .collect();
-        let resting = self.recorded().take_work_to_keep().unwrap_or_default();
+        let resting = self.recorded().take_delegates_to_keep().unwrap_or_default();
         links.extend(resting.into_iter().filter(|link| !live(&link.side)));
         links
     }
@@ -1980,7 +1985,7 @@ impl Service {
             let state = if active.stop_asked.is_some() {
                 TurnState::Stopped
             } else {
-                self.note_failure(tid, active.turn, FailureCause::HarnessStopped, log);
+                self.note_failure(tid, active.turn, Some(FailureCause::HarnessStopped), false, log);
                 TurnState::Interrupted
             };
             if active.stop_asked.is_none()
@@ -2091,13 +2096,6 @@ impl Service {
         current: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        if self
-            .desktop_slot(thread_id)
-            .is_some_and(|scope| requested_turn.is_none_or(|turn| turn == scope.turn))
-        {
-            self.mcp.remove_harness(&HarnessKey::Thread(thread_id.into()));
-            self.end_turn_in_fulcrum(thread_id);
-        }
         // Withdraw matching requests unconditionally since harnesses can emit requests after turn end.
         let mut broadcasts = self.withdraw_requests(
             |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
@@ -2618,7 +2616,7 @@ impl Service {
         self.turns
             .working_turn(thread_id)
             .filter(|active| {
-                self.review_slot(thread_id).is_none()
+                self.limited_slot(thread_id).is_none()
                     && effective_existing.is_none()
                     && active.handoff_prompt.is_some()
                     && active.move_commit.is_none()
@@ -2638,7 +2636,7 @@ impl Service {
     /// thread's mode, when the harness has modes and it is in another, and
     /// then the prompt is sent.
     pub(super) fn continue_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
-        if self.review_slot(thread_id).is_some() {
+        if self.limited_slot(thread_id).is_some() {
             if let Some(active) = self.turns.working_turn_mut(thread_id)
                 && matches!(
                     active.dispatch,
@@ -2733,10 +2731,7 @@ impl Service {
         if let Some(active) = self.turns.working_turn(thread_id)
             && (active.task_context.is_some() || active.launch.is_some())
         {
-            let check = crate::harness::PromptCheck {
-                turn,
-                require_review_access: self.hands_over_read_only_work(thread_id, active),
-            };
+            let check = crate::harness::PromptCheck { turn };
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return self.fail_turn(thread_id, turn, "The session ended before sending the message.", log);
             };
@@ -2751,17 +2746,6 @@ impl Service {
             return Vec::new();
         }
         self.send_ready_prompt(thread_id, session_id, None, log)
-    }
-
-    /// Whether a turn gives the parent what read-only children found, so that
-    /// the parent's own access has to cover theirs.
-    fn hands_over_read_only_work(&self, thread: &str, active: &WorkingTurn) -> bool {
-        let evidence = match active.task_context {
-            Some(TaskContext::Report) => crate::store::TaskEvidence::Report(active.turn),
-            Some(TaskContext::Handoff) => crate::store::TaskEvidence::Handoff(active.turn),
-            Some(TaskContext::Work) | None => return false,
-        };
-        !matches!(self.recorded().only_work_evidence(thread, &evidence), Ok(true))
     }
 
     fn change_target(&self, thread: &str, turn: u64, log: &mut Log) -> Option<crate::store::ChangeTarget> {
@@ -2825,7 +2809,7 @@ impl Service {
         let result = result.filter(|_| current == target);
         let ancestors = result
             .as_ref()
-            .map_or(&[][..], |comparison| comparison.ancestors.as_slice());
+            .map_or(&[][..], |(comparison, _)| comparison.ancestors.as_slice());
         if !self
             .record()
             .confirm_change_project(&thread, &target.project, ancestors)
@@ -2837,10 +2821,10 @@ impl Service {
             return Vec::new();
         }
         let summary = result
-            .filter(|r| !r.incomplete || !r.files.is_empty())
-            .and_then(|comparison| {
+            .filter(|(r, _)| !r.incomplete || !r.files.is_empty())
+            .and_then(|(comparison, at)| {
                 self.record()
-                    .save_changes(&target, &comparison)
+                    .save_changes(&target, &comparison, at)
                     .map_err(|err| self.record().lost_part(&thread, turn, err.message(), log))
                     .ok()
             });
@@ -2848,7 +2832,7 @@ impl Service {
             store_failed(log, error.message());
             Vec::new()
         });
-        let overlaps = self.record().overlap_events(&thread, turn, log);
+        let overlaps = self.record().file_events(&thread, turn, summary.is_some(), log);
         std::iter::once(changes_event(&thread, turn, summary))
             .chain(
                 beside
@@ -2935,6 +2919,11 @@ impl Service {
         tasks: Option<String>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
+        if let Some(turn) = self.turns.working_turn_number(thread_id)
+            && !matches!(self.recorded().unchecked_assignment(thread_id, turn), Ok(false))
+        {
+            return self.fail_turn(thread_id, turn, task_failure::UNCHECKED, log);
+        }
         if let Some(active) = self.turns.working_turn_mut(thread_id)
             && active.delivery.is_some()
         {
@@ -3107,6 +3096,7 @@ impl Service {
             message,
             cause,
             passing,
+            ours,
         } = failure.into();
         let message = message.as_str();
         if self
@@ -3182,9 +3172,7 @@ impl Service {
                 }
             }
         }
-        if let Some(cause) = cause {
-            self.note_failure(thread_id, turn, cause, log);
-        }
+        self.note_failure(thread_id, turn, cause, ours, log);
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         broadcasts.extend(self.tell_side(sender, log));
         self.refresh_idle_timers();
@@ -3215,11 +3203,13 @@ impl Service {
             self.cancel_compaction(&HarnessKey::Thread(thread_id.to_owned()));
             broadcasts.extend(settled_compactions);
         }
+        let mut compared = false;
         if self.turns.changes.has_turn(thread_id, turn) {
             let target = self.change_target(thread_id, turn, log);
             let identities = self.registered_identities(log);
             if let Some(finished) = self.turns.changes.finish(thread_id, turn, target.as_ref(), identities) {
                 broadcasts.extend(self.record_changes(finished, log));
+                compared = true;
             }
         }
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
@@ -3227,15 +3217,10 @@ impl Service {
         self.pending_actions.viewed().turn_ended(thread_id);
         self.settle_captures(thread_id, Some(turn), self.in_harness_batch);
         self.turns.shares_mut().turn_ended(thread_id, turn);
-        if self.desktop_slot(thread_id).is_some_and(|scope| scope.turn == turn) {
-            self.mcp.remove_harness(&HarnessKey::Thread(thread_id.into()));
-            self.drop_thread_capture_sessions(thread_id);
-            self.waits.drop_thread(thread_id);
-        }
         self.end_turn_in_fulcrum(thread_id);
         let goes_on = matches!(state, TurnState::Done | TurnState::Failed);
         broadcasts.extend(self.record().turn_ended(thread_id, turn, state, error, log));
-        broadcasts.extend(self.record().overlap_events(thread_id, turn, log));
+        broadcasts.extend(self.record().file_events(thread_id, turn, compared, log));
         if goes_on && self.recorded().has_queued(thread_id) && !self.recorded().waits_for_retry(thread_id) {
             self.turns.want_drain(thread_id.to_string());
         }
@@ -3548,12 +3533,15 @@ fn changes_event(thread: &str, turn: u64, summary: Option<ChangeSummary>) -> Bro
 }
 
 fn delegation_target_prompt(target: &TurnDelegate) -> Option<String> {
-    let payload = serde_json::to_string(target).ok()?;
-    let escaped = crate::format::escape_prompt_json(&payload);
+    let mut payload = serde_json::to_value(target).ok()?;
+    if !DelegateAccess::LIMITS.contains(&target.access) {
+        payload.as_object_mut()?.remove("access");
+    }
+    let escaped = crate::format::escape_prompt_json(&payload.to_string());
     Some(format!(
         "<delegation-target>\n\
-         The person named this delegation target on this message for one read-only assignment: {escaped}\n\
-         Write the brief yourself and call `delegate` with one assignment using that exact `instance`, `model` and `effort`. Keep `tools` when present.\n\
+         The person named this delegation target on this message for one assignment: {escaped}\n\
+         Write the brief yourself and call `delegate` with one assignment using that exact `instance`, `model` and `effort`. Keep `access` when present. Otherwise leave it out.\n\
          Do not start a task group, do not treat this as extra access or skipped confirmation, and ask the person first before replacing this target.\n\
          </delegation-target>"
     ))

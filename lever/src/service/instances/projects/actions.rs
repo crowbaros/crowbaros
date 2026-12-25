@@ -1,4 +1,4 @@
-use super::{Folder, LaunchCallerFolder, ReviewFolders, resolve};
+use super::{Folder, FolderRules, LaunchCallerFolder, resolve};
 use crate::project::actions::{ProjectRow, SetupGrant};
 use crate::project::copies;
 use crowbar_protocol::lever::{CopyFolder, ProjectCopy, ProjectInfo, same_folder};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub(in crate::service) struct ActionFolders {
     pub(in crate::service) source: Option<LaunchCallerFolder>,
     pub(in crate::service) reserved: Vec<Folder>,
-    pub(in crate::service) rules: Option<ReviewFolders>,
+    pub(in crate::service) rules: Option<FolderRules>,
     pub(in crate::service) targets: Vec<CopyFolder>,
     pub(in crate::service) copy: Option<Box<ProjectCopy>>,
     pub(in crate::service) grants: Vec<SetupGrant>,

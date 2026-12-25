@@ -27,7 +27,7 @@ use std::{
 };
 
 use super::types::{
-    AgentCommand, AgentEvent, CatalogScope, DISCONNECTED, ErrorCode, ResumedThread, ReviewTargetsKey, StatusInfo,
+    AgentCommand, AgentEvent, CatalogScope, DISCONNECTED, DelegateTargetsKey, ErrorCode, ResumedThread, StatusInfo,
     ThreadSource, calm_turn_error,
 };
 use super::wire::{
@@ -289,13 +289,13 @@ fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(Catalo
 }
 
 #[derive(Default)]
-struct ReviewTargetsLookup {
-    key: ReviewTargetsKey,
+struct DelegateTargetsLookup {
+    key: DelegateTargetsKey,
     peer: Option<UnixStream>,
 }
 
-impl ReviewTargetsLookup {
-    fn select(&mut self, key: &ReviewTargetsKey) {
+impl DelegateTargetsLookup {
+    fn select(&mut self, key: &DelegateTargetsKey) {
         if self.key != *key {
             if let Some(peer) = self.peer.take() {
                 let _ = peer.shutdown(std::net::Shutdown::Both);
@@ -305,11 +305,11 @@ impl ReviewTargetsLookup {
     }
 }
 
-fn review_targets_reply(
+fn delegate_targets_reply(
     path: &Path,
     request: &ClientRequest,
-    key: &ReviewTargetsKey,
-    active: &Mutex<ReviewTargetsLookup>,
+    key: &DelegateTargetsKey,
+    active: &Mutex<DelegateTargetsLookup>,
 ) -> Option<AgentEvent> {
     let deadline = Instant::now() + Duration::from_secs(30);
     let peer = UnixStream::connect(path).ok()?;
@@ -330,12 +330,18 @@ fn review_targets_reply(
     )
     .ok()?;
     match reply {
-        Reply::ReviewTargets { capacity, targets, .. } => Some(AgentEvent::ReviewTargets {
+        Reply::DelegateTargets {
+            parent_mode,
+            capacity,
+            targets,
+            ..
+        } => Some(AgentEvent::DelegateTargets {
+            parent_mode,
             capacity,
             key: key.clone(),
             targets,
         }),
-        Reply::Error { message, .. } => Some(AgentEvent::ReviewTargetsError {
+        Reply::Error { message, .. } => Some(AgentEvent::DelegateTargetsError {
             key: key.clone(),
             message,
         }),
@@ -343,16 +349,16 @@ fn review_targets_reply(
     }
 }
 
-fn review_targets_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(ReviewTargetsKey, ClientRequest) {
-    let (tx, rx) = mpsc::channel::<(ReviewTargetsKey, ClientRequest)>();
-    let lookup = Arc::new(Mutex::new(ReviewTargetsLookup::default()));
+fn delegate_targets_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(DelegateTargetsKey, ClientRequest) {
+    let (tx, rx) = mpsc::channel::<(DelegateTargetsKey, ClientRequest)>();
+    let lookup = Arc::new(Mutex::new(DelegateTargetsLookup::default()));
     let active = lookup.clone();
     std::thread::spawn(move || {
         for (key, request) in rx {
             if !active.lock().is_ok_and(|lookup| lookup.key == key) {
                 continue;
             }
-            let Some(event) = review_targets_reply(&path, &request, &key, &active) else {
+            let Some(event) = delegate_targets_reply(&path, &request, &key, &active) else {
                 if let Ok(mut lookup) = active.lock() {
                     lookup.peer = None;
                 }
@@ -401,7 +407,7 @@ pub(super) fn start_with_stream_clone(
     let projects = ProjectActions::new(&path);
     let launch_projects = projects.clone();
     let catalog = catalog_requests(path.clone(), events.clone());
-    let review_targets = review_targets_requests(path.clone(), events.clone());
+    let delegate_targets = delegate_targets_requests(path.clone(), events.clone());
     let open_original = images::launches(path.clone(), events.clone());
     let read_viewed_image = images::viewed_reads(path.clone(), events.clone(), images::VIEWED_IMAGE_DEADLINE);
     let writer_for_cmds = writer.clone();
@@ -444,10 +450,10 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::EarlierTurns { .. } => "read-turns",
                 AgentCommand::SideParent { .. } => "side-parent",
                 AgentCommand::PromoteSide { .. } => "promote-side",
-                AgentCommand::ReviewParent { .. } => "review-parent",
+                AgentCommand::TaskParent { .. } => "task-parent",
                 AgentCommand::RecoverTasks(_) => "recover-tasks",
                 AgentCommand::Promote { .. } => "promote",
-                AgentCommand::ReviewEvidence { .. } => "review-evidence",
+                AgentCommand::TaskEvidence { .. } => "task-evidence",
                 AgentCommand::Guidance { .. } => "guidance",
                 AgentCommand::ReadChanges { .. } => "read-changes",
                 AgentCommand::ReadMessage { .. }
@@ -485,7 +491,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SetSwitch { .. } => "set-switch",
                 AgentCommand::FetchEfforts { .. } => "efforts",
                 AgentCommand::FetchCommands { .. } => "commands",
-                AgentCommand::FetchReviewTargets { .. } => "review-targets",
+                AgentCommand::FetchDelegateTargets { .. } => "delegate-targets",
                 AgentCommand::Stop { .. } | AgentCommand::StopGroup { .. } => "stop",
                 AgentCommand::StopAll => "stop-all",
                 AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } => "answer",
@@ -553,7 +559,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::SideParent { thread } => ClientRequest::SideParent { thread },
                 AgentCommand::AskSide(request) => ClientRequest::AskSide(*request),
                 AgentCommand::PromoteSide { thread, parent } => ClientRequest::PromoteSide { thread, parent },
-                AgentCommand::ReviewParent { thread } => ClientRequest::ReviewParent { thread },
+                AgentCommand::TaskParent { thread } => ClientRequest::TaskParent { thread },
                 AgentCommand::RecoverTasks(request) => ClientRequest::RecoverTasks(request),
                 AgentCommand::Promote { thread, task } => ClientRequest::Promote { thread, task },
                 AgentCommand::Recheck {
@@ -567,7 +573,7 @@ pub(super) fn start_with_stream_clone(
                     text,
                     request,
                 },
-                AgentCommand::ReviewEvidence { thread } => ClientRequest::ReviewEvidence { thread },
+                AgentCommand::TaskEvidence { thread } => ClientRequest::TaskEvidence { thread },
                 AgentCommand::Guidance { thread } => {
                     ClientRequest::Guidance(crowbar_protocol::lever::GuidanceTarget::Thread(thread))
                 }
@@ -810,17 +816,17 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 AgentCommand::FetchCommands { thread, instance } => ClientRequest::Commands { thread, instance },
-                AgentCommand::FetchReviewTargets { key } => {
+                AgentCommand::FetchDelegateTargets { key } => {
                     let threadless = key.thread.is_none();
-                    let request = ClientRequest::ReviewTargets {
+                    let request = ClientRequest::DelegateTargets {
                         thread: key.thread.clone(),
                         cwd: threadless.then(|| key.cwd.clone()).flatten(),
                         parent_instance: threadless.then(|| key.parent_instance.clone()).flatten(),
                         parent_mode: threadless.then(|| key.parent_mode.clone()).flatten(),
+                        in_copy: threadless && key.in_copy,
                         instance: None,
-                        work: false,
                     };
-                    review_targets(key, request);
+                    delegate_targets(key, request);
                     continue;
                 }
                 AgentCommand::Answer {

@@ -912,7 +912,6 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "fork-thread",
                 "guidance",
                 "delete",
-                "desktop",
                 "commands",
                 "efforts",
                 "launch-thread",
@@ -934,11 +933,10 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "read-turns",
                 "recover-project-folder",
                 "recover-tasks",
-                "research",
+                "delegate",
+                "delegate-targets",
                 "resolve-draft",
                 "resume",
-                "review",
-                "review-targets",
                 "tasks",
                 "search-history",
                 "send",
@@ -958,7 +956,6 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "watch",
                 "waits",
                 "end-wait",
-                "work",
                 "notified",
             ]
             .map(str::to_string)
@@ -976,8 +973,6 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "default-mode",
                 "archived",
                 "deleted",
-                "desktop-accepted",
-                "work-accepted",
                 "draft-resolved",
                 "effort-set",
                 "efforts",
@@ -1006,10 +1001,9 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "project-made",
                 "project-saved",
                 "queued",
-                "research-accepted",
+                "delegated",
+                "delegate-targets",
                 "resumed",
-                "review-accepted",
-                "review-targets",
                 "tasks",
                 "thread-launched",
                 "sent",
@@ -1286,9 +1280,17 @@ fn lever_speaks_every_message_documented_in_readme() {
     while !seen_replies.contains_key("tasks") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
-    let unavailable = ask_lever(&mut peer, json!({"op":"review-targets","thread":thread_id}));
-    assert_eq!(unavailable["reply"], "review-targets");
+    let delegation = |expected: Value, delegation: Value| {
+        let request = json!({"op":"set-delegation","expected":expected,"delegation":delegation});
+        let set = ask_lever(&mut handshake(&lever.person), request);
+        assert_eq!(set["reply"], "ok", "{set}");
+    };
+    delegation(json!({}), json!({"disabled":["opencode"]}));
+    let unavailable = ask_lever(&mut peer, json!({"op":"delegate-targets","thread":thread_id}));
+    assert_eq!(unavailable["reply"], "delegate-targets");
+    assert_eq!(unavailable["targets"][0]["status"], "delegation-off", "{unavailable}");
     assert!(unavailable.get("capacity").is_none());
+    delegation(json!({"disabled":["opencode"]}), json!({}));
     write_frame(
         &mut peer,
         &json!({ "op": "read-turns", "thread": thread_id, "before": 2 }),
@@ -1474,36 +1476,59 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(removed["reply"], "deleted");
     record(read_frame(&mut parent).unwrap(), &mut seen_replies, &mut seen_events);
 
-    let request = blocks.iter().find(|b| b["op"] == "desktop").unwrap().clone();
-    let desktop = crate::codex::desktop::exercise_desktop_example(request);
-    record(desktop, &mut seen_replies, &mut seen_events);
-    for (op, reply) in [
-        ("review", "review-accepted"),
-        ("research", "research-accepted"),
-        ("work", "work-accepted"),
-    ] {
+    let requests: Vec<_> = blocks.iter().filter(|block| block["op"] == "delegate").collect();
+    assert_eq!(requests.len(), 2);
+    for access in ["parent", "commands"] {
         let fixture = TempDir::new();
-        let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);
-        let mut request = blocks.iter().find(|block| block["op"] == op).unwrap().clone();
-        request["thread"] = json!(owner);
-        request["instance"] = json!("fixture");
-        request["model"] = json!("fixture");
-        let receipt = ask_lever(&mut peer, request);
-        assert_eq!(receipt["reply"], reply, "{receipt}");
+        let (_lever, mut peer, owner) = crate::codex::delegate_parent(&fixture.0);
+        let mut give = |request: &Value, child: Option<&Value>| {
+            let mut request = request.clone();
+            request["thread"] = json!(owner);
+            request["turn"] = json!(1);
+            let task = &mut request["assignments"][0];
+            task["instance"] = json!("fixture");
+            task["model"] = json!("fixture");
+            match child {
+                Some(child) => task["continue_child"] = child.clone(),
+                None if access != "parent" => task["access"] = json!(access),
+                None => {}
+            }
+            let mut receipt = Value::Null;
+            wait_until("the task to be given", || {
+                receipt = ask_lever(&mut peer, request.clone());
+                receipt["reply"] == "delegated" || child.is_none()
+            });
+            assert_eq!(receipt["reply"], "delegated", "{receipt}");
+            receipt["tasks"][0].clone()
+        };
+        let first = give(requests[0], None);
+        assert_eq!(first["access"], access, "{first}");
+        let task = give(requests[1], Some(&first["child"]));
+        assert_eq!((&task["child"], &task["access"]), (&first["child"], &first["access"]));
         let mut promote = blocks.iter().find(|block| block["op"] == "promote").unwrap().clone();
-        promote["thread"] = receipt["child"].clone();
-        promote["task"] = receipt["task"].clone();
+        promote["thread"] = task["child"].clone();
+        promote["task"] = task["task"].clone();
         let promoted = ask_lever(&mut peer, promote);
         assert_eq!(promoted["reply"], "ok", "{promoted}");
-        record(receipt, &mut seen_replies, &mut seen_events);
     }
     let group_fixture = TempDir::new();
-    let (_groups, mut caller, parent_id) = crate::codex::review_parent(&group_fixture.0);
-    let available = ask_lever(&mut caller, json!({"op":"review-targets","thread":parent_id}));
+    let (_groups, mut caller, parent_id) = crate::codex::delegate_parent(&group_fixture.0);
+    let available = ask_lever(&mut caller, json!({"op":"delegate-targets","thread":parent_id}));
     assert_eq!(available["capacity"], json!({"active":0,"limit":3,"available":3}));
+    let documented = blocks.iter().find(|b| b["reply"] == "delegate-targets").unwrap();
+    let keys = |target: &Value| target.as_object().unwrap().keys().cloned().collect::<BTreeSet<_>>();
+    let ready = available["targets"].as_array().unwrap();
+    let ready = ready.iter().find(|target| target["status"] == "available").unwrap();
+    let example = &documented["targets"][0];
+    assert_eq!(keys(ready), keys(example));
+    assert_eq!(keys(&ready["read_only"]), keys(&example["read_only"]));
     record(available, &mut seen_replies, &mut seen_events);
     std::fs::write(group_fixture.0.join("hold-review"), "").unwrap();
-    let mut group = blocks.iter().find(|b| b["assignments"].is_array()).unwrap().clone();
+    let mut group = blocks
+        .iter()
+        .find(|b| b["assignments"].is_array() && b["op"].is_null())
+        .unwrap()
+        .clone();
     for assignment in group["assignments"].as_array_mut().unwrap() {
         assignment["instance"] = json!("fixture");
         assignment["model"] = json!("fixture");
@@ -1516,7 +1541,8 @@ fn lever_speaks_every_message_documented_in_readme() {
     );
     let results = crate::codex::tool_results(&mut caller, &parent_id, n);
     let group_receipt = &results["replies"][0];
-    assert_eq!(group_receipt["reply"], "review-accepted", "{results}");
+    assert_eq!(group_receipt["reply"], "delegated", "{results}");
+    record(group_receipt.clone(), &mut seen_replies, &mut seen_events);
     let mut stop = blocks.iter().find(|b| b["op"] == "stop-group").unwrap().clone();
     stop["thread"] = json!(parent_id);
     stop["group"] = group_receipt["group"].clone();
@@ -1650,14 +1676,17 @@ fn lever_speaks_every_message_documented_in_readme() {
     record(guidance, &mut seen_replies, &mut seen_events);
     {
         let fixture = TempDir::new();
-        let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);
-        let mut request = example("review");
+        let (_lever, mut peer, owner) = crate::codex::delegate_parent(&fixture.0);
+        let mut request = example("delegate");
         request["thread"] = json!(owner);
-        request["instance"] = json!("fixture");
-        request["model"] = json!("fixture");
-        request["brief"] = json!("restart the harness");
+        let task = &mut request["assignments"][0];
+        task["instance"] = json!("fixture");
+        task["model"] = json!("fixture");
+        task["access"] = json!("commands");
+        task["brief"] = json!("restart the harness");
+        task.as_object_mut().unwrap().remove("done_when");
         let receipt = ask_lever(&mut peer, request);
-        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
         let mut recover = example("recover-tasks");
         recover["thread"] = json!(owner);
         recover["group"] = receipt["group"].clone();
@@ -1755,7 +1784,7 @@ fn lever_speaks_every_message_documented_in_readme() {
 
     for block in &blocks {
         if let Some(name) = block.get("reply").and_then(Value::as_str) {
-            let actual = if name == "review-accepted" && block["tasks"].is_array() {
+            let actual = if name == "delegated" {
                 let members = group_receipt["tasks"].as_array().unwrap();
                 assert_eq!(members.len(), 2);
                 assert!(members[0]["child"].is_string());
@@ -3407,11 +3436,11 @@ fn seed_task_history(lever: &RunningLever) {
     tx.execute_batch(
         "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at) VALUES
            ('active','parent',1,'a','hash',1), ('past','parent',2,'b','hash',2), ('new','parent',22,'c','hash',22);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn) VALUES
-           ('live','active',0,'one','test','/tmp','read-only','working',3,NULL,'busy',1),
-           ('sibling','active',1,'two','test','/tmp','read-only','refused',4,4,NULL,NULL),
-           ('old','past',0,'one','test','/tmp','read-only','refused',4,4,NULL,NULL),
-           ('check','new',0,'one','test','/tmp','read-only','done',2,3,'child',1);",
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn) VALUES
+           ('live','active',0,'one','test','/tmp','read-only','commands','working',3,NULL,'busy',1),
+           ('sibling','active',1,'two','test','/tmp','read-only','commands','refused',4,4,NULL,NULL),
+           ('old','past',0,'one','test','/tmp','read-only','commands','refused',4,4,NULL,NULL),
+           ('check','new',0,'one','test','/tmp','read-only','commands','done',2,3,'child',1);",
     ).unwrap();
     tx.commit().unwrap();
 }
@@ -3444,7 +3473,7 @@ fn task_links_survive_paging_and_reconnect_with_bounded_excerpt_only() {
     assert_eq!(older["turns"][1]["tasks"][0]["id"], "old");
     assert!(!older.to_string().contains("Private"));
 
-    let origin = json!({"thread":"parent","turn":22,"group":"new","task":"check"});
+    let origin = json!({"access":"commands","thread":"parent","turn":22,"group":"new","task":"check"});
     let mut child = handshake(&lever.person);
     assert_eq!(resume(&mut child, "child")["parent"], origin);
     let mut watcher = handshake(&lever.surface);

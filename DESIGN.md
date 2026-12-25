@@ -376,7 +376,7 @@ Give the main action the strongest fill. Use short text actions for secondary ch
 
 ### The thread and the message box
 
-Let a thread fill its area. Its content grows to 1300px, wider than the measure prose has elsewhere, then stays centered. Keep 40px on each side from 720px of area, and let that margin ease to 16px at 560px and below, with no jump in width. A thread beside a review, a Side or a subagent follows its own column. Start and end the header, the thread, its notices and requests, and the message box on the same two edges. Text and fields meet the edge itself. An icon button in the header or a notice reaches 8px past it, so its icon sits near the edge.
+Let a thread fill its area. Its content grows to 1300px, wider than the measure prose has elsewhere, then stays centered. Keep 40px on each side from 720px of area, and let that margin ease to 16px at 560px and below, with no jump in width. A thread beside a task, a Side or a subagent follows its own column. Start and end the header, the thread, its notices and requests, and the message box on the same two edges. Text and fields meet the edge itself. An icon button in the header or a notice reaches 8px past it, so its icon sits near the edge.
 
 Fold what a delegate or a subagent was asked to do to one quiet row: an icon, **Brief** or **Prompt**, how it begins and a disclosure chevron, like a run of work. Open, it shows as Markdown in the thread's own text size and color on a quiet block. Draw a subagent's pane as the thread is drawn, with the same rows, type, 12px between items and live footer.
 

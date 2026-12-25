@@ -9,7 +9,7 @@ const MAX_DRAFT_BYTES: u64 = 128 * 1024 * 1024;
 fn state_path() -> Option<PathBuf> {
     let directory = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
     let root = directory("XDG_STATE_HOME").or_else(|| directory("HOME").map(|home| home.join(".local/state")))?;
-    Some(root.join("crowbaros-shell/drafts-v1.json"))
+    Some(root.join("crowbaros-shell/drafts-v2.json"))
 }
 
 fn load(path: &Path) -> Option<DraftArchive> {
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn a_draft_archive_without_navigation_still_restores_its_drafts_and_pending_receipt() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("drafts-v1.json");
+        let path = root.path().join("drafts-v2.json");
         let drafts = record("Keep writing");
         let mut old = serde_json::to_value(&drafts).unwrap();
         old.as_object_mut().unwrap().remove("history");
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn a_private_durable_marker_is_readable_before_dispatch_and_edits_replace_it_atomically() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("shell/drafts-v1.json");
+        let path = root.path().join("shell/drafts-v2.json");
         let (tx, rx) = crate::channel::channel();
         let (writer, empty, _) = DraftWriter::open(Some(path.clone()), Some(42), tx);
         assert_eq!(empty, DraftArchive::default());
@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn shutdown_waits_for_the_last_coalesced_edit_even_after_the_drawer_closes() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("shell/drafts-v1.json");
+        let path = root.path().join("shell/drafts-v2.json");
         let (tx, rx) = crate::channel::channel();
         let (writer, _, _) = DraftWriter::open(Some(path.clone()), Some(42), tx);
         let mut drafts = record("Ready");
@@ -205,7 +205,7 @@ mod tests {
             serde_json::to_vec(&out_of_range).unwrap(),
         ] {
             let root = tempfile::tempdir().unwrap();
-            let path = root.path().join("drafts-v1.json");
+            let path = root.path().join("drafts-v2.json");
             std::fs::write(&path, &bytes).unwrap();
             let (tx, rx) = crate::channel::channel();
             let (writer, drafts, _) = DraftWriter::open(Some(path.clone()), Some(1), tx);

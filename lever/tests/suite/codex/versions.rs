@@ -10,16 +10,16 @@ fn answer(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, S
 }
 
 #[test]
-fn a_newer_codex_works_and_reviews_and_an_older_one_says_what_it_needs() {
+fn a_newer_codex_works_and_takes_a_limited_task_and_an_older_one_says_what_it_needs() {
     for version in ["0.177.0", "0.250.3", "1.0.0"] {
         let dir = TempDir::new();
         std::fs::write(dir.0.join("version"), version).unwrap();
-        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
         let mut watcher = handshake(&lever.person);
         resume(&mut watcher, &parent);
-        let receipt = call(&mut peer, review(&parent, "newer", "Check the draft"));
-        assert_eq!(receipt["reply"], "review-accepted", "{version} {receipt}");
-        assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done", "{version}");
+        let receipt = call(&mut peer, limited_task(&parent, "newer", "Check the draft"));
+        assert_eq!(receipt["reply"], "delegated", "{version} {receipt}");
+        assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done", "{version}");
     }
     let dir = TempDir::new();
     std::fs::write(dir.0.join("version"), "0.176.9").unwrap();
@@ -134,9 +134,9 @@ fn a_codex_without_native_forks_continues_with_the_history() {
 }
 
 #[test]
-fn a_reviewer_gets_no_brief_until_its_session_confirms_every_feature_is_off() {
+fn a_delegate_gets_no_brief_until_its_session_confirms_every_feature_is_off() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let version = "cannot check a read-only session with this Codex version";
@@ -159,13 +159,16 @@ fn a_reviewer_gets_no_brief_until_its_session_confirms_every_feature_is_off() {
     {
         let path = dir.0.join(marker);
         std::fs::write(&path, value).unwrap();
-        let receipt = call(&mut peer, review(&parent, &format!("try-{index}"), "Withheld brief"));
-        assert_eq!(receipt["reply"], "review-accepted", "{value} {receipt}");
-        let ended = review_ended(&mut watcher, &receipt);
+        let receipt = call(
+            &mut peer,
+            limited_task(&parent, &format!("try-{index}"), "Withheld brief"),
+        );
+        assert_eq!(receipt["reply"], "delegated", "{value} {receipt}");
+        let ended = task_ended(&mut watcher, &receipt);
         assert_eq!(ended["state"], "failed", "{value}");
         assert!(ended.to_string().contains(told), "{value} {ended}");
         assert!(!dir.0.join("reviews").exists(), "{value}");
-        let child = resume(&mut peer, receipt["child"].as_str().unwrap());
+        let child = resume(&mut peer, receipt["tasks"][0]["child"].as_str().unwrap());
         assert!(child.to_string().contains(named), "{value} {child}");
         assert_eq!(answer(&mut peer, None, "go on").1, "answered", "{value}");
         std::fs::remove_file(path).unwrap();

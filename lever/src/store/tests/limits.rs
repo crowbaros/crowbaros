@@ -1,0 +1,266 @@
+use super::*;
+use crowbar_protocol::lever::{DelegateAccess, DelegateRequest, RecoveryAction};
+
+pub(super) fn task() -> DelegateGroup {
+    let request: DelegateRequest = serde_json::from_value(serde_json::json!({
+        "thread":"parent","turn":1,"key":"work","assignments":[{
+            "instance":"work","model":"example","effort":"high","brief":"Check the sum.","access":"commands"}]
+    }))
+    .unwrap();
+    request.into()
+}
+
+pub(super) fn launch(store: &Store, request: &DelegateGroup, child: &str) -> String {
+    let plan = limited(child, DelegateAccess::Commands);
+    let (_, tasks) = store.begin_group(request, &folder(), &[plan], true, 12).unwrap();
+    tasks[0].id.clone()
+}
+
+fn folder() -> CheckedFolder {
+    CheckedFolder {
+        cwd: "/tmp".into(),
+        identity: "folder".into(),
+    }
+}
+
+pub(super) fn limited(child: &str, access: DelegateAccess) -> DelegatePlan {
+    DelegatePlan::Limited {
+        why: None,
+        access,
+        child: child.into(),
+        name: "Example".into(),
+        continuation_key: Some("store".into()),
+        session_id: None,
+    }
+}
+
+pub(super) fn ordinary(child: &str, mode: &str) -> DelegatePlan {
+    DelegatePlan::Parent {
+        why: None,
+        child: child.into(),
+        name: "Example".into(),
+        mode: mode.into(),
+        own_mode: mode.into(),
+        session_id: None,
+    }
+}
+
+fn check_session(store: &Store, child: &str, limited_to: DelegateAccess, collaborate: bool, independent: bool) {
+    let session = store.limited_session(child, "work").unwrap();
+    assert_eq!(
+        session.map(|session| (session.access, session.collaborate)),
+        limited_to.limited().then_some((Some(limited_to), collaborate)),
+        "{child}"
+    );
+    let held = store.delegate_link(child).unwrap().is_some();
+    assert_eq!(held, !limited_to.limited() && !independent, "{child}");
+    let parent = store.task_parent(child).unwrap().unwrap();
+    assert_eq!(
+        (parent.access, parent.independent),
+        (limited_to, independent),
+        "{child}"
+    );
+}
+
+fn open_in(standing: &str, store: &Store, child: &str, id: &str) {
+    if standing == "attached" {
+        return;
+    }
+    assert!(!store.promote(child, id).unwrap().is_empty());
+    if standing == "parent deleted" {
+        store.delete_thread("parent", 20).unwrap();
+    }
+}
+
+#[test]
+fn what_a_child_is_limited_to_decides_its_session_its_parents_hold_and_whether_it_is_sent_again() {
+    for access in DelegateAccess::ALL {
+        for standing in ["attached", "independent", "parent deleted"] {
+            let store = store_in_temp("limits-table");
+            begin_thread(&store, "parent", "Check");
+            let plan = if access.limited() {
+                limited("child", access)
+            } else {
+                ordinary("child", "read-only+never")
+            };
+            let request = task();
+            let (_, tasks) = store.begin_group(&request, &folder(), &[plan], true, 12).unwrap();
+            store
+                .conn
+                .execute("UPDATE tasks SET limited_to=?1", [access.id()])
+                .unwrap();
+            open_in(standing, &store, "child", &tasks[0].id);
+            check_session(&store, "child", access, false, standing != "attached");
+            store
+                .finish_turn("child", 1, &TurnState::Interrupted, None, 21)
+                .unwrap();
+            if standing == "parent deleted" {
+                assert!(store.task_for_child("child").unwrap().is_none());
+                continue;
+            }
+            store.finish_task("child", 1, 21).unwrap();
+            let task = store.task_for_child("child").unwrap().unwrap().1;
+            assert_eq!(
+                RecoveryAction::for_task(&task).is_some(),
+                access.limited() && standing == "attached",
+                "{access:?} {standing}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unknown_saved_limit_opens_no_session() {
+    let store = store_in_temp("limits-unknown");
+    begin_thread(&store, "parent", "Check");
+    let request = task();
+    let plan = limited("child", DelegateAccess::FilesOnly);
+    store.begin_group(&request, &folder(), &[plan], true, 12).unwrap();
+    let change = "UPDATE tasks SET limited_to='a-later-word'";
+    assert!(store.conn.execute(change, []).is_err());
+    store
+        .conn
+        .execute_batch(&format!("PRAGMA ignore_check_constraints=1; {change};"))
+        .unwrap();
+    assert!(store.limited_session("child", "work").is_err());
+    assert!(store.delegate_link("child").unwrap().is_none());
+}
+
+#[test]
+fn a_group_with_both_accesses_keeps_each_ones_own_after_every_start() {
+    let store = store_in_temp("limits-mixed");
+    let path = store.path().to_owned();
+    begin_thread(&store, "parent", "Check");
+    let mut request = task();
+    request.assignments.extend(task().assignments);
+    let plans = [
+        ordinary("ordinary", "full-access"),
+        limited("limited", DelegateAccess::FilesOnly),
+    ];
+    store.begin_group(&request, &folder(), &plans, true, 12).unwrap();
+    let check = |store: &Store| {
+        check_session(store, "ordinary", DelegateAccess::Parent, false, false);
+        check_session(store, "limited", DelegateAccess::FilesOnly, false, false);
+    };
+    check(&store);
+    store.close().unwrap();
+    for now in [30, 40] {
+        let store = Store::open(&path, now).unwrap();
+        check(&store);
+        let offered = |child: &str| {
+            let task = store.task_for_child(child).unwrap().unwrap().1;
+            RecoveryAction::for_task(&task).is_some()
+        };
+        assert_eq!((offered("ordinary"), offered("limited")), (false, true));
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_target_that_stands_with_two_accesses_keeps_the_lower_one() {
+    for (one, two, lower) in [
+        ("parent", "commands", DelegateAccess::Commands),
+        ("files-only", "commands-with-scratch", DelegateAccess::FilesOnly),
+        ("files-only", "parent", DelegateAccess::FilesOnly),
+    ] {
+        let store = store_in_temp("limits-standing");
+        begin_thread(&store, "parent", "Check");
+        for (child, access) in [("one", one), ("two", two)] {
+            let mut request = task();
+            request.key = child.into();
+            let plan = limited(child, DelegateAccess::Commands);
+            store.begin_group(&request, &folder(), &[plan], true, 12).unwrap();
+            store.finish_turn(child, 1, &TurnState::Failed, None, 13).unwrap();
+            store.finish_task(child, 1, 13).unwrap();
+            store
+                .conn
+                .execute("UPDATE tasks SET limited_to=?1 WHERE child_thread=?2", [access, child])
+                .unwrap();
+        }
+        let chosen = store.standing_choices("parent", 1).unwrap();
+        let found: Vec<_> = chosen.iter().map(|(_, target)| target.access).collect();
+        assert_eq!(found, [lower; 2], "{one} {two}");
+    }
+}
+
+#[test]
+fn a_refused_member_keeps_the_access_it_asked_for() {
+    let store = store_in_temp("limits-refused");
+    begin_thread(&store, "parent", "Check");
+    let mut request = task();
+    let mut plans = vec![limited("child", DelegateAccess::Commands)];
+    for access in [DelegateAccess::Parent, DelegateAccess::FilesOnly] {
+        request.assignments.extend(task().assignments);
+        plans.push(DelegatePlan::Refused {
+            access,
+            reason: "Not here.".into(),
+        });
+    }
+    let (receipt, tasks) = store.begin_group(&request, &folder(), &plans, true, 12).unwrap();
+    let access: Vec<_> = tasks.iter().map(|task| task.access).collect();
+    assert_eq!(
+        access,
+        [
+            DelegateAccess::Commands,
+            DelegateAccess::Parent,
+            DelegateAccess::FilesOnly
+        ]
+    );
+    let saved = serde_json::json!(receipt);
+    for refused in [1, 2] {
+        assert!(tasks[refused].child.is_none());
+        assert_eq!(saved["tasks"][refused]["refusal"], "Not here.");
+    }
+    assert!(store.delegate_link("child").unwrap().is_none());
+}
+
+#[test]
+fn a_key_repeats_a_request_only_when_every_option_is_the_same() {
+    let store = store_in_temp("limits-options");
+    begin_thread(&store, "parent", "Check");
+    let group = || {
+        let mut group = task();
+        group.assignments.extend(task().assignments);
+        group
+    };
+    let plans = [
+        limited("one", DelegateAccess::Commands),
+        limited("two", DelegateAccess::Commands),
+    ];
+    store.begin_group(&group(), &folder(), &plans, true, 12).unwrap();
+    let same = |group: &DelegateGroup| store.prior_group(group).unwrap().unwrap().1;
+    assert!(same(&group()));
+    fn some() -> Option<String> {
+        Some("changed".into())
+    }
+    type Change = fn(&mut DelegateGroup);
+    let changes: [(&str, Change); 17] = [
+        ("purpose", |group| group.purpose = some()),
+        ("messages", |group| group.messages = true),
+        ("earlier turns", |group| group.earlier_turns = true),
+        ("report", |group| {
+            group.report = crowbar_protocol::lever::TaskReport::Group;
+        }),
+        ("fewer", |group| group.assignments.truncate(1)),
+        ("harness", |group| group.assignments[1].instance = "changed".into()),
+        ("model", |group| group.assignments[1].model = "changed".into()),
+        ("effort", |group| group.assignments[1].effort = "changed".into()),
+        ("its purpose", |group| group.assignments[1].purpose = some()),
+        ("brief", |group| group.assignments[1].brief = "changed".into()),
+        ("access", |group| {
+            group.assignments[1].access = Some(DelegateAccess::Parent);
+        }),
+        ("no access", |group| group.assignments[1].access = None),
+        ("child", |group| group.assignments[1].continue_child = some()),
+        ("context", |group| group.assignments[1].context = some()),
+        ("files", |group| group.assignments[1].files = vec!["changed".into()]),
+        ("done when", |group| group.assignments[1].done_when = some()),
+        ("stop when", |group| group.assignments[1].stop_when = some()),
+    ];
+    for (name, change) in changes {
+        let mut other = group();
+        change(&mut other);
+        assert!(!same(&other), "{name}");
+    }
+}

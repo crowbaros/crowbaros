@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::agent::controller::review::{changed, metadata_change, recheck_target, revision_changed};
+use crate::agent::controller::child::{changed, metadata_change, recheck_target, revision_changed};
 use chrono::TimeZone;
 use crowbar_actions::time_format::{self, TimeFormat};
-use crowbar_protocol::lever::{REVIEW_EXCERPT_BYTES, ReviewEvidence, TaskState, access_label};
+use crowbar_protocol::lever::{DelegateEvidence, RESULT_EXCERPT_BYTES, TaskState, access_label};
 
 fn when(at: i64, format: TimeFormat) -> String {
     chrono::Local.timestamp_opt(at, 0).single().map_or_else(
@@ -38,7 +38,7 @@ pub(super) fn stale_note(p: Palette) -> Div {
         .child("May be stale")
 }
 
-pub(super) fn stale(record: &ReviewEvidence) -> bool {
+pub(super) fn stale(record: &DelegateEvidence) -> bool {
     record.assigned.answer_bytes > 0
         && record
             .assigned
@@ -47,7 +47,7 @@ pub(super) fn stale(record: &ReviewEvidence) -> bool {
             .is_some_and(|s| changed(s, record).is_some())
 }
 
-fn headline(evidence: &ReviewEvidence) -> (String, bool) {
+fn headline(evidence: &DelegateEvidence) -> (String, bool) {
     let turn = recheck_target(evidence);
     if evidence.checked.is_none() && turn.source.is_some() {
         return ("Check unavailable · Try Refresh".into(), false);
@@ -91,20 +91,20 @@ fn short(id: &str) -> &str {
 }
 
 fn shared_path(controller: &AgentRenderSnapshot) -> Option<&str> {
-    let record = controller.review_evidence.as_ref()?;
+    let record = controller.task_evidence.as_ref()?;
     let link = controller.state.task_parent().filter(|link| record.task == link.task)?;
-    let review = controller
+    let assigned = controller
         .state
         .turns()
         .iter()
         .find(|t| t.turn == record.assigned.turn)?;
     let parent = controller
-        .review_parent
+        .parent_state
         .as_ref()?
         .turns()
         .iter()
         .find(|t| t.turn == link.turn)?;
-    shared_edit(review, parent)
+    shared_edit(assigned, parent)
 }
 
 fn shared_edit<'a>(assigned: &'a agent::Turn, parent: &agent::Turn) -> Option<&'a str> {
@@ -220,7 +220,7 @@ fn line(text: impl Into<SharedString>, p: Palette) -> Div {
 }
 
 fn field(name: &'static str, p: Palette) -> Div {
-    row().child(line(name, p).flex_none().w(p.grow(82.)))
+    row().child(line(name, p).flex_none().w(p.grow(96.)))
 }
 
 impl AgentSurface {
@@ -281,10 +281,10 @@ impl AgentSurface {
             .child(self.control(id, in_thread))
     }
 
-    fn review_observation(
+    fn task_observation(
         &self,
         controller: &AgentRenderSnapshot,
-        record: &ReviewEvidence,
+        record: &DelegateEvidence,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -293,7 +293,7 @@ impl AgentSurface {
         let source = record.assigned.source.as_ref()?;
         let access = access_label(&source.access).unwrap_or("Access unknown");
         let mut block = div().w_full().flex().flex_col();
-        let mut revision = field("At review", p);
+        let mut revision = field("When it started", p);
         if let Some(id) = &source.revision {
             let full = id.clone();
             revision = revision.child(
@@ -311,7 +311,7 @@ impl AgentSurface {
                 .text_size(p.mono.px(style::SMALL))
                 .line_height(p.mono.line(18.))
                 .child(icon("copy", p.muted, 13.))
-                .aria_label(format!("Copy the revision Lever observed at review time, {id}"))
+                .aria_label(format!("Copy the revision Lever observed when the task started, {id}"))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("Copy {full}"), p)).into()),
             );
         } else {
@@ -363,10 +363,10 @@ impl AgentSurface {
         Some(block)
     }
 
-    fn review_details(
+    fn task_details(
         &self,
         controller: &AgentRenderSnapshot,
-        record: &ReviewEvidence,
+        record: &DelegateEvidence,
         short_window: bool,
         p: Palette,
         cx: &mut Context<Self>,
@@ -377,9 +377,15 @@ impl AgentSurface {
         let enabled = state.connected() && !state.is_busy();
         let turn = record.assigned.turn;
         let parent = controller
-            .review_parent
+            .parent_state
             .as_deref()
             .and_then(|parent| parent.turns().iter().find(|t| t.turn == link.turn));
+        let access = tasks::access_note(
+            link.access,
+            state.shown_mode().as_deref().unwrap_or_default(),
+            link.independent,
+            state.mode_of(&link.thread),
+        );
         let result = match record.outcome {
             TaskState::Done => "Done",
             TaskState::Working => "Working",
@@ -393,7 +399,7 @@ impl AgentSurface {
         let mut detail = div().w_full().min_w_0().flex().flex_col();
         if let Some(path) = shared_path(controller) {
             let note = format!(
-                "The reviewer reported reading {path}. Parent turn {} reported an edit to it. Lever’s comparison cannot identify which file changed.",
+                "This thread reported reading {path}. Parent turn {} reported an edit to it. Lever’s comparison cannot identify which file changed.",
                 link.turn
             );
             detail = detail.child(
@@ -411,7 +417,7 @@ impl AgentSurface {
                             .aria_label(note.clone())
                             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(note.clone(), p)).into()),
                     )
-                    .child(line("Reviewer reported a read · Parent reported an edit", p)),
+                    .child(line("This thread reported a read · Parent reported an edit", p)),
             );
         }
         let mut links = div()
@@ -422,10 +428,10 @@ impl AgentSurface {
             .flex_col();
         let assigned = state.turns().iter().find(|t| t.turn == turn);
         for (is_parent, label, source) in [
-            (false, format!("Review turn {turn} · {result}"), assigned),
+            (false, format!("Task turn {turn} · {result}"), assigned),
             (true, format!("Parent turn {}", link.turn), parent),
         ] {
-            let available = enabled && (!is_parent || controller.review_parent.is_some());
+            let available = enabled && (!is_parent || controller.parent_state.is_some());
             let summary = source.map_or_default(work_summary);
             let tone = if available { link_ink(p) } else { p.muted };
             let description = if is_parent {
@@ -435,12 +441,12 @@ impl AgentSurface {
             };
             links = links.child(
                 self.evidence_action(
-                    ThreadAction::ReviewSource {
+                    ThreadAction::TaskSource {
                         child: child.into(),
                         target: if is_parent {
-                            agent::ReviewTarget::Parent
+                            agent::TaskPlace::Parent
                         } else {
-                            agent::ReviewTarget::Assignment
+                            agent::TaskPlace::Assignment
                         },
                     },
                     label,
@@ -461,15 +467,17 @@ impl AgentSurface {
         }
         detail = detail
             .child(links)
-            .when_some(link.tools, |d, tools| {
-                d.child(
-                    line(tools.description(), p)
-                        .id("review-tool-limits")
-                        .role(Role::Label)
-                        .aria_label(tools.description()),
-                )
-            })
-            .children(self.review_observation(controller, record, p, cx));
+            .child(
+                line(access.clone(), p)
+                    .id("task-access")
+                    .role(Role::Label)
+                    .aria_label(access.clone())
+                    .when(short_window, |line| {
+                        line.text_ellipsis()
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(access.clone(), p)).into())
+                    }),
+            )
+            .children(self.task_observation(controller, record, p, cx));
         if let Some(follow) = &record.latest {
             let text = follow.source.as_ref().map_or_else(
                 || "No observation".into(),
@@ -492,14 +500,14 @@ impl AgentSurface {
             );
             detail = detail.child(line(format!("Follow-up {} · {text}", follow.turn), p));
         }
-        if record.assigned.answer_bytes > REVIEW_EXCERPT_BYTES as u64 && record.outcome == TaskState::Done {
+        if record.assigned.answer_bytes > RESULT_EXCERPT_BYTES as u64 && record.outcome == TaskState::Done {
             detail = detail.child(line("Only an excerpt of this answer fits in the parent.", p));
         }
         let text = match record.checked {
             Some(at) => when(at, crowbar_ui::time_format::current(cx)),
             None => "Unavailable".into(),
         };
-        let caption = if controller.checking_review {
+        let caption = if controller.checking_evidence {
             "Refreshing…"
         } else {
             "Refresh"
@@ -512,9 +520,9 @@ impl AgentSurface {
             detail.child(
                 field("Last checked", p).child(line(text, p)).child(
                     self.evidence_action(
-                        ThreadAction::CheckReview(child.into()),
+                        ThreadAction::CheckEvidence(child.into()),
                         caption.into(),
-                        enabled && !controller.checking_review,
+                        enabled && !controller.checking_evidence,
                         p,
                         cx,
                     )
@@ -525,7 +533,7 @@ impl AgentSurface {
         )
     }
 
-    pub(super) fn review_evidence(
+    pub(super) fn task_evidence(
         &self,
         controller: &AgentRenderSnapshot,
         short_window: bool,
@@ -536,10 +544,13 @@ impl AgentSurface {
         let link = state.task_parent()?;
         let child = state.thread()?;
         let enabled = state.connected() && !state.is_busy();
-        let evidence = controller.review_evidence.as_deref().filter(|e| e.task == link.task);
+        let evidence = controller.task_evidence.as_deref().filter(|e| e.task == link.task);
+        if evidence.is_none() && !controller.may_have_evidence() {
+            return None;
+        }
         let (title, caution) = if !state.connected() {
             ("Offline · Check on reconnect".into(), false)
-        } else if controller.checking_review && evidence.is_none() {
+        } else if controller.checking_evidence && evidence.is_none() {
             ("Checking the folder…".into(), false)
         } else {
             evidence.map_or_else(|| ("Evidence unavailable".into(), false), headline)
@@ -559,7 +570,7 @@ impl AgentSurface {
         } else {
             ("clock", p.muted)
         };
-        let expanded = controller.review_details;
+        let expanded = controller.task_details;
         let lead = evidence
             .filter(|_| short_window && expanded)
             .map(recheck_target)
@@ -591,9 +602,9 @@ impl AgentSurface {
                         )
                         .child(
                             self.evidence_action(
-                                ThreadAction::ReviewSource {
+                                ThreadAction::TaskSource {
                                     child: child.into(),
-                                    target: agent::ReviewTarget::Answer,
+                                    target: agent::TaskPlace::Answer,
                                 },
                                 "Jump to answer".into(),
                                 enabled,
@@ -626,7 +637,7 @@ impl AgentSurface {
         if let Some(record) = evidence {
             actions = actions.child(
                 self.evidence_action(
-                    ThreadAction::ReviewDetails(child.into()),
+                    ThreadAction::TaskDetails(child.into()),
                     if expanded { "Hide evidence" } else { "Show evidence" }.into(),
                     true,
                     p,
@@ -639,7 +650,7 @@ impl AgentSurface {
             );
             if !controller.confirm_promotion && !state.can_stop() && clear {
                 let tip = format!(
-                    "Edit a message to this reviewer about turn {} before sending",
+                    "Edit a message to this thread about turn {} before sending",
                     recheck_target(record).turn
                 );
                 let action = ThreadAction::DraftRecheck(child.into());
@@ -665,9 +676,9 @@ impl AgentSurface {
                         .child(line("Draft in composer", p)),
                 );
             }
-        } else if enabled && !controller.checking_review {
+        } else if enabled && !controller.checking_evidence {
             actions = actions.child(self.evidence_action(
-                ThreadAction::CheckReview(child.into()),
+                ThreadAction::CheckEvidence(child.into()),
                 "Try again".into(),
                 true,
                 p,
@@ -678,7 +689,7 @@ impl AgentSurface {
         }
         panel = panel.child(actions);
         if expanded && let Some(record) = evidence {
-            panel = panel.children(self.review_details(controller, record, short_window, p, cx));
+            panel = panel.children(self.task_details(controller, record, short_window, p, cx));
         }
         Some(panel)
     }
@@ -706,7 +717,7 @@ mod tests {
 
     #[test]
     fn an_unknown_revision_or_incomplete_comparison_never_certifies_the_answer() {
-        let mut report: super::ReviewEvidence = serde_json::from_value(json!({
+        let mut report: super::DelegateEvidence = serde_json::from_value(json!({
             "task":"t","outcome":"done","assigned":{"turn":1,"answer_bytes":9}
         }))
         .unwrap();
@@ -730,7 +741,7 @@ mod tests {
         assert_eq!(super::headline(&report).0, "Couldn’t verify the folder");
         report.revision = Some("34".repeat(20));
         assert!(super::stale(&report));
-        report.latest = Some(crowbar_protocol::lever::ReviewTurn {
+        report.latest = Some(crowbar_protocol::lever::EvidenceTurn {
             turn: 2,
             answer_bytes: 7,
             source: None,
@@ -752,8 +763,8 @@ mod tests {
     }
 
     #[test]
-    fn review_evidence_identifies_the_compared_turn_after_another_answer() {
-        let report:super::ReviewEvidence=serde_json::from_value(json!({
+    fn task_evidence_identifies_the_compared_turn_after_another_answer() {
+        let report:super::DelegateEvidence=serde_json::from_value(json!({
             "task":"t","outcome":"done","checked":12,"revision":"ab".repeat(20),
             "assigned":{"turn":1,"answer_bytes":9,"source":{"observed":1,"access":"read-only+never","revision":"ab".repeat(20),"folder_changed":false,"settings_changed":false}},
             "latest":{"turn":2,"answer_bytes":12,"source":{"observed":2,"access":"read-only+never","revision":"cd".repeat(20),"folder_changed":true,"settings_changed":false}}
@@ -763,8 +774,8 @@ mod tests {
     }
 
     #[test]
-    fn review_evidence_does_not_mark_a_missing_answer_stale() {
-        let mut report: super::ReviewEvidence = serde_json::from_value(json!({
+    fn task_evidence_does_not_mark_a_missing_answer_stale() {
+        let mut report: super::DelegateEvidence = serde_json::from_value(json!({
             "task":"t","outcome":"stopped","checked":12,
             "assigned":{"turn":1,"answer_bytes":0,"source":{"observed":1,"access":"read-only+never","folder_changed":true,"settings_changed":false}}
         })).unwrap();
@@ -780,7 +791,7 @@ mod tests {
     }
 
     #[test]
-    fn review_work_counts_only_delivered_capture_audits() {
+    fn delegate_work_counts_only_delivered_capture_audits() {
         let delivered = json!({"kind":"window","bytes":190,"mime":"image/png"});
         let unchanged = json!({"kind":"display","bytes":0,"mime":"unchanged"});
         let Some(agent::AgentEvent::Resumed(history)) = parse_agent_event(&json!({
@@ -801,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn review_work_surfaces_only_a_project_path_recorded_in_both_turns() {
+    fn delegate_work_surfaces_only_a_project_path_recorded_in_both_turns() {
         let Some(agent::AgentEvent::Resumed(mut history)) = parse_agent_event(&json!({
             "reply":"resumed","thread":"child","turns":[
                 {"turn":1,"message":"Review","acts":[
@@ -815,13 +826,16 @@ mod tests {
         })) else {
             panic!()
         };
-        let (review, parent) = history.turns.split_at_mut(1);
-        let review = &mut review[0];
+        let (assigned, parent) = history.turns.split_at_mut(1);
+        let assigned = &mut assigned[0];
         let parent = &mut parent[0];
-        assert_eq!(work_summary(review), "1 test command · 1 read · 1 failed test command");
-        assert_eq!(shared_edit(review, parent), Some("lib/retry.rs"));
+        assert_eq!(
+            work_summary(assigned),
+            "1 test command · 1 read · 1 failed test command"
+        );
+        assert_eq!(shared_edit(assigned, parent), Some("lib/retry.rs"));
         parent.acts[0].state = ActState::Failed;
-        assert!(shared_edit(review, parent).is_none());
+        assert!(shared_edit(assigned, parent).is_none());
         parent.acts[0].state = ActState::Done;
         for label in [
             "/other/private.txt",
@@ -831,9 +845,9 @@ mod tests {
             ".env",
             "src/.hidden/key",
         ] {
-            review.acts[0].title = label.into();
+            assigned.acts[0].title = label.into();
             parent.acts[0].title = label.into();
-            assert!(shared_edit(review, parent).is_none());
+            assert!(shared_edit(assigned, parent).is_none());
         }
     }
 }

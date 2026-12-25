@@ -735,7 +735,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -1736,7 +1736,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -2385,7 +2385,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -2536,7 +2536,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -2852,7 +2852,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -3810,7 +3810,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -5479,7 +5479,7 @@ fn answering_structured_question_emits_answer_question_command() {
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -5600,7 +5600,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -5900,7 +5900,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -6167,7 +6167,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 from_harness: false,
                 from_wait: false,
                 from_task: false,
-                assignment: None,
+                assignment: false,
                 changes: None,
                 cut_message: None,
                 cut_answer: None,
@@ -6373,7 +6373,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             from_harness: false,
             from_wait: false,
             from_task: false,
-            assignment: None,
+            assignment: false,
             changes: None,
             cut_message: None,
             cut_answer: None,
@@ -9125,13 +9125,14 @@ fn stop_reaches_attached_work_without_making_an_idle_parent_busy() {
         .unwrap()
     };
     let earlier = json!([{
+        "access":"files-only","mode":"read-only+never",
         "id":"review","group":"group","position":0,"turn":2,"instance":"work","model":"example",
         "state":"working","started":1,"child":{"thread":"child","turn":1}
     }]);
     let list = |owner: &str, working: bool, waiting: bool| {
         parse_agent_event(&json!({
             "event":"threads","threads":[{"thread":"child","working":working,"waiting":waiting,
-            "parent":{"thread":owner,"turn":2,"task":"review","group":"group"}}]
+            "parent":{"access":"files-only","thread":owner,"turn":2,"task":"review","group":"group"}}]
         }))
         .unwrap()
     };
@@ -9164,7 +9165,7 @@ fn stop_reaches_attached_work_without_making_an_idle_parent_busy() {
 }
 
 #[test]
-fn opening_an_earlier_review_page_and_toggling_a_group_leave_the_composer_alone() {
+fn opening_an_earlier_delegate_page_and_toggling_a_group_leave_the_composer_alone() {
     use super::wire::parse_agent_event;
     use serde_json::json;
     let mut ctrl = connected_controller();
@@ -9194,11 +9195,11 @@ fn opening_an_earlier_review_page_and_toggling_a_group_leave_the_composer_alone(
     assert_eq!(snapshot.draft, "Check the tests too");
 }
 
-fn waiting_review(thread: &str) -> AgentEvent {
+fn waiting_child(thread: &str) -> AgentEvent {
     use serde_json::json;
     super::wire::parse_agent_event(&json!({
         "reply":"resumed","thread":thread,"title":thread,"working":true,
-        "parent":{"thread":"parent","turn":1,"group":"check","task":thread},
+        "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":thread},
         "turns":[{"turn":1,"state":"working","message":"Check the change",
             "requests":[{"request":"same","kind":"question","state":"waiting","title":"Question",
                 "questions":[{"id":"choice","prompt":"Which part?"}]}]}]
@@ -9207,7 +9208,7 @@ fn waiting_review(thread: &str) -> AgentEvent {
 }
 
 #[test]
-fn a_review_never_accepts_an_attachment_or_grants_access_while_its_history_opens() {
+fn a_delegate_never_accepts_an_attachment_or_grants_access_while_its_history_opens() {
     use super::controller::{ClipboardShareMode, StagedImage, VisualShareTarget};
     use super::state::{ModePick, SettingPick};
 
@@ -9224,7 +9225,7 @@ fn a_review_never_accepts_an_attachment_or_grants_access_while_its_history_opens
                 resume_error: Some("History timed out".into()),
             });
         } else if stage == "assigned" {
-            let AgentEvent::Resumed(mut child) = waiting_review("child") else {
+            let AgentEvent::Resumed(mut child) = waiting_child("child") else {
                 unreachable!()
             };
             child.working = false;
@@ -9301,7 +9302,7 @@ fn typing_an_exact_locked_review_command_never_selects_a_different_command() {
         let mut ctrl = connected_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         act(&mut ctrl, ThreadAction::Open("child".into()));
-        let AgentEvent::Resumed(mut child) = waiting_review("child") else {
+        let AgentEvent::Resumed(mut child) = waiting_child("child") else {
             unreachable!()
         };
         child.turns.clear();
@@ -9321,7 +9322,7 @@ fn typing_an_exact_locked_review_command_never_selects_a_different_command() {
 }
 
 #[test]
-fn global_quote_keeps_an_image_out_of_an_assigned_review_and_allows_text() {
+fn global_quote_keeps_an_image_out_of_an_assigned_delegate_and_allows_text() {
     use super::controller::{QuoteTarget, StagedImage};
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -9352,13 +9353,13 @@ fn global_quote_keeps_an_image_out_of_an_assigned_review_and_allows_text() {
     act(&mut ctrl, ThreadAction::Open("child".into()));
     ctrl.handle_intent(quote(true));
     assert_eq!(ctrl.total_staged_quotes(), 0);
-    ctrl.handle_event(waiting_review("child"));
+    ctrl.handle_event(waiting_child("child"));
     ctrl.handle_intent(quote(true));
     assert_eq!(ctrl.total_staged_quotes(), 0);
     ctrl.handle_intent(quote(false));
     assert_eq!(ctrl.staged_quotes_for_key("child"), 1);
     ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
-        "event":"threads","threads":[{"thread":"child","parent":{"thread":"parent","turn":1,"group":"check","task":"child"}}]
+        "event":"threads","threads":[{"thread":"child","parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"child"}}]
     })).unwrap());
     act(&mut ctrl, ThreadAction::New);
     assert!(ctrl.state().thread().is_none());
@@ -9368,19 +9369,19 @@ fn global_quote_keeps_an_image_out_of_an_assigned_review_and_allows_text() {
 }
 
 #[test]
-fn review_harness_icons_are_loaded_once_when_shown_and_again_after_reconnect() {
+fn delegate_harness_icons_are_loaded_once_when_shown_and_again_after_reconnect() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
     let request = AgentEffect::SendLeverCommand(AgentCommand::FetchInstances);
-    assert!(ctrl.handle_event(waiting_review("child")).contains(&request));
+    assert!(ctrl.handle_event(waiting_child("child")).contains(&request));
     assert!(
         !ctrl
             .handle_intent(AgentIntent::DraftChanged("Look".into()))
             .contains(&request)
     );
     ctrl.handle_event(AgentEvent::Disconnected);
-    let AgentEvent::Resumed(record) = waiting_review("child") else {
+    let AgentEvent::Resumed(record) = waiting_child("child") else {
         unreachable!()
     };
     let effects = ctrl.handle_event(AgentEvent::Connected {
@@ -9393,7 +9394,7 @@ fn review_harness_icons_are_loaded_once_when_shown_and_again_after_reconnect() {
 }
 
 #[test]
-fn reconnect_keeps_the_partial_review_answer_separate_from_the_thread_draft() {
+fn reconnect_keeps_the_partial_delegate_answer_separate_from_the_thread_draft() {
     for draft in [Some("Next question for the reviewer"), None] {
         let mut ctrl = connected_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -9401,14 +9402,14 @@ fn reconnect_keeps_the_partial_review_answer_separate_from_the_thread_draft() {
         if let Some(text) = draft {
             ctrl.handle_intent(AgentIntent::DraftChanged(text.into()));
         }
-        ctrl.handle_event(waiting_review("child"));
+        ctrl.handle_event(waiting_child("child"));
         if let Some(text) = draft {
             assert_eq!(ctrl.current_draft(), text);
             ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
         }
         ctrl.handle_intent(AgentIntent::DraftChanged("Partial answer".into()));
         ctrl.handle_event(AgentEvent::Disconnected);
-        let AgentEvent::Resumed(record) = waiting_review("child") else {
+        let AgentEvent::Resumed(record) = waiting_child("child") else {
             unreachable!()
         };
         let mut request = record.turns[0].requests[0].clone();
@@ -9432,13 +9433,13 @@ fn reconnect_keeps_the_partial_review_answer_separate_from_the_thread_draft() {
 }
 
 #[test]
-fn a_delayed_review_history_restores_only_the_still_waiting_answer() {
+fn a_delayed_delegate_history_restores_only_the_still_waiting_answer() {
     for waiting in [true, false] {
         let mut ctrl = connected_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         ctrl.handle_intent(AgentIntent::DraftChanged("Another point".into()));
-        ctrl.handle_event(waiting_review("child"));
+        ctrl.handle_event(waiting_child("child"));
         ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
         ctrl.handle_intent(AgentIntent::DraftChanged("Half an answer".into()));
         ctrl.handle_event(AgentEvent::Disconnected);
@@ -9452,7 +9453,7 @@ fn a_delayed_review_history_restores_only_the_still_waiting_answer() {
         assert_eq!(ctrl.current_draft(), "Another point");
         ctrl.handle_intent(AgentIntent::DraftChanged("Another point to check".into()));
         ctrl.handle_event(AgentEvent::Status(status(true, true)));
-        let AgentEvent::Resumed(mut record) = waiting_review("child") else {
+        let AgentEvent::Resumed(mut record) = waiting_child("child") else {
             unreachable!()
         };
         if !waiting {
@@ -9473,18 +9474,18 @@ fn a_delayed_review_history_restores_only_the_still_waiting_answer() {
         assert!(ctrl.pending_question().is_none());
         assert_eq!(ctrl.current_draft(), "Another point to check");
         assert_eq!(ctrl.draft_for("child"), Some("Another point to check"));
-        ctrl.handle_event(waiting_review("child"));
+        ctrl.handle_event(waiting_child("child"));
         assert_eq!(ctrl.pending_question().unwrap().custom_answer, "");
     }
 }
 
 #[test]
-fn review_questions_with_the_same_id_keep_their_own_answers_and_drafts() {
+fn delegate_questions_with_the_same_id_keep_their_own_answers_and_drafts() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     let open = |ctrl: &mut AgentController, thread: &str| {
         ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open(thread.into())));
-        ctrl.handle_event(waiting_review(thread));
+        ctrl.handle_event(waiting_child(thread));
     };
     open(&mut ctrl, "first");
     ctrl.handle_intent(AgentIntent::DraftChanged("First answer".into()));
@@ -9502,11 +9503,11 @@ fn review_questions_with_the_same_id_keep_their_own_answers_and_drafts() {
     assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Second answer");
 }
 
-fn review_parent_reply(child: &str, parent: &str) -> AgentEvent {
+fn task_parent_reply(child: &str, parent: &str) -> AgentEvent {
     super::wire::parse_agent_event(&serde_json::json!({
-        "reply":"review-parent","thread":child,"parent":{"thread":parent,"working":true,"title":"Parent",
+        "reply":"task-parent","thread":child,"parent":{"thread":parent,"working":true,"title":"Parent",
         "turns":[{"turn":1,"state":"working","message":"Parent question","answer":"Here",
-        "tasks":[{"id":child,"group":"check","turn":1,"state":"working","instance":"work","model":"example",
+        "tasks":[{"access":"files-only","mode":"read-only+never","id":child,"group":"check","turn":1,"state":"working","instance":"work","model":"example",
         "position":0,"started":1,"child":{"thread":child,"turn":1}}]}]}
     }))
     .unwrap()
@@ -9519,8 +9520,8 @@ fn promotion_confirms_the_open_assignment_once_and_preserves_an_unfinished_answe
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
-    ctrl.handle_event(waiting_review("child"));
-    ctrl.handle_event(review_parent_reply("child", "parent"));
+    ctrl.handle_event(waiting_child("child"));
+    ctrl.handle_event(task_parent_reply("child", "parent"));
     ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished answer".into()));
     let ask = ThreadAction::AskPromotion("child".into());
     let confirm = ThreadAction::ConfirmPromotion("child".into());
@@ -9556,7 +9557,7 @@ fn promotion_confirms_the_open_assignment_once_and_preserves_an_unfinished_answe
     assert!(act(&mut ctrl, confirm).is_empty());
     assert!(ctrl.state().attached_parent().is_some());
     ctrl.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
-        {"thread":"child","working":true,"waiting":true,"parent":{"thread":"parent","turn":1,"group":"check","task":"child","independent":true}},
+        {"thread":"child","working":true,"waiting":true,"parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"child","independent":true}},
         {"thread":"parent","working":true}
     ]})).unwrap());
     assert!(ctrl.state().attached_parent().is_none());
@@ -9592,7 +9593,7 @@ fn promotion_expires_when_the_drawer_closes_the_connection_changes_or_the_assign
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
-    ctrl.handle_event(waiting_review("child"));
+    ctrl.handle_event(waiting_child("child"));
     let ask = ThreadAction::AskPromotion("child".into());
     let confirm = ThreadAction::ConfirmPromotion("child".into());
     act(&mut ctrl, ask.clone());
@@ -9602,7 +9603,7 @@ fn promotion_expires_when_the_drawer_closes_the_connection_changes_or_the_assign
     act(&mut ctrl, ask.clone());
     ctrl.handle_event(AgentEvent::Disconnected);
     assert!(act(&mut ctrl, confirm.clone()).is_empty());
-    let AgentEvent::Resumed(record) = waiting_review("child") else {
+    let AgentEvent::Resumed(record) = waiting_child("child") else {
         unreachable!()
     };
     ctrl.handle_event(AgentEvent::Connected {
@@ -9616,7 +9617,7 @@ fn promotion_expires_when_the_drawer_closes_the_connection_changes_or_the_assign
     assert!(ctrl.render_snapshot().confirm_promotion);
     ctrl.handle_event(
         parse_agent_event(&json!({"event":"threads","threads":[
-            {"thread":"child","working":true,"parent":{"thread":"parent","turn":2,"group":"next","task":"another"}}
+            {"thread":"child","working":true,"parent":{"access":"files-only","thread":"parent","turn":2,"group":"next","task":"another"}}
         ]}))
         .unwrap(),
     );
@@ -9630,7 +9631,7 @@ fn promotion_leaves_the_activity_of_an_independent_thread_out_of_its_former_pare
     use serde_json::json;
     let mut ctrl = connected_controller();
     act(&mut ctrl, ThreadAction::Open("parent".into()));
-    let mut task = json!({"id":"review","group":"group","position":0,"turn":1,"instance":"work","model":"example",
+    let mut task = json!({"access":"files-only","mode":"read-only+never","id":"review","group":"group","position":0,"turn":1,"instance":"work","model":"example",
         "state":"working","started":1,"child":{"thread":"child","turn":1}});
     ctrl.handle_event(
         parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":[
@@ -9642,7 +9643,7 @@ fn promotion_leaves_the_activity_of_an_independent_thread_out_of_its_former_pare
     task["independent"] = json!(true);
     ctrl.handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap());
     ctrl.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
-        {"thread":"child","working":true,"waiting":true,"parent":{"thread":"parent","turn":1,"group":"group","task":"review","independent":true}},
+        {"thread":"child","working":true,"waiting":true,"parent":{"access":"files-only","thread":"parent","turn":1,"group":"group","task":"review","independent":true}},
         {"thread":"parent"}
     ]})).unwrap());
     assert!(!ctrl.state().can_stop());
@@ -9664,7 +9665,7 @@ fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("parent".into()));
-    let mut task = json!({"id":"child","group":"check","position":0,"turn":1,"instance":"work","model":"example",
+    let mut task = json!({"access":"files-only","mode":"read-only+never","id":"child","group":"check","position":0,"turn":1,"instance":"work","model":"example",
         "state":"done","started":1,"ended":2,"child":{"thread":"child","turn":1},"excerpt":"Finding"});
     let mut sibling = task.clone();
     sibling["id"] = json!("other");
@@ -9734,9 +9735,9 @@ fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
     ctrl.handle_event(update(&sibling));
     assert!(stop(&mut ctrl, "parent", "another").is_empty());
     act(&mut ctrl, ThreadAction::Open("child".into()));
-    ctrl.handle_event(waiting_review("child"));
+    ctrl.handle_event(waiting_child("child"));
     assert!(stop(&mut ctrl, "parent", "check").is_empty());
-    ctrl.handle_event(review_parent_reply("child", "parent"));
+    ctrl.handle_event(task_parent_reply("child", "parent"));
     ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished answer".into()));
     sibling["independent"] = json!(false);
     ctrl.handle_event(update(&sibling));
@@ -9750,11 +9751,11 @@ fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
 }
 
 #[test]
-fn stop_beside_a_review_only_targets_its_displayed_parent_and_keeps_the_answer() {
+fn stop_beside_a_delegate_only_targets_its_displayed_parent_and_keeps_the_answer() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
-    ctrl.handle_event(waiting_review("child"));
+    ctrl.handle_event(waiting_child("child"));
     ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished answer".into()));
     let stop = |ctrl: &mut AgentController, child: &str, parent: &str| {
         let effects = ctrl.handle_intent(AgentIntent::StopParent {
@@ -9770,7 +9771,7 @@ fn stop_beside_a_review_only_targets_its_displayed_parent_and_keeps_the_answer()
             .collect::<Vec<_>>()
     };
     assert!(stop(&mut ctrl, "child", "parent").is_empty());
-    ctrl.handle_event(review_parent_reply("child", "parent"));
+    ctrl.handle_event(task_parent_reply("child", "parent"));
     assert!(stop(&mut ctrl, "child", "other").is_empty());
     assert!(stop(&mut ctrl, "other", "parent").is_empty());
     assert_eq!(
@@ -9787,25 +9788,25 @@ fn stop_beside_a_review_only_targets_its_displayed_parent_and_keeps_the_answer()
 }
 
 #[test]
-fn only_the_open_reviews_parent_is_shown_and_the_live_records_stay_separate() {
+fn only_the_open_delegates_parent_is_shown_and_the_live_records_stay_separate() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("first".into())));
-    let effects = ctrl.handle_event(waiting_review("first"));
+    let effects = ctrl.handle_event(waiting_child("first"));
     assert!(
-        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::TaskParent {
             thread: "first".into()
         }))
     );
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("second".into())));
-    ctrl.handle_event(waiting_review("second"));
+    ctrl.handle_event(waiting_child("second"));
     ctrl.handle_intent(AgentIntent::DraftChanged("For the second".into()));
-    ctrl.handle_event(waiting_review("first"));
+    ctrl.handle_event(waiting_child("first"));
     assert_eq!(ctrl.state().thread(), Some("second"));
-    ctrl.handle_event(review_parent_reply("first", "parent"));
-    ctrl.handle_event(review_parent_reply("second", "elsewhere"));
-    assert!(ctrl.render_snapshot().review_parent.is_none());
-    ctrl.handle_event(review_parent_reply("second", "parent"));
+    ctrl.handle_event(task_parent_reply("first", "parent"));
+    ctrl.handle_event(task_parent_reply("second", "elsewhere"));
+    assert!(ctrl.render_snapshot().parent_state.is_none());
+    ctrl.handle_event(task_parent_reply("second", "parent"));
     let update = |thread: &str, text: &str| AgentEvent::Text {
         thread: thread.into(),
         turn: 1,
@@ -9819,11 +9820,11 @@ fn only_the_open_reviews_parent_is_shown_and_the_live_records_stay_separate() {
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.state.thread(), Some("second"));
     assert_eq!(snap.state.turns()[0].answer, "My answer");
-    assert_eq!(snap.review_parent.unwrap().turns()[0].answer, "Here and there");
+    assert_eq!(snap.parent_state.unwrap().turns()[0].answer, "Here and there");
     assert_eq!(snap.pending_question.unwrap().custom_answer, "For the second");
     ctrl.handle_event(AgentEvent::Disconnected);
-    assert!(ctrl.render_snapshot().review_parent.is_none());
-    let AgentEvent::Resumed(record) = waiting_review("second") else {
+    assert!(ctrl.render_snapshot().parent_state.is_none());
+    let AgentEvent::Resumed(record) = waiting_child("second") else {
         unreachable!()
     };
     let effects = ctrl.handle_event(AgentEvent::Connected {
@@ -9833,25 +9834,25 @@ fn only_the_open_reviews_parent_is_shown_and_the_live_records_stay_separate() {
         resume_error: None,
     });
     assert!(
-        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::TaskParent {
             thread: "second".into()
         }))
     );
-    ctrl.handle_event(review_parent_reply("second", "parent"));
-    assert!(ctrl.render_snapshot().review_parent.is_some());
+    ctrl.handle_event(task_parent_reply("second", "parent"));
+    assert!(ctrl.render_snapshot().parent_state.is_some());
     ctrl.handle_event(AgentEvent::Lifecycle {
         thread: "parent".into(),
         deleted: true,
         warning: None,
         announced: true,
     });
-    ctrl.handle_event(review_parent_reply("second", "parent"));
-    assert!(ctrl.render_snapshot().review_parent.is_none());
+    ctrl.handle_event(task_parent_reply("second", "parent"));
+    assert!(ctrl.render_snapshot().parent_state.is_none());
     assert_eq!(ctrl.state().thread(), Some("second"));
 }
 
 #[test]
-fn a_saved_place_reloads_only_the_needed_pages_in_the_parent_and_beside_a_review() {
+fn a_saved_place_reloads_only_the_needed_pages_in_the_parent_and_beside_a_delegate() {
     use super::{ReadingPlace, wire::parse_agent_event};
     use serde_json::json;
     let mut ctrl = connected_controller();
@@ -9895,14 +9896,14 @@ fn a_saved_place_reloads_only_the_needed_pages_in_the_parent_and_beside_a_review
         place,
     });
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
-    ctrl.handle_event(waiting_review("child"));
-    let response = parse_agent_event(&json!({"reply":"review-parent","thread":"child","parent":parent(6)})).unwrap();
+    ctrl.handle_event(waiting_child("child"));
+    let response = parse_agent_event(&json!({"reply":"task-parent","thread":"child","parent":parent(6)})).unwrap();
     assert!(before(&ctrl.handle_event(response), 6));
     assert!(before(&ctrl.handle_event(page(5)), 5));
     assert!(!before(&ctrl.handle_event(page(5)), 5));
     assert!(!before(&ctrl.handle_event(page(4)), 4));
     let snapshot = ctrl.render_snapshot();
-    assert_eq!(snapshot.review_parent.unwrap().turns()[0].turn, 4);
+    assert_eq!(snapshot.parent_state.unwrap().turns()[0].turn, 4);
     assert_eq!(snapshot.state.thread(), Some("child"));
     assert_eq!(snapshot.parent_place, Some(place));
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
@@ -9922,7 +9923,7 @@ fn a_saved_place_reloads_only_the_needed_pages_in_the_parent_and_beside_a_review
 
 fn finding(thread: &str, task: &str) -> AgentEvent {
     super::wire::parse_agent_event(&serde_json::json!({
-        "reply":"review-evidence","thread":thread,
+        "reply":"task-evidence","thread":thread,
         "evidence":{"task":task,"outcome":"done","assigned":{"turn":1,"answer_bytes":8,
             "source":{"observed":127,"access":"read-only+never","revision":"ab".repeat(20),"entries":10,
             "folder_changed":true,"settings_changed":false}},"checked":140,"revision":"ab".repeat(20)}
@@ -9932,7 +9933,7 @@ fn finding(thread: &str, task: &str) -> AgentEvent {
 
 fn completed_assignment(thread: &str) -> AgentEvent {
     super::wire::parse_agent_event(&serde_json::json!({
-        "reply":"resumed","thread":thread,"parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+        "reply":"resumed","thread":thread,"parent":{"access":"files-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
         "mode":"read-only+never","turns":[{"turn":1,"message":"Check retry","state":"done","answer":"café",
         "cut":[{"text":"answer","bytes":8}]}]
     }))
@@ -9942,55 +9943,54 @@ fn completed_assignment(thread: &str) -> AgentEvent {
 #[test]
 fn when_an_open_child_gets_a_new_assignment_the_previous_evidence_is_no_longer_current() {
     use super::wire::parse_agent_event;
-    use crowbar_protocol::lever::TaskKind;
     use serde_json::json;
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
     ctrl.handle_event(completed_assignment("child"));
     ctrl.handle_event(finding("child", "retry"));
-    assert!(ctrl.render_snapshot().review_evidence.is_some());
-    act(&mut ctrl, ThreadAction::CheckReview("child".into()));
+    assert!(ctrl.render_snapshot().task_evidence.is_some());
+    act(&mut ctrl, ThreadAction::CheckEvidence("child".into()));
     ctrl.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
-        {"thread":"child","working":true,"parent":{"thread":"parent","turn":4,"task":"next","group":"more","kind":"research"}}
+        {"thread":"child","working":true,"parent":{"thread":"parent","turn":4,"task":"next","group":"more","access":"commands"}}
     ]})).unwrap());
     ctrl.handle_event(finding("child", "retry"));
-    assert!(ctrl.render_snapshot().review_evidence.is_none());
+    assert!(ctrl.render_snapshot().task_evidence.is_none());
     ctrl.handle_event(
         parse_agent_event(&json!({"event":"message","thread":"child","turn":2,
-        "origin":"research","text":"Count the results"}))
+        "origin":"assignment","text":"Count the results"}))
         .unwrap(),
     );
-    assert_eq!(ctrl.state().turns()[1].assignment, Some(TaskKind::Research));
+    assert!(ctrl.state().turns()[1].assignment);
     let effects = ctrl.handle_event(parse_agent_event(&json!({"event":"done","thread":"child","turn":2})).unwrap());
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
-        AgentCommand::ReviewEvidence { .. }
+        AgentCommand::TaskEvidence { .. }
     )));
     ctrl.handle_event(finding("child", "next"));
-    assert_eq!(ctrl.render_snapshot().review_evidence.unwrap().task, "next");
+    assert_eq!(ctrl.render_snapshot().task_evidence.unwrap().task, "next");
 }
 
 #[test]
-fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable_draft() {
+fn task_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable_draft() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
     let effects = ctrl.handle_event(completed_assignment("child"));
     assert!(has_command(
         &effects,
-        |cmd| matches!(cmd,AgentCommand::ReviewEvidence{thread} if thread=="child")
+        |cmd| matches!(cmd,AgentCommand::TaskEvidence{thread} if thread=="child")
     ));
     ctrl.handle_event(finding("other", "retry"));
     ctrl.handle_event(finding("child", "wrong"));
-    assert!(ctrl.render_snapshot().review_evidence.is_none());
-    assert!(!ctrl.render_snapshot().checking_review);
+    assert!(ctrl.render_snapshot().task_evidence.is_none());
+    assert!(!ctrl.render_snapshot().checking_evidence);
     assert!(has_command(
-        &act(&mut ctrl, ThreadAction::CheckReview("child".into())),
-        |cmd| matches!(cmd, AgentCommand::ReviewEvidence { .. })
+        &act(&mut ctrl, ThreadAction::CheckEvidence("child".into())),
+        |cmd| matches!(cmd, AgentCommand::TaskEvidence { .. })
     ));
     ctrl.handle_event(finding("child", "retry"));
-    assert!(!ctrl.render_snapshot().checking_review);
+    assert!(!ctrl.render_snapshot().checking_evidence);
     assert!(act(&mut ctrl, ThreadAction::CopyRevision("child".into())).contains(&AgentEffect::Copy("ab".repeat(20))));
     ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished".into()));
     act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
@@ -10041,13 +10041,13 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
         assert!(ctrl.render_snapshot().recheck.is_some());
     }
     ctrl.handle_event(AgentEvent::Disconnected);
-    assert!(ctrl.render_snapshot().review_evidence.is_none());
+    assert!(ctrl.render_snapshot().task_evidence.is_none());
     ctrl.handle_event(finding("child", "retry"));
-    assert!(ctrl.render_snapshot().review_evidence.is_none());
+    assert!(ctrl.render_snapshot().task_evidence.is_none());
 }
 
 #[test]
-fn review_evidence_drops_a_pre_edit_check_when_switching_between_children_or_reopening_one() {
+fn task_evidence_drops_a_pre_edit_check_when_switching_between_children_or_reopening_one() {
     for back in [true, false] {
         let mut ctrl = connected_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -10055,7 +10055,7 @@ fn review_evidence_drops_a_pre_edit_check_when_switching_between_children_or_reo
         let evidence = |effects: &[AgentEffect], id: &str| {
             has_command(
                 effects,
-                |cmd| matches!(cmd,AgentCommand::ReviewEvidence {thread} if thread==id),
+                |cmd| matches!(cmd,AgentCommand::TaskEvidence {thread} if thread==id),
             )
         };
         assert!(evidence(&ctrl.handle_event(completed_assignment("first")), "first"));
@@ -10067,7 +10067,7 @@ fn review_evidence_drops_a_pre_edit_check_when_switching_between_children_or_reo
         }
         let current = if back { "first" } else { "second" };
         let mut early = finding("first", "retry");
-        if let AgentEvent::ReviewEvidence {
+        if let AgentEvent::TaskEvidence {
             evidence: Some(record), ..
         } = &mut early
         {
@@ -10075,13 +10075,13 @@ fn review_evidence_drops_a_pre_edit_check_when_switching_between_children_or_reo
         }
         assert!(evidence(&ctrl.handle_event(early), current));
         let pending = ctrl.render_snapshot();
-        assert!(pending.checking_review && pending.review_evidence.is_none());
+        assert!(pending.checking_evidence && pending.task_evidence.is_none());
         ctrl.handle_event(finding(current, "retry"));
         let shown = ctrl.render_snapshot();
-        assert!(!shown.checking_review);
+        assert!(!shown.checking_evidence);
         assert_eq!(
             shown
-                .review_evidence
+                .task_evidence
                 .as_ref()
                 .unwrap()
                 .assigned
@@ -10095,7 +10095,7 @@ fn review_evidence_drops_a_pre_edit_check_when_switching_between_children_or_reo
 }
 
 #[test]
-fn review_evidence_after_reconnect_pages_the_gap_before_live_text() {
+fn task_evidence_after_reconnect_pages_the_gap_before_live_text() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
@@ -10126,7 +10126,7 @@ fn review_evidence_after_reconnect_pages_the_gap_before_live_text() {
 }
 
 #[test]
-fn review_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_update_cross() {
+fn task_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_update_cross() {
     use super::wire::parse_agent_event;
     use crowbar_protocol::lever::TaskState;
     use serde_json::json;
@@ -10136,14 +10136,14 @@ fn review_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_u
         act(&mut ctrl, ThreadAction::Open("child".into()));
         ctrl.handle_event(completed_assignment("child"));
         let task = |child: &str, state: &str| {
-            json!({"id":"retry","group":"retry-group","turn":2,
+            json!({"access":"files-only","mode":"read-only+never","id":"retry","group":"retry-group","turn":2,
             "position":0,"instance":"cd","model":"example","started":1,"child":{"thread":child,"turn":1},"state":state})
         };
-        ctrl.handle_event(parse_agent_event(&json!({"reply":"review-parent","thread":"child",
+        ctrl.handle_event(parse_agent_event(&json!({"reply":"task-parent","thread":"child",
             "parent":{"thread":"parent","turns":[{"turn":2,"state":"done","message":"Review","tasks":[task("child","working")]}]}
         })).unwrap());
         let mut report = finding("child", "retry");
-        let AgentEvent::ReviewEvidence {
+        let AgentEvent::TaskEvidence {
             evidence: Some(record), ..
         } = &mut report
         else {
@@ -10153,7 +10153,7 @@ fn review_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_u
         let done = |child: &str| {
             parse_agent_event(&json!({"event":"task","thread":"parent","task":task(child,"done")})).unwrap()
         };
-        let outcome = |c: &AgentController| c.render_snapshot().review_evidence.unwrap().outcome.clone();
+        let outcome = |c: &AgentController| c.render_snapshot().task_evidence.unwrap().outcome.clone();
         if report_first {
             ctrl.handle_event(report.clone());
             ctrl.handle_event(done("other"));
@@ -10175,26 +10175,26 @@ fn review_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_u
         });
         assert!(has_command(
             &returned,
-            |cmd| matches!(cmd,AgentCommand::ReviewEvidence {thread} if thread=="child")
+            |cmd| matches!(cmd,AgentCommand::TaskEvidence {thread} if thread=="child")
         ));
         let mut result = finding("child", "retry");
-        if let AgentEvent::ReviewEvidence { evidence: Some(e), .. } = &mut result {
+        if let AgentEvent::TaskEvidence { evidence: Some(e), .. } = &mut result {
             e.return_turn = Some(3);
         }
         ctrl.handle_event(result);
-        assert_eq!(ctrl.render_snapshot().review_evidence.unwrap().return_turn, Some(3));
+        assert_eq!(ctrl.render_snapshot().task_evidence.unwrap().return_turn, Some(3));
     }
 }
 
 #[test]
-fn review_evidence_quotes_only_the_assigned_answer_in_an_editable_recheck() {
+fn task_evidence_quotes_only_the_assigned_answer_in_an_editable_recheck() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
     let work = "Checking files.";
     let answer = "1. **The retry count resets.** Persist the count.";
     ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
-        "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+        "reply":"resumed","thread":"child","parent":{"access":"files-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
         "turns":[{"turn":1,"message":"Check retry","state":"done","answer":format!("{work}{answer}"),
           "acts":[{"act":"a","kind":"read","title":"sample.txt","detail":"file contents","state":"done","at":work.len()}]},
           {"turn":2,"message":"Other question","state":"done","answer":"Later answer."}]
@@ -10211,28 +10211,28 @@ fn review_evidence_quotes_only_the_assigned_answer_in_an_editable_recheck() {
 }
 
 #[test]
-fn review_evidence_reopens_only_the_linked_turn_even_when_it_is_on_an_earlier_page() {
+fn task_evidence_reopens_only_the_linked_turn_even_when_it_is_on_an_earlier_page() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
     ctrl.handle_event(completed_assignment("child"));
     ctrl.handle_event(finding("child", "retry"));
-    use super::ReviewTarget;
-    let source = |target| ThreadAction::ReviewSource {
+    use super::TaskPlace;
+    let source = |target| ThreadAction::TaskSource {
         child: "child".into(),
         target,
     };
-    act(&mut ctrl, source(ReviewTarget::Assignment));
+    act(&mut ctrl, source(TaskPlace::Assignment));
     assert_eq!(ctrl.render_snapshot().place.unwrap().turn, 1);
     assert!(ctrl.render_snapshot().opened_turns.contains(&1));
-    act(&mut ctrl, ThreadAction::ReviewDetails("child".into()));
-    assert!(ctrl.render_snapshot().review_details);
-    act(&mut ctrl, source(ReviewTarget::Answer));
+    act(&mut ctrl, ThreadAction::TaskDetails("child".into()));
+    assert!(ctrl.render_snapshot().task_details);
+    act(&mut ctrl, source(TaskPlace::Answer));
     let answer = ctrl.render_snapshot();
-    assert!(!answer.review_details && !answer.opened_turns.contains(&1) && !answer.expanded_context.contains(&1));
+    assert!(!answer.task_details && !answer.opened_turns.contains(&1) && !answer.expanded_context.contains(&1));
     assert_eq!(answer.place.unwrap().turn, 1);
     ctrl.handle_intent(AgentIntent::DraftChanged("Mine".into()));
-    act(&mut ctrl, source(ReviewTarget::Parent));
+    act(&mut ctrl, source(TaskPlace::Parent));
     let effects = ctrl.handle_event(
         super::wire::parse_agent_event(&serde_json::json!({
             "reply":"resumed","thread":"parent","more":true,"turns":[{"turn":30,"message":"Later"}]
@@ -10246,12 +10246,12 @@ fn review_evidence_reopens_only_the_linked_turn_even_when_it_is_on_an_earlier_pa
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.place.unwrap().turn, 2);
     assert!(snap.opened_turns.contains(&2) && snap.expanded_context.contains(&2));
-    assert!(snap.review_evidence.is_none());
+    assert!(snap.task_evidence.is_none());
     assert_eq!(ctrl.draft_for("child"), Some("Mine"));
 }
 
 #[test]
-fn review_evidence_reads_a_cut_answer_in_order_and_ignores_stale_and_duplicate_slices() {
+fn task_evidence_reads_a_cut_answer_in_order_and_ignores_stale_and_duplicate_slices() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
@@ -10295,16 +10295,16 @@ fn review_evidence_reads_a_cut_answer_in_order_and_ignores_stale_and_duplicate_s
 }
 
 #[test]
-fn review_evidence_rechecks_on_reopening_the_drawer_during_a_check() {
+fn task_evidence_rechecks_on_reopening_the_drawer_during_a_check() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
     ctrl.handle_event(completed_assignment("child"));
-    assert!(ctrl.render_snapshot().checking_review);
+    assert!(ctrl.render_snapshot().checking_evidence);
     ctrl.handle_intent(AgentIntent::DrawerClosed);
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     let mut early = finding("child", "retry");
-    if let AgentEvent::ReviewEvidence {
+    if let AgentEvent::TaskEvidence {
         evidence: Some(record), ..
     } = &mut early
     {
@@ -10312,16 +10312,16 @@ fn review_evidence_rechecks_on_reopening_the_drawer_during_a_check() {
     }
     assert!(has_command(
         &ctrl.handle_event(early),
-        |cmd| matches!(cmd, AgentCommand::ReviewEvidence {thread} if thread=="child")
+        |cmd| matches!(cmd, AgentCommand::TaskEvidence {thread} if thread=="child")
     ));
     let pending = ctrl.render_snapshot();
-    assert!(pending.checking_review && pending.review_evidence.is_none());
+    assert!(pending.checking_evidence && pending.task_evidence.is_none());
     ctrl.handle_event(finding("child", "retry"));
     let checked = ctrl.render_snapshot();
-    assert!(!checked.checking_review);
+    assert!(!checked.checking_evidence);
     assert_eq!(
         checked
-            .review_evidence
+            .task_evidence
             .unwrap()
             .assigned
             .source
@@ -10333,7 +10333,7 @@ fn review_evidence_rechecks_on_reopening_the_drawer_during_a_check() {
 }
 
 #[test]
-fn review_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
+fn task_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
     for (original, follow_up, stopped, target, quote) in [
         (false, true, false, 2, "The count survives."),
         (true, true, false, 1, "The count resets."),
@@ -10345,12 +10345,12 @@ fn review_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
         act(&mut ctrl, ThreadAction::Open("child".into()));
         let answer = if stopped { "" } else { "The count survives." };
         ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
-            "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+            "reply":"resumed","thread":"child","parent":{"access":"files-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
             "turns":[{"turn":1,"message":"Check retry","state":"done","answer":"The count resets."},
                      {"turn":2,"message":"Check again","state":if stopped {"stopped"} else {"done"},"answer":answer}]
         })).unwrap());
         let mut event = finding("child", "retry");
-        if let AgentEvent::ReviewEvidence {
+        if let AgentEvent::TaskEvidence {
             evidence: Some(record), ..
         } = &mut event
         {
@@ -10371,17 +10371,17 @@ fn review_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
         );
         act(
             &mut ctrl,
-            ThreadAction::ReviewSource {
+            ThreadAction::TaskSource {
                 child: "child".into(),
-                target: super::ReviewTarget::Answer,
+                target: super::TaskPlace::Answer,
             },
         );
         assert_eq!(ctrl.render_snapshot().place.unwrap().turn, target);
         act(
             &mut ctrl,
-            ThreadAction::ReviewSource {
+            ThreadAction::TaskSource {
                 child: "child".into(),
-                target: super::ReviewTarget::Assignment,
+                target: super::TaskPlace::Assignment,
             },
         );
         assert_eq!(ctrl.render_snapshot().place.unwrap().turn, 1);
@@ -10389,11 +10389,11 @@ fn review_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
 }
 
 #[test]
-fn review_evidence_does_not_assume_a_stopped_turn_reached_a_finding() {
+fn task_evidence_does_not_assume_a_stopped_turn_reached_a_finding() {
     for (answer, draft) in [
         (
             "",
-            "Review the assignment from turn 1 against the current files. What did you find?",
+            "Check the assignment from turn 1 against the current files. What did you find?",
         ),
         (
             "Looking.",
@@ -10404,11 +10404,11 @@ fn review_evidence_does_not_assume_a_stopped_turn_reached_a_finding() {
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         act(&mut ctrl, ThreadAction::Open("child".into()));
         ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
-            "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+            "reply":"resumed","thread":"child","parent":{"access":"files-only","thread":"parent","turn":2,"task":"retry","group":"retry-group"},
             "turns":[{"turn":1,"message":"Check retry","state":"stopped","answer":answer}]
         })).unwrap());
         let mut event = finding("child", "retry");
-        if let AgentEvent::ReviewEvidence {
+        if let AgentEvent::TaskEvidence {
             evidence: Some(record), ..
         } = &mut event
         {
@@ -10422,7 +10422,7 @@ fn review_evidence_does_not_assume_a_stopped_turn_reached_a_finding() {
 }
 
 #[test]
-fn review_evidence_omits_list_markers_from_the_finding() {
+fn task_evidence_omits_list_markers_from_the_finding() {
     let AgentEvent::Resumed(mut record) = completed_assignment("child") else {
         unreachable!()
     };
@@ -10446,7 +10446,7 @@ fn prepared_recheck() -> AgentController {
 }
 
 #[test]
-fn review_evidence_a_recheck_includes_a_text_quote_without_attaching_images() {
+fn task_evidence_a_recheck_includes_a_text_quote_without_attaching_images() {
     use super::controller::{QuoteTarget, StagedImage};
     let mut ctrl = prepared_recheck();
     let original = ctrl.current_draft().to_owned();
@@ -10492,7 +10492,7 @@ fn review_evidence_a_recheck_includes_a_text_quote_without_attaching_images() {
 }
 
 #[test]
-fn review_evidence_an_orphaned_draft_can_be_cleared_but_never_sent_as_a_plain_message() {
+fn task_evidence_an_orphaned_draft_can_be_cleared_but_never_sent_as_a_plain_message() {
     let mut ctrl = prepared_recheck();
     ctrl.handle_event(AgentEvent::Lifecycle {
         thread: "parent".into(),
@@ -10598,7 +10598,7 @@ fn spelling_ignores_never_cross_answers_threads_or_the_stashed_draft() {
     act(&mut ctrl, ThreadAction::Open("first".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("stashed".into()));
     ctrl.spelling_scope().ignore("stashed");
-    ctrl.handle_event(waiting_review("first"));
+    ctrl.handle_event(waiting_child("first"));
     assert!(ctrl.spelling_scope().contains("stashed"));
     ctrl.handle_intent(AgentIntent::AskToggleCollapsed);
     assert!(!ctrl.spelling_scope().contains("stashed"));
@@ -10608,11 +10608,11 @@ fn spelling_ignores_never_cross_answers_threads_or_the_stashed_draft() {
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     assert!(ctrl.spelling_scope().contains("mistkae"));
     act(&mut ctrl, ThreadAction::Open("second".into()));
-    ctrl.handle_event(waiting_review("second"));
+    ctrl.handle_event(waiting_child("second"));
     ctrl.handle_intent(AgentIntent::DraftChanged("mistkae".into()));
     assert!(!ctrl.spelling_scope().contains("mistkae"));
     act(&mut ctrl, ThreadAction::Open("first".into()));
-    ctrl.handle_event(waiting_review("first"));
+    ctrl.handle_event(waiting_child("first"));
     assert!(ctrl.spelling_scope().contains("mistkae"));
     let mut request = ctrl.state().turns()[0].requests[0].clone();
     request.state = RequestState::Answered;
@@ -10624,7 +10624,7 @@ fn spelling_ignores_never_cross_answers_threads_or_the_stashed_draft() {
     assert_eq!(ctrl.current_draft(), "stashed");
     assert!(ctrl.spelling_scope().contains("stashed"));
     assert!(!ctrl.spelling_scope().contains("mistkae"));
-    ctrl.handle_event(waiting_review("first"));
+    ctrl.handle_event(waiting_child("first"));
     assert!(!ctrl.spelling_scope().contains("mistkae"));
 }
 

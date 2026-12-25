@@ -2,15 +2,21 @@ use super::*;
 
 #[test]
 fn codex_and_opencode_relay_an_answer_without_answering_for_the_person() {
+    for (access, mode) in [("commands", "read-only+never"), ("parent", "unrestricted")] {
+        relay_an_answer(access, mode);
+    }
+}
+
+fn relay_an_answer(access: &str, mode: &str) {
     let dir = TempDir::new();
     fs::write(dir.0.join("case"), "discussion").unwrap();
     fs::write(
         dir.0.join("discussion"),
         json!({
-            "key":"draft","purpose":"Review the draft","report":"group","research":{"collaborate":true},
+            "key":"draft","purpose":"Review the draft","report":"group","messages":true,
             "assignments":[
-                {"instance":"fixture","model":"fixture","effort":"high","brief":"Check the draft.","purpose":"Draft"},
-                {"instance":"work","model":MODEL,"effort":"high","brief":"Count the examples.","purpose":"Examples"}
+                {"instance":"fixture","model":"fixture","effort":"high","brief":"Check the draft.","purpose":"Draft","access":access},
+                {"instance":"work","model":MODEL,"effort":"high","brief":"Count the examples.","purpose":"Examples","access":"files-only"}
             ]
         })
         .to_string(),
@@ -38,7 +44,7 @@ fn codex_and_opencode_relay_an_answer_without_answering_for_the_person() {
     let record = resume(&mut drawer, child);
     let req = &record["turns"][0]["requests"][0];
     assert_eq!(req["questions"][0]["prompt"], "Which draft may I quote?");
-    assert_eq!(record["mode"], "read-only+never");
+    assert_eq!(record["mode"], mode);
     let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"].clone();
     assert_eq!(tasks[0]["waiting"], true, "{tasks}");
     let messages = &tasks[0]["discussion"]["messages"];
@@ -61,7 +67,7 @@ fn codex_and_opencode_relay_an_answer_without_answering_for_the_person() {
             assert_eq!(message["reply_to"], messages[idx - 1]["id"]);
         }
     }
-    let beside = call(&mut drawer, json!({"op":"review-parent","thread":child}));
+    let beside = call(&mut drawer, json!({"op":"task-parent","thread":child}));
     assert_eq!(
         beside["parent"]["turns"][n as usize - 1]["tasks"][0]["discussion"]["messages"],
         *messages,

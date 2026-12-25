@@ -42,7 +42,7 @@ pub(super) fn source(key: &RequestLink) -> AgentEvent {
     parse_agent_event(&json!({
         "reply":"request-source","link":key,
         "source":{"thread":key.thread,"title":"Which part?","working":true,
-            "parent":{"thread":"parent","turn":1,"group":"check","task":key.thread},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":key.thread},
             "turns":[{"turn":1,"state":"working","message":"Check the change",
                 "requests":[
                     {"request":"earlier","kind":"command","title":"Check","answers":[{"answer":"once","name":"Allow"}]},
@@ -663,7 +663,7 @@ fn selecting_a_delegate_without_words_starts_a_draft_before_a_question_arrives()
     ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickDelegate {
         prefix: String::new(),
         delegate: crowbar_protocol::lever::TurnDelegate {
-            tools: None,
+            access: crowbar_protocol::lever::DelegateAccess::FilesOnly,
             instance: "codex".into(),
             name: "Codex".into(),
             model: "test-model".into(),

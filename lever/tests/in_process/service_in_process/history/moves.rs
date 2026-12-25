@@ -271,7 +271,7 @@ fn a_move_requires_the_person_an_idle_thread_and_the_reviewed_destination() {
 }
 
 #[test]
-fn the_next_review_honors_limits_on_the_destination_and_its_enclosing_folder() {
+fn the_next_delegate_honors_limits_on_the_destination_and_its_enclosing_folder() {
     let mut h = History::start();
     let mut request = h.move_request();
     h.settle();
@@ -282,7 +282,7 @@ fn the_next_review_honors_limits_on_the_destination_and_its_enclosing_folder() {
         {"folder":restricted,"allowed":[]},{"folder":nested,"allowed":["fake"]}
     ]});
     assert_eq!(h.person(rules)["reply"], "ok");
-    let targets = json!({"op":"review-targets","thread":h.target,"instance":"fake"});
+    let targets = json!({"op":"delegate-targets","thread":h.target,"instance":"fake"});
     let original = h.person(targets.clone())["targets"][0].clone();
     assert!(original["status"].is_string() && original["status"] != "project-restricted");
     request["to"] = h.place(&request["to"]["project"], "Book/Appendix");
@@ -413,8 +413,8 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
     )
     .unwrap();
     h.db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-         VALUES ('assigned','given',0,'fake','m',?1,'read-only','done',10,11,?2,1)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('assigned','given',0,'fake','m',?1,'read-only','commands','done',10,11,?2,1)",
         [cwd, &h.target],
     )
     .unwrap();
@@ -426,8 +426,8 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
     );
     h.assert_at(&request["from"]);
     h.db.execute(
-        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,child_turn)
-         VALUES (?2,?3,1,'given','assigned','review','fake','m','high',?1,'read-only',1)",
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to,child_turn)
+         VALUES (?2,?3,1,'given','assigned','fake','m','high',?1,'read-only','commands',1)",
         [cwd, &h.target, &h.caller],
     )
     .unwrap();

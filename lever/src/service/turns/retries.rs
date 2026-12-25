@@ -4,11 +4,11 @@
 
 use super::{HarnessKey, Service, SessionStart, TurnDispatch, TurnTracker};
 use crate::harness::Failure;
-use crate::harness::review_failure::{INDEPENDENT, UNAVAILABLE};
+use crate::harness::task_failure::{INDEPENDENT, UNAVAILABLE};
 use crate::log::Log;
 use crate::service::wire::{Broadcast, store_failed};
 use crate::store::NextStart;
-use crowbar_protocol::lever::{FailureCause, StartFailure, TaskKind, TaskSummary};
+use crowbar_protocol::lever::{FailureCause, StartFailure, TaskSummary};
 use std::time::{Duration, Instant};
 
 const START_AGAIN_AFTER: Duration = Duration::from_secs(2);
@@ -153,7 +153,7 @@ impl Service {
         match self.start_failed(thread, turn, &StartFailure::Exited, log) {
             AfterFailure::StartsAgain(broadcasts) => Some(broadcasts),
             AfterFailure::Spent(mut broadcasts) => {
-                let failure = Failure::new(why, Some(FailureCause::HarnessStopped));
+                let failure = Failure::new(why.to_owned(), Some(FailureCause::HarnessStopped));
                 broadcasts.extend(self.fail_turn(thread, turn, failure, log));
                 Some(broadcasts)
             }
@@ -180,11 +180,10 @@ impl Service {
         let Some(instance) = instance else {
             return self.fail_turn(thread, turn, UNAVAILABLE, log);
         };
-        if let Err(status) = self.review_permission(&instance, Some(&[])) {
+        if let Err(status) = self.delegate_permission(&instance, Some(&[])) {
             return self.fail_turn(thread, turn, status.label(), log);
         }
-        let needs_parent =
-            |task: TaskSummary| task.independent && matches!(task.kind, TaskKind::Work | TaskKind::Desktop);
+        let needs_parent = |task: TaskSummary| task.independent && !task.access.limited();
         if self
             .recorded()
             .task_for_child(thread)

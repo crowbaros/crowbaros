@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::super::reviews::{retry_line, task_preview};
+use super::super::tasks::{retry_line, task_preview};
 use super::*;
 use crate::agent::wire::parse_agent_event;
 use crowbar_protocol::lever::{TaskState, TaskSummary};
@@ -11,7 +11,7 @@ const REASON: &str = "The harness stopped before it was ready.";
 const WAITING: &str = "Trying again, attempt 2 of 3";
 
 fn task(state: &str, attempt: u32, retry: &str) -> Value {
-    json!({"id":"test","group":"check","purpose":"Check the tests","turn":1,"position":0,"state":state,
+    json!({"access":"files-only","mode":"read-only+never","id":"test","group":"check","purpose":"Check the tests","turn":1,"position":0,"state":state,
         "instance":"work","model":"example","started":crate::agent::unix_now() - 15,
         "ended":(state != "working").then(crate::agent::unix_now),"child":{"thread":"child","turn":1},
         "retry":{"attempt":attempt,"limit":3,"reason":"exited","state":retry}})
@@ -76,7 +76,7 @@ fn labels(win: &mut VisualTestContext) -> Vec<String> {
 
 #[gpui::test]
 fn a_row_and_its_child_follow_each_start_of_an_assignment(cx: &mut TestAppContext) {
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let surface = model.clone();
     let (_, win) =
         cx.add_window_view(|_, cx| super::super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., false, cx));
@@ -117,7 +117,7 @@ fn a_row_and_its_child_follow_each_start_of_an_assignment(cx: &mut TestAppContex
         assert!(!labels.iter().any(|label| label == "Waiting for you"), "{labels:?}");
     }
 
-    let link = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
+    let link = json!({"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"});
     model.update(win, |m, _| {
         m.agent
             .handle_intent(crate::agent::AgentIntent::Action(crate::agent::ThreadAction::Open(
@@ -131,7 +131,7 @@ fn a_row_and_its_child_follow_each_start_of_an_assignment(cx: &mut TestAppContex
     );
     hear(
         win,
-        json!({"reply":"review-parent","thread":"child","parent":parent(&task("working", 2, "waiting"))}),
+        json!({"reply":"task-parent","thread":"child","parent":parent(&task("working", 2, "waiting"))}),
     );
     let reason = format!("{REASON} No prompt was sent.");
     let shown = labels(win);

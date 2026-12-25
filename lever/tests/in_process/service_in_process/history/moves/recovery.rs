@@ -496,8 +496,8 @@ fn recovery_holds_finished_task_results_instead_of_returning_them_to_the_new_fol
     )
     .unwrap();
     h.db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
-         VALUES ('answer','finished',0,'fake','m',?1,'read-only','done',10,11)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+         VALUES ('answer','finished',0,'fake','m',?1,'read-only','commands','done',10,11)",
         [&original],
     )
     .unwrap();

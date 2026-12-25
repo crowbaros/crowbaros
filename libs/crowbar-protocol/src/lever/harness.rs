@@ -35,6 +35,37 @@ pub fn mode_name(id: &str, modes: &[ModeInfo]) -> String {
         .to_string()
 }
 
+/// A mode's display name with every limit it has.
+pub fn full_mode_name(id: &str) -> String {
+    super::AccessMode::parse(id).map_or_else(|| mode_name(id, &[]), super::AccessMode::display_name)
+}
+
+/// Whether Lever knows what a mode allows.
+pub fn is_known_mode(id: &str) -> bool {
+    canonical_mode_name(id).is_some() || super::AccessMode::parse(id).is_some()
+}
+
+/// Whether two modes give the same access. Full access has another name in
+/// harnesses that Lever gives their access by its parts.
+pub fn same_access(one: &str, other: &str) -> bool {
+    let full = |id: &str| {
+        id == "full-access"
+            || super::AccessMode::parse(id).is_some_and(|mode| {
+                mode.writes == super::WriteScope::Unrestricted && mode.review == super::Review::Never
+            })
+    };
+    one == other || full(one) && full(other)
+}
+
+/// Whether a thread in this mode can change files, by itself or after the
+/// person allows it. A mode Lever does not know counts as one that can't.
+pub fn mode_can_write(id: &str) -> bool {
+    match super::AccessMode::parse(id) {
+        Some(mode) => mode.writes != super::WriteScope::ReadOnly,
+        None => id != "plan" && is_known_mode(id),
+    }
+}
+
 /// Clamps a steered-message byte offset `at` within `whole` (already rendered
 /// up to `from`), ensuring it never moves backwards or splits a UTF-8 code point.
 pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
@@ -1007,7 +1038,7 @@ impl ModelInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewModel {
+pub struct DelegateModel {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub efforts: Option<Vec<String>>,
@@ -1015,7 +1046,7 @@ pub struct ReviewModel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ReviewStatus {
+pub enum DelegateStatus {
     Available,
     DelegationOff,
     ProjectRestricted,
@@ -1034,10 +1065,10 @@ pub enum ReviewStatus {
     Unverified,
 }
 
-impl ReviewStatus {
+impl DelegateStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Available => "available after a live read-only check",
+            Self::Available => "available",
             Self::ProjectRestricted => "this project does not allow delegation to this harness",
             Self::ProjectUnavailable => "check the project folders in Lever Settings",
             Self::DelegationOff => "delegation is off for this harness",
@@ -1051,109 +1082,19 @@ impl ReviewStatus {
             Self::NoModelSelection => "the harness cannot list Models",
             Self::NoModels => "no visible Models offered for this folder",
             Self::IncompatibleAccess => {
-                "Lever cannot verify this task fits the parent’s access. Choose a compatible mode on the parent and confirm it in this folder before trying again."
+                "Lever can’t confirm the parent’s access in this folder. Check its mode in the parent thread, then try again."
             }
             Self::UnsupportedSettings => "its settings do not allow a read-only session",
-            Self::Unverified => "read-only access for the reviewer and its helpers is unverified",
+            Self::Unverified => "Lever can’t verify a read-only session here",
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ReviewTools {
-    FilesOnly,
-    Commands,
-    CommandsWithScratch,
-}
-
-impl ReviewTools {
-    pub const ALL: [Self; 3] = [Self::FilesOnly, Self::Commands, Self::CommandsWithScratch];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::FilesOnly => "files-only",
-            Self::Commands => "commands",
-            Self::CommandsWithScratch => "commands-with-scratch",
-        }
-    }
-
-    pub fn parse(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tools| tools.id() == id)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::FilesOnly => "Files only",
-            Self::Commands => "Read-only commands",
-            Self::CommandsWithScratch => "Commands and scratch space",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            Self::FilesOnly => "Can read files. Cannot run commands or edit the project.",
-            Self::Commands => "Can read files and run commands offline. The project stays read-only.",
-            Self::CommandsWithScratch => {
-                "Commands run offline with private temporary files. The project stays read-only."
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewCapabilities {
-    pub tools: ReviewTools,
-    pub file_reads: bool,
-    pub project_writes: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub session_in_folder: bool,
-    pub command_network: bool,
-    pub provider_network: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub free_hosted: bool,
-    pub integrations: Vec<String>,
-}
-
-impl ReviewCapabilities {
-    pub fn description(&self) -> String {
-        let mut description = match (self.project_writes, self.command_network) {
-            (false, _) => self.tools.description(),
-            (true, true) => "Can change files and run commands with network access.",
-            (true, false) => "Can change files and run commands offline.",
-        }
-        .to_owned();
-        if self.session_in_folder {
-            description.push_str(" The harness may save its own session under this folder.");
-        }
-        if self.provider_network {
-            description.push_str(" The harness can contact its provider.");
-        }
-        if self.free_hosted {
-            description.push_str(" Free hosted Models only.");
-        }
-        description
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewCapacity {
+pub struct DelegateCapacity {
     pub limit: usize,
     pub active: usize,
     pub available: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewTarget {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capabilities: Option<ReviewCapabilities>,
-    pub instance: String,
-    pub name: String,
-    pub status: ReviewStatus,
-    /// What to change, when the status alone does not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    pub models: Vec<ReviewModel>,
 }
 
 /// Switches by ID, each on or off. One that is absent has not been chosen.
@@ -1179,13 +1120,6 @@ impl SwitchInfo {
         } else {
             &self.name
         }
-    }
-}
-
-impl ReviewTarget {
-    /// Why this harness is or is not available.
-    pub fn reason(&self) -> &str {
-        self.detail.as_deref().unwrap_or_else(|| self.status.label())
     }
 }
 

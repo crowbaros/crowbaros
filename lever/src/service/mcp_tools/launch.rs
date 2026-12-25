@@ -4,7 +4,7 @@ mod workspace;
 
 use super::super::catalog::{LaunchChoice, LaunchSelection};
 use super::super::instances::{
-    CancelledCopy, LaunchCallerFolder, LaunchCopyJoin, ProjectCheck, ProjectResult, ReviewFolders,
+    CancelledCopy, FolderRules, LaunchCallerFolder, LaunchCopyJoin, ProjectCheck, ProjectResult,
 };
 use super::super::turns::RequestTarget;
 use super::caller::{STALE, Source};
@@ -110,7 +110,7 @@ impl PendingLaunch {
     fn verify(
         &mut self,
         service: &Service,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
         if self.revision != folders.revision
@@ -168,7 +168,7 @@ impl PendingLaunch {
                 && (result.source_matches.len() != folders.rules.len()
                     || folders.launch_instances(&result.source_matches).is_some_and(|allowed| {
                         service
-                            .review_parent_slot(&source.thread)
+                            .ordinary_slot(&source.thread)
                             .is_none_or(|slot| !allowed.iter().any(|id| id == slot))
                     }))
             {
@@ -229,7 +229,7 @@ impl Service {
                 .map_err(request::project_error)?;
             let workspace = Workspace::choose(self, &args, &destination, saved.as_ref())?;
             let destination = workspace.destination(self, &args, destination)?;
-            let revision = self.review_folders(destination.cwd.clone()).revision;
+            let revision = self.folder_rules(destination.cwd.clone()).revision;
             let launch = PendingLaunch {
                 args,
                 source,
@@ -304,11 +304,11 @@ impl Service {
         if let Err(outcome) = self.sync_pending_copy(&mut launch) {
             return outcome;
         }
-        let folders = self.review_folders(launch.workspace.cwd(&launch.destination).into());
+        let folders = self.folder_rules(launch.workspace.cwd(&launch.destination).into());
         let source = if let Some(s) = &launch.source {
             let process = self
                 .thread_harness(&s.thread)
-                .and_then(crate::harness::Harness::review_process_cwd);
+                .and_then(crate::harness::Harness::session_process_cwd);
             let copy = match self.recorded().thread_copy(&s.thread) {
                 Ok(copy) => copy,
                 Err(error) => return request::project_error(error),
@@ -384,7 +384,7 @@ impl Service {
     fn verify_checked_launch(
         &self,
         launch: &mut PendingLaunch,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
         self.sync_pending_copy(launch)?;
@@ -464,7 +464,7 @@ impl Service {
     pub(in super::super) fn checked_launch(
         &mut self,
         peer: u64,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -482,7 +482,7 @@ impl Service {
         &mut self,
         peer: u64,
         mut launch: PendingLaunch,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
         log: &mut Log,
     ) -> Result<RequestOutcome, RequestOutcome> {
@@ -1294,7 +1294,7 @@ mod tests {
             Workspace::Root(fx.root.to_string_lossy().into_owned()),
             Stage::Opening,
         );
-        let folders = fx.service.review_folders(fx.root.to_string_lossy().into_owned());
+        let folders = fx.service.folder_rules(fx.root.to_string_lossy().into_owned());
         let check = ProjectCheck::Launch {
             source: Some(LaunchCallerFolder {
                 thread: "t-caller".into(),

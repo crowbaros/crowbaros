@@ -1,6 +1,7 @@
 use super::super::catalog::CatalogChoice;
 use super::super::decode::SendRequest;
 use super::super::instances::{ScopeCheck, ScopeStart};
+use super::super::thread_access::acts_freely;
 use super::super::thread_access::{
     InstanceReadiness, PermissionCheck, PermissionError, ThreadPermit, checking_instances,
     checking_instances_timed_out, live_mode, live_session, parent_stopped, parent_unavailable, stale, unavailable,
@@ -9,7 +10,6 @@ use super::super::thread_access::{
 use super::super::turns::RequestTarget;
 use super::super::wire::{Effects, ReplyFrame, thread_failure as failure};
 use super::super::{SendCaller, SendClient};
-use super::caller::acts_freely;
 use super::{
     Broadcast, ErrorCode, Log, McpCall, PeerReply, RequestOutcome, Service, WireReply, error_outcome, mcp_result,
 };
@@ -359,7 +359,7 @@ impl Action {
             || instance.kind.configured_access()
                 && (id != current
                     || !service.recorded().source_access(thread, &prior.cwd).unwrap_or(false)
-                        && self.permit.idle_launch_access(service).is_none())
+                        && !self.permit.to_idle_launch(service))
         {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
@@ -382,7 +382,7 @@ impl Action {
             return Err(invalid("Steer needs an active turn that can take a message."));
         }
         if self.delivery == Delivery::Restart
-            && (!target.steers.is_empty() || service.recorded().review_count(thread, None) != Ok(0))
+            && (!target.steers.is_empty() || service.recorded().delegate_count(thread, None) != Ok(0))
         {
             return Err(invalid(
                 "Wait for attached tasks and pending steering to finish before restarting.",
@@ -419,7 +419,7 @@ impl Action {
             ));
         }
         service
-            .check_review_selection(
+            .check_delegate_selection(
                 thread,
                 request.instance.as_deref(),
                 request.mode.as_deref(),

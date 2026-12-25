@@ -78,8 +78,10 @@ a specific roster is a separate claim from a working local delegation path.
 | B6. Give one assignment from the terminal | A2, B2, B5 | Through the person socket, give one task from a selected parent turn. Check the caller, policy and quota. Commit the task, child and first turn together. Send the brief only after commit and verification of the live session's folder, Model, effort and effective access. Withhold the Crowbar bridge unless both its tool list and calls are restricted. Never update the last pick, call a title Model, inherit a share or silently substitute a target. Read the result in the parent record. Stop the child from either client. |
 
 The delegation preference and harness rules both apply. Whenever useful
-keeps any confirmation the harness requires. Require verified read-only
-access for every reviewer, including when the parent has Full access.
+keeps any confirmation the harness requires. In this milestone, require
+verified read-only access for every reviewer, including when the parent has
+Full access. Today a [delegate gets its parent's access](../architecture.md#delegation-between-threads)
+unless it is given less.
 
 Use the smallest complete policy for the first launch. Allow one active
 review per parent at B6 and up to three at C3. Reject excess work before

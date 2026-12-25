@@ -1,5 +1,5 @@
 use super::{
-    Broadcast, ErrorCode, LaunchStart, Log, ProjectResult, RecordedTurn, RequestOutcome, ReviewFolders, SendOrigin,
+    Broadcast, ErrorCode, FolderRules, LaunchStart, Log, ProjectResult, RecordedTurn, RequestOutcome, SendOrigin,
     SendRequest, SendTarget, Service, ThreadChange, TurnDispatch, TurnFiles, WireReply, error_outcome, store_failed,
     thread_updated,
 };
@@ -70,10 +70,10 @@ impl Service {
                 };
                 (
                     folder.saved.fingerprint,
-                    self.review_folders(target.cwd.clone()).revision,
+                    self.folder_rules(target.cwd.clone()).revision,
                     folder.first,
                     folder.configured_access && !chose_mode,
-                    folder.project_baseline.filter(|_| !chose_mode),
+                    None,
                 )
             }
         };
@@ -303,7 +303,7 @@ impl Service {
         thread: &str,
         turn: u64,
         session: String,
-        folders: &ReviewFolders,
+        folders: &FolderRules,
         result: &ProjectResult,
         log: &mut Log,
     ) -> Vec<Broadcast> {
@@ -373,7 +373,7 @@ impl Service {
                     && meta.harness_session_id.as_ref() == Some(&session)
                     && meta.mode == active.mode
             })
-            && self.review_parent_slot(thread) == Some(instance.as_str())
+            && self.ordinary_slot(thread) == Some(instance.as_str())
             && !self.session_disputed(instance, &session)
             && !self.session_owned_or_loading_elsewhere(instance, thread, &session)
             && self.task_session_available(instance, thread, &session)

@@ -328,7 +328,7 @@ fn a_saved_catalog_that_cannot_be_read_is_a_miss() {
     assert_eq!(handle.spawns(), 1);
 }
 
-struct Version(&'static str);
+pub(super) struct Version(pub(super) &'static str);
 
 impl InstanceProber for Version {
     fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {

@@ -1144,9 +1144,9 @@ class Workflow(unittest.TestCase):
                     self.assertTrue(name.startswith(f'{prefix}_'), name)
                     self.assertIn(variable, needs, name)
         source = (ROOT / 'lever/tests/suite/codex/real_claude.rs').read_text()
-        reviews = [test for test in source.split('\nfn ')[1:] if '= a_review(' in test]
-        self.assertEqual({test.partition('(')[0] for test in reviews}, set(harnesses.OFFERED))
-        self.assertRegex(source, r'fn a_review\(.*\{\n    let told = .*"CROWBAR_TOLD"')
+        limited = [test for test in source.split('\nfn ')[1:] if '= a_limited_delegate(' in test]
+        self.assertEqual({test.partition('(')[0] for test in limited}, set(harnesses.OFFERED))
+        self.assertRegex(source, r'fn a_limited_delegate\(.*\{\n    let told = .*"CROWBAR_TOLD"')
 
 
 if __name__ == '__main__':

@@ -53,7 +53,7 @@ impl Service {
                         .instance_of(key)
                         .and_then(|id| self.instance_config(id))
                         .is_some_and(|inst| inst.kind.idle_compaction())
-                    && self.review_slot(thread).is_none()
+                    && self.limited_slot(thread).is_none()
                 {
                     self.record().rearm_idle_compaction(thread, &session_id, log);
                 }
@@ -113,7 +113,7 @@ impl Service {
                         .extend(self.stop_images_on_mode_change(&thread_id, &mode, log));
                     effects
                         .broadcasts
-                        .extend(self.stop_incompatible_reviews(&thread_id, &mode, log));
+                        .extend(self.stop_incompatible_delegates(&thread_id, &mode, log));
                 }
                 match self
                     .record()
@@ -679,7 +679,7 @@ impl Service {
         }
         let session_key = self.session_store_key(&thread_key).map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
-        let protected = self.review_slot(thread_id).is_some()
+        let protected = self.limited_slot(thread_id).is_some()
             || self.recorded().is_fork(thread_id)
             || self
                 .turns
@@ -703,7 +703,7 @@ impl Service {
             return effects;
         }
 
-        if self.review_slot(thread_id).is_some()
+        if self.limited_slot(thread_id).is_some()
             && let Some(active) = self.turns.working_turn(thread_id)
             && (!active.from_person || !matches!(self.recorded().side_origin(thread_id), Ok(None)))
             && let Some(expected) = &active.existing_session_id
@@ -848,7 +848,7 @@ impl Service {
             let ck_opt = session_key
                 .as_deref()
                 .or_else(|| (!ck.is_empty()).then_some(ck.as_str()));
-            let native_fork = self.review_slot(thread_id).is_none()
+            let native_fork = self.limited_slot(thread_id).is_none()
                 && self
                     .thread_harness(thread_id)
                     .is_some_and(|h| h.forked_session(session_id));
@@ -1008,13 +1008,13 @@ impl Service {
             return effects;
         }
         self.forget_given_instructions(thread_id, turn);
-        if self.review_slot(thread_id).is_some()
+        if self.limited_slot(thread_id).is_some()
             && self
                 .turns
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == turn)
         {
-            self.request_kill_for_thread(thread_id, "after review verification failed");
+            self.request_kill_for_thread(thread_id, "after its read-only session could not be verified");
         }
         let failure: Failure = if no_models {
             let empty = ModelCatalog {
@@ -1024,6 +1024,7 @@ impl Service {
                 models: Vec::new(),
                 default_model: None,
                 modes: Vec::new(),
+                forbidden: Vec::new(),
             };
             let instance = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()));
             if let Some(id) = instance.as_deref()
@@ -1205,7 +1206,9 @@ impl Service {
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t)
             {
-                effects.broadcasts.extend(self.fail_turn(thread_id, t, message, log));
+                effects
+                    .broadcasts
+                    .extend(self.fail_turn(thread_id, t, message.to_owned(), log));
             } else {
                 if self
                     .catalog
@@ -1328,7 +1331,7 @@ impl Service {
                     .extend(self.stop_images_on_mode_change(thread_id, &mode, log));
                 effects
                     .broadcasts
-                    .extend(self.stop_incompatible_reviews(thread_id, &mode, log));
+                    .extend(self.stop_incompatible_delegates(thread_id, &mode, log));
                 self.record().session_mode(thread_id, &mode, log);
                 effects.broadcasts.push(thread_updated(
                     thread_id,
@@ -1396,7 +1399,7 @@ impl Service {
         self.catalog.mode_settled(thread_id);
         match turn {
             Some(turn) => Effects {
-                broadcasts: self.fail_turn(thread_id, turn, message, log),
+                broadcasts: self.fail_turn(thread_id, turn, message.to_owned(), log),
                 replies: Vec::new(),
             },
             None => self.finish_set_mode(thread_id, Some(message), log),
@@ -1439,7 +1442,7 @@ impl Service {
     fn on_choice_set_failed(&mut self, thread_id: &str, turn: u64, message: &str, log: &mut Log) -> Effects {
         self.catalog.forget_pending_effort(thread_id);
         self.catalog.mode_settled(thread_id);
-        let mut broadcasts = self.fail_turn(thread_id, turn, message, log);
+        let mut broadcasts = self.fail_turn(thread_id, turn, message.to_owned(), log);
         // Mirror what the harness is actually set to so the next turn does not retry the rejected choice.
         broadcasts.extend(self.mirror_choices(thread_id, log));
         Effects {
@@ -1562,7 +1565,7 @@ impl Service {
         let Some(harness) = self.thread_harness(thread) else {
             return effects;
         };
-        if harness.session_for_thread(thread) != Some(session) || self.review_slot(thread).is_some() {
+        if harness.session_for_thread(thread) != Some(session) || self.limited_slot(thread).is_some() {
             return effects;
         }
         let Some(context) = self.harnesses.context_mut(key) else {
@@ -1918,7 +1921,7 @@ impl Service {
         }
     }
 
-    fn on_prompt_finished(&mut self, thread_id: &str, turn: u64, outcome: TurnOutcome, log: &mut Log) -> Effects {
+    fn on_prompt_finished(&mut self, thread_id: &str, turn: u64, mut outcome: TurnOutcome, log: &mut Log) -> Effects {
         if self
             .turns
             .working_turn(thread_id)
@@ -1926,18 +1929,8 @@ impl Service {
         {
             return Effects::default();
         }
-        let mut outcome = if self.desktop_slot(thread_id).is_some_and(|scope| scope.turn == turn)
-            && self
-                .turns
-                .working_turn(thread_id)
-                .is_some_and(|active| active.stop_asked.is_some())
-        {
-            TurnOutcome::Stopped
-        } else {
-            outcome
-        };
-        if matches!(outcome, TurnOutcome::Stopped) && self.review_slot(thread_id).is_some() {
-            self.request_kill_for_thread(thread_id, "after the review stopped");
+        if matches!(outcome, TurnOutcome::Stopped) && self.limited_slot(thread_id).is_some() {
+            self.request_kill_for_thread(thread_id, "after its read-only turn stopped");
         }
         let mut handoff_broadcasts = Vec::new();
         let key = HarnessKey::Thread(thread_id.into());
@@ -2049,9 +2042,7 @@ impl Service {
                         Err(err) => store_failed(log, &err),
                     }
                 }
-                if let Some(cause) = failure.cause {
-                    self.note_failure(thread_id, turn, cause, log);
-                }
+                self.note_failure(thread_id, turn, failure.cause, failure.ours, log);
                 broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(&msg), log));
                 broadcasts.push(self.recorded().turn_unanswered(thread_id, turn, Some(&msg)));
             }

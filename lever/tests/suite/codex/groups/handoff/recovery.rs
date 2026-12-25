@@ -13,7 +13,7 @@ fn failed_move(dir: &Path, other: &Path) -> (RunningLever, UnixStream, String, r
 
 fn failed_move_in(dir: &Path, other: &Path, cwd: &Path) -> (RunningLever, UnixStream, String, rusqlite::Connection) {
     let (lever, mut peer, parent) = setup_in(dir, other, cwd);
-    let task = call(&mut peer, review(&parent, "one", "part 1"));
+    let task = call(&mut peer, limited_task(&parent, "one", "part 1"));
     wait_until("the child to start", || dir.join("ready-1").exists());
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
@@ -37,7 +37,7 @@ fn failed_move_in(dir: &Path, other: &Path, cwd: &Path) -> (RunningLever, UnixSt
     )
     .unwrap();
     std::fs::write(dir.join("release-1"), "").unwrap();
-    assert_eq!(review_ended(&mut watcher, &task)["state"], "done");
+    assert_eq!(task_ended(&mut watcher, &task)["state"], "done");
     std::fs::remove_file(hold).unwrap();
     let events = turn_events(&mut peer, &parent, n);
     assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
@@ -268,8 +268,8 @@ fn retry_after_restart(named: bool, person: bool) {
         std::fs::write(other.0.join("workspace"), "another").unwrap();
         (codex_instance("other", "Other", &other.0), "fixture", "unrestricted")
     };
-    let (mut lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![destination.clone()]);
-    let task = call(&mut peer, review(&parent, "one", "part 1"));
+    let (mut lever, mut peer, parent) = delegate_parent_with_instances(&dir.0, vec![destination.clone()]);
+    let task = call(&mut peer, limited_task(&parent, "one", "part 1"));
     wait_until("the child to start", || dir.0.join("ready-1").exists());
     let db = store(&lever);
     db.execute_batch(
@@ -285,7 +285,7 @@ fn retry_after_restart(named: bool, person: bool) {
     let events = turn_events(&mut peer, &parent, 2);
     assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
     std::fs::write(dir.0.join("release-1"), "").unwrap();
-    assert_eq!(review_ended(&mut peer, &task)["state"], "done");
+    assert_eq!(task_ended(&mut peer, &task)["state"], "done");
     expect_delivery(&db, "ready");
     lever.kill_and_wait();
     db.execute_batch(
@@ -317,9 +317,7 @@ fn retry_after_restart(named: bool, person: bool) {
     );
     let target = dir.0.join("new");
     let project = json!({"op":"make-project","thread":parent,"path":target});
-    let incompatible = if named { "ask-first" } else { "read-only" };
     for request in [
-        json!({"op":"set-mode","thread":parent,"mode":incompatible}),
         project.clone(),
         json!({"op":"send","thread":parent,"cwd":target,"text":"Switch folders"}),
     ] {
@@ -757,14 +755,14 @@ fn recovery_waits_for_the_person_to_finish_the_move_and_returns_only_to_the_new_
     let other = TempDir::new();
     let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
     std::fs::write(dir.0.join("hold-review"), "").unwrap();
-    let accepted = call(&mut peer, review(&parent, "one", "Private review"));
+    let accepted = call(&mut peer, limited_task(&parent, "one", "Private review"));
     wait_until("the original final check", || dir.0.join("checking-review").exists());
     lever.kill_and_wait();
     std::fs::remove_file(dir.0.join("hold-review")).unwrap();
     let (lever, mut peer) = reopen(&dir.0, &other.0);
     call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
     let held = tasks(&mut peer, &parent);
-    let action = json!({"kind":"resume","task":accepted["task"]});
+    let action = json!({"kind":"resume","task":accepted["tasks"][0]["task"]});
     let before = decision(&parent, &held[0], action.clone());
     select(&mut peer, &parent, "other", "fixture");
     assert_eq!(call(&mut peer, before.clone())["code"], "refused");
@@ -780,8 +778,8 @@ fn recovery_waits_for_the_person_to_finish_the_move_and_returns_only_to_the_new_
     assert_eq!(result["reply"], "ok", "{result}");
     let results = report(&mut drawer, &parent, n);
     assert_eq!(results[0]["answer"], "Independent answer");
-    assert_eq!(results[0]["id"], accepted["task"]);
-    assert_eq!(results[0]["child"]["thread"], accepted["child"]);
+    assert_eq!(results[0]["id"], accepted["tasks"][0]["task"]);
+    assert_eq!(results[0]["child"]["thread"], accepted["tasks"][0]["child"]);
     assert_eq!(
         std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
         "Private review\n"

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_protocol::lever::{
-    OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState, RetryState, TaskDiscussion, TaskKind, TaskState,
-    TaskSummary, ThreadState, ThreadSummary,
+    DelegateAccess, OverlapEvidence, REPEAT_WARNING, RecoveryAction, RecoveryState, RetryState, TaskDiscussion,
+    TaskState, TaskSummary, ThreadState, ThreadSummary, full_mode_name, mode_can_write, same_access,
 };
 use std::fmt::Write as _;
 
@@ -252,28 +252,87 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
     }
 }
 
-const CAN_EDIT: &str = "Can change files in the parent’s folder with the parent’s access.";
-
-/// The surest overlaps of a child's files, and how many more there are.
-fn overlap_lines(task: &TaskSummary, p: Palette) -> Vec<Div> {
-    const SHOWN: usize = 2;
-    let more = task.overlaps.len().saturating_sub(SHOWN);
-    task.overlaps
-        .iter()
-        .take(SHOWN)
-        .map(|overlap| {
-            let color = if overlap.evidence == OverlapEvidence::Expected {
-                p.muted
-            } else {
-                p.warning()
-            };
-            div().text_color(rgb(color)).child(overlap.warning())
-        })
-        .chain((more > 0).then(|| div().child(format!("{more} more like this"))))
-        .collect()
+pub(super) fn task_title(task: &TaskSummary) -> String {
+    task.purpose
+        .clone()
+        .unwrap_or_else(|| format!("Task {}", task.position + 1))
 }
 
-pub(super) enum ReviewLink<'a> {
+pub(super) fn access_note(access: DelegateAccess, mode: &str, independent: bool, parent: Option<&str>) -> String {
+    if access.limited() {
+        return access.description().to_owned();
+    }
+    if !independent {
+        let name = full_mode_name(mode);
+        return if mode.is_empty() {
+            "Its access isn’t known yet.".to_owned()
+        } else if parent.is_some_and(|parent| same_access(parent, mode)) {
+            format!("Has its parent’s access: {name}.")
+        } else {
+            format!("Access: {name}.")
+        };
+    }
+    let can = if mode_can_write(mode) {
+        "Can change files."
+    } else {
+        "Can’t change files."
+    };
+    format!("{can} The former parent no longer limits this thread.")
+}
+
+struct FileNote {
+    text: String,
+    sure: bool,
+}
+
+impl FileNote {
+    fn all(task: &TaskSummary) -> Vec<Self> {
+        let changes = task.changes.as_deref();
+        let reported = changes.is_some_and(|changes| !changes.reported.is_empty());
+        changes
+            .into_iter()
+            .flat_map(crowbar_protocol::lever::TaskChanges::lines)
+            .enumerate()
+            .map(|(at, text)| Self {
+                text,
+                sure: reported && at == 0,
+            })
+            .chain(task.overlaps.iter().map(|overlap| Self {
+                text: overlap.warning(),
+                sure: overlap.evidence == OverlapEvidence::Expected,
+            }))
+            .collect()
+    }
+
+    fn rows(notes: &[Self], task: &str, p: Palette) -> Vec<AnyElement> {
+        const SHOWN: usize = 2;
+        let (shown, more) = notes.split_at(notes.len().min(SHOWN));
+        let hidden = more
+            .iter()
+            .map(|note| note.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        shown
+            .iter()
+            .map(|note| {
+                div()
+                    .text_color(rgb(if note.sure { p.muted } else { p.warning() }))
+                    .child(note.text.clone())
+                    .into_any_element()
+            })
+            .chain((!more.is_empty()).then(|| {
+                div()
+                    .id(SharedString::from(format!("task-files:{task}")))
+                    .debug_selector(|| "task-more-files".into())
+                    .child(format!("{} more like this", more.len()))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(hidden.clone(), p)).into())
+                    .into_any_element()
+            }))
+            .collect()
+    }
+}
+
+pub(super) enum TaskLink<'a> {
     Task(&'a TaskSummary),
     Waiting(&'a str),
     Earlier(&'a str),
@@ -319,18 +378,25 @@ impl AgentSurface {
             .filter(|_| state.task_parent().is_some_and(|parent| !parent.independent) && !controller.confirm_promotion);
         let stop = state.can_stop() && !state.in_side();
         let compact = column < 420.;
-        let description = match state.task_parent() {
-            Some(parent) if parent.kind == TaskKind::Desktop => {
-                "Commands are read-only. Only the assigned turn can use its own app windows."
-            }
-            Some(parent) if parent.kind == TaskKind::Work && parent.independent => {
-                "Can change files. The former parent’s access no longer limits this thread."
-            }
-            Some(parent) if parent.kind == TaskKind::Work => CAN_EDIT,
-            parent => parent
-                .and_then(|parent| parent.tools)
-                .map_or("Access to this folder", |tools| tools.description()),
+        let mode = state.shown_mode();
+        let access = if state.side_draft().is_some() {
+            Some("Parent’s access".to_owned())
+        } else if let Some(limit) = state
+            .task_parent()
+            .map(|task| task.access)
+            .filter(|access| access.limited())
+        {
+            Some(limit.label().to_owned())
+        } else {
+            mode.as_deref().map(|mode| agent::mode_name(mode, state.modes()))
         };
+        let description = state.task_parent().map_or_else(
+            || "Access to this folder".to_owned(),
+            |task| {
+                let mode = mode.as_deref().unwrap_or_default();
+                access_note(task.access, mode, task.independent, state.mode_of(&task.thread))
+            },
+        );
         let metadata = div()
             .min_w_0()
             .flex()
@@ -350,31 +416,28 @@ impl AgentSurface {
                     .child(identity)
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(full.clone(), p)).into()),
             )
-            .when_some(
-                if state.side_draft().is_some() {
-                    Some("Parent’s access".into())
-                } else {
-                    state.shown_mode().map(|mode| agent::mode_name(&mode, state.modes()))
-                },
-                |line, name| {
-                    line.child(
-                        div()
-                            .id("review-access")
-                            .role(Role::Label)
-                            .aria_label(name.clone())
-                            .aria_description(description)
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .when(!compact, |d| d.px(px(4.)))
-                            .h(p.grow(22.))
-                            .child(icon("shield", p.muted, 13.))
-                            .child(name)
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description, p)).into()),
-                    )
-                },
-            );
+            .when_some(access, |line, name| {
+                line.child(
+                    div()
+                        .id("review-access")
+                        .role(Role::Label)
+                        .aria_label(name.clone())
+                        .aria_description(description.clone())
+                        .when_else(
+                            name.chars().count() > 20,
+                            gpui::Styled::min_w_0,
+                            gpui::Styled::flex_none,
+                        )
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .when(!compact, |d| d.px(px(4.)))
+                        .h(p.grow(22.))
+                        .child(div().flex_none().child(icon("shield", p.muted, 13.)))
+                        .child(div().min_w_0().text_ellipsis().child(name))
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into()),
+                )
+            });
         div()
             .flex_none()
             .w(px(column))
@@ -419,7 +482,7 @@ impl AgentSurface {
             })
     }
 
-    pub(super) fn review_ownership(
+    pub(super) fn child_ownership(
         &self,
         controller: &AgentRenderSnapshot,
         column: f32,
@@ -448,11 +511,11 @@ impl AgentSurface {
             let mut row = row.child("Independent");
             if state.visible_parent().is_none() {
                 row = row.child("· Source unavailable");
-            } else if !controller.review_details {
+            } else if !controller.task_details {
                 row = row.child(self.evidence_action(
-                    ThreadAction::ReviewSource {
+                    ThreadAction::TaskSource {
                         child: thread.into(),
-                        target: agent::ReviewTarget::Parent,
+                        target: agent::TaskPlace::Parent,
                     },
                     format!("Open source · turn {}", source.turn),
                     enabled,
@@ -512,7 +575,7 @@ impl AgentSurface {
         Some(row.child(panel))
     }
 
-    pub(super) fn waiting_reviews(
+    pub(super) fn waiting_tasks(
         &self,
         state: &agent::AgentState,
         parent: Option<&str>,
@@ -550,7 +613,7 @@ impl AgentSurface {
                 )
                 .child(div().min_w_0().text_ellipsis().child(title.clone()));
             links.push(
-                self.task_link(ReviewLink::Waiting(&link.task), &child.thread, state, text, p, cx)
+                self.task_link(TaskLink::Waiting(&link.task), &child.thread, state, text, p, cx)
                     .flex_none()
                     .pr(px(style::column_inset(width) - 4.))
                     .bg(rgb(style::mix(
@@ -567,26 +630,26 @@ impl AgentSurface {
 
     pub(super) fn task_link(
         &self,
-        link: ReviewLink<'_>,
+        link: TaskLink<'_>,
         thread: &str,
         state: &agent::AgentState,
         body: Div,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let hover = if matches!(link, ReviewLink::Waiting(_)) {
+        let hover = if matches!(link, TaskLink::Waiting(_)) {
             style::mix(p.canvas, p.warning(), 0.16)
         } else {
             style::hover_fill(p)
         };
         let (id, scrolls) = match link {
-            ReviewLink::Task(task) => (format!("task:{}", task.id), true),
-            ReviewLink::Earlier(task) => (format!("task:{task}"), true),
-            ReviewLink::Result(task) => (format!("review-result:{}", task.id), true),
-            ReviewLink::Waiting(task) => (format!("review-waiting:{task}"), false),
+            TaskLink::Task(task) => (format!("task:{}", task.id), true),
+            TaskLink::Earlier(task) => (format!("task:{task}"), true),
+            TaskLink::Result(task) => (format!("review-result:{}", task.id), true),
+            TaskLink::Waiting(task) => (format!("review-waiting:{task}"), false),
         };
         let jump = match link {
-            ReviewLink::Task(task) | ReviewLink::Result(task) if task.ended.is_some() => task
+            TaskLink::Task(task) | TaskLink::Result(task) if task.ended.is_some() => task
                 .child
                 .as_ref()
                 .filter(|c| c.turn > 1 || linked(task, state.threads()).is_none())
@@ -602,7 +665,7 @@ impl AgentSurface {
             },
             None => ThreadAction::Open(thread.to_owned()),
         };
-        let saved = self.review_link_focus(&id, thread, state).filter(|_| enabled);
+        let saved = self.task_link_focus(&id, thread, state).filter(|_| enabled);
         let button = div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
@@ -634,7 +697,7 @@ impl AgentSurface {
             })
             .when(enabled, |row| row.cursor_pointer().hover(move |s| s.bg(rgb(hover))))
             .child(body.flex_1().min_w_0())
-            .when(enabled && !matches!(link, ReviewLink::Task(_)), |row| {
+            .when(enabled && !matches!(link, TaskLink::Task(_)), |row| {
                 row.child(div().flex_none().child(icon("chevron-right", p.muted, 14.)))
             })
             .child(self.control(id.clone(), scrolls))
@@ -645,7 +708,7 @@ impl AgentSurface {
             move |this, keyboard, w, cx| {
                 if enabled {
                     if keyboard {
-                        this.remember_review_focus(&id, &child, w, cx);
+                        this.remember_task_focus(&id, &child, w, cx);
                     }
                     this.action(target.clone(), w, cx);
                 }
@@ -654,7 +717,7 @@ impl AgentSurface {
         )
     }
 
-    pub(super) fn earlier_review_links(
+    pub(super) fn earlier_task_links(
         &self,
         controller: &AgentRenderSnapshot,
         before: u64,
@@ -702,7 +765,7 @@ impl AgentSurface {
                         .child(note),
                 );
             links.push(
-                self.task_link(ReviewLink::Earlier(&parent.task), &child.thread, state, body, p, cx)
+                self.task_link(TaskLink::Earlier(&parent.task), &child.thread, state, body, p, cx)
                     .rounded(px(style::RADIUS_M))
                     .aria_label(label),
             );
@@ -807,7 +870,6 @@ impl AgentSurface {
             col = col.child(self.inline_task_row(controller, task, p, now, cx));
         }
         let incomplete = tasks.len() > 1
-            && first.kind.is_review()
             && !tasks.iter().any(|t| t.state.is_active())
             && tasks.iter().any(|t| {
                 matches!(
@@ -846,15 +908,8 @@ impl AgentSurface {
                         .child("Read partial result"),
                 );
                 col = col.child(
-                    self.task_link(ReviewLink::Result(task), &child.thread, state, body, p, cx)
-                        .aria_label(format!(
-                            "Read partial result · {}",
-                            task.purpose.as_deref().unwrap_or(match task.kind {
-                                TaskKind::Desktop => "Completed desktop task",
-                                TaskKind::Work => "Completed work",
-                                _ => "Completed review",
-                            })
-                        )),
+                    self.task_link(TaskLink::Result(task), &child.thread, state, body, p, cx)
+                        .aria_label(format!("Read partial result · {}", task_title(task))),
                 );
             } else {
                 col = col.child(footer);
@@ -927,10 +982,7 @@ impl AgentSurface {
             let unsure = recovery.state == RecoveryState::Uncertain;
             let confirming = repeat == Some(&request);
             let label = recovery.state.label();
-            let title = task
-                .purpose
-                .clone()
-                .unwrap_or_else(|| format!("{} {}", task.kind.label(), task.position + 1));
+            let title = task_title(task);
             let line = div()
                 .w_full()
                 .min_w_0()
@@ -1083,16 +1135,10 @@ impl AgentSurface {
         let elapsed = agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started));
         let has_draft = !task.independent && child.is_some_and(|c| controller.draft_threads.contains(&c.thread));
         let stale = controller
-            .review_evidence
+            .task_evidence
             .as_ref()
             .is_some_and(|e| e.task == task.id && evidence::stale(e));
-        let title = task.purpose.clone().unwrap_or_else(|| {
-            if task.kind.is_review() {
-                format!("Review {}", task.position + 1)
-            } else {
-                task.kind.label().to_owned()
-            }
-        });
+        let title = task_title(task);
         let warning = task.dispatch_warning().map(|text| {
             if task.child.is_none() {
                 format!("Child unavailable. {text}")
@@ -1150,13 +1196,16 @@ impl AgentSurface {
         if let Some(status) = &retried {
             let _ = write!(details, "\n{status}");
         }
-        if let Some(tools) = task.tools {
-            let _ = write!(details, "\n{}", tools.description());
+        let access = (task.state != TaskState::Refused).then(|| {
+            let parent = state.thread().and_then(|thread| state.mode_of(thread));
+            access_note(task.access, &task.mode, task.independent, parent)
+        });
+        if let Some(access) = &access {
+            let _ = write!(details, "\n{access}");
         }
-        let writes = task.kind == TaskKind::Work;
-        if writes {
-            let _ = write!(details, "\n{CAN_EDIT}");
-        }
+        let edits = !task.access.limited() && mode_can_write(&task.mode);
+        let why = task.why.clone();
+        let files = FileNote::all(task);
         let aria_status = match activity {
             Activity::Waiting => "Waiting for you",
             Activity::Retrying => "Trying again",
@@ -1165,8 +1214,8 @@ impl AgentSurface {
             _ => status,
         };
         let mut label = format!("{title} · {aria_status}");
-        for overlap in &task.overlaps {
-            let _ = write!(label, " · {}", overlap.warning());
+        for note in &files {
+            let _ = write!(label, " · {}", note.text);
         }
         if let Some(warning) = &warning {
             let _ = write!(label, " · {warning}");
@@ -1187,11 +1236,11 @@ impl AgentSurface {
         if let Some(effort) = &task.effort {
             let _ = write!(label, " · {effort}");
         }
-        if let Some(tools) = task.tools {
-            let _ = write!(label, " · {}", tools.description());
+        if let Some(access) = &access {
+            let _ = write!(label, " · {access}");
         }
-        if writes {
-            let _ = write!(label, " · {CAN_EDIT}");
+        if let Some(why) = &why {
+            let _ = write!(label, " · {why}");
         }
         if has_draft {
             label.push_str(" · Draft");
@@ -1230,7 +1279,7 @@ impl AgentSurface {
             .child(
                 div()
                     .flex_shrink(1.)
-                    .min_w(p.grow(48.))
+                    .min_w(p.grow(32.))
                     .max_w(p.grow(240.))
                     .overflow_hidden()
                     .text_ellipsis()
@@ -1238,22 +1287,6 @@ impl AgentSurface {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.text))
                     .child(title),
-            )
-            .when(
-                writes && matches!(activity, Activity::Working | Activity::Independent),
-                |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .text_size(p.interface.px(style::META))
-                            .text_color(rgb(p.muted))
-                            .child(icon("pencil", p.muted, 11.))
-                            .child("Can edit"),
-                    )
-                },
             )
             .when(activity == Activity::Waiting, |row| {
                 row.child(
@@ -1284,10 +1317,49 @@ impl AgentSurface {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .h(p.interface.line(18.))
                     .overflow_hidden()
-                    .text_ellipsis()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(8.))
+                    .debug_selector(|| "task-beside-title".into())
                     .text_color(rgb(p.muted))
-                    .children(inline),
+                    .when_some(access, |rest, access| {
+                        let (glyph, words, selector) = if edits {
+                            ("pencil", "Can edit", "task-can-edit")
+                        } else {
+                            ("eye", "Read only", "task-read-only")
+                        };
+                        rest.when(activity != Activity::Waiting, |rest| rest.min_w(px(11.)))
+                            .child(div().flex_none().h_full().mr(px(-8.)))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("task-access:{}", task.id)))
+                                    .debug_selector(|| selector.into())
+                                    .flex_none()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .child(icon(glyph, p.muted, 11.))
+                                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(access.clone(), p)).into()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .ml(px(-4.))
+                                    .whitespace_nowrap()
+                                    .text_size(p.interface.px(style::META))
+                                    .child(words),
+                            )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .children(inline),
+                    ),
             )
             .when(has_draft, |row| {
                 row.child(
@@ -1318,29 +1390,32 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
-        let overlaps = overlap_lines(task, p);
-        let body =
-            if warning.is_some() || reason.is_some() || retry.is_some() || progress.is_some() || !overlaps.is_empty() {
-                div().w_full().min_w_0().flex().flex_col().child(body).child(
-                    div()
-                        .pl(px(26.))
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.line(18.))
-                        .text_color(rgb(p.muted))
-                        .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
-                        .children(overlaps)
-                        .children(reason)
-                        .children(retry)
-                        .children(progress),
-                )
-            } else {
-                body
-            };
+        let body = if [&warning, &why, &reason, &retry, &progress]
+            .iter()
+            .any(|line| line.is_some())
+            || !files.is_empty()
+        {
+            div().w_full().min_w_0().flex().flex_col().child(body).child(
+                div()
+                    .pl(px(26.))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.muted))
+                    .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
+                    .children(why)
+                    .children(FileNote::rows(&files, &task.id, p))
+                    .children(reason)
+                    .children(retry)
+                    .children(progress),
+            )
+        } else {
+            body
+        };
         if let Some(link) = &task.child {
-            self.task_link(ReviewLink::Task(task), &link.thread, state, body, p, cx)
+            self.task_link(TaskLink::Task(task), &link.thread, state, body, p, cx)
                 .aria_label(label)
                 .into_any_element()
         } else {

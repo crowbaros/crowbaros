@@ -2,8 +2,7 @@ use super::*;
 use proptest::prelude::*;
 
 const SURFACE: u64 = 5;
-const REFUSED: &str =
-    "Side can’t give tasks, reviews or research to other threads or launch one. Ask for that in the parent thread.";
+const REFUSED: &str = "Side can’t give work to other threads or launch one. Ask for that in the parent thread.";
 
 struct Beside {
     pair: Pair,
@@ -716,7 +715,7 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     for tool in [
-        "review_targets",
+        "delegate_targets",
         "delegate",
         "task_result",
         "cancel_task",
@@ -739,15 +738,16 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
     let parent = beside.parent.clone();
     for request in [
         json!({"op":"launch-thread","plain_talk":true,"message":"Go","request_id":"one"}),
-        json!({"op":"review","thread":side,"turn":1,"key":"k","instance":"fake","model":"m","effort":"high","brief":"b"}),
-        json!({"op":"research","thread":side,"turn":1,"key":"k","instance":"fake","model":"m","effort":"high","brief":"b"}),
-        json!({"op":"desktop","thread":side,"turn":1,"key":"k","instance":"fake","model":"m","effort":"high","brief":"b"}),
+        json!({"op":"delegate","thread":side,"turn":1,"key":"k","assignments":[
+            {"instance":"fake","model":"m","effort":"high","brief":"b"}]}),
+        json!({"op":"delegate","thread":side,"turn":1,"key":"k","assignments":[
+            {"instance":"fake","model":"m","effort":"high","brief":"b","access":"commands"}]}),
         json!({"op":"recheck","thread":side,"task":"task-a","text":"Again"}),
         json!({"op":"recover-tasks","thread":parent,"group":"group","revision":1,"action":{"kind":"return-results"}}),
         json!({"op":"fork-thread","thread":side,"key":"k"}),
         json!({"op":"send","text":"New thread"}),
-        json!({"op":"send","thread":side,"text":"Ask it","delegate":{"instance":"fake","model":"m","effort":"high"}}),
-        json!({"op":"review-targets","thread":side}),
+        json!({"op":"send","thread":side,"text":"Ask it","delegate":{"kind":"exact","access":"commands","instance":"fake","model":"m","effort":"high"}}),
+        json!({"op":"delegate-targets","thread":side}),
     ] {
         let reply = beside
             .pair
@@ -756,8 +756,9 @@ fn every_way_to_start_other_agent_work_from_side_is_refused() {
             .reply
             .unwrap();
         assert_eq!(reply["reply"], "error", "{request} {reply}");
+        assert_ne!(reply["code"], "invalid-request", "{request} {reply}");
     }
-    let by_person = beside.person(json!({"op":"review-targets","thread":side}));
+    let by_person = beside.person(json!({"op":"delegate-targets","thread":side}));
     assert_eq!(by_person["message"], REFUSED, "{by_person}");
     let threads: i64 = beside
         .pair
@@ -1048,11 +1049,34 @@ fn a_waiting_message_that_names_a_mode_keeps_side_in_it() {
         }
         beside.change_parent("full-access");
         beside.end(&side, 2);
-        let pair = &mut beside.pair;
-        wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &side, 3);
+        if promote {
+            let pair = &mut beside.pair;
+            wait_for_project_prompt(&mut pair.service, &pair.harness, &mut pair.log, &side, 3);
+        } else {
+            beside.open_session(3, "plan");
+        }
         assert_eq!(beside.prompts(&side).last().unwrap(), "Only plan this");
         assert_eq!(beside.mode(), "plan", "independent {promote}");
     }
+}
+
+#[test]
+fn a_waiting_message_that_names_less_than_its_independent_side_gets_stays_in_it() {
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    beside.end(&side, 1);
+    beside.change_parent("plan");
+    beside.run_side(2, "plan");
+    beside.pair.harness.set_decline_steer(true);
+    let sent = beside.person(json!({"op":"send","thread":side,"mode":"plan","text":"Only plan this"}));
+    assert_eq!(sent["reply"], "queued", "{sent}");
+    beside.change_parent("full-access");
+    let reply = beside.person(json!({"op":"promote-side","thread":side,"parent":parent}));
+    assert_ne!(reply["reply"], "error", "{reply}");
+    beside.end(&side, 2);
+    beside.open_session(3, "plan");
+    assert_eq!(beside.prompts(&side).last().unwrap(), "Only plan this");
+    assert_eq!(beside.mode(), "plan");
 }
 
 #[test]

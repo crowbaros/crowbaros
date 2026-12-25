@@ -377,7 +377,7 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
     let label = crowbar_protocol::lever::task_result_heading(message);
     let (title, turn) = label
         .split_once(" for turn ")
-        .map_or((label, None), |(name, n)| (name, Some(n)));
+        .map_or((label.as_str(), None), |(name, n)| (name, Some(n)));
     div()
         .w_full()
         .flex()
@@ -1348,7 +1348,7 @@ impl AgentSurface {
         let open = controller.expanded_acts.contains(&act.id);
         let id = format!("act:{}", act.id);
         let toggle = ThreadAction::Act(act.id.clone());
-        let review = controller.state.task_parent().is_some();
+        let is_child = controller.state.task_parent().is_some();
         let outcome = act_outcome(turn, &act.id, subagent);
         let approved = outcome
             .as_ref()
@@ -1359,7 +1359,7 @@ impl AgentSurface {
             _ if unconfirmed.is_some() && display.tone == agent::ActTone::Active => Vec::new(),
             _ => act_says(outcome.as_ref().map(|(_, label)| label.as_str()), display.label),
         };
-        let running = review && display.tone == agent::ActTone::Active && outcome.is_none() && unconfirmed.is_none();
+        let running = is_child && display.tone == agent::ActTone::Active && outcome.is_none() && unconfirmed.is_none();
         let display_title = unconfirmed.map_or_else(|| act.display_title(), str::to_owned);
         let title_face = if act.is_desktop_context() || act.is_share_read() {
             p.interface
@@ -1398,12 +1398,12 @@ impl AgentSurface {
                 .child(
                     div()
                         .flex_none()
-                        .w(p.grow(if review && act.display_kind_label().len() <= 5 {
+                        .w(p.grow(if is_child && act.display_kind_label().len() <= 5 {
                             48.
                         } else {
                             60.
                         }))
-                        .text_size(p.interface.px(if review { style::SMALL } else { style::META }))
+                        .text_size(p.interface.px(if is_child { style::SMALL } else { style::META }))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .child(act.display_kind_label()),
@@ -1413,7 +1413,7 @@ impl AgentSurface {
                         .when(!running, gpui::Styled::flex_1)
                         .min_w_0()
                         .font(literal_font(title_face))
-                        .text_size(title_face.px(if review { style::UI } else { style::SMALL }))
+                        .text_size(title_face.px(if is_child { style::UI } else { style::SMALL }))
                         .text_color(rgb(p.text))
                         .text_ellipsis()
                         .child(
@@ -2057,9 +2057,9 @@ impl AgentSurface {
         };
         let work_scope = WorkScope::of_turn(turn);
         let working = matches!(turn.state, agent::TurnState::Working);
-        let assignment = controller.state.assignment_of(turn);
-        let is_brief = assignment.is_some() && !(turn.from_task || turn.from_harness || turn.from_wait);
-        let short_brief = short && assignment.is_some();
+        let assignment = controller.state.is_assignment(turn);
+        let is_brief = assignment && !(turn.from_task || turn.from_harness || turn.from_wait);
+        let short_brief = short && assignment;
         let mut turn_col = div()
             .w_full()
             .flex()
@@ -2351,15 +2351,8 @@ impl AgentSurface {
             for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
                 col = col.child(Self::share_request_card(turn, req, p));
             }
-            if !working && has_trailing_answer && (assignment.is_some() || controller.state.task_parent().is_some()) {
-                let heading = match assignment {
-                    Some(kind) if kind.is_review() => "Reviewer’s answer",
-                    Some(crowbar_protocol::lever::TaskKind::Research) => "Research answer",
-                    Some(crowbar_protocol::lever::TaskKind::Desktop) => "Desktop task answer",
-                    Some(crowbar_protocol::lever::TaskKind::Work) => "What the child did",
-                    Some(_) => "Task answer",
-                    None => "Follow-up",
-                };
+            if !working && has_trailing_answer && (assignment || controller.state.task_parent().is_some()) {
+                let heading = if assignment { "Task answer" } else { "Follow-up" };
                 col = col.child(
                     div()
                         .w_full()
@@ -2632,7 +2625,7 @@ impl AgentSurface {
                 .turns()
                 .last()
                 .is_some_and(|last| last.turn == turn.turn)
-            && let Some(detail) = self.review_evidence(controller, short, p, cx)
+            && let Some(detail) = self.task_evidence(controller, short, p, cx)
         {
             turn_col = turn_col.child(detail);
         }
@@ -3028,6 +3021,7 @@ impl AgentSurface {
 
     fn delegate_chip_row(id: &str, delegate: &crowbar_protocol::lever::TurnDelegate, p: Palette) -> Div {
         let label = delegate.label();
+        let access = delegate.access;
         let bg = style::mix(p.surface, p.focus, 0.12);
         let border = style::mix(p.line, p.focus, 0.45);
         div().w_full().flex().justify_end().child(
@@ -3035,10 +3029,8 @@ impl AgentSurface {
                 .id(SharedString::from(id.to_owned()))
                 .role(Role::Label)
                 .aria_label(format!("Delegation target: {label}"))
-                .when_some(delegate.tools, |d, tools| {
-                    d.aria_description(tools.description())
-                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tools.description(), p)).into())
-                })
+                .aria_description(access.description())
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(access.description(), p)).into())
                 .h(p.grow(26.))
                 .px(px(10.))
                 .rounded(px(style::RADIUS_S))

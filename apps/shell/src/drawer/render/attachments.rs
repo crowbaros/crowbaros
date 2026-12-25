@@ -85,11 +85,12 @@ impl Tray<'_, '_> {
     fn delegate(&mut self, delegate: &TurnDelegate) -> Stateful<Div> {
         let p = self.palette;
         let full = delegate.label();
+        let access = delegate.access;
         div()
             .id("staged-delegate")
             .role(Role::Group)
             .aria_label(format!("Delegation target: {full}"))
-            .when_some(delegate.tools, |d, tools| d.aria_description(tools.description()))
+            .aria_description(access.description())
             .flex_none()
             .w_full()
             .min_w_0()
@@ -161,20 +162,18 @@ impl Tray<'_, '_> {
                             .text_color(rgb(p.text))
                             .child(style::clipped_text(delegate.model.clone().into(), full.into(), p)),
                     )
-                    .when_some(delegate.tools, |d, tools| {
-                        d.child(
-                            div()
-                                .id("delegate-tools")
-                                .role(Role::Label)
-                                .aria_label(tools.description())
-                                .w_full()
-                                .text_size(p.interface.px(style::META))
-                                .line_height(p.interface.line(16.))
-                                .text_color(rgb(p.muted))
-                                .child(tools.label())
-                                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tools.description(), p)).into()),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .id("delegate-tools")
+                            .role(Role::Label)
+                            .aria_label(access.description())
+                            .w_full()
+                            .text_size(p.interface.px(style::META))
+                            .line_height(p.interface.line(16.))
+                            .text_color(rgb(p.muted))
+                            .child(access.label())
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(access.description(), p)).into()),
+                    ),
             )
             .child(self.remove(
                 "remove-staged-delegate".into(),

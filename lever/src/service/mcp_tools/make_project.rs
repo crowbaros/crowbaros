@@ -1,4 +1,4 @@
-use super::super::delegation::{check_recovery_change, check_review_change};
+use super::super::delegation::{check_delegate_change, check_recovery_change};
 use super::super::instances::{ProjectCheck, ProjectMove};
 use super::super::wire::{ThreadChange, store_failed, thread_updated};
 use super::{
@@ -111,7 +111,7 @@ impl Service {
         if recovering_folder {
             check_recovery_change(record, thread)?;
         } else {
-            check_review_change(record, thread, Some(&meta))?;
+            check_delegate_change(record, thread, Some(&meta))?;
         }
         Ok(meta)
     }

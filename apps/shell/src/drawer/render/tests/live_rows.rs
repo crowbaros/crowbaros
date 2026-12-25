@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    click_drawer_control, focus_button,
+    child_drawer, click_drawer_control, focus_button,
     projects::{control_bounds, deliver, has},
-    review_drawer, text_size,
+    text_size,
     visible_turns::wheel_at,
 };
 use crate::drawer::{
@@ -26,7 +26,7 @@ struct Drawer<'a> {
 impl<'a> Drawer<'a> {
     fn open(cx: &'a mut TestAppContext, mode: &str, text: u8) -> Self {
         cx.update(crate::ui::bind_keys);
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         model.update(cx, |m, _| {
             m.agent.handle_intent(crate::agent::AgentIntent::DrawerOpened);
             let mut catalog = crate::theme_catalog::fallback(false, None).saved.catalog;

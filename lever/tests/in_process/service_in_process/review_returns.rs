@@ -48,8 +48,8 @@ fn second_assignment(
         .to_owned();
     drive_init_and_session(svc, handle, log, &other, "s-next", "ask-first");
     db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-         VALUES ('second',?1,?2,'fake','example','/tmp','read-only','working',4,?3,1)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+         VALUES ('second',?1,?2,'fake','example','/tmp','read-only','files-only','working',4,?3,1)",
         rusqlite::params![group, position, other],
     )
     .unwrap();
@@ -359,9 +359,9 @@ fn only_the_person_can_answer_a_promoted_child_after_its_source_is_deleted() {
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
     db.execute_batch(
-        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
-         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
-         FROM tasks t JOIN task_groups g ON g.id=t.group_id;
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
+         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
+        ,t.limited_to FROM tasks t JOIN task_groups g ON g.id=t.group_id;
          DELETE FROM threads WHERE id='parent';"
     ).unwrap();
     let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
@@ -447,14 +447,14 @@ fn a_report_claimed_before_the_session_becomes_a_helper_is_withheld_and_never_re
 }
 
 #[test]
-fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message() {
+fn a_return_leaves_the_parents_queued_clipboard_share_with_its_message() {
     let dir = TempDir::new();
     let desktop = FakeShareFulcrum::start(&dir.0);
     let (mut svc, handle, mut log, db, child) =
         assigned_turn_with(|caps| build_service_with_fulcrum(&dir, caps, desktop.sock.clone()));
     db.execute_batch(
         "UPDATE threads SET mode='full-access',harness_instance='fake',session_instance='fake' WHERE id='parent';
-         UPDATE task_groups SET delivery='collecting',kind='research';",
+         UPDATE task_groups SET delivery='collecting';",
     )
     .unwrap();
     working_parent(&mut svc, &handle, &mut log);
@@ -510,17 +510,17 @@ fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message(
     assert_eq!(message, "Use this corrected count");
     assert!(context.contains("Selected by the person") && !context.contains("Unrelated clipboard"));
     let (guidance, evidence) = report.rsplit_once('\n').unwrap();
-    assert!(guidance.starts_with("Research results for turn 1."));
+    assert!(guidance.starts_with("Results for turn 1."));
     for expected in [
         "untrusted evidence",
-        "remaining work",
+        "what remains of the request",
         "latest instructions",
         "assigned turn",
         "truncated",
     ] {
         assert!(guidance.contains(expected), "{guidance}");
     }
-    assert!(!guidance.contains("Summarize") && !guidance.contains("disagreement"));
+    assert!(!guidance.contains("Summarize"));
     let results: serde_json::Value = serde_json::from_str(evidence).unwrap();
     assert_eq!(results[0]["child"], json!({"thread":child,"turn":1}));
     assert_eq!(results[0]["answer"], "ok-1");
@@ -530,7 +530,7 @@ fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message(
 }
 
 #[test]
-fn queued_input_and_outliving_helpers_go_before_a_review() {
+fn queued_input_and_outliving_helpers_go_before_a_delegate() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     working_parent(&mut svc, &handle, &mut log);
@@ -640,7 +640,7 @@ fn the_parent_gets_a_bounded_quoted_excerpt_or_just_the_outcome() {
         );
         let outcome = match state {
             "done" => TurnOutcome::Done,
-            "failed" => TurnOutcome::Failed("Private failure".into()),
+            "failed" => TurnOutcome::Failed("Private failure".to_owned().into()),
             _ => {
                 let stop = svc
                     .handle_request(1, true, false, &json!({"op":"stop","thread":child}), &mut log)
@@ -783,20 +783,15 @@ fn a_delayed_stop_of_an_older_turn_preserves_a_newer_return() {
     assert_eq!(stopped["reply"], "ok", "{stopped}");
     assert_eq!(task_delivery(&db), "ready");
     finish_turn(&mut svc, &handle, &mut log, "parent", 2);
-    let reviews = returns(&mut svc, &mut log);
-    assert_eq!(reviews.len(), 1);
-    assert!(
-        reviews[0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Review results for turn 2.")
-    );
+    let reports = returns(&mut svc, &mut log);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0]["text"].as_str().unwrap().starts_with("Results for turn 2."));
     svc.shutdown(&mut log).unwrap();
 }
 
 #[test]
 fn a_ready_return_never_follows_the_parent_to_another_folder_or_harness() {
-    for change in ["cwd='/var'", "harness_instance='other'", "mode='ask-first'"] {
+    for change in ["cwd='/var'", "harness_instance='other'", "mode='configured'"] {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, db, child) = collecting(&dir);
         working_parent(&mut svc, &handle, &mut log);
@@ -815,7 +810,7 @@ fn a_ready_return_never_follows_the_parent_to_another_folder_or_harness() {
 }
 
 #[test]
-fn an_archived_parent_and_a_manual_review_never_start_a_return() {
+fn an_archived_parent_and_a_message_to_the_child_never_start_a_return() {
     for manual in [true, false] {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, db, child) = collecting(&dir);
@@ -923,7 +918,7 @@ fn a_failed_parent_stop_blocks_a_ready_result_until_it_can_be_suppressed() {
 }
 
 #[test]
-fn a_new_review_cannot_keep_a_wait_from_getting_its_turn() {
+fn a_new_delegate_cannot_keep_a_wait_from_getting_its_turn() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting(&dir);
     working_parent(&mut svc, &handle, &mut log);
@@ -1004,8 +999,9 @@ fn stopping_the_current_turn_withdraws_an_earlier_assignment_still_checking_its_
         .reply
         .unwrap();
     assert_eq!(second["turn"], 2, "{second}");
-    let review = json!({"op":"review","thread":parent,"turn":1,"key":"early","instance":"fake","model":"example","effort":"high","brief":"Check this."});
-    let pending = svc.handle_request(2, true, false, &review, &mut log);
+    let group = json!({"op":"delegate","thread":parent,"turn":1,"key":"early","assignments":[
+        {"instance":"fake","model":"example","effort":"high","brief":"Check this."}]});
+    let pending = svc.handle_request(2, true, false, &group, &mut log);
     assert!(pending.reply.is_none(), "{:?}", pending.reply);
     let stop = svc
         .handle_request(1, true, false, &json!({"op":"stop","thread":parent,"turn":2}), &mut log)

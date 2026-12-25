@@ -1,8 +1,8 @@
 use super::Store;
 use crate::excerpts;
-use crate::harness::{ForkTurn, NativeFork, REVIEW_ACCESS, STARTING_MODE};
-use crate::store::{HandoffKind, PriorMessage, ReviewFolder, SideLink, SideStart};
-use crowbar_protocol::lever::{SideContext, SideOrigin, SideSource};
+use crate::harness::{ForkTurn, LIMITED_ACCESS, NativeFork, STARTING_MODE, kept_access};
+use crate::store::{CheckedFolder, HandoffKind, PriorMessage, SideLink, SideStart};
+use crowbar_protocol::lever::{AccessMode, SideContext, SideOrigin, SideSource};
 use rusqlite::{OptionalExtension, Row, params};
 use std::path::Path;
 
@@ -46,32 +46,34 @@ impl Store {
         self.side_links("s.child=?1", [child]).map(|mut links| links.pop())
     }
 
-    pub(crate) fn work_link(&self, child: &str) -> Result<Option<SideLink>, String> {
-        self.work_links("t.child_thread=?1", [child])
+    pub(crate) fn delegate_link(&self, child: &str) -> Result<Option<SideLink>, String> {
+        self.delegate_links("t.child_thread=?1", [child])
             .map(|mut links| links.pop())
     }
 
     /// Children to check again since this was last asked: those that were
     /// restored, and those whose parent's access, folder or harness changed.
-    pub(crate) fn take_work_to_keep(&self) -> Result<Vec<SideLink>, String> {
+    pub(crate) fn take_delegates_to_keep(&self) -> Result<Vec<SideLink>, String> {
         let failed = |e| format!("could not check the parents that changed: {e}");
         let changed = self
             .conn
-            .prepare_cached("SELECT 1 FROM work_to_check LIMIT 1")
+            .prepare_cached("SELECT 1 FROM delegates_to_check LIMIT 1")
             .and_then(|mut q| q.exists([]))
             .map_err(failed)?;
         if !changed {
             return Ok(Vec::new());
         }
-        let links = self.work_links(
-            "NOT c.archived AND (g.parent_thread IN (SELECT id FROM work_to_check) OR c.id IN (SELECT id FROM work_to_check))",
+        let links = self.delegate_links(
+            "NOT c.archived AND (g.parent_thread IN (SELECT id FROM delegates_to_check) OR c.id IN (SELECT id FROM delegates_to_check))",
             [],
         )?;
-        self.conn.execute("DELETE FROM work_to_check", []).map_err(failed)?;
+        self.conn
+            .execute("DELETE FROM delegates_to_check", [])
+            .map_err(failed)?;
         Ok(links)
     }
 
-    fn work_links(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<SideLink>, String> {
+    fn delegate_links(&self, which: &str, params: impl rusqlite::Params) -> Result<Vec<SideLink>, String> {
         self.conn
             .prepare_cached(&format!(
                 "SELECT c.id,g.parent_thread,t.instance,coalesce(c.mode,'{STARTING_MODE}'),t.chosen,
@@ -79,7 +81,7 @@ impl Store {
                         coalesce(p.archived,0),coalesce(p.cwd=c.cwd,0),c.archived,{BEFORE_MOVE}
                  FROM task_groups g JOIN tasks t ON t.group_id=g.id JOIN threads c ON c.id=t.child_thread
                  LEFT JOIN threads p ON p.id=g.parent_thread
-                 WHERE g.kind='work' AND {which}
+                 WHERE t.limited_to='parent' AND {which}
                    AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                    AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=c.id AND later.child_turn>t.child_turn)"
             ))
@@ -99,7 +101,7 @@ impl Store {
                         parent_archived: r.get(6)?,
                         same_folder: r.get(7)?,
                         archived: r.get(8)?,
-                        work: true,
+                        delegate: true,
                     })
                 })?
                 .collect()
@@ -107,8 +109,8 @@ impl Store {
             .map_err(|e| format!("could not check the children at work: {e}"))
     }
 
-    pub(crate) fn attached_work(&self) -> Result<Vec<String>, String> {
-        self.work_links("NOT c.archived", [])
+    pub(crate) fn attached_delegates(&self) -> Result<Vec<String>, String> {
+        self.delegate_links("NOT c.archived", [])
             .map(|links| links.into_iter().map(|link| link.side).collect())
     }
 
@@ -139,7 +141,7 @@ impl Store {
                         same_folder: r.get(9)?,
                         archived: r.get(10)?,
                         before_move: r.get(11)?,
-                        work: false,
+                        delegate: false,
                     })
                 })?
                 .collect()
@@ -193,6 +195,32 @@ impl Store {
                 .prepare_cached(forget)
                 .and_then(|mut q| q.execute([child]))
                 .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn keep_side_choice(&self, child: &str, before: AccessMode, now: AccessMode) -> Result<(), String> {
+        let chosen: Vec<String> = self
+            .conn
+            .prepare_cached(
+                "SELECT chosen FROM thread_sides WHERE child=?1 AND chosen IS NOT NULL
+                 UNION SELECT chosen FROM tasks WHERE child_thread=?1 AND chosen IS NOT NULL",
+            )
+            .and_then(|mut q| q.query_map([child], |row| row.get(0))?.collect())
+            .map_err(failed)?;
+        for own in chosen {
+            let kept = AccessMode::parse(&own)
+                .and_then(|own| kept_access(own, before, now))
+                .map(AccessMode::id);
+            for keep in [
+                "UPDATE thread_sides SET chosen=?1 WHERE child=?2 AND chosen=?3",
+                "UPDATE tasks SET chosen=?1 WHERE child_thread=?2 AND chosen=?3",
+            ] {
+                self.conn
+                    .prepare_cached(keep)
+                    .and_then(|mut q| q.execute(params![kept, child, own]))
+                    .map_err(failed)?;
+            }
         }
         Ok(())
     }
@@ -258,7 +286,7 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "UPDATE threads SET mode=?1,harness_session_id=NULL,session_continuation_key=NULL,access_config=NULL,
+                    "UPDATE threads SET mode=?1,mode_named=1,harness_session_id=NULL,session_continuation_key=NULL,access_config=NULL,
                          access_session_id=NULL,needs_handoff=1,handoff_kind=?2,updated_at=?3 WHERE id=?4",
                     params![mode, HandoffKind::Side.as_str(), now, child],
                 )
@@ -347,7 +375,7 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn in_managed_copy(&self, thread: &str, cwd: &str) -> Result<bool, String> {
+    pub(crate) fn in_managed_copy(&self, thread: Option<&str>, cwd: &str) -> Result<bool, String> {
         let copies = self.copies_directory().map_err(|e| e.message().to_owned())?;
         let (owner, recorded) = self
             .conn
@@ -390,7 +418,7 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn side_folder_matches(&self, child: &str, folder: &ReviewFolder) -> Result<bool, String> {
+    pub(crate) fn side_folder_matches(&self, child: &str, folder: &CheckedFolder) -> Result<bool, String> {
         self.conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM thread_sides s JOIN threads c ON c.id=s.child
@@ -430,6 +458,7 @@ impl Store {
                 params![start.child,source.thread,start.parent_turn as i64,source.instance,source.model,source.effort,
                         source.cwd,start.folder.identity,mode,history],
             ).map_err(failed)?;
+            self.inherit_access(start.child, &source.thread)?;
             self.conn.execute(
                 "INSERT INTO draft_sends(key,thread_id) VALUES(?1,?2)",
                 params![start.request.draft_key,start.child],
@@ -548,13 +577,19 @@ impl Store {
         })
     }
 
-    pub(crate) fn promote_side(&self, child: &str, parent: &str, mode: &str) -> Result<bool, String> {
-        self.conn.execute(
-            "UPDATE thread_sides AS s SET independent=1,chosen=(SELECT nullif(?4,mode) FROM threads WHERE id=s.child)
-             WHERE child=?1 AND parent=?2 AND NOT independent
-             AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
-                 OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",
-            params![child,parent,REVIEW_ACCESS.id(),mode],
-        ).map(|n| n==1).map_err(failed)
+    pub(crate) fn promote_side(&self, child: &str, parent: &str, mode: &str, over: &[String]) -> Result<bool, String> {
+        self.all_or_none("make Side independent", || {
+            let promoted = self.conn.execute(
+                "UPDATE thread_sides AS s SET independent=1,chosen=(SELECT nullif(?4,mode) FROM threads WHERE id=s.child)
+                 WHERE child=?1 AND parent=?2 AND NOT independent
+                 AND EXISTS(SELECT 1 FROM threads c WHERE c.id=s.child AND c.archived=0 AND c.cwd=s.cwd AND (NOT s.read_only
+                     OR s.access=?3 AND c.mode=s.access AND c.model=s.model AND c.effort=s.effort AND c.harness_instance=s.instance))",
+                params![child,parent,LIMITED_ACCESS.id(),mode],
+            ).map_err(failed)? == 1;
+            if promoted {
+                self.forget_these_waiting_modes(child, over)?;
+            }
+            Ok(promoted)
+        })
     }
 }

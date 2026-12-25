@@ -244,7 +244,7 @@ impl Codex {
             || !current
             || p.stopping
             || self.unsaved
-            || p.review.is_some() && !matches!(req.kind, Kind::Questions)
+            || p.limited.is_some() && !matches!(req.kind, Kind::Questions)
             || detail.as_ref().is_some_and(|d| d.len() > 16384)
         {
             let result = req.answer(None, None);

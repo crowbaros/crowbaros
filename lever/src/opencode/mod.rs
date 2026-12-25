@@ -72,7 +72,7 @@ fn spawn_opencode(
     config: &HarnessConfig,
     mut options: HarnessLaunchOptions,
 ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
-    if let Some(target) = options.review.take() {
+    if let Some(target) = options.limited.take() {
         return review::spawn(config, options, target);
     }
     Ok(Box::new(AcpHarness::spawn_with_dialect(
@@ -163,8 +163,8 @@ fn opencode_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) 
 
 /// Description of the OpenCode harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    identifies_review_caller: true,
-    review_efforts: &["minimal", "low", "medium", "high", "xhigh", "max"],
+    identifies_task_caller: true,
+    limited_efforts: &["minimal", "low", "medium", "high", "xhigh", "max"],
     default_accent: HarnessKind::OpenCode.default_accent(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
     allow_builtin_suffix: false,

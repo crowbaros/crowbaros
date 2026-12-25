@@ -2,7 +2,7 @@ use super::*;
 use crate::common::wait_until;
 
 fn promote(receipt: &Value) -> Value {
-    json!({"op":"promote","thread":receipt["child"],"task":receipt["task"]})
+    json!({"op":"promote","thread":receipt["tasks"][0]["child"],"task":receipt["tasks"][0]["task"]})
 }
 
 fn release(dir: &Path, index: u64) {
@@ -31,16 +31,16 @@ fn restart(dir: &Path, mut lever: RunningLever) -> (RunningLever, UnixStream) {
 #[test]
 fn a_working_child_keeps_its_assignment_but_leaves_the_parents_stop_across_restart() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut drawer = handshake(&lever.surface);
     resume(&mut drawer, &parent);
-    let request = review(&parent, "first", "part 1");
+    let request = limited_task(&parent, "first", "part 1");
     let receipt = call(&mut peer, request.clone());
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_for_part(&dir.0, 1);
     let mut source = resume(&mut peer, child)["parent"].clone();
     assert_eq!(source["thread"], parent);
-    assert_eq!(source["task"], receipt["task"]);
+    assert_eq!(source["task"], receipt["tasks"][0]["task"]);
     assert!(source.get("independent").is_none());
     let replied = call(&mut drawer, promote(&receipt));
     assert_eq!(replied["reply"], "ok", "{replied}");
@@ -61,7 +61,7 @@ fn a_working_child_keeps_its_assignment_but_leaves_the_parents_stop_across_resta
         assert_eq!(resume(&mut peer, child)["turns"][0]["state"], "working");
     }
     release(&dir.0, 1);
-    let task = review_ended(&mut drawer, &receipt);
+    let task = task_ended(&mut drawer, &receipt);
     assert_eq!(task["state"], "done");
     assert_eq!(task["independent"], true);
     assert_eq!(task["child"], json!({"thread":child,"turn":1}));
@@ -102,17 +102,17 @@ fn a_working_child_keeps_its_assignment_but_leaves_the_parents_stop_across_resta
 #[test]
 fn promotion_frees_one_place_and_updates_the_watched_list_while_the_child_works() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
-    let receipt = call(&mut peer, review(&parent, "first", "part 1"));
-    let child = receipt["child"].as_str().unwrap();
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
+    let receipt = call(&mut peer, limited_task(&parent, "first", "part 1"));
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_for_part(&dir.0, 1);
     for key in ["second", "third"] {
         assert_eq!(
-            call(&mut peer, review(&parent, key, "wait"))["reply"],
-            "review-accepted"
+            call(&mut peer, limited_task(&parent, key, "wait"))["reply"],
+            "delegated"
         );
     }
-    let fourth = review(&parent, "fourth", "wait");
+    let fourth = limited_task(&parent, "fourth", "wait");
     assert_eq!(call(&mut peer, fourth.clone())["code"], "refused");
     let mut drawer = handshake(&lever.surface);
     let row = |list: &Value| {
@@ -124,7 +124,7 @@ fn promotion_frees_one_place_and_updates_the_watched_list_while_the_child_works(
             .cloned()
     };
     let before = row(&call(&mut drawer, json!({"op":"list","watch":true}))).expect("working child in the initial list");
-    assert_eq!(before["parent"]["task"], receipt["task"]);
+    assert_eq!(before["parent"]["task"], receipt["tasks"][0]["task"]);
     assert!(before["parent"].get("independent").is_none());
     let rename = json!({"op":"rename","thread":parent,"title":"Review drafts"});
     assert_eq!(call(&mut peer, rename)["reply"], "ok");
@@ -134,9 +134,12 @@ fn promotion_frees_one_place_and_updates_the_watched_list_while_the_child_works(
     });
     let promoted = row(&changed).expect("promoted child in the matching update");
     assert_eq!(promoted["working"], true);
-    assert_eq!(promoted["parent"]["task"], receipt["task"]);
-    assert_eq!(call(&mut peer, fourth)["reply"], "review-accepted");
-    assert_eq!(call(&mut peer, review(&parent, "fifth", "wait"))["code"], "refused");
+    assert_eq!(promoted["parent"]["task"], receipt["tasks"][0]["task"]);
+    assert_eq!(call(&mut peer, fourth)["reply"], "delegated");
+    assert_eq!(
+        call(&mut peer, limited_task(&parent, "fifth", "wait"))["code"],
+        "refused"
+    );
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
     resume(&mut drawer, child);
     release(&dir.0, 1);
@@ -147,23 +150,23 @@ fn promotion_frees_one_place_and_updates_the_watched_list_while_the_child_works(
 fn promotion_on_either_side_of_delivery_preserves_one_original_result_and_no_cancellation_right() {
     for before in [true, false] {
         let dir = TempDir::new();
-        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
         let mut watcher = handshake(&lever.person);
         resume(&mut watcher, &parent);
-        let receipt = call(&mut peer, review(&parent, "once", "part 1"));
-        let child = receipt["child"].as_str().unwrap();
+        let receipt = call(&mut peer, limited_task(&parent, "once", "part 1"));
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         wait_for_part(&dir.0, 1);
         let mut next = 2;
         if before {
             assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
-            let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["task"]}});
+            let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["tasks"][0]["task"]}});
             let n = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
             let denied = tool_results(&mut peer, &parent, n);
             assert!(denied["replies"][0]["error"].is_string(), "{denied}");
             next = n + 1;
         }
         release(&dir.0, 1);
-        let mut done = review_ended(&mut watcher, &receipt);
+        let mut done = task_ended(&mut watcher, &receipt);
         assert_eq!(done["state"], "done");
         assert_eq!(text_of(&turn_events(&mut watcher, &parent, next)), "answered");
         if !before {
@@ -173,7 +176,7 @@ fn promotion_on_either_side_of_delivery_preserves_one_original_result_and_no_can
         }
         let n = follow_up(&mut peer, child, "Private review");
         assert_eq!(text_of(&turn_events(&mut peer, child, n)), "Independent answer");
-        let read = json!({"name":"task_result","arguments":{"task":receipt["task"]}});
+        let read = json!({"name":"task_result","arguments":{"task":receipt["tasks"][0]["task"]}});
         let n = send_calls(&dir.0, &mut peer, &parent, json!([read]));
         let result = tool_results(&mut peer, &parent, n);
         assert_eq!(result["replies"][0]["answer"], "Finding 1", "{result}");
@@ -195,17 +198,17 @@ fn promotion_on_either_side_of_delivery_preserves_one_original_result_and_no_can
 #[test]
 fn a_failed_promotion_leaves_stop_attached_and_a_late_one_cannot_revive_the_task() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
-    let receipt = call(&mut peer, review(&parent, "halt", "wait"));
-    let child = receipt["child"].as_str().unwrap();
+    let receipt = call(&mut peer, limited_task(&parent, "halt", "wait"));
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_until("working review", || dir.0.join("reviews").exists());
     for request in [
         json!({"op":"promote","thread":child}),
         json!({"op":"promote","thread":child,"task":"stale"}),
-        json!({"op":"promote","thread":parent,"task":receipt["task"]}),
-        json!({"op":"promote","thread":child,"task":receipt["task"],"mode":"unrestricted"}),
+        json!({"op":"promote","thread":parent,"task":receipt["tasks"][0]["task"]}),
+        json!({"op":"promote","thread":child,"task":receipt["tasks"][0]["task"],"mode":"unrestricted"}),
     ] {
         assert_eq!(call(&mut peer, request)["reply"], "error");
     }
@@ -214,7 +217,7 @@ fn a_failed_promotion_leaves_stop_attached_and_a_late_one_cannot_revive_the_task
     assert_eq!(call(&mut peer, promote(&receipt))["code"], "storage-error");
     db.execute_batch("DROP TRIGGER refused").unwrap();
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
-    let mut stopped = review_ended(&mut watcher, &receipt);
+    let mut stopped = task_ended(&mut watcher, &receipt);
     assert_eq!(stopped["state"], "stopped", "{stopped}");
     assert!(stopped.get("independent").is_none());
     let result = call(&mut peer, promote(&receipt));
@@ -228,11 +231,11 @@ fn a_failed_promotion_leaves_stop_attached_and_a_late_one_cannot_revive_the_task
 }
 
 #[test]
-fn archiving_then_deleting_the_source_cannot_stop_or_relax_a_promoted_review() {
+fn archiving_then_deleting_the_source_cannot_stop_or_relax_a_promoted_delegate() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
-    let receipt = call(&mut peer, review(&parent, "keep", "part 1"));
-    let child = receipt["child"].as_str().unwrap();
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
+    let receipt = call(&mut peer, limited_task(&parent, "keep", "part 1"));
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_for_part(&dir.0, 1);
     assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
     let mut watcher = handshake(&lever.person);
@@ -253,7 +256,7 @@ fn archiving_then_deleting_the_source_cannot_stop_or_relax_a_promoted_review() {
         json!({"op":"send","thread":child,"text":"Unsafe","mode":"unrestricted"}),
         json!({"op":"send","thread":child,"text":"Unsafe","cwd":"/"}),
         json!({"op":"set-mode","thread":child,"mode":"unrestricted"}),
-        review(child, "nested", "Another review"),
+        limited_task(child, "nested", "Another review"),
     ] {
         assert_eq!(call(&mut peer, change)["reply"], "error");
     }
@@ -272,11 +275,11 @@ fn the_terminal_explains_control_and_requires_yes_before_making_a_working_child_
     use std::process::Command;
 
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut watcher = handshake(&lever.surface);
     resume(&mut watcher, &parent);
-    let receipt = call(&mut peer, review(&parent, "confirm", "part 1"));
-    let child = receipt["child"].as_str().unwrap();
+    let receipt = call(&mut peer, limited_task(&parent, "confirm", "part 1"));
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_for_part(&dir.0, 1);
     let socket_dir = dir.0.join("crowbar-lever");
     std::fs::create_dir(&socket_dir).unwrap();
@@ -300,7 +303,9 @@ fn the_terminal_explains_control_and_requires_yes_before_making_a_working_child_
         let (ok, prompt) = terminal(&["promote", child], input);
         assert!(!ok, "{prompt}");
         assert!(
-            prompt.contains(&parent) && prompt.contains(child) && prompt.contains(receipt["task"].as_str().unwrap()),
+            prompt.contains(&parent)
+                && prompt.contains(child)
+                && prompt.contains(receipt["tasks"][0]["task"].as_str().unwrap()),
             "{prompt}"
         );
         assert!(
@@ -324,16 +329,16 @@ fn the_terminal_explains_control_and_requires_yes_before_making_a_working_child_
     assert!(terminal(&["--list"], "").1.contains("(independent)"));
     assert!(terminal(&["--stop", &parent], "").0);
     release(&dir.0, 1);
-    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+    assert_eq!(task_ended(&mut watcher, &receipt)["state"], "done");
 }
 
 #[test]
 fn promotion_cannot_overtake_a_stop_that_lever_has_yet_to_save() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
-    let receipt = call(&mut peer, review(&parent, "retry", "wait"));
+    let receipt = call(&mut peer, limited_task(&parent, "retry", "wait"));
     wait_until("review prompt", || dir.0.join("reviews").exists());
     let db = rusqlite::Connection::open(lever.database()).unwrap();
     crate::common::refuse_writes(&db, "UPDATE OF stop_scope ON tasks");
@@ -342,7 +347,7 @@ fn promotion_cannot_overtake_a_stop_that_lever_has_yet_to_save() {
     let denied = call(&mut peer, promote(&receipt));
     assert_eq!(denied["code"], "refused", "{denied}");
     db.execute_batch("DROP TRIGGER refused").unwrap();
-    let task = review_ended(&mut watcher, &receipt);
+    let task = task_ended(&mut watcher, &receipt);
     assert_eq!(task["state"], "stopped");
     assert!(task.get("independent").is_none());
     assert_eq!(resume(&mut peer, &parent)["turns"].as_array().unwrap().len(), 1);
@@ -351,11 +356,11 @@ fn promotion_cannot_overtake_a_stop_that_lever_has_yet_to_save() {
 #[test]
 fn a_promoted_child_stays_out_of_the_cached_stop_path_when_storage_is_unavailable() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
-    let receipt = call(&mut peer, review(&parent, "lost-link", "part 1"));
-    let child = receipt["child"].as_str().unwrap();
+    let receipt = call(&mut peer, limited_task(&parent, "lost-link", "part 1"));
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_for_part(&dir.0, 1);
     assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
     let db = rusqlite::Connection::open(lever.database()).unwrap();
@@ -364,7 +369,7 @@ fn a_promoted_child_stays_out_of_the_cached_stop_path_when_storage_is_unavailabl
     db.execute_batch("ALTER TABLE offline_tasks RENAME TO tasks").unwrap();
     assert_eq!(stop["code"], "storage-error", "{stop}");
     release(&dir.0, 1);
-    let task = review_ended(&mut watcher, &receipt);
+    let task = task_ended(&mut watcher, &receipt);
     assert_eq!(task["state"], "done", "{task}");
     assert_eq!(resume(&mut peer, child)["turns"][0]["answer"], "Finding 1");
 }
@@ -372,9 +377,9 @@ fn a_promoted_child_stays_out_of_the_cached_stop_path_when_storage_is_unavailabl
 #[test]
 fn an_interrupted_independent_thread_resumes_only_on_the_persons_message() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
-    let receipt = call(&mut peer, review(&parent, "interrupted", "wait"));
-    let child = receipt["child"].as_str().unwrap();
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
+    let receipt = call(&mut peer, limited_task(&parent, "interrupted", "wait"));
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_until("review prompt", || dir.0.join("reviews").exists());
     assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
     let (lever, mut peer) = restart(&dir.0, lever);
@@ -395,18 +400,17 @@ fn an_interrupted_independent_thread_resumes_only_on_the_persons_message() {
 }
 
 #[test]
-fn promotion_during_research_keeps_project_checks_and_removes_the_parent_from_prompt_admission() {
+fn promotion_before_a_prompt_keeps_project_checks_and_removes_the_parent_from_its_admission() {
     for restrict in [true, false] {
         let dir = TempDir::new();
-        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
         let mut watcher = handshake(&lever.surface);
         resume(&mut watcher, &parent);
         let hold = dir.0.join("hold-review");
         std::fs::write(&hold, "").unwrap();
-        let mut request = review(&parent, "research", "One question");
-        request["op"] = json!("research");
+        let request = limited_task(&parent, "question", "One question");
         let receipt = call(&mut peer, request);
-        assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
+        assert_eq!(receipt["reply"], "delegated", "{receipt}");
         wait_until("checking the review", || dir.0.join("checking-review").exists());
         let reply = call(&mut peer, promote(&receipt));
         assert_eq!(reply["reply"], "ok", "{reply}");
@@ -422,8 +426,8 @@ fn promotion_during_research_keeps_project_checks_and_removes_the_parent_from_pr
             assert_eq!(limit["reply"], "ok", "{limit}");
         }
         std::fs::remove_file(&hold).unwrap();
-        let task = review_ended(&mut watcher, &receipt);
-        assert_eq!(task["kind"], "research");
+        let task = task_ended(&mut watcher, &receipt);
+        assert_eq!(task["access"], "commands");
         assert_eq!(task["independent"], true);
         assert_eq!(task["state"], if restrict { "failed" } else { "done" }, "{task}");
         assert_eq!(dir.0.join("reviews").exists(), !restrict);

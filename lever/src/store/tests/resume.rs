@@ -64,8 +64,8 @@ fn measured_resume(count: i64) -> i32 {
              SELECT 's-' || turn_number,thread_id,turn_number,'session-' || turn_number,'Check','done',1,2,1 FROM turns;
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
              SELECT 'g-' || turn_number,thread_id,turn_number,'caller','hash',1 FROM turns;
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
-             SELECT 't-' || turn_number,'g-' || turn_number,0,'one','model','/tmp','read-only','refused',1,2 FROM turns;",
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+             SELECT 't-' || turn_number,'g-' || turn_number,0,'one','model','/tmp','read-only','commands','refused',1,2 FROM turns;",
         )
         .unwrap();
     store.conn.trace_v2(
@@ -170,11 +170,11 @@ fn resume_includes_active_groups_and_pending_returns_before_the_loaded_turns() {
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at) VALUES
                ('active','book',3,'a','hash',1), ('past','book',4,'b','hash',2), ('ready','book',5,'c','hash',3);
              UPDATE task_groups SET delivery='ready' WHERE id='ready';
-             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-             VALUES ('finished','active',0,'one','model','/tmp','read-only','done',1,2,'child',1),
-                    ('live','active',1,'two','model','/tmp','read-only','starting',3,NULL,NULL,NULL),
-                    ('past','past',0,'one','model','/tmp','read-only','refused',1,2,NULL,NULL),
-                    ('ready','ready',0,'one','model','/tmp','read-only','done',1,2,NULL,NULL);",
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+             VALUES ('finished','active',0,'one','model','/tmp','read-only','commands','done',1,2,'child',1),
+                    ('live','active',1,'two','model','/tmp','read-only','commands','starting',3,NULL,NULL,NULL),
+                    ('past','past',0,'one','model','/tmp','read-only','commands','refused',1,2,NULL,NULL),
+                    ('ready','ready',0,'one','model','/tmp','read-only','commands','done',1,2,NULL,NULL);",
         )
         .unwrap();
     let mut ask = reader(store);
@@ -190,9 +190,9 @@ fn resume_includes_active_groups_and_pending_returns_before_the_loaded_turns() {
     assert_eq!(page["turns"][2]["tasks"], json!([earlier[0], earlier[1]]));
     assert_eq!(page["turns"][3]["tasks"][0]["id"], "past");
     assert_eq!(page["turns"][4]["tasks"][0], earlier[2]);
-    let review = ask(json!({"op":"resume","thread":earlier[0]["child"]["thread"]}));
-    assert_eq!(review["parent"]["turn"], 3);
-    assert_eq!(review["turns"][0]["answer"], "Child answer");
+    let child = ask(json!({"op":"resume","thread":earlier[0]["child"]["thread"]}));
+    assert_eq!(child["parent"]["turn"], 3);
+    assert_eq!(child["turns"][0]["answer"], "Child answer");
 }
 
 #[test]
@@ -206,8 +206,8 @@ fn a_recent_held_group_can_be_recovered_without_loading_every_earlier_turn() {
         store
             .conn
             .execute(
-                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
-             VALUES ('task-'||?1,'group-'||?1,0,'one','model','/tmp','read-only','interrupted',1,2)",
+                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at)
+             VALUES ('task-'||?1,'group-'||?1,0,'one','model','/tmp','read-only','commands','interrupted',1,2)",
                 [turn],
             )
             .unwrap();

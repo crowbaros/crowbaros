@@ -292,8 +292,8 @@ def videos(*args):
         capture(5, 'failed')
 
 
-def reviews(*args):
-    with gallery_scene('reviews-failed', *args) as (run, capture, _, _):
+def delegates(*args):
+    with gallery_scene('delegates-failed', *args) as (run, capture, _, _):
         capture(0, 'failed')
         run('wtype', '-M', 'shift', *(['-s', '100', '-k', 'Tab'] * 2), '-m', 'shift')
         capture(1, 'task-focus', channels=300)
@@ -303,34 +303,35 @@ def reviews(*args):
         capture(3, 'back')
         run('wtype', *(['-s', '100', '-k', 'Tab'] * 2), '-s', '160', 'Check this first')
         capture(4, 'parent-draft', channels=300)
-    with gallery_scene('review-proof', *args) as (_, capture, _, _):
+    with gallery_scene('delegate-proof', *args) as (_, capture, _, _):
         capture(5, 'details')
-    with gallery_scene('review-picker', *args) as (run, capture, _, _):
+    with gallery_scene('delegate-picker', *args) as (run, capture, _, _):
         capture(6, 'picker')
         run('wtype', '-s', '160', '-k', 'Down')
-        capture(7, 'commands', channels=300)
+        capture(7, 'parent-access', channels=300)
         run('wtype', '-s', '160', '-k', 'Down')
-        capture(8, 'files-only', channels=300)
+        capture(8, 'less-access', channels=300)
         run('wtype', '-s', '160', '-k', 'Up', '-s', '100', '-k', 'Return')
         capture(9, 'selected')
         run('wtype', '-s', '160', 'before merging')
         capture(10, 'draft', channels=300)
-    with gallery_scene('review-empty', *args) as (_, capture, _, _):
+    with gallery_scene('delegate-empty', *args) as (_, capture, _, _):
         capture(11, 'empty')
-    with gallery_scene('reviews-interrupted', *args) as (_, capture, _, _):
+    with gallery_scene('delegates-interrupted', *args) as (_, capture, _, _):
         capture(12, 'interrupted')
-    with gallery_scene('reviews-retrying', *args) as (_, capture, _, _):
+    with gallery_scene('delegates-retrying', *args) as (_, capture, _, _):
         capture(13, 'retrying')
-    with gallery_scene('reviews-retry-spent', *args) as (_, capture, _, _):
+    with gallery_scene('delegates-retry-spent', *args) as (_, capture, _, _):
         capture(14, 'retry-spent')
-    with gallery_scene('review-child-retrying', *args) as (_, capture, _, _):
+    with gallery_scene('delegate-child-retrying', *args) as (_, capture, _, _):
         capture(15, 'child-retrying')
 
 
 def main():
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
-    group.add_argument('--reviews', action='store_true', help='Check review outcomes, keyboard focus and evidence')
+    group.add_argument('--delegates', action='store_true',
+                       help='Check what delegates did, their access, keyboard focus and evidence')
     group.add_argument('--generated-images', action='store_true', help='Check inline image cards and keyboard focus')
     group.add_argument('--viewed-images', action='store_true',
                        help='Check the pictures the Agent looked at, their full-size view and keyboard focus')
@@ -340,8 +341,8 @@ def main():
                        help='Check the videos a reply embeds, with and without a still, and keyboard focus')
     options = parser.parse_args()
     layouts = LAYOUTS
-    if options.reviews:
-        prefix, check, steps = 'reviews', reviews, 16
+    if options.delegates:
+        prefix, check, steps = 'delegates', delegates, 16
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4

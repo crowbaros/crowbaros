@@ -2,7 +2,7 @@
 //! loopback. The other Codex tests use a scripted app server, which can agree
 //! with Lever about something Codex does differently.
 
-use super::desktop::{ask_to_start_within, assignment, start_desktop_among};
+use super::windows::{self, Desk};
 use super::*;
 use crate::common::wait_within;
 use std::fs;
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// A cold start of the real client on a small machine.
 pub(super) const PATIENCE: Duration = Duration::from_secs(30);
-const PLAIN_CALLS: &str = "gpt-5.5";
+pub(super) const PLAIN_CALLS: &str = "gpt-5.5";
 const CODE_MODE: &str = "gpt-6.2-astra";
 
 pub(super) struct Model(Child);
@@ -50,7 +50,7 @@ pub(super) fn start_script(name: &str, args: &[&str]) -> (Model, String) {
 /// An instance named `real` whose Model makes `calls`. It has a home of
 /// its own and no account. Its proxy points at a closed port, which keeps
 /// what Codex fetches over HTTP on this machine.
-fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
+pub(super) fn real_codex(dir: &Path, model: &str, calls: &Value) -> (Model, Value) {
     let program = std::env::var("CROWBAR_CODEX").expect("set CROWBAR_CODEX to the program");
     let style = if model == CODE_MODE { "code-mode" } else { "plain" };
     let (server, port) = start_model(&[style, &calls.to_string()]);
@@ -121,30 +121,32 @@ pub(super) fn heard(peer: &mut UnixStream, child: &str) -> Vec<Value> {
         .collect()
 }
 
-fn a_desktop_task_works(model: &str) {
+fn a_child_uses_its_own_window(model: &str) {
     let dir = TempDir::new();
     let calls = json!([
         {"name":"apps_start","arguments":{"id":"sample.desktop"}},
-        {"name":"wait","arguments":{"on":"window_opened","timeout_ms":10000}},
-        {"name":"desktop_context","arguments":{}},
+        {"name":"wait","arguments":{"on":"window_opened","timeout_ms":60000}},
         {"name":"read_clipboard","arguments":{}},
         {"name":"key","arguments":{"id":"0x3","key":"Return"}}
     ]);
     let (_model, instance) = real_codex(&dir.0, model, &calls);
-    let (fulcrum, lever, mut peer, parent) = start_desktop_among(&dir.0, json!([]), false, &[], vec![instance]);
+    let Desk {
+        fulcrum,
+        lever,
+        mut peer,
+        parent,
+    } = windows::start(&dir.0, &json!([]), &[], vec![instance]);
+    fulcrum.state.lock().unwrap().shares = Some(Default::default());
     ready(&mut peer, &dir.0);
     let mut watcher = handshake(&lever.person);
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
-    let mut task = assignment(&parent);
-    task["instance"] = json!("real");
-    task["model"] = json!(model);
+    let mut task = windows::assignment(&parent);
+    task["assignments"][0]["instance"] = json!("real");
+    task["assignments"][0]["model"] = json!(model);
     let receipt = call(&mut peer, task);
-    assert_eq!(receipt["reply"], "desktop-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap();
-    let answer = ask_to_start_within(PATIENCE, &mut peer, child);
-    assert!(!dir.0.join("launched").exists());
-    assert_eq!(call(&mut peer, answer)["reply"], "ok");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     wait_within(PATIENCE, "the app to launch for the child", || {
         dir.0.join("launched").exists()
     });
@@ -156,14 +158,13 @@ fn a_desktop_task_works(model: &str) {
         .insert("0x3".into(), child.into());
     fulcrum.wait_thread_told(child);
     fulcrum.open_window("0x3", "sample", "Mine", 0);
-    let ended = review_ended(&mut watcher, &receipt);
+    let ended = task_ended(&mut watcher, &receipt);
     let record = resume(&mut peer, child);
     assert_eq!(ended["state"], "done", "{ended} {record}");
     let heard = heard(&mut peer, child);
     assert_eq!(heard[0]["started"], true, "{heard:?}");
     assert_eq!(heard[1]["window"]["id"], "0x3", "{heard:?}");
-    assert_eq!(heard[2]["windows"][0]["thread"], child, "{heard:?}");
-    assert!(heard[3].as_str().unwrap().contains("read_clipboard"), "{heard:?}");
+    assert!(heard[2].as_str().unwrap().contains("not shared"), "{heard:?}");
     assert_eq!(
         fulcrum.state.lock().unwrap().input,
         [(child.to_owned(), "0x3".to_owned())],
@@ -173,14 +174,14 @@ fn a_desktop_task_works(model: &str) {
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_asks_before_a_desktop_task_opens_its_app_and_uses_only_its_window() {
-    a_desktop_task_works(PLAIN_CALLS);
+fn real_codex_as_a_child_opens_an_app_and_uses_its_own_window() {
+    a_child_uses_its_own_window(PLAIN_CALLS);
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_runs_a_desktop_task_through_code_mode() {
-    a_desktop_task_works(CODE_MODE);
+fn real_codex_as_a_child_uses_its_own_window_through_code_mode() {
+    a_child_uses_its_own_window(CODE_MODE);
 }
 
 fn an_opened_image_is_named(model: &str) {
@@ -225,42 +226,56 @@ fn real_codex_names_the_image_it_opened_through_code_mode() {
     an_opened_image_is_named(CODE_MODE);
 }
 
-#[test]
-#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_shares_a_message_with_the_parent_in_a_research_group() {
-    let dir = TempDir::new();
-    let calls = json!([
-        {"name":"task_messages","arguments":{}},
-        {"name":"task_message","arguments":{"key":"short","to":"parent","text":"The section is short."}},
-        {"name":"task_messages","arguments":{}}
-    ]);
-    let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &dir.0);
-    ready(&mut peer, &dir.0);
+/// Gives `brief` to the instance named `real` in a group that exchanges
+/// messages, and answers with what the delegate heard once the parent has its
+/// message.
+pub(super) fn shares_a_message(
+    lever: &RunningLever,
+    peer: &mut UnixStream,
+    dir: &Path,
+    parent: &str,
+    assignment: &Value,
+) -> Vec<Value> {
     let mut watcher = handshake(&lever.person);
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
-    resume(&mut watcher, &parent);
-    let mut request = bridge_assignment("short", "Read the draft.");
-    request["arguments"]["research"] = json!({"collaborate":true});
-    request["arguments"]["assignments"][0]["instance"] = json!("real");
-    request["arguments"]["assignments"][0]["model"] = json!(CODE_MODE);
-    let turn = send_calls(&dir.0, &mut peer, &parent, json!([request]));
-    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
-    assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap();
-    let ended = review_ended(&mut watcher, &receipt);
-    assert_eq!(ended["state"], "done", "{ended}");
-    let heard = heard(&mut peer, child);
-    assert_eq!(heard[0]["messages"], json!([]), "{heard:?}");
-    assert_eq!(heard[2]["messages"], json!([heard[1]]), "{heard:?}");
-    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    resume(&mut watcher, parent);
+    let request = json!({"name":"delegate","arguments":{"key":"short","messages":true,"assignments":[assignment]}});
+    let turn = send_calls(dir, peer, parent, json!([request]));
+    let receipt = tool_results(peer, parent, turn)["replies"][0]["tasks"][0].clone();
+    let child = receipt["child"].as_str().unwrap_or_else(|| panic!("{receipt}"));
+    assert_eq!(receipt["access"], assignment["access"], "{receipt}");
+    let ended = task_ended(&mut watcher, &receipt);
+    assert_eq!(ended["state"], "done", "{ended} {}", resume(peer, child));
+    let tasks = call(peer, json!({"op":"tasks","thread":parent}));
     let message = &tasks["tasks"][0]["discussion"]["messages"][0];
     assert_eq!(message["text"], "The section is short.", "{tasks}");
     assert_eq!(message["sender"]["thread"], child, "{tasks}");
     assert_eq!(message["to"], json!(parent), "{tasks}");
+    heard(peer, child)
 }
 
-fn place_in_group(groups: &Path, thread: &str) {
+#[test]
+#[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
+fn real_codex_shares_a_message_with_the_parent_whatever_its_access() {
+    for access in ["parent", "commands"] {
+        let dir = TempDir::new();
+        let calls = json!([
+            {"name":"task_messages","arguments":{}},
+            {"name":"task_message","arguments":{"key":"short","to":"parent","text":"The section is short."}},
+            {"name":"task_messages","arguments":{}}
+        ]);
+        let (_model, instance) = real_codex(&dir.0, CODE_MODE, &calls);
+        let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &dir.0);
+        ready(&mut peer, &dir.0);
+        let assignment =
+            json!({"instance":"real","model":CODE_MODE,"effort":"high","brief":"Read the draft.","access":access});
+        let heard = shares_a_message(&lever, &mut peer, &dir.0, &parent, &assignment);
+        assert_eq!(heard[0]["messages"], json!([]), "{heard:?}");
+        assert_eq!(heard[2]["messages"], json!([heard[1]]), "{heard:?}");
+    }
+}
+
+pub(super) fn place_in_group(groups: &Path, thread: &str) {
     let mut group = Vec::new();
     let mut found: Vec<u32> = fs::read_dir("/proc")
         .unwrap()
@@ -299,16 +314,7 @@ fn a_side_does_what_the_person_asks(model: &str, mode: &str) {
         {"name":"send_thread","side":true,"arguments":{"message":"Wait for the dates."}}
     ]);
     let (_model, instance) = real_codex(&dir.0, model, &calls);
-    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(&dir.0, vec![]);
-    let groups = dir.0.join("no-cgroups");
-    fs::create_dir(&groups).unwrap();
-    fs::write(groups.join("cgroup.procs"), "").unwrap();
-    {
-        let mut state = fulcrum.state.lock().unwrap();
-        state.manager_version = 3;
-        state.thread_allowances = Some(true);
-        state.simulated_cgroups = Some(groups.clone());
-    }
+    let fulcrum = manager_with_groups(&dir.0);
     let lever = start_with_manager(&dir.0, &fulcrum.socket, vec![instance]);
     let mut person = handshake(&lever.person);
     ready(&mut person, &dir.0);
@@ -333,7 +339,7 @@ fn a_side_does_what_the_person_asks(model: &str, mode: &str) {
     assert_eq!(side["reply"], "sent", "{side}");
     let side = side["thread"].as_str().unwrap();
     wait_within(PATIENCE, "the command to run", || dir.0.join("made-in-side").exists());
-    place_in_group(&groups, side);
+    place_in_group(&thread_groups(&dir.0), side);
     fs::write(dir.0.join("placed"), "").unwrap();
     let mut answered = Vec::new();
     wait_within(PATIENCE, "the Side turn to end", || {
@@ -415,11 +421,11 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
     let mut calls: Vec<Value> = commands
         .iter()
         .map(|command| {
-            json!({"name":"exec_command","native":true,"work":true,
+            json!({"name":"exec_command","native":true,"delegate":true,
                 "arguments":{"cmd":command,"shell":"/bin/bash"}})
         })
         .collect();
-    calls.push(json!({"name":"offered","work":true,"arguments":{}}));
+    calls.push(json!({"name":"offered","delegate":true,"arguments":{}}));
     let (_model, instance) = real_codex(&dir.0, CODE_MODE, &json!(calls));
     let lever = start_with_instances(&dir.0, vec![instance]);
     let mut person = handshake(&lever.person);
@@ -432,8 +438,8 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
     let parent = sent["thread"].as_str().unwrap().to_owned();
     let events = turn_events(&mut person, &parent, 1);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
-    let targets = call(&mut person, json!({"op":"review-targets","thread":parent,"work":true}));
-    assert_eq!(targets["required_access"], mode, "{targets}");
+    let targets = call(&mut person, json!({"op":"delegate-targets","thread":parent}));
+    assert_eq!(targets["parent_mode"], mode, "{targets}");
     let effort = targets["targets"][0]["models"]
         .as_array()
         .unwrap()
@@ -442,10 +448,12 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
         .unwrap()["efforts"][0]
         .clone();
     let give = |key: &str, child: Option<&str>| {
-        let mut request = json!({"op":"work","thread":parent,"turn":1,"key":key,"instance":"real",
-            "model":CODE_MODE,"effort":effort,"brief":"Change the draft and check it."});
+        let mut request = json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":[
+            {"instance":"real","model":CODE_MODE,"effort":effort,
+             "brief":"Change the draft and check it.","access":"parent"}]});
         if let Some(child) = child {
-            request["reuse_child"] = json!(child);
+            request["assignments"][0]["continue_child"] = json!(child);
+            request["assignments"][0].as_object_mut().unwrap().remove("access");
         }
         request
     };
@@ -453,9 +461,9 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
     let receipt = call(&mut person, give("one", None));
-    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap().to_owned();
-    let ended = review_ended(&mut watcher, &receipt);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap().to_owned();
+    let ended = task_ended(&mut watcher, &receipt);
     let record = resume(&mut person, &child);
     assert_eq!(ended["state"], "done", "{ended} {record}");
     assert_eq!(record["mode"], mode, "{record}");
@@ -464,12 +472,9 @@ fn a_child_works(dir: &TempDir, mode: &str, outside: &Path, commands: &[&str]) -
         resume(&mut person, &parent)["turns"][1]["state"] == "done"
     });
     let report = resume(&mut person, &parent)["turns"][1]["message"].clone();
-    assert!(
-        report.as_str().unwrap().starts_with("Work results for turn 1."),
-        "{report}"
-    );
+    assert!(report.as_str().unwrap().starts_with("Results for turn 1."), "{report}");
     let again = call(&mut person, give("two", Some(&child)));
-    assert_eq!(again["child"], child.as_str(), "{again}");
+    assert_eq!(again["tasks"][0]["child"], child.as_str(), "{again}");
     wait_within(PATIENCE, "the correction to end", || {
         resume(&mut person, &child)["turns"][1]["state"] == "done"
     });
@@ -854,7 +859,7 @@ fn real_codex_keeps_fast_as_one_setting_through_a_restart_and_a_model_change() {
     }
 }
 
-fn a_review_can_only_read(model: &str) {
+fn a_limited_delegate_can_only_read(model: &str) {
     let dir = TempDir::new();
     let work = dir.0.join("work");
     fs::create_dir(&work).unwrap();
@@ -874,18 +879,18 @@ fn a_review_can_only_read(model: &str) {
         calls.push(json!({"name":"offered","arguments":{}}));
     }
     let (_model, instance) = real_codex(&dir.0, model, &json!(calls));
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
     ready(&mut peer, &work);
     let mut watcher = handshake(&lever.person);
     watcher.set_read_timeout(Some(PATIENCE)).unwrap();
     resume(&mut watcher, &parent);
-    let mut request = review(&parent, "real", "Check the draft.");
-    request["instance"] = json!("real");
-    request["model"] = json!(model);
+    let mut request = limited_task(&parent, "real", "Check the draft.");
+    request["assignments"][0]["instance"] = json!("real");
+    request["assignments"][0]["model"] = json!(model);
     let receipt = call(&mut peer, request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let ended = task_ended(&mut watcher, &receipt);
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
     let heard = heard(&mut peer, child);
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
@@ -924,14 +929,14 @@ fn a_review_can_only_read(model: &str) {
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_reviews_without_writing_connecting_or_getting_a_new_tool() {
-    a_review_can_only_read(PLAIN_CALLS);
+fn real_codex_limited_delegate_reads_without_writing_connecting_or_getting_a_new_tool() {
+    a_limited_delegate_can_only_read(PLAIN_CALLS);
 }
 
 #[test]
 #[ignore = "needs CROWBAR_CODEX, a Codex release Lever accepts"]
-fn real_codex_reviews_through_code_mode_without_writing_connecting_or_getting_a_new_tool() {
-    a_review_can_only_read(CODE_MODE);
+fn real_codex_limited_delegate_reads_through_code_mode_without_writing_connecting_or_getting_a_new_tool() {
+    a_limited_delegate_can_only_read(CODE_MODE);
 }
 
 #[test]

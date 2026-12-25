@@ -519,16 +519,16 @@ fn a_shared_session_gets_task_progress_after_a_slash_command_without_repeating_h
         opencode_instance("first", "First", &shared, &script, None, None, json!({})),
         opencode_instance("next", "Next", &shared, &script, Some(&log), None, json!({})),
     ];
-    let (_lever, mut peer, parent) = super::codex::review_parent_with_instances(&dir.0, instances);
+    let (_lever, mut peer, parent) = super::codex::delegate_parent_with_instances(&dir.0, instances);
     write_frame(
         &mut peer,
-        &json!({"op":"review","thread":parent,"turn":1,"key":"one",
-        "instance":"fixture","model":"fixture","effort":"high","brief":"wait"}),
+        &json!({"op":"delegate","thread":parent,"turn":1,"key":"one","assignments":[
+            {"instance":"fixture","model":"fixture","effort":"high","brief":"wait","access":"commands"}]}),
     )
     .unwrap();
     let task = read_reply(&mut peer);
-    assert_eq!(task["reply"], "review-accepted", "{task}");
-    let child = task["child"].as_str().unwrap();
+    assert_eq!(task["reply"], "delegated", "{task}");
+    let child = task["tasks"][0]["child"].as_str().unwrap();
     wait_until("the child to make progress", || {
         resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
     });

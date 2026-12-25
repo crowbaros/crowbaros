@@ -77,7 +77,7 @@ fn spawn_antigravity(
     if let Some(session) = options.image_generation.take() {
         return image_gen::spawn(config, options, session);
     }
-    if let Some(target) = options.review.take() {
+    if let Some(target) = options.limited.take() {
         return review::spawn(config, options, target);
     }
     let dialect = AntigravityDialect {
@@ -92,13 +92,13 @@ fn spawn_antigravity(
 }
 
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    review_efforts: &["high"],
+    limited_efforts: &["high"],
     default_accent: KIND.default_accent(),
     builtin_id: Some(ANTIGRAVITY_INSTANCE_ID),
     allow_builtin_suffix: true,
     builtin_instance: Some(builtin_instance),
     isolates_added_config_dir: KIND.isolates_added_config_dir(),
-    identifies_review_caller: true,
+    identifies_task_caller: true,
     version_args: |instance| instance.enabled.then_some(&[]),
     version_probe_scrub_inherited_env: ANTIGRAVITY_INHERITED_ENV,
     account_probe_needs_keyring: true,
@@ -169,7 +169,7 @@ fn named(action: &str, value: &Value) -> String {
 }
 
 impl AcpDialect for AntigravityDialect {
-    fn review_tool(&self, update: &Value, name: &str) -> bool {
+    fn limited_tool(&self, update: &Value, name: &str) -> bool {
         name == "read_file"
             && native_metadata(update)
             && update["toolCallId"].as_str().is_some_and(|id| !id.contains(':'))

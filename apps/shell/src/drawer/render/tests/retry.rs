@@ -22,7 +22,7 @@ impl<'a> Drawer<'a> {
     pub(super) fn open(cx: &'a mut TestAppContext, width: f32) -> Self {
         cx.update(crate::ui::bind_keys);
         cx.update(crate::composer::bind);
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (tx, commands) = crate::agent::CommandSender::capture_commands();
         model.update(cx, |m, _| m.agent_tx = Some(tx));
         let surface = model.clone();
@@ -41,12 +41,22 @@ impl<'a> Drawer<'a> {
     }
 
     pub(super) fn hear(&mut self, event: &Value) {
-        let event = parse_agent_event(event).unwrap();
+        self.happens(parse_agent_event(event).unwrap());
+    }
+
+    pub(super) fn happens(&mut self, event: crate::agent::AgentEvent) {
         self.model.update(self.win, |m, _| {
             let _ = m.agent.handle_event(event);
         });
         self.win.update(|w, _| w.refresh());
         self.win.run_until_parked();
+    }
+
+    pub(super) fn open_child(&mut self) {
+        self.model.update(self.win, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::Open("child".into())));
+        });
     }
 
     fn turn(&mut self, turn: &Value) {
@@ -400,7 +410,7 @@ fn shares_left_out_and_messages_that_wait_are_told(cx: &mut TestAppContext) {
 fn a_result_that_waits_behind_the_turn_is_told_until_the_person_goes_on(cx: &mut TestAppContext) {
     let mut drawer = Drawer::open(cx, 360.);
     let task = |state: &str| {
-        json!({"id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
+        json!({"access":"files-only","mode":"read-only+never","id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
             "independent":true,"return_pending":true,"started":1})
     };
     let mut shown = |state: &str, cause: Value, more: bool| {

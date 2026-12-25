@@ -7,6 +7,7 @@ use crowbar_protocol::lever::{
 };
 use serde::Serialize;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use super::formatting::{format_context_summary, format_elapsed, single_line_excerpt};
 use super::requests::{Request, RequestState, RequestView, ShareRequest, format_share_audit_line, window_short_label};
@@ -893,8 +894,8 @@ pub(crate) struct Turn {
     pub(crate) from_wait: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) from_task: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) assignment: Option<crowbar_protocol::lever::TaskKind>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) assignment: bool,
     /// Messages the person sent while the turn worked, which the harness
     /// took into it, in the order it took them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1249,6 +1250,18 @@ impl BurstCategory {
                 (n, false) => format!("performed {n} actions"),
             },
         }
+    }
+}
+
+impl Act {
+    pub(crate) fn may_have_edited(&self, folder: Option<&Path>) -> bool {
+        matches!(self.kind.as_str(), "edit" | "delete" | "move")
+            && edit_act_paths(self).is_none_or(|paths| {
+                paths.iter().map(Path::new).any(|path| {
+                    let inside = folder.is_none_or(|folder| path.starts_with(folder));
+                    path.is_relative() || inside
+                })
+            })
     }
 }
 

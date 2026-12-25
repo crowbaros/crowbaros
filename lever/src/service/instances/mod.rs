@@ -12,8 +12,8 @@ use providers::{Capabilities, ProviderKeys};
 
 pub(super) use projects::{
     ActionFolders, AssignmentCheck, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion,
-    DirectoryRequest, ImageScope, LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove,
-    ProjectResult, ProjectScope, ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
+    DirectoryRequest, FolderRules, ImageScope, LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck,
+    ProjectMove, ProjectResult, ProjectScope, ScopeCheck, ScopeStart, VerifiedScope,
 };
 pub(super) use providers::ResolvedImageTarget;
 
@@ -104,7 +104,7 @@ impl InstanceCoordinator {
         self.settings.project_revision()
     }
 
-    pub(super) fn review_settings_current(&self, revision: u64) -> bool {
+    pub(super) fn project_settings_current(&self, revision: u64) -> bool {
         self.project_revision() == revision && self.settings.error().is_none() && self.settings.backing_file_unchanged()
     }
 

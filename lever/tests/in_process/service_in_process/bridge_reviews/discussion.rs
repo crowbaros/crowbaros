@@ -6,38 +6,51 @@ fn ask(svc: &mut Service, log: &mut Log, frame: Value) -> Value {
         .unwrap_or_else(|| project_reply(svc, log, 22))
 }
 
-fn delegate(auth: &str, key: &str, research: Value) -> Value {
-    let target = json!({"instance":"review-codex","model":"gpt-5.4","effort":"high","brief":"Check the fruit."});
-    json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate","arguments":{
-        "key":key,"assignments":[target, target],"research":research
-    }})
+fn delegate(auth: &str, key: &str, options: &Value) -> Value {
+    let target = json!({"instance":"review-codex","model":"gpt-5.4","effort":"high","brief":"Check the fruit.",
+        "access":"commands"});
+    let mut call = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate","arguments":{
+        "key":key,"assignments":[target, target]
+    }});
+    for (option, value) in options.as_object().unwrap() {
+        call["arguments"][option] = value.clone();
+    }
+    call
 }
 
 #[test]
 fn only_explicit_collaboration_opens_a_discussion_and_the_retry_cannot_change_its_scope() {
     let dir = TempDir::new();
     let (mut svc, _handle, mut log, db, parent, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
-    let group = delegate(&auth, "pair", json!({"collaborate":true}));
+    let group = delegate(&auth, "pair", &json!({"messages":true}));
     for options in [
-        json!({}),
-        json!({"collaborate":false}),
-        json!({"collaborate":null}),
-        json!({"collaborate":true,"inherit":"yes"}),
-        json!({"collaborate":true, "reuse_child":"other"}),
-        json!({"collaborate":true,"context":"chosen","inherit":true}),
-        json!({"collaborate":true,"history":"unverified"}),
-        json!({"collaborate":true,"grants":["window"]}),
+        json!({"messages":null}),
+        json!({"messages":true,"earlier_turns":"yes"}),
+        json!({"messages":true,"continue_child":"other"}),
+        json!({"messages":true,"context":"chosen"}),
+        json!({"messages":true,"history":"unverified"}),
+        json!({"messages":true,"grants":["window"]}),
     ] {
-        assert_eq!(ask(&mut svc, &mut log, delegate(&auth, "pair", options))["ok"], false);
+        assert_eq!(ask(&mut svc, &mut log, delegate(&auth, "pair", &options))["ok"], false);
     }
     let reply = ask(&mut svc, &mut log, group.clone());
     assert_eq!(reply["ok"], true, "{reply}");
     let receipt: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
-    assert_eq!(receipt["reply"], "research-accepted");
+    assert_eq!(receipt["reply"], "delegated");
     assert_eq!(receipt["tasks"].as_array().unwrap().len(), 2);
     assert_eq!(ask(&mut svc, &mut log, group), reply);
-    let changed = delegate(&auth, "pair", json!({"collaborate":true,"inherit":true}));
-    assert_eq!(ask(&mut svc, &mut log, changed)["ok"], false);
+    for options in [
+        json!({}),
+        json!({"messages":false}),
+        json!({"messages":true,"earlier_turns":true}),
+    ] {
+        let changed = ask(&mut svc, &mut log, delegate(&auth, "pair", &options));
+        assert_eq!(changed["ok"], false, "{options} {changed}");
+        assert!(
+            changed["text"].as_str().unwrap().contains("different task"),
+            "{changed}"
+        );
+    }
     let history = svc
         .handle_request(1, true, false, &json!({"op":"tasks","thread":parent}), &mut log)
         .reply
@@ -68,7 +81,7 @@ fn the_parent_and_person_see_the_same_group_and_messages_cannot_convey_authority
     let accepted = payload(ask(
         &mut svc,
         &mut log,
-        delegate(&auth, "pair", json!({"collaborate":true})),
+        delegate(&auth, "pair", &json!({"messages":true})),
     ));
     let group = &accepted["group"];
     let read = tool(&auth, "task_messages", json!({"group":group}));
@@ -170,10 +183,12 @@ fn private_input_and_its_file_stay_out_of_briefs_context_and_messages() {
     let accepted = payload(ask(
         &mut svc,
         &mut log,
-        delegate(&auth, "pair", json!({"collaborate":true})),
+        delegate(&auth, "pair", &json!({"messages":true})),
     ));
     for private in [sample, file] {
-        let mut brief = delegate(&auth, "new", json!({"collaborate":true}));
+        let mut brief = delegate(&auth, "new", &json!({"messages":true}));
+        let mut context = brief.clone();
+        context["arguments"]["assignments"][0]["context"] = json!(private);
         brief["arguments"]["assignments"][0]["brief"] = json!(private);
         for call in [
             tool(
@@ -181,7 +196,7 @@ fn private_input_and_its_file_stay_out_of_briefs_context_and_messages() {
                 "task_message",
                 json!({"group":accepted["group"],"key":"note","to":"group","text":private}),
             ),
-            delegate(&auth, "new", json!({"collaborate":true,"context":private})),
+            context,
             brief,
         ] {
             let rejected = ask(&mut svc, &mut log, call);
@@ -204,7 +219,7 @@ fn private_input_and_its_file_stay_out_of_briefs_context_and_messages() {
 }
 
 #[test]
-fn the_parent_cannot_read_a_blind_review_or_use_a_sibling_groups_id() {
+fn the_parent_cannot_read_a_blind_delegate_or_use_a_sibling_groups_id() {
     let dir = TempDir::new();
     let (mut svc, _, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
     saved_answer(&dir, &db, &parent, "A review.");
@@ -217,7 +232,7 @@ fn the_parent_cannot_read_a_blind_review_or_use_a_sibling_groups_id() {
     ] {
         assert_eq!(ask(&mut svc, &mut log, tool(&auth, name, args))["ok"], false);
     }
-    db.execute_batch("UPDATE task_groups SET kind='research'; INSERT INTO task_discussions(group_id) VALUES('group');")
+    db.execute_batch("INSERT INTO task_discussions(group_id) VALUES('group');")
         .unwrap();
     let closed = payload(ask(
         &mut svc,
@@ -242,9 +257,9 @@ fn the_parent_cannot_read_a_blind_review_or_use_a_sibling_groups_id() {
 }
 
 #[test]
-fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_the_same_project() {
+fn blind_delegates_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_the_same_project() {
     let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, reviewer, auth, token) = caller(&dir, HarnessKind::OpenCode);
+    let (mut svc, handle, mut log, db, child, auth, token) = caller(&dir, HarnessKind::OpenCode);
     for id in ["parent", "sibling", "other"] {
         db.execute(
             "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES (?1,'Private draft',?2,1,1)",
@@ -277,13 +292,13 @@ fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
     );
     handle.take_calls();
     for (id, group, position) in [
-        (reviewer.as_str(), "first", 0),
+        (child.as_str(), "first", 0),
         ("sibling", "first", 1),
         ("other", "second", 0),
     ] {
         db.execute(
-            "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-             SELECT id,?2,?3,'fake','example',cwd,'read-only+never','working',1,id,1 FROM threads WHERE id=?1",
+            "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             SELECT id,?2,?3,'fake','example',cwd,'read-only+never','commands','working',1,id,1 FROM threads WHERE id=?1",
             (id, group, position),
         )
         .unwrap();
@@ -322,7 +337,7 @@ fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_t
                 json!({"op":"tasks","thread":"parent"}),
                 json!({"op":"send","thread":target,"text":"Compare drafts."}),
             ] {
-                let result = svc.handle_thread_request(8, person, &reviewer, &frame, &mut log);
+                let result = svc.handle_thread_request(8, person, &child, &frame, &mut log);
                 assert!(result.subscribe.is_none() && result.broadcasts.is_empty());
                 assert_eq!(result.reply.unwrap()["code"], "refused");
             }
@@ -339,7 +354,7 @@ fn archiving_the_parent_ends_its_wait_and_closes_the_discussion_after_a_restore(
     let accepted = payload(ask(
         &mut svc,
         &mut log,
-        delegate(&auth, "pair", json!({"collaborate":true})),
+        delegate(&auth, "pair", &json!({"messages":true})),
     ));
     let group = &accepted["group"];
     let read = tool(&auth, "task_messages", json!({"group":group,"wait_ms":30000}));
@@ -378,7 +393,7 @@ fn a_group_stop_breaks_a_wait_and_withholds_late_messages_without_waking_the_par
     let accepted = payload(ask(
         &mut svc,
         &mut log,
-        delegate(&auth, "pair", json!({"collaborate":true})),
+        delegate(&auth, "pair", &json!({"messages":true})),
     ));
     let group = &accepted["group"];
     let read = tool(&auth, "task_messages", json!({"group":group,"wait_ms":30000}));
@@ -429,7 +444,7 @@ fn waiting_for_a_message_ends_at_the_deadline_and_rechecks_the_folder_before_del
     let accepted = payload(ask(
         &mut svc,
         &mut log,
-        delegate(&auth, "pair", json!({"collaborate":true})),
+        delegate(&auth, "pair", &json!({"messages":true})),
     ));
     let group = &accepted["group"];
     for options in [

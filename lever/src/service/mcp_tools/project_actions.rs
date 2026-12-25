@@ -136,7 +136,7 @@ impl Caller {
             }
             if let Some(allowed) = &checked.instances
                 && service
-                    .review_parent_slot(thread)
+                    .ordinary_slot(thread)
                     .is_none_or(|id| !allowed.iter().any(|item| item == id))
             {
                 return Err(refused("This harness cannot work in all the selected folders."));
@@ -355,7 +355,7 @@ impl Service {
                 cwd: cwd.into(),
                 process: self
                     .thread_harness(thread)
-                    .and_then(crate::harness::Harness::review_process_cwd),
+                    .and_then(crate::harness::Harness::session_process_cwd),
                 copy: self.recorded().thread_copy(thread).map_err(project_error)?,
             })
         } else {

@@ -21,11 +21,20 @@ use std::time::Duration;
 
 pub use crate::departing::Departing;
 
-pub(crate) mod review_failure;
+pub(crate) mod task_failure;
 
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
 pub(crate) const FULL_ACCESS: &str = "full-access";
+pub(crate) const GIVEN: &str = "given:";
+
+pub(crate) fn kept_access(mode: AccessMode, before: AccessMode, now: AccessMode) -> Option<AccessMode> {
+    if before.within(now) || mode.within(now) {
+        Some(mode)
+    } else {
+        now.within(mode).then_some(now)
+    }
+}
 
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
@@ -112,7 +121,7 @@ impl std::fmt::Debug for HarnessConfig {
     }
 }
 
-pub(crate) const REVIEW_ACCESS: AccessMode = AccessMode {
+pub(crate) const LIMITED_ACCESS: AccessMode = AccessMode {
     writes: WriteScope::ReadOnly,
     review: Review::Never,
     automatic: false,
@@ -124,7 +133,6 @@ pub(crate) const REVIEW_ACCESS: AccessMode = AccessMode {
 #[derive(Clone, Copy)]
 pub struct PromptCheck {
     pub turn: u64,
-    pub require_review_access: bool,
 }
 
 #[derive(Clone)]
@@ -136,15 +144,15 @@ pub struct LaunchSession {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReviewSession {
+pub struct LimitedSession {
     pub collaborate: bool,
-    pub tools: Option<crowbar_protocol::lever::ReviewTools>,
+    pub access: Option<crowbar_protocol::lever::DelegateAccess>,
     pub cwd: String,
     pub model: String,
     pub effort: String,
 }
 
-impl ReviewSession {
+impl LimitedSession {
     pub(crate) fn accepts_servers(&self, servers: &[McpServerSpec]) -> bool {
         if !self.collaborate {
             return servers.is_empty();
@@ -245,9 +253,8 @@ pub struct GivenInstructions {
 /// Per-launch options passed when spawning a harness instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
-    pub review: Option<ReviewSession>,
-    pub desktop_assignment: bool,
-    pub review_home: Option<PathBuf>,
+    pub limited: Option<LimitedSession>,
+    pub limited_home: Option<PathBuf>,
     pub image_generation: Option<EphemeralImageSession>,
     pub session_continuation_key: Option<String>,
     pub sensitive_env: Vec<String>,
@@ -484,6 +491,8 @@ pub struct ModelCatalog {
     pub default_model: Option<String>,
     /// Lever's modes the harness offers, in Lever's order.
     pub modes: Vec<String>,
+    /// Lever's modes that a policy on this machine forbids the harness.
+    pub forbidden: Vec<String>,
 }
 
 /// How a prompt turn ended.
@@ -502,21 +511,23 @@ pub struct Failure {
     pub cause: Option<FailureCause>,
     /// Set where a start failed for a reason that can pass by itself.
     pub passing: Option<StartFailure>,
+    /// Whether the message is Lever's own, with nothing in it that came from
+    /// a harness or its provider.
+    pub ours: bool,
 }
 
 impl Failure {
-    pub fn new(message: impl Into<String>, cause: Option<FailureCause>) -> Self {
+    pub fn new(message: impl Into<Self>, cause: Option<FailureCause>) -> Self {
         Self {
-            message: message.into(),
             cause,
-            passing: None,
+            ..message.into()
         }
     }
 
-    pub fn passing(message: impl Into<String>, reason: StartFailure) -> Self {
+    pub fn passing(message: impl Into<Self>, reason: StartFailure) -> Self {
         Self {
             passing: Some(reason),
-            ..Self::new(message, None)
+            ..message.into()
         }
     }
 }
@@ -534,19 +545,28 @@ impl From<HarnessSpawnError> for Failure {
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Self::new(message, None)
+        Self {
+            message,
+            cause: None,
+            passing: None,
+            ours: false,
+        }
     }
 }
 
 impl From<&String> for Failure {
     fn from(message: &String) -> Self {
-        Self::new(message, None)
+        message.clone().into()
     }
 }
 
-impl From<&str> for Failure {
-    fn from(message: &str) -> Self {
-        Self::new(message, None)
+/// Only Lever's own code holds a message for as long as it runs.
+impl From<&'static str> for Failure {
+    fn from(message: &'static str) -> Self {
+        Self {
+            ours: true,
+            ..message.to_owned().into()
+        }
     }
 }
 
@@ -1168,7 +1188,7 @@ pub trait Harness {
         evidence.or_else(|| self.session_for_thread(thread))
     }
 
-    fn review_calls_ready(&self) -> std::task::Poll<bool> {
+    fn task_calls_ready(&self) -> std::task::Poll<bool> {
         std::task::Poll::Ready(true)
     }
 
@@ -1188,8 +1208,8 @@ pub trait Harness {
     }
 
     /// Adapters that identify individual calls must reserve each one once.
-    /// The default relies on a main session ID checked by `review_call_current`.
-    fn claim_review_call(
+    /// The default relies on a main session ID checked by `task_call_current`.
+    fn claim_task_call(
         &mut self,
         _evidence: &str,
         _tool: &str,
@@ -1199,7 +1219,7 @@ pub trait Harness {
         true
     }
 
-    fn review_call_current(&self, session: &str, evidence: &str) -> bool {
+    fn task_call_current(&self, session: &str, evidence: &str) -> bool {
         session == evidence
     }
 
@@ -1212,7 +1232,7 @@ pub trait Harness {
         None
     }
 
-    fn review_process_cwd(&self) -> Option<PathBuf> {
+    fn session_process_cwd(&self) -> Option<PathBuf> {
         None
     }
 
@@ -1588,8 +1608,8 @@ pub(crate) fn instance_config_dir(
 
 /// Static description of one harness kind, owned by its adapter module.
 pub struct HarnessKindSpec {
-    pub identifies_review_caller: bool,
-    pub review_efforts: &'static [&'static str],
+    pub identifies_task_caller: bool,
+    pub limited_efforts: &'static [&'static str],
     /// Default accent colour (`#RRGGBB`) for instances of this kind.
     pub default_accent: &'static str,
     /// Fixed built-in instance ID, if this kind ships a built-in instance.

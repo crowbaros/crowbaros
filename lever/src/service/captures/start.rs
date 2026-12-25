@@ -89,9 +89,6 @@ impl Service {
         if err != FulcrumError::NotShared {
             return err;
         }
-        if self.desktop_slot(thread_id).is_some() {
-            return FulcrumError::Unavailable("This task no longer has access to its window.".into());
-        }
         let Some(ctx) = self.fetch_capture_snapshot() else {
             return err;
         };

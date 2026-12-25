@@ -12,6 +12,7 @@ SCRIPT = guest.ROOT / 'lever/tests/suite/codex_stub.py'
 SETTINGS = 'crowbaros/lever.json'
 PERSON = f'/run/user/{guest.void_base.PERSON_UID}/crowbar-lever/person'
 NOTES = 'Keep these notes'
+TARGET = dict(instance='fixture', model='fixture', effort='high')
 
 
 def settings(folder):
@@ -56,6 +57,17 @@ temp.replace(cfg)
 
 def person(stub, **request):
     return stub.session.ask_framed(PERSON, request, user=stub.person, timeout=60)
+
+
+def delegate(stub, parent, key, brief, *, turn=1, **options):
+    receipt = person(stub, op='delegate', thread=parent, turn=turn, key=key,
+                     assignments=[dict(TARGET, brief=brief, **options)])
+    if receipt['reply'] != 'delegated':
+        raise AssertionError(f'Lever did not take the task: {receipt}')
+    task, = receipt['tasks']
+    if 'refusal' in task:
+        raise AssertionError(f'The task did not start: {task["refusal"]}')
+    return dict(task, group=receipt['group'])
 
 
 def fixture_file(stub, name, text=None):

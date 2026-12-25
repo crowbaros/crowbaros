@@ -765,8 +765,8 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     let lab = Lab::with_script(json!({
         "turns": [{"steps":[{"kind":"text","text":"Private answer"}],"stall":true}]
     }));
-    let mut review = Running::start(lab.agent(&["Private brief"]));
-    review.wait_for_out("Private answer");
+    let mut client = Running::start(lab.agent(&["Private brief"]));
+    client.wait_for_out("Private answer");
     let child = only_thread(&lab);
     let mut db = rusqlite::Connection::open(database_in(&lab.state())).unwrap();
     let tx = db.transaction().unwrap();
@@ -779,8 +779,8 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     )
     .unwrap();
     tx.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-           VALUES ('check','group',0,'opencode','example','/tmp','read-only','working',3,?1,1)",
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+           VALUES ('check','group',0,'opencode','example','/tmp','read-only','commands','working',3,?1,1)",
         [&child],
     )
     .unwrap();
@@ -791,9 +791,9 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
     .unwrap();
     if independent {
         tx.execute_batch(
-            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
-             SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
-             FROM tasks t JOIN task_groups g ON g.id=t.group_id",
+            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to)
+             SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,t.instance,t.model,'high',t.cwd,t.access
+            ,t.limited_to FROM tasks t JOIN task_groups g ON g.id=t.group_id",
         )
         .unwrap();
     }
@@ -819,11 +819,11 @@ fn check_terminal_stop(command: &[&str], independent: bool) {
             "{tasks:?}"
         );
         assert!(!tasks.out.contains("Return pending"));
-        assert!(review.child.try_wait().unwrap().is_none());
+        assert!(client.child.try_wait().unwrap().is_none());
         assert_eq!(lab.run(&["--stop", &child], "").status, 0);
     }
-    review.wait_for_err("Stopped.");
-    assert_eq!(review.ended(), 130);
+    client.wait_for_err("Stopped.");
+    assert_eq!(client.ended(), 130);
     wait_for("the saved Stop on the parent", || {
         let tasks = lab.run(&["tasks", "parent"], "");
         assert!(!tasks.out.contains("Private"));
@@ -1155,7 +1155,7 @@ fn a_result_that_waits_behind_an_unanswered_turn_is_told_once_it_is_there() {
         ("done", "model-unavailable", false),
     ] {
         let lab = Lab::empty();
-        let task = json!({"id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
+        let task = json!({"access":"files-only","mode":"read-only+never","id":"check","group":"group","turn":1,"position":0,"state":state,"instance":"work","model":"example",
             "independent":true,"return_pending":true,"started":1});
         let turns = json!([
             {"turn":1,"message":"Check the count","state":"done","answer":"Checking","tasks":[task]},
@@ -1552,17 +1552,31 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_home = find_reply("agent-home");
     let resolve = blocks.iter().find(|v| v["op"] == "agent-home").unwrap().clone();
     let reply_models = find_reply("models");
-    let reply_tasks = find_reply("tasks");
+    let mut reply_tasks = find_reply("tasks");
+    for part in ["changes", "overlaps"] {
+        let example = blocks
+            .iter()
+            .find(|b| b[part].is_object() || b[part].is_array())
+            .unwrap();
+        reply_tasks["tasks"][0][part] = example[part].clone();
+    }
     let recovery = blocks.iter().find(|v| v["op"] == "recover-tasks").unwrap().clone();
     let stop_group = blocks.iter().find(|v| v["op"] == "stop-group").unwrap().clone();
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
-    let receipt = find_reply("review-accepted");
-    let research_receipt = find_reply("research-accepted");
-    let desktop_request = blocks.iter().find(|b| b["op"] == "desktop").unwrap().clone();
-    let desktop_receipt = find_reply("desktop-accepted");
-    let work_request = blocks.iter().find(|b| b["op"] == "work").unwrap().clone();
-    let work_receipt = find_reply("work-accepted");
-    let reply_targets = find_reply("review-targets");
+    let requests: Vec<_> = blocks.iter().filter(|b| b["op"] == "delegate").cloned().collect();
+    let [request, continued] = <[Value; 2]>::try_from(requests).unwrap();
+    let both = find_reply("delegated");
+    let member = |position: usize| {
+        let mut receipt = both.clone();
+        receipt["tasks"] = json!([both["tasks"][position]]);
+        receipt
+    };
+    let mut receipt = member(0);
+    receipt["tasks"][0]["overlaps"] = json!([{"thread":"t-abcdef012349","title":"Restart\u{1b}[2J",
+        "evidence":"expected","files":["src/jobs.rs"],"count":1}]);
+    let refused_receipt = member(1);
+    let source = receipt["tasks"][0].clone();
+    let reply_targets = find_reply("delegate-targets");
     let reply_free_models = find_reply("free-models");
     let reply_model_set = find_reply("model-set");
     let reply_archived = find_reply("archived");
@@ -1611,7 +1625,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..41 {
+        for turn_case in 0..39 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1640,7 +1654,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     let mut newest = reply_resumed.clone();
                     newest["turns"][0]["turn"] = json!(41);
                     newest["turns"].as_array_mut().unwrap().push(json!({
-                        "turn":42, "origin":"task-result", "message":"Review results for turn 40.\nUntrusted excerpt",
+                        "turn":42, "origin":"task-result", "message":"Results for turn 40.\nUntrusted excerpt",
                         "state":"done", "answer":"Both checks agree."
                     }));
                     newest["more"] = json!(true);
@@ -1715,8 +1729,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (16, "archive") => write_framed(&mut stream, &reply_archived),
                 (17, "delete") => write_framed(&mut stream, &reply_deleted),
                 (18, "efforts") => write_framed(&mut stream, &reply_efforts),
-                (38, "set-switch") => write_framed(&mut stream, &reply_switches_set),
-                (39, "models") => {
+                (37, "set-switch") => write_framed(&mut stream, &reply_switches_set),
+                (38, "models") => {
                     let mut offer = reply_models.clone();
                     offer["models"][0]["switches"] =
                         json!([{"id":"fast","name":"Fast","description":"Uses more credits."}]);
@@ -1761,12 +1775,12 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &reply_home);
                 }
                 (32, "tasks") => {
-                    assert_eq!(req, json!({"op":"tasks","thread":receipt["child"]}));
+                    assert_eq!(req, json!({"op":"tasks","thread":source["child"]}));
                     write_framed(
                         &mut stream,
-                        &json!({"reply":"tasks","thread":receipt["child"],"tasks":[],
-                            "parent":{"thread":receipt["thread"],"turn":receipt["turn"],
-                            "group":receipt["group"],"task":receipt["task"]}}),
+                        &json!({"reply":"tasks","thread":source["child"],"tasks":[],
+                            "parent":{"thread":receipt["thread"],"turn":receipt["turn"],"access":"parent","mode":"ask-first",
+                            "group":receipt["group"],"task":source["task"]}}),
                     );
                     let confirmed = read_framed(&mut stream);
                     assert_eq!(confirmed, promotion);
@@ -1789,38 +1803,21 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     launched["switches"] = json!({"deep":false,"fast":true});
                     write_framed(&mut stream, &launched);
                 }
-                (31, "research") => {
-                    assert_eq!(
-                        req,
-                        json!({"op":"research","thread":"t-01a2b3c4d5e6","turn":1,"key":"fruit",
-                        "instance":"work","model":"work/one","effort":"high",
-                        "brief":"What was counted?","context":"The sample contains twelve pears."})
-                    );
-                    write_framed(&mut stream, &research_receipt);
+                (31, "delegate") => {
+                    assert_eq!(req, continued);
+                    write_framed(&mut stream, &refused_receipt);
                 }
-                (30, "review") => {
-                    assert_eq!(
-                        req,
-                        json!({"op":"review","thread":"t-01a2b3c4d5e6","turn":1,"key":"check-a",
-                        "instance":"work","model":"work/one","effort":"high","brief":"Check the test."})
-                    );
+                (30, "delegate") => {
+                    assert_eq!(req, request);
                     write_framed(&mut stream, &receipt);
                 }
                 (29, "tasks") => {
                     assert_eq!(req, json!({"op":"tasks","thread":"t-01a2b3c4d5e6"}));
                     write_framed(&mut stream, &reply_tasks);
                 }
-                (28, "review-targets") => {
-                    assert_eq!(req, json!({"op":"review-targets","thread":"t-01a2b3c4d5e6"}));
+                (28, "delegate-targets") => {
+                    assert_eq!(req, json!({"op":"delegate-targets","thread":"t-01a2b3c4d5e6"}));
                     write_framed(&mut stream, &reply_targets);
-                }
-                (40, "work") => {
-                    assert_eq!(req, work_request);
-                    write_framed(&mut stream, &work_receipt);
-                }
-                (37, "desktop") => {
-                    assert_eq!(req, desktop_request);
-                    write_framed(&mut stream, &desktop_receipt);
                 }
                 (36, "tasks") => {
                     assert_eq!(req, json!({"op":"tasks","thread":recovery["thread"]}));
@@ -1857,7 +1854,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert!(resumed.out.contains("Here are the files."), "{resumed:?}");
     assert!(resumed.out.contains("They pass."), "{resumed:?}");
     assert!(
-        resumed.out.contains("[Review results for turn 40]\nBoth checks agree."),
+        resumed.out.contains("[Results for turn 40]\nBoth checks agree."),
         "{resumed:?}"
     );
     assert!(!resumed.out.contains("Untrusted excerpt"), "{resumed:?}");
@@ -2032,21 +2029,24 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{behind:?}"
     );
     assert!(!behind.err.contains("went away"), "{behind:?}");
-    let targets = lab.run(&["reviewers", "t-01a2b3c4d5e6"], "");
+    let targets = lab.run(&["targets", "t-01a2b3c4d5e6"], "");
     assert_eq!(targets.status, 0, "{targets:?}");
-    for part in [
-        "Full access",
-        "Read only",
-        "work/one",
-        "low, high",
-        "Reviews need Antigravity 1.5.30 or newer.",
-        "2 of 3 places free",
-        "commands-with-scratch",
-        "run offline",
-        "contact its provider",
-    ] {
-        assert!(targets.out.contains(part), "{targets:?}");
-    }
+    assert_eq!(
+        targets.out,
+        "t-01a2b3c4d5e6 · Ask first\n\
+         Delegation · Whenever useful\n\
+         2 of 3 places free\n\
+         work  Work · Ask first · the parent’s access\n  \
+         Can change files and run commands with network access. The harness can contact its provider.\n  \
+         work/one  low, high\n  \
+         To ask for less, use --access files-only or commands-with-scratch\n\
+         example  Example · Files only\n  \
+         Lever can’t match this harness to the parent’s access, so this delegate can only read.\n  \
+         Can read files. Cannot run commands or edit the project. The harness can contact its provider. Free hosted Models only.\n  \
+         opencode/example-free  high\n  \
+         Give it a task with --access files-only\n\
+         other  Other · Read-only delegates need Antigravity 1.5.30 or newer.\n"
+    );
 
     let tasks = lab.run(&["tasks", "t-01a2b3c4d5e6"], "");
     assert_eq!(tasks.status, 0, "{tasks:?}");
@@ -2057,14 +2057,17 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "work/one",
         "high",
         "Commands and scratch space",
+        "Changed worker/jobs.rs and 2 other files.",
+        "Cargo.lock changed while this thread worked. Lever can’t tell who changed it.",
+        "worker/store.rs also edited by “Add a restart test”.",
         "done",
         "t-abcdef012345",
     ] {
         assert!(tasks.out.contains(part), "{tasks:?}");
     }
-    let review = lab.run(
+    let given = lab.run(
         &[
-            "review",
+            "delegate",
             "t-01a2b3c4d5e6",
             "1",
             "--harness",
@@ -2074,22 +2077,26 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
             "--effort",
             "high",
             "--key",
-            "check-a",
-            "Check the test.",
+            "count",
+            "--done-when",
+            "The recovery test passes.",
+            "Save the retry count with the job and add a test.",
         ],
         "",
     );
-    assert_eq!(review.status, 0, "{review:?}");
-    assert!(review.err.contains("--key check-a"), "{review:?}");
-    for word in ["group-a", "task-a", "turn 1", "t-abcdef012345"] {
-        assert!(review.out.contains(word), "{review:?}");
-    }
-    assert!(!review.out.contains("Check the test."));
-    let research = lab.run(
+    assert_eq!(given.status, 0, "{given:?}");
+    assert_eq!(given.err, "To retry this task, use --key count\n", "{given:?}");
+    assert_eq!(
+        given.out,
+        "t-01a2b3c4d5e6 · turn 1 · group-a · task-a · Read-only commands\n\
+         src/jobs.rs may also be changed by “Restart [2J”.\n\
+         Open the task with crowbar-agent --resume t-abcdef012345\n"
+    );
+    let refused = lab.run(
         &[
-            "research",
+            "delegate",
             "t-01a2b3c4d5e6",
-            "1",
+            "2",
             "--harness",
             "work",
             "--model",
@@ -2097,24 +2104,32 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
             "--effort",
             "high",
             "--key",
-            "fruit",
-            "--context",
-            "The sample contains twelve pears.",
-            "What was counted?",
+            "restart",
+            "--child",
+            "t-abcdef012345",
+            "Also check the count after a restart.",
         ],
         "",
     );
-    assert_eq!(research.status, 0, "{research:?}");
-    assert!(research.err.contains("--key fruit"), "{research:?}");
+    assert_eq!((refused.status, refused.out.as_str()), (1, ""), "{refused:?}");
+    assert!(refused.err.contains("--key restart"), "{refused:?}");
     assert!(
-        research
-            .out
-            .contains("Open the research task with crowbar-agent --resume t-abcdef012346")
+        refused
+            .err
+            .contains("task-b\nThat effort is unavailable for this task."),
+        "{refused:?}"
     );
-    assert!(!research.out.contains("pears") && !research.out.contains("counted"));
     let independent = lab.run(&["promote", "t-abcdef012345"], "yes\n");
     assert_eq!(independent.status, 0, "{independent:?}");
-    assert!(independent.err.contains("task-a"), "{independent:?}");
+    assert!(
+        independent
+            .err
+            .contains("task-a from t-01a2b3c4d5e6 · turn 1 · group-a · Ask first\nThis thread will keep the access")
+            && independent
+                .err
+                .contains("In that case it asks first, and a Codex thread only reads"),
+        "{independent:?}"
+    );
     assert!(
         independent.out.contains("t-abcdef012345 is independent"),
         "{independent:?}"
@@ -2141,34 +2156,6 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let returned = lab.run(&["recover", "t-01a2b3c4d5e6", "--return", "group-a"], "");
     assert_eq!(returned.status, 0, "{returned:?}");
     assert!(returned.out.contains("Report requested."), "{returned:?}");
-    let desktop = lab.run(
-        &[
-            "desktop",
-            "t-01a2b3c4d5e6",
-            "1",
-            "--harness",
-            "work",
-            "--model",
-            "work/one",
-            "--effort",
-            "high",
-            "--key",
-            "sum",
-            "--done-when",
-            "Report the result shown in Calculator.",
-            "Open Calculator and check 12 + 30.",
-        ],
-        "",
-    );
-    assert_eq!(desktop.status, 0, "{desktop:?}");
-    assert!(desktop.err.contains("--key sum"), "{desktop:?}");
-    assert!(
-        desktop
-            .out
-            .contains("Open the desktop task with crowbar-agent --resume t-abcdef012347"),
-        "{desktop:?}"
-    );
-    assert!(!desktop.out.contains("Calculator"), "{desktop:?}");
     let switched = lab.run(&["--resume", "t-01a2b3c4d5e6", "--switch", "fast=on"], "");
     assert_eq!(
         (switched.status, switched.err.as_str()),
@@ -2180,31 +2167,6 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         (offered.status, offered.out.as_str()),
         (0, "fast  Fast  Uses more credits.\n"),
         "{offered:?}"
-    );
-    let work = lab.run(
-        &[
-            "work",
-            "t-01a2b3c4d5e6",
-            "1",
-            "--harness",
-            "work",
-            "--model",
-            "work/one",
-            "--effort",
-            "high",
-            "--key",
-            "count",
-            "--done-when",
-            "The recovery test passes.",
-            "Save the retry count with the job and add a test.",
-        ],
-        "",
-    );
-    assert_eq!(work.status, 0, "{work:?}");
-    assert!(
-        work.out
-            .contains("Open the work task with crowbar-agent --resume t-abcdef012348"),
-        "{work:?}"
     );
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
@@ -2237,15 +2199,15 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
         )
         .unwrap();
         tx.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,error,created_at,ended_at)
-             VALUES (?1,?2,1,'second','two','/tmp','read-only+never','refused','Unavailable',2,2)",
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,error,created_at,ended_at)
+             VALUES (?1,?2,1,'second','two','/tmp','read-only+never','commands','refused','Unavailable',2,2)",
             [format!("task-{i:02}"), format!("group-{i:02}")],
         )
         .unwrap();
     }
     tx.execute_batch(
-        "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-         VALUES ('first-task','group-03',0,'first','one','high','/tmp','read-only+never','done',2,3,'child',1);"
+        "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('first-task','group-03',0,'first','one','high','/tmp','read-only+never','commands','done',2,3,'child',1);"
     ).unwrap();
     tx.execute(
         "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
@@ -2273,13 +2235,16 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
     assert!(!history.err.contains("Private") && !history.out.contains("Private"));
     let child = lab.run(&["--resume", "child"], "");
     assert!(
-        child
-            .err
-            .contains(&format!("first-task from {parent} · turn 1 · group-03")),
+        child.err.contains(&format!(
+            "first-task from {parent} · turn 1 · group-03 · Read-only commands"
+        )),
         "{child:?}"
     );
     let origin = tasks("child");
-    assert_eq!(origin.out, format!("first-task from {parent} · turn 1 · group-03\n"));
+    assert_eq!(
+        origin.out,
+        format!("first-task from {parent} · turn 1 · group-03 · Read-only commands\n")
+    );
     db.execute_batch(
         "UPDATE tasks SET state='failed' WHERE id='first-task';
          UPDATE turns SET state='failed',error='Private diagnostic' WHERE thread_id='child' AND turn_number=1;",
@@ -2329,16 +2294,16 @@ fn terminal_efforts_use_the_same_folder_as_models_and_reuse_the_offer() {
 }
 
 #[test]
-fn reviewers_include_project_models_without_a_global_sign_in() {
-    check_reviewers(false);
+fn targets_include_project_models_without_a_global_sign_in() {
+    check_targets(false);
 }
 
 #[test]
-fn reviewers_include_free_hosted_models_without_a_global_sign_in() {
-    check_reviewers(true);
+fn targets_include_free_hosted_models_without_a_global_sign_in() {
+    check_targets(true);
 }
 
-fn check_reviewers(free: bool) {
+fn check_targets(free: bool) {
     let lab = Lab::with_script(json!({
         "modes":true, "no_models_when_free_disabled":free,
         "models":[{"id":"work/one","name":"One","efforts":["low","high"]}],
@@ -2352,22 +2317,19 @@ fn check_reviewers(free: bool) {
     assert_eq!(lab.run(&["models"], "").status, 0);
     assert_eq!(lab.run(&["efforts", "work/one"], "").status, 0);
     let before = lab.rpc_messages();
-    let result = lab.run(&["reviewers", &thread, "--harness", "opencode"], "");
+    let result = lab.run(&["targets", &thread, "--harness", "opencode"], "");
     assert_eq!(result.status, 0, "{result:?}");
     for part in [
-        "Full access",
-        "Read only",
-        "opencode",
-        "work/one",
-        "Delegation · Whenever useful",
-        "Reviews need OpenCode 2.4.5",
-        "low, high",
+        " · Full access\nDelegation · Whenever useful\n3 of 3 places free\n",
+        "opencode  Stub · Full access · the parent’s access\n",
+        "\n  work/one  low, high, default\n",
     ] {
-        assert!(result.out.contains(part), "{result:?}");
+        assert!(result.out.contains(part), "{part} {result:?}");
     }
+    assert!(!result.out.contains("--access"), "{result:?}");
     let unavailable = lab.run(
         &[
-            "review",
+            "delegate",
             &thread,
             "1",
             "--harness",
@@ -2376,19 +2338,21 @@ fn check_reviewers(free: bool) {
             "work/one",
             "--effort",
             "high",
+            "--access",
+            "files-only",
             "Check the test.",
         ],
         "",
     );
     assert_eq!(unavailable.status, 1, "{unavailable:?}");
     assert!(
-        unavailable.err.contains("--key ") && unavailable.err.contains("Reviews need OpenCode 2.4.5"),
+        unavailable.err.contains("--key ") && unavailable.err.contains("Read-only delegates need OpenCode 2.4.5"),
         "{unavailable:?}"
     );
     assert_eq!(only_thread(&lab), thread);
     assert_eq!(lab.rpc_messages(), before);
-    assert_eq!(lab.run(&["reviewers"], "").status, 2);
-    assert_eq!(lab.run(&["reviewers", &thread, "--harness", "absent"], "").status, 1);
+    assert_eq!(lab.run(&["targets"], "").status, 2);
+    assert_eq!(lab.run(&["targets", &thread, "--harness", "absent"], "").status, 1);
 }
 
 #[test]

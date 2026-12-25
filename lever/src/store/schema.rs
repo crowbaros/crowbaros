@@ -80,23 +80,30 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
-         CREATE TEMP TABLE work_to_check (id TEXT PRIMARY KEY) WITHOUT ROWID;
-         INSERT INTO work_to_check SELECT DISTINCT parent_thread FROM main.task_groups WHERE kind='work';
-         CREATE TEMP TRIGGER work_parent AFTER UPDATE OF mode,cwd,archived,planning_session,harness_instance,session_instance,pre_move_mode
+         CREATE TEMP TABLE delegates_to_check (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE changed_children (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         INSERT INTO delegates_to_check SELECT DISTINCT g.parent_thread
+             FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id WHERE t.limited_to='parent';
+         CREATE TEMP TRIGGER delegate_parent AFTER UPDATE OF mode,cwd,archived,planning_session,harness_instance,session_instance,pre_move_mode
          ON main.threads
-         WHEN EXISTS (SELECT 1 FROM main.task_groups WHERE parent_thread=NEW.id AND kind='work')
+         WHEN EXISTS (SELECT 1 FROM main.task_groups WHERE parent_thread=NEW.id)
          BEGIN
-             INSERT OR IGNORE INTO work_to_check VALUES (NEW.id);
+             INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
-         CREATE TEMP TRIGGER work_restored AFTER UPDATE OF archived ON main.threads
+         CREATE TEMP TRIGGER child_mode AFTER UPDATE OF mode ON main.threads
+         WHEN NEW.mode IS NOT OLD.mode AND EXISTS (SELECT 1 FROM main.tasks WHERE child_thread=NEW.id)
+         BEGIN
+             INSERT OR IGNORE INTO changed_children VALUES (NEW.id);
+         END;
+         CREATE TEMP TRIGGER delegate_restored AFTER UPDATE OF archived ON main.threads
          WHEN OLD.archived AND NOT NEW.archived
          BEGIN
-             INSERT OR IGNORE INTO work_to_check VALUES (NEW.id);
+             INSERT OR IGNORE INTO delegates_to_check VALUES (NEW.id);
          END;
          CREATE TEMP VIEW undispatched_attempts AS
-         SELECT c.thread_id,c.turn_number,c.mode,c.origin,c.review_admission,c.state FROM main.turns c
-         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research','desktop','work')
-           AND c.review_admission IS NOT NULL AND c.review_source IS NULL
+         SELECT c.thread_id,c.turn_number,c.mode,c.assignment_start,c.state FROM main.turns c
+         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin='assignment'
+           AND c.assignment_start IS NOT NULL AND c.started_from IS NULL
            AND c.answer='' AND c.continuation_ref IS NULL
            AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
            AND NOT EXISTS (SELECT 1 FROM thoughts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
@@ -105,22 +112,22 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM compactions a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
            AND NOT EXISTS (SELECT 1 FROM steers a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number);
          CREATE TEMP VIEW unsent_assignments AS
-         SELECT thread_id,turn_number,mode,origin FROM undispatched_attempts
-         WHERE state='interrupted' AND review_admission IN ('initial','resume');
+         SELECT thread_id,turn_number,mode FROM undispatched_attempts
+         WHERE state='interrupted' AND assignment_start IN ('initial','resume');
          CREATE TEMP VIEW undispatched_repeats AS
          SELECT t.id AS task FROM main.tasks t JOIN undispatched_attempts c
            ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-         WHERE c.review_admission='send-again' AND (c.state=t.state OR t.state='stopped');
+         WHERE c.assignment_start='send-again' AND (c.state=t.state OR t.state='stopped');
          CREATE TEMP VIEW task_dispatch AS
          SELECT t.id AS task, CASE
            WHEN t.child_thread IS NULL AND t.deleted_prompt_may_have_been_sent IS NOT NULL
            THEN t.deleted_prompt_may_have_been_sent
            WHEN t.state='interrupted' THEN NOT EXISTS (
              SELECT 1 FROM unsent_assignments c WHERE c.thread_id=t.child_thread
-               AND c.turn_number=t.child_turn AND c.origin=g.kind AND c.mode=t.access)
+               AND c.turn_number=t.child_turn AND (t.limited_to='parent' OR c.mode=t.access))
            WHEN EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id) THEN 1
          END AS prompt_may_have_been_sent
-         FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id
+         FROM main.tasks t
          WHERE t.state IN ('interrupted','failed','stopped');
          CREATE TEMP VIEW task_arrivals AS
          SELECT a.task,a.arrival,a.turn,a.only_read,EXISTS (
@@ -209,8 +216,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;
-         CREATE TEMP TRIGGER research_activity AFTER UPDATE OF delivery ON main.task_groups
-         WHEN OLD.kind='research' AND OLD.delivery='collecting' AND NEW.delivery<>'collecting'
+         CREATE TEMP TRIGGER parent_activity AFTER UPDATE OF delivery ON main.task_groups
+         WHEN OLD.delivery='collecting' AND NEW.delivery<>'collecting'
          BEGIN
              INSERT OR IGNORE INTO changed_threads
              SELECT child_thread FROM tasks WHERE group_id=OLD.id AND child_thread IS NOT NULL;
@@ -307,6 +314,7 @@ CREATE TABLE threads (
     pre_move_model TEXT,
     pre_move_mode TEXT,
     pre_move_effort TEXT,
+    pre_move_named INTEGER NOT NULL DEFAULT 0,
     pending_mode_tightened INTEGER NOT NULL DEFAULT 0,
     title_by TEXT,
     unread INTEGER NOT NULL DEFAULT 0,
@@ -318,7 +326,6 @@ CREATE TABLE threads (
     access_instance TEXT,
     access_session_id TEXT,
     waits_stopped INTEGER NOT NULL DEFAULT 0,
-    review_tools TEXT,
     pending_task_move INTEGER NOT NULL DEFAULT 0,
     project_archive TEXT,
     finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1)),
@@ -326,6 +333,9 @@ CREATE TABLE threads (
     moved_from_cwd TEXT,
     moved_from_folder BLOB,
     planning_session TEXT,
+    mode_named INTEGER NOT NULL DEFAULT 0,
+    baseline TEXT,
+    baseline_instance TEXT,
     project_id TEXT REFERENCES projects(id),
     project_choices TEXT,
     project_state TEXT NOT NULL DEFAULT 'pending' CHECK(project_state IN ('pending','opening','matched','chosen','unavailable'))
@@ -395,11 +405,12 @@ CREATE TABLE turns (
     images TEXT,
     documents TEXT,
     delegate TEXT,
-    review_admission TEXT CHECK(review_admission IN ('initial','resume','send-again')),
-    review_source TEXT,
+    assignment_start TEXT CHECK(assignment_start IN ('initial','resume','send-again')),
+    started_from TEXT,
     done_when TEXT,
     stop_when TEXT,
     failure TEXT,
+    error_is_ours INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 0,
     from_person INTEGER NOT NULL DEFAULT 0,
     sent_by INTEGER,
@@ -533,7 +544,8 @@ CREATE TABLE queued (
     images TEXT,
     documents TEXT,
     delegate TEXT,
-    sent_by INTEGER
+    sent_by INTEGER,
+    mode TEXT
 );
 CREATE INDEX queued_by_turn ON queued(thread_id, turn_number);
 CREATE INDEX waiting_messages ON queued(thread_id, turn_number) WHERE state = 'queued';
@@ -589,7 +601,6 @@ CREATE TABLE task_groups (
     purpose TEXT,
     folder_id TEXT,
     stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped=0 OR (stopped=1 AND delivery='suppressed')),
-    kind TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research','desktop','work')),
     report TEXT NOT NULL DEFAULT 'group',
     on_hold INTEGER NOT NULL DEFAULT 0,
     heard_turn INTEGER,
@@ -634,6 +645,7 @@ CREATE TABLE tasks (
     effort TEXT,
     cwd TEXT NOT NULL,
     access TEXT NOT NULL,
+    limited_to TEXT NOT NULL CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch')),
     state TEXT NOT NULL CHECK (state IN ('starting','working','done','failed','stopped','interrupted','refused')),
     created_at INTEGER NOT NULL,
     ended_at INTEGER,
@@ -646,6 +658,7 @@ CREATE TABLE tasks (
     seq INTEGER,
     stop_queue_through INTEGER,
     chosen TEXT,
+    why TEXT,
     files TEXT,
     progress_turn INTEGER,
     starts INTEGER NOT NULL DEFAULT 1,
@@ -666,6 +679,7 @@ CREATE TABLE tasks (
 );
 CREATE INDEX active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
 CREATE INDEX task_child_history ON tasks(child_thread);
+CREATE INDEX tasks_with_parent_access ON tasks(group_id) WHERE limited_to='parent';
 CREATE UNIQUE INDEX active_child ON tasks(child_thread) WHERE ended_at IS NULL;
 CREATE TABLE promotions (
     child_thread TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -673,12 +687,12 @@ CREATE TABLE promotions (
     parent_turn INTEGER NOT NULL,
     group_id TEXT NOT NULL,
     task_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
     instance TEXT NOT NULL,
     model TEXT NOT NULL,
     effort TEXT NOT NULL,
     cwd TEXT NOT NULL,
     access TEXT NOT NULL,
+    limited_to TEXT NOT NULL CHECK (limited_to IN ('parent','files-only','commands','commands-with-scratch')),
     child_turn INTEGER,
     folder_id TEXT,
     discussion_profile INTEGER NOT NULL DEFAULT 0
@@ -749,7 +763,8 @@ CREATE TABLE turn_changes (
     file_count INTEGER NOT NULL DEFAULT 0,
     incomplete INTEGER NOT NULL DEFAULT 1,
     files TEXT,
-    base TEXT
+    base TEXT,
+    compared_at INTEGER
 );
 CREATE TABLE turn_diffs (
     turn_id INTEGER NOT NULL REFERENCES turn_changes(turn_id) ON DELETE CASCADE,
@@ -760,9 +775,10 @@ CREATE TABLE turn_diffs (
 CREATE TABLE turn_edits (
     turn_id INTEGER NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
     path TEXT NOT NULL,
-    edited_at INTEGER NOT NULL,
     newest_turn INTEGER NOT NULL,
-    PRIMARY KEY(turn_id,path)
+    first_edited_at INTEGER NOT NULL,
+    edited_at INTEGER NOT NULL,
+    PRIMARY KEY(turn_id,path,newest_turn)
 ) WITHOUT ROWID;
 CREATE TABLE work_overlaps (
     task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -779,8 +795,7 @@ CREATE TABLE thread_launches (
     folder_identity TEXT NOT NULL,
     folder_fingerprint BLOB NOT NULL,
     configured_access INTEGER NOT NULL,
-    receipt TEXT NOT NULL,
-    project_baseline TEXT
+    receipt TEXT NOT NULL
 );
 CREATE TABLE launch_requests (
     caller TEXT NOT NULL,

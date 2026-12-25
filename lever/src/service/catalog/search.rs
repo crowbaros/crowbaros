@@ -14,7 +14,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 const MAX_INSTANCES: usize = 8;
-const TIMEOUT: Duration = Duration::from_secs(24);
+pub(super) const TIMEOUT: Duration = Duration::from_secs(24);
 const FAILED: &str = "Lever could not search the harnesses. Try again shortly.";
 
 #[derive(Deserialize)]

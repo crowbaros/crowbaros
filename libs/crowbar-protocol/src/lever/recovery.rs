@@ -1,4 +1,4 @@
-use super::{RecoveryState, TaskKind, TaskState, TaskSummary};
+use super::{RecoveryState, TaskState, TaskSummary};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,8 +59,6 @@ impl RecoveryAction {
                 t.group_stopped
                     || t.group != first.group
                     || t.turn != first.turn
-                    || t.kind != first.kind
-                    || matches!(t.kind, TaskKind::Other(_))
                     || matches!(t.state, TaskState::Other(_))
                     || t.recovery.is_none_or(|r| r.revision != revision)
             })
@@ -103,7 +101,7 @@ pub const REPEAT_WARNING: &str = "The Model may already have received this assig
 #[cfg(kani)]
 mod proofs {
     use super::*;
-    use crate::lever::{TaskChild, TaskRecovery, TaskReport};
+    use crate::lever::{DelegateAccess, TaskChild, TaskRecovery, TaskReport};
 
     /// A batch can select only an unsent interruption. Uncertain work requires
     /// Send again for that task. Stopped groups, pending returns, independent,
@@ -147,8 +145,11 @@ mod proofs {
             && !return_pending
             && matches!(state, TaskState::Interrupted);
         let task = TaskSummary {
+            access: DelegateAccess::Commands,
+            mode: String::new(),
+            why: None,
+            changes: None,
             discussion: None,
-            tools: None,
             group_stopped,
             return_pending,
             report: TaskReport::Group,
@@ -156,7 +157,6 @@ mod proofs {
             retry: None,
             waiting: false,
             independent,
-            kind: TaskKind::Review,
             id: "a".into(),
             group: String::new(),
             group_purpose: None,

@@ -158,7 +158,6 @@ impl Service {
     /// Drains queued events on Lever's persistent Fulcrum Wayland connection
     /// and resolves any in-turn waits woken by desktop window events.
     pub fn frames_on_fulcrum_wayland_readable(&mut self) -> channel::Effects {
-        self.cancel_expired_desktop_work();
         self.fulcrum_wayland_readable()
     }
 
@@ -176,9 +175,7 @@ impl Service {
     /// Re-reads Lever's settings file when `inotify` reports a change and
     /// applies any changes without stopping active turns.
     pub fn frames_on_settings_changed(&mut self, log: &mut Log) -> channel::Effects {
-        let effects = self.settings_changed(log);
-        self.cancel_expired_desktop_work();
-        effects
+        self.settings_changed(log)
     }
 
     /// Collects completed background probe results and broadcasts the
@@ -189,14 +186,12 @@ impl Service {
 
     /// Drains completed off-loop captures and finishes what waited on them.
     pub fn frames_on_capture_ready(&mut self, log: &mut Log) -> channel::Effects {
-        self.cancel_expired_desktop_work();
         self.capture_ready(log)
     }
 
     /// Called by Lever's main poll loop whenever any wait descriptor becomes
     /// readable.
     pub fn frames_on_wait_fds_ready(&mut self) -> channel::Effects {
-        self.cancel_expired_desktop_work();
         self.wait_fds_ready()
     }
 }

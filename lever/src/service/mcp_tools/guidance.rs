@@ -7,11 +7,10 @@ use crowbar_protocol::lever::{ErrorCode, GuidanceTarget, HarnessInstanceConfig, 
 use serde_json::Value;
 use std::path::PathBuf;
 
-const FOLLOWS_BRIEF: &str = "Reviews and other delegated work follow their brief.";
+const FOLLOWS_BRIEF: &str = "Delegated work follows its brief.";
 const READ_ONLY_SIDE: &str =
     "A read-only Side keeps what it started with. Choose a mode for it to give it your instructions.";
 const READ_ONLY: &str = "A read-only session gets no skills and none of the other Crowbar tools.";
-const DESKTOP: &str = "A desktop task gets no skills and only the tools for its own windows.";
 
 impl Service {
     pub(in crate::service) fn handle_guidance(&mut self, peer: u64, target: GuidanceTarget) -> RequestOutcome {
@@ -119,10 +118,9 @@ impl Service {
                 .collect::<Vec<_>>()
         };
         if let Some(tools) = self.assignment_tools(thread) {
-            let desktop = matches!(self.recorded().read_only_thread(thread), Ok(Some((link, _))) if link.desktop);
             return ThreadCapabilities {
                 tools: named(&tools),
-                unavailable: vec![if desktop { DESKTOP } else { READ_ONLY }.into()],
+                unavailable: vec![READ_ONLY.into()],
                 ..Default::default()
             };
         }
@@ -137,7 +135,7 @@ impl Service {
         }
         let mut tools = named(mcp::tool_definitions().as_array().map_or(&[], Vec::as_slice));
         tools.extend(named(&self.thread_tools(thread, limit)));
-        if self.began_as_work(thread) {
+        if self.began_as_delegate(thread) {
             tools.retain(|tool| !mcp::delegates(tool) && !mcp::reaches_past_the_child(tool));
         }
         if self.actions.tools().is_empty() {

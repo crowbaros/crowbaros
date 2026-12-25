@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::projects::{control_bounds, deliver, has};
-use super::{click_drawer_control, connected, review_drawer};
+use super::{child_drawer, click_drawer_control, connected};
 use crate::agent::transport::CommandSender;
 use crate::agent::types::{AgentCommand, NotesCommand};
 use crate::drawer::selection::{SelectionPoint, ThreadSelection};
@@ -57,7 +57,7 @@ impl<'a> Drawer<'a> {
         cx.update(crowbar_ui::bind_text_input_keys);
         cx.update(crate::composer::bind);
         cx.update(crate::ui::bind_keys);
-        let model = review_drawer(cx);
+        let model = child_drawer(cx);
         let (tx, commands) = CommandSender::capture_commands();
         model.update(cx, |m, _| m.agent_tx = Some(tx));
         let (view, win) =
@@ -903,13 +903,13 @@ fn a_note_a_child_suggests_is_reached_and_kept_from_its_parent(cx: &mut TestAppC
         {"thread":"t-1","title":"Choose a format","project":"book","turns":1},
         {"thread":"t-2","title":"Fix the count","project":"book","turns":1,"working":true,"waiting":true,
          "pending":[{"link":link,"title":"Keep this note?"}],
-         "parent":{"thread":"t-1","turn":1,"group":"group-a","task":"task-a","kind":"work"}}]});
+         "parent":{"thread":"t-1","turn":1,"group":"group-a","task":"task-a","access":"parent"}}]});
     deliver(&drawer.view, drawer.win, threads);
     drawer.frame();
     assert!(drawer.sees(Role::Button, "Waiting for you · Fix the count"));
     click_drawer_control(&drawer.view, drawer.win, "review-waiting:task-a");
     let opened = json!({"reply":"resumed","thread":"t-2","working":true,"project":"book",
-        "parent":{"thread":"t-1","turn":1,"group":"group-a","task":"task-a","kind":"work"},
+        "parent":{"thread":"t-1","turn":1,"group":"group-a","task":"task-a","access":"parent"},
         "turns":[{"turn":1,"state":"working","message":"Fix the count.","answer":"","requests":[suggestion("Print on A4.")]}]});
     deliver(&drawer.view, drawer.win, opened);
     drawer.frame();

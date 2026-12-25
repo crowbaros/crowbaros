@@ -230,8 +230,8 @@ impl Asks {
         if state.beside_a_parent() && !has_quotes {
             return "Ask in Side".to_owned();
         }
-        if state.task_parent().is_some_and(|task| task.kind.is_review()) && !has_quotes {
-            return "Message this reviewer".to_owned();
+        if state.task_parent().is_some() && !has_quotes {
+            return "Message this thread".to_owned();
         }
         if self.question_prompt(state).is_some() {
             "Write a follow-up".into()

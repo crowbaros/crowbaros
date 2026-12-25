@@ -49,10 +49,9 @@ def run(session):
         side.fixture_file(stub, 'with-forks')
         drafts.open_drawer(session)
         parent = group_stop.open_parent(stub, 'Review the chapter')
-        target = dict(instance='fixture', model='fixture', effort='high')
-        assignments = [dict(target, brief='Check the draft.', purpose='Draft'),
-                       dict(target, brief='Count the examples.', purpose='Examples')]
-        request = dict(key='draft', purpose='Review the draft', report='group', research=dict(collaborate=True),
+        assignments = [dict(side.TARGET, brief='Check the draft.', purpose='Draft'),
+                       dict(side.TARGET, brief='Count the examples.', purpose='Examples')]
+        request = dict(key='draft', purpose='Review the draft', report='group', messages=True,
                        assignments=assignments)
         side.fixture_file(stub, 'discussion', json.dumps(request))
         side.send(stub, 'Discuss the draft', parent)

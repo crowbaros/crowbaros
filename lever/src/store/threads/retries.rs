@@ -39,7 +39,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>, active: bool) -> rusqlite::Result
     }))
 }
 
-const NEVER_SENT: &str = "c.state='working' AND c.review_admission='initial' AND c.review_source IS NULL
+const NEVER_SENT: &str = "c.state='working' AND c.assignment_start='initial' AND c.started_from IS NULL
     AND c.answer='' AND c.continuation_ref IS NULL
     AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
     AND NOT EXISTS (SELECT 1 FROM thoughts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)

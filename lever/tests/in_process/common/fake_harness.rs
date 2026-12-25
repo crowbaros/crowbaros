@@ -105,7 +105,7 @@ pub(crate) enum RecordedCall {
 #[derive(Default)]
 struct Inner {
     processes: HashMap<String, crowbar_lever::channel::PeerProcess>,
-    review_process_cwds: HashMap<String, std::path::PathBuf>,
+    session_process_cwds: HashMap<String, std::path::PathBuf>,
     capabilities: HarnessCapabilities,
     decline_steer: bool,
     background_work: bool,
@@ -143,6 +143,7 @@ struct Inner {
     exited_threads: HashSet<String>,
     closed_inputs: HashSet<String>,
     deferred_reads: HashSet<String>,
+    models_go_to_the_asker: bool,
     wayland_displays: Vec<(Option<String>, Option<std::path::PathBuf>)>,
     launch_options: Vec<(String, HarnessLaunchOptions)>,
     spawns: usize,
@@ -270,11 +271,11 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().processes.insert(thread.into(), process);
     }
 
-    pub(crate) fn set_review_process_cwd(&self, thread: &str, cwd: std::path::PathBuf) {
+    pub(crate) fn set_session_process_cwd(&self, thread: &str, cwd: std::path::PathBuf) {
         self.inner
             .lock()
             .unwrap()
-            .review_process_cwds
+            .session_process_cwds
             .insert(thread.into(), cwd);
     }
 
@@ -389,6 +390,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn spawns(&self) -> usize {
         self.inner.lock().unwrap().spawns
+    }
+
+    pub(crate) fn send_models_to_the_asker(&self) {
+        self.inner.lock().unwrap().models_go_to_the_asker = true;
     }
 
     pub(crate) fn defer_next_read(&self, thread_id: &str) {
@@ -595,13 +600,13 @@ impl Harness for FakeHarness {
         self.handle.inner.lock().unwrap().confirm_bridge.then_some(true)
     }
 
-    fn review_process_cwd(&self) -> Option<std::path::PathBuf> {
+    fn session_process_cwd(&self) -> Option<std::path::PathBuf> {
         let owner = self.owner.as_deref()?;
         self.handle
             .inner
             .lock()
             .unwrap()
-            .review_process_cwds
+            .session_process_cwds
             .get(owner)
             .cloned()
     }
@@ -657,7 +662,8 @@ impl Harness for FakeHarness {
             }
             let mut kept = VecDeque::new();
             while let Some(ev) = g.events.pop_front() {
-                if self.event_belongs_to_self(&ev) {
+                let for_the_asker = g.models_go_to_the_asker && matches!(ev, HarnessEvent::ModelsProbed { .. });
+                if self.event_belongs_to_self(&ev) && (!for_the_asker || self.probing_models) {
                     match &ev {
                         HarnessEvent::Initialized => self.initialized = true,
                         HarnessEvent::ModelsProbed { .. } => self.probing_models = false,

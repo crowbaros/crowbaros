@@ -385,8 +385,8 @@ fn only_threads_that_may_read_the_project_find_notes_and_only_the_persons_own_tu
         } else {
             (
                 "promotions",
-                "child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access",
-                "'p',1,'g','k','review','i','m','e','/w','read-only'",
+                "child_thread,parent_thread,parent_turn,group_id,task_id,instance,model,effort,cwd,access,limited_to",
+                "'p',1,'g','k','i','m','e','/w','read-only','files-only'",
             )
         };
         h.change(&format!(

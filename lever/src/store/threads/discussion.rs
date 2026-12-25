@@ -1,10 +1,11 @@
-use super::{DiscussionPage, DiscussionScope, NewTaskMessage, PostResult, ReviewFolder, Store};
+use super::{CheckedFolder, DiscussionPage, DiscussionScope, DiscussionSeat, NewTaskMessage, PostResult, Store};
 use crowbar_protocol::lever::{TaskChild, TaskDiscussion, TaskMessage, TaskMessageKind, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 
 const MESSAGE_LIMIT: i64 = 12;
 const REPLY_LIMIT: i64 = 4;
 const HISTORY_BYTES: usize = 16 * 1024;
+const OPEN: &str = "g.delivery IN ('collecting','held') AND NOT g.stopped";
 const VISIBLE: &str = "(?2=?3 OR m.sender=?3 OR m.recipient IS NULL OR m.recipient=?3)";
 
 fn failed(e: rusqlite::Error) -> String {
@@ -12,12 +13,32 @@ fn failed(e: rusqlite::Error) -> String {
 }
 
 impl Store {
+    pub(crate) fn discussion_seat(&self, member: &TaskChild) -> Result<Option<DiscussionSeat>, String> {
+        self.conn
+            .query_row(
+                "SELECT g.parent_thread,g.id,EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)
+                 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
+                   AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=t.child_thread)",
+                params![member.thread, member.turn as i64],
+                |row| {
+                    Ok(DiscussionSeat {
+                        parent: row.get(0)?,
+                        group: row.get(1)?,
+                        exchanges: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(failed)
+    }
+
     pub(crate) fn waiting_for_message(&self, scope: &DiscussionScope, after: u64) -> bool {
         self.conn
             .prepare_cached(&format!(
                 "SELECT EXISTS (
                SELECT 1 FROM task_discussions d JOIN task_groups g ON g.id=d.group_id
-               WHERE g.id=?1 AND g.parent_thread=?2 AND g.delivery='collecting' AND NOT g.stopped AND NOT d.limited
+               WHERE g.id=?1 AND g.parent_thread=?2 AND {OPEN} AND NOT d.limited
                AND EXISTS (SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.ended_at IS NULL AND t.stop_scope IS NULL
                  AND (?2=?3 OR t.child_thread=?3) AND t.child_thread NOT IN (SELECT child_thread FROM promotions))
                AND NOT EXISTS (SELECT 1 FROM task_messages m WHERE m.group_id=g.id AND m.number>?4 AND {VISIBLE}))"
@@ -34,17 +55,19 @@ impl Store {
     pub(crate) fn discussion(
         &self,
         scope: &DiscussionScope,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
     ) -> Result<Option<DiscussionPage>, String> {
         let Some((open, limited)) = self
             .conn
             .query_row(
-                "SELECT g.delivery='collecting' AND NOT g.stopped AND NOT p.waits_stopped,d.limited
+                &format!(
+                    "SELECT {OPEN} AND NOT p.waits_stopped,d.limited
              FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
              JOIN threads p ON p.id=g.parent_thread
-             WHERE g.id=?1 AND g.kind='research' AND g.parent_thread=?2 AND same_folder(g.folder_id,?3)
+             WHERE g.id=?1 AND g.parent_thread=?2 AND same_folder(g.folder_id,?3)
                AND NOT p.archived AND p.cwd=?4 AND NOT EXISTS(
-                 SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.cwd<>p.cwd)",
+                 SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.cwd<>p.cwd)"
+                ),
                 params![scope.group, scope.parent, folder.identity, folder.cwd],
                 |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
             )
@@ -59,15 +82,15 @@ impl Store {
                 "SELECT t.child_thread,t.child_turn FROM tasks t JOIN threads c ON c.id=t.child_thread
              JOIN turns a ON a.thread_id=c.id AND a.turn_number=t.child_turn
              WHERE t.group_id=?1 AND t.ended_at IS NULL AND t.stop_scope IS NULL
-               AND NOT c.archived AND NOT c.waits_stopped AND a.state='working' AND a.origin='research'
-               AND c.cwd=t.cwd AND c.mode=t.access AND a.mode=t.access AND t.access=?2 AND c.harness_instance=t.instance
-               AND c.model=t.model AND c.effort=t.effort
+               AND NOT c.archived AND NOT c.waits_stopped AND a.state='working' AND a.origin='assignment'
+               AND c.cwd=t.cwd AND c.harness_instance=t.instance AND c.model=t.model AND c.effort=t.effort
+               AND (t.limited_to='parent' OR t.access=?2 AND c.mode=t.access AND a.mode=t.access)
                AND NOT EXISTS(SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND NOT EXISTS(SELECT 1 FROM tasks later WHERE later.child_thread=c.id AND later.child_turn>t.child_turn)
              ORDER BY t.position",
             )
             .map_err(failed)?
-            .query_map(params![scope.group, crate::harness::REVIEW_ACCESS.id()], |r| {
+            .query_map(params![scope.group, crate::harness::LIMITED_ACCESS.id()], |r| {
                 Ok(TaskChild {
                     thread: r.get(0)?,
                     turn: r.get::<_, i64>(1)? as u64,
@@ -104,7 +127,7 @@ impl Store {
     pub(crate) fn post_message(
         &self,
         scope: &DiscussionScope,
-        folder: &ReviewFolder,
+        folder: &CheckedFolder,
         post: &NewTaskMessage,
     ) -> Result<(PostResult, Option<TaskSummary>), String> {
         self.all_or_none("send a task message", || {
@@ -246,7 +269,7 @@ impl Store {
             .map_err(|e| format!("Could not check the parent’s turn: {e}"))
     }
 
-    pub(crate) fn research_history(&self, parent: &str, before: u64) -> Result<serde_json::Value, String> {
+    pub(crate) fn parent_history(&self, parent: &str, before: u64) -> Result<serde_json::Value, String> {
         let failed = |e| format!("Could not read the earlier turns: {e}");
         let mut query = self
             .conn

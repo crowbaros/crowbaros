@@ -10,7 +10,7 @@
 
 use crate::agent::{self, AgentState, Provider};
 use crowbar_protocol::lever::{
-    CommandKind, HarnessInstanceStatus, ReviewCapabilities, ReviewStatus, ReviewTarget, TurnDelegate,
+    CommandKind, DelegateAccess, DelegateStatus, DelegateTarget, HarnessInstanceStatus, TurnDelegate, full_mode_name,
 };
 
 const WORKING: &str = "The Agent is working on this thread. /stop ends the turn.";
@@ -266,6 +266,7 @@ pub(crate) struct Item {
     pub(crate) current: bool,
     /// Why it cannot be taken now.
     pub(crate) refusal: Option<String>,
+    pub(crate) explanation: Option<String>,
     pub(crate) take: Take,
 }
 
@@ -294,8 +295,8 @@ pub(crate) enum Wants {
     Offer,
     /// A Model's effort levels.
     Efforts(String),
-    /// The folder's available review targets.
-    ReviewTargets,
+    /// Who can take a task from this thread, and the access each would have.
+    DelegateTargets,
 }
 
 impl Menu {
@@ -445,37 +446,37 @@ pub(super) fn menu_for_draft(
     }
 }
 
-fn target_status_refusal(name: &str, target: &ReviewTarget) -> (&'static str, String) {
+fn target_status_refusal(name: &str, target: &DelegateTarget) -> (&'static str, String) {
     let status = target.status;
     match status {
-        ReviewStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
-        ReviewStatus::DelegationOff => (
+        DelegateStatus::Off => ("Switched off", format!("{name} is turned off in Lever Settings.")),
+        DelegateStatus::DelegationOff => (
             "Delegation disabled",
             format!("Delegation to {name} is disabled in Lever Settings."),
         ),
-        ReviewStatus::ProjectRestricted => (
+        DelegateStatus::ProjectRestricted => (
             "Blocked by project",
             format!("This project does not allow delegation to {name}."),
         ),
-        ReviewStatus::IncompatibleAccess => (
+        DelegateStatus::IncompatibleAccess => (
             "Check thread access",
             format!(
                 "Lever can’t verify that {name} can work within this thread’s permissions. Check the mode and folder access."
             ),
         ),
-        ReviewStatus::NoModels => (
+        DelegateStatus::NoModels => (
             "No eligible Models",
             format!("No Models from {name} are available for delegation in this folder."),
         ),
         _ => {
             let short = match status {
-                ReviewStatus::ProjectUnavailable => "Check project folders",
-                ReviewStatus::SettingsError => "Check Lever Settings",
-                ReviewStatus::CatalogUnknown => "Models not checked",
-                ReviewStatus::NoModelSelection => "Cannot list Models",
-                ReviewStatus::UnsupportedVersion => "Check its version",
-                ReviewStatus::UnsupportedSettings => "Check its settings",
-                ReviewStatus::Unverified => "Access unverified",
+                DelegateStatus::ProjectUnavailable => "Check project folders",
+                DelegateStatus::SettingsError => "Check Lever Settings",
+                DelegateStatus::CatalogUnknown => "Models not checked",
+                DelegateStatus::NoModelSelection => "Cannot list Models",
+                DelegateStatus::UnsupportedVersion => "Check its version",
+                DelegateStatus::UnsupportedSettings => "Check its settings",
+                DelegateStatus::Unverified => "Access unverified",
                 _ => status.label(),
             };
             (
@@ -489,6 +490,27 @@ fn target_status_refusal(name: &str, target: &ReviewTarget) -> (&'static str, St
     }
 }
 
+fn delegate_access(target: &DelegateTarget, access: DelegateAccess, state: &AgentState) -> (String, String) {
+    let access = if access.limited() {
+        access.label().to_owned()
+    } else {
+        full_mode_name(target.mode.as_deref().unwrap_or_default())
+    };
+    let allows = target.allows.clone().unwrap_or_default();
+    let Some(why) = &target.why else {
+        return (access, allows);
+    };
+    let short = if state.works_in_copy() {
+        "In a project copy".to_owned()
+    } else {
+        format!(
+            "Can’t match {}",
+            agent::mode_name(state.delegate_parent_mode(), state.modes())
+        )
+    };
+    (format!("{access} · {short}"), format!("{why} {allows}"))
+}
+
 fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     let mut menu = Menu::of(MenuKind::Targets, "Delegates & files");
     let file_entry = vec![(
@@ -499,6 +521,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
             tag: Some("Files".into()),
             current: false,
             refusal: None,
+            explanation: None,
             take: Take::Run(Run::ReferenceFiles {
                 prefix: prefix.to_owned(),
             }),
@@ -512,14 +535,14 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
         menu.note = Some("The Agent is not reachable right now.".into());
         return menu;
     }
-    if let Some(err) = state.review_targets_error() {
+    if let Some(err) = state.delegate_targets_error() {
         menu.items = file_items;
         menu.note = Some(err.to_string());
         return menu;
     }
-    if !state.review_targets_known() {
+    if !state.delegate_targets_known() {
         menu.items = file_items;
-        menu.wants = Some(Wants::ReviewTargets);
+        menu.wants = Some(Wants::DelegateTargets);
         if !state.no_harness() {
             menu.note = Some("Checking available targets…".into());
         }
@@ -528,15 +551,12 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
 
     let mut available: Vec<(Item, String)> = Vec::new();
     let mut unavailable: Vec<(Item, String)> = Vec::new();
-    let targets = state.review_targets();
-    if let Some(capacity) = state.review_capacity() {
-        menu.title = Some(format!(
-            "Read-only reviewers · {} of {} free",
-            capacity.available, capacity.limit
-        ));
+    let targets = state.delegate_targets();
+    if let Some(capacity) = state.delegate_capacity() {
+        menu.title = Some(format!("Delegates · {} of {} free", capacity.available, capacity.limit));
     }
     if targets.is_empty() && query.is_empty() {
-        menu.note = Some("No reviewers are available for this folder.".into());
+        menu.note = Some("No harness can take a task in this folder.".into());
     }
     for target in targets {
         let name = target.name.trim();
@@ -550,33 +570,35 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
         } else {
             name.to_owned()
         };
-        if target.status == ReviewStatus::Available {
+        if target.status == DelegateStatus::Available
+            && let Some(access) = target.access
+        {
+            let (shown, explanation) = delegate_access(target, access, state);
             for model in &target.models {
                 for effort in model.efforts.iter().flatten() {
                     let delegate = TurnDelegate {
-                        tools: target.capabilities.as_ref().map(|c| c.tools),
+                        access,
                         instance: target.instance.clone(),
                         name: display.clone(),
                         model: model.id.clone(),
                         effort: effort.clone(),
                     };
                     let search = format!("{display} {} {} {effort}", target.instance, model.id);
-                    let mut id = format!("target:{}:{}:{effort}", target.instance, model.id);
-                    if let Some(tools) = delegate.tools {
-                        id.push(':');
-                        id.push_str(tools.id());
-                    }
+                    let id = format!(
+                        "target:{}:{}:{effort}:{}",
+                        target.instance,
+                        model.id,
+                        delegate.access.id()
+                    );
                     available.push((
                         Item {
                             id,
                             label: format!("{display} · {}", model.id),
-                            detail: target
-                                .capabilities
-                                .as_ref()
-                                .map_or_default(ReviewCapabilities::description),
+                            detail: shown.clone(),
                             tag: Some(effort.clone()),
                             current: false,
                             refusal: None,
+                            explanation: Some(explanation.clone()),
                             take: Take::Run(Run::PickDelegate {
                                 prefix: prefix.to_owned(),
                                 delegate,
@@ -597,6 +619,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
                     tag: Some("Unavailable".into()),
                     current: false,
                     refusal: Some(hint.into()),
+                    explanation: None,
                     take: Take::Refuse(reason),
                 },
                 search,
@@ -609,7 +632,7 @@ fn targets(prefix: &str, query: &str, state: &AgentState) -> Menu {
     items.extend(narrowed(unavailable, query, false));
     if items.is_empty() {
         menu.note = Some(if query.is_empty() {
-            "No eligible targets available for this folder.".into()
+            "No harness can take a task in this folder.".into()
         } else {
             "No matching target or file reference.".into()
         });
@@ -633,6 +656,7 @@ fn skills(prefix: &str, query: &str, state: &AgentState, keep_listed: bool) -> O
                     tag: None,
                     current: false,
                     refusal: None,
+                    explanation: None,
                     take: Take::Fill(format!("{prefix}${name} ")),
                 },
                 name.clone(),
@@ -691,6 +715,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                     Some(WORKING) => Some("After this turn".into()),
                     _ => refusal,
                 },
+                explanation: None,
                 take,
             },
             own.name().to_string(),
@@ -714,6 +739,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 tag: Some(harness.clone()),
                 current: false,
                 refusal: None,
+                explanation: None,
                 take: Take::Fill("$".into()),
             },
             "skills".into(),
@@ -744,6 +770,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 tag: Some(harness.clone()),
                 current: false,
                 refusal: None,
+                explanation: None,
                 take: Take::Fill(format!("/{} ", command.name)),
             },
             command.name.clone(),
@@ -773,6 +800,7 @@ fn choice(value: &str, label: String, detail: String, current: bool, run: Run) -
             tag: None,
             current,
             refusal: None,
+            explanation: None,
             take: Take::Run(run),
         },
         label,
@@ -1478,12 +1506,12 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_review_explains_its_fixed_assignment_without_offering_stop() {
+    fn an_idle_delegate_explains_its_fixed_assignment_without_offering_stop() {
         let mut state = ready();
         state.apply(
             crate::agent::wire::parse_agent_event(&serde_json::json!({
                 "reply":"resumed","thread":"child","turns":[{"turn":1,"message":"Check","state":"done"}],
-                "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}
+                "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}
             }))
             .unwrap(),
             true,

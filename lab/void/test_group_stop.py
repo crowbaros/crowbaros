@@ -39,7 +39,7 @@ g-10 · turn 1
         self.assertFalse(matches([dict(task, excerpt='')]))
         self.assertFalse(matches([dict(task, group_stopped=False)]))
 
-    def test_stopping_only_the_return_keeps_the_independent_reviewer_working(self):
+    def test_stopping_only_the_return_keeps_the_independent_thread_working(self):
         receipt = dict(task='assignment', group='group')
         for stopped in [False, True]:
             task = dict(id=receipt['task'], group=receipt['group'], state='working', independent=True,

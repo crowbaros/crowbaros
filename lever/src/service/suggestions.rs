@@ -68,7 +68,7 @@ impl Service {
             && record.archived(thread) == Ok(false)
             && matches!(record.meta(thread), Ok(Some(meta)) if !meta.has_pending_move())
             && matches!(record.read_only_thread(thread), Ok(None))
-            && record.review_count(thread, None) == Ok(0)
+            && record.delegate_count(thread, None) == Ok(0)
     }
 
     pub(super) fn suggest_after_turn(&mut self, key: &HarnessKey, turn: u64) -> Option<Broadcast> {

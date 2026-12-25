@@ -821,7 +821,7 @@ fn a_web_link_opens_from_a_side_and_from_the_conversation_beside_it(cx: &mut Tes
     view.update_in(win, |v, w, cx| v.action(ThreadAction::Open("side".into()), w, cx));
     for reply in [
         json!({"reply":"resumed","thread":"side","side":side,"turns":turn(format!("[Here]({ADDRESS})"))}),
-        json!({"reply":"review-parent","thread":"parent","parent":{
+        json!({"reply":"task-parent","thread":"parent","parent":{
             "thread":"parent","title":"Plan","turns":turn(format!("[There]({ADDRESS})"))}}),
     ] {
         deliver(&view, win, reply);

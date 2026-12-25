@@ -4,13 +4,14 @@
 
 use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
-use crate::render::{discussion_lines, mode_name, refused, switched_on, task_line, task_origin};
+use crate::render::{access_name, discussion_lines, mode_name, refused, switched_on, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
-    ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+    ClientRequest, DelegateAccess, DelegateModel, DelegateOutcome, DelegateRequest, DelegateStatus, DelegateTarget,
+    ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
     InstanceModelsConfig, InstancesSnapshot, LaunchThread, LaunchWorkspace, ModelInfo, NewThreadStart,
-    ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction, Reply, ReviewMembers, ReviewRequest, TaskHistory,
-    TaskSummary, ThreadState, WindowsClosing,
+    ProviderKeyStatus, REPEAT_WARNING, RecoverTasks, RecoveryAction, Reply, TaskHistory, TaskOverlap, TaskSummary,
+    ThreadState, WindowsClosing,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -1014,20 +1015,6 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub(crate) enum Assignment {
-    Review,
-    Desktop,
-    Work {
-        reuse_child: Option<String>,
-        files: Vec<String>,
-    },
-    Research {
-        context: Option<String>,
-        reuse_child: Option<String>,
-    },
-}
-
 fn retry_key() -> Result<String> {
     let mut bytes = [0; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -1100,93 +1087,139 @@ pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Resul
     Ok(Ended::Done)
 }
 
-pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &Assignment) -> Result<Ended> {
+pub(crate) fn delegate(lever: &mut Connection, mut request: DelegateRequest) -> Result<Ended> {
     if request.key.is_empty() {
         request.key = retry_key()?;
     }
-    let noun = match task {
-        Assignment::Review => "review",
-        Assignment::Desktop => "desktop task",
-        Assignment::Work { .. } => "work task",
-        Assignment::Research { .. } => "research task",
-    };
-    eprintln!("To retry this {noun}, use --key {}", plain(&request.key));
-    let request = match task {
-        Assignment::Review => ClientRequest::Review(request),
-        Assignment::Desktop => ClientRequest::Desktop(request),
-        Assignment::Work { reuse_child, files } => ClientRequest::Work(crowbar_protocol::lever::WorkRequest {
-            thread: request.thread,
-            turn: request.turn,
-            key: request.key,
-            instance: request.instance,
-            model: request.model,
-            effort: request.effort,
-            brief: request.brief,
-            done_when: request.done_when,
-            stop_when: request.stop_when,
-            reuse_child: reuse_child.clone(),
-            files: files.clone(),
-        }),
-        Assignment::Research { context, reuse_child } => {
-            ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
-                thread: request.thread,
-                turn: request.turn,
-                key: request.key,
-                instance: request.instance,
-                model: request.model,
-                effort: request.effort,
-                tools: request.tools,
-                brief: request.brief,
-                done_when: request.done_when,
-                stop_when: request.stop_when,
-                context: context.clone(),
-                reuse_child: reuse_child.clone(),
-            })
+    eprintln!("To retry this task, use --key {}", plain(&request.key));
+    let instance = request
+        .assignments
+        .first()
+        .map_or_default(|choice| choice.instance.clone());
+    let reply = lever.request(&ClientRequest::Delegate(request))?;
+    let Reply::Delegated(receipt) = reply else {
+        refused(&reply);
+        if let Reply::Error { message, .. } = &reply
+            && let Some(command) = unread_models(message, &instance)
+        {
+            eprintln!("{command}");
         }
-    };
-    let reply = lever.request(&request)?;
-    let receipt = match (task, reply) {
-        (Assignment::Review, Reply::ReviewAccepted(receipt))
-        | (Assignment::Desktop, Reply::DesktopAccepted(receipt))
-        | (Assignment::Work { .. }, Reply::WorkAccepted(receipt))
-        | (Assignment::Research { .. }, Reply::ResearchAccepted(receipt)) => receipt,
-        (_, reply) => {
-            refused(&reply);
-            return Ok(Ended::Failed);
-        }
-    };
-    let ReviewMembers::One(member) = receipt.members else {
-        eprintln!("Expected a receipt for one {noun}.");
         return Ok(Ended::Failed);
     };
-    println!(
+    let [member] = receipt.tasks.as_slice() else {
+        eprintln!("Expected a receipt for one task.");
+        return Ok(Ended::Failed);
+    };
+    let place = format!(
         "{} · turn {} · {} · {}",
         plain(&receipt.thread),
         receipt.turn,
         plain(&receipt.group),
         plain(&member.task)
     );
-    match member.child {
-        Some(child) => println!("Open the {noun} with crowbar-agent --resume {}", plain(&child)),
-        None => println!("The {noun} thread has been deleted."),
+    match &member.outcome {
+        DelegateOutcome::Refused { refusal } => {
+            eprintln!("{place}\n{}", plain(refusal));
+            Ok(Ended::Failed)
+        }
+        DelegateOutcome::Started {
+            child,
+            access,
+            mode,
+            why,
+            overlaps,
+        } => {
+            println!("{place} · {}", access_name(*access, mode));
+            for line in why.iter().cloned().chain(overlaps.iter().map(TaskOverlap::warning)) {
+                println!("{}", plain(&line));
+            }
+            println!("Open the task with crowbar-agent --resume {}", plain(child));
+            Ok(Ended::Done)
+        }
     }
-    Ok(Ended::Done)
 }
 
-pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&str>, work: bool) -> Result<Ended> {
-    let reply = lever.request(&ClientRequest::ReviewTargets {
+fn show_models(models: &[DelegateModel]) {
+    for model in models {
+        let efforts = match &model.efforts {
+            None => "effort unknown".into(),
+            Some(levels) if levels.is_empty() => "no effort selector".into(),
+            Some(levels) => levels.join(", "),
+        };
+        println!("  {}  {}", plain(&model.id), plain(&efforts));
+    }
+}
+
+fn unread_models(reason: &str, instance: &str) -> Option<String> {
+    reason.contains(DelegateStatus::CatalogUnknown.label()).then(|| {
+        format!(
+            "Run crowbar-agent models --harness {} in the thread’s folder, then try again.",
+            plain(instance)
+        )
+    })
+}
+
+fn target_access(target: &DelegateTarget) -> String {
+    match target.access.filter(|_| target.status == DelegateStatus::Available) {
+        None => unread_models(target.reason(), &target.instance).map_or_else(
+            || plain(target.reason()).into_owned(),
+            |command| format!("{}. {command}", plain(target.reason())),
+        ),
+        Some(access) => {
+            let name = access_name(access, target.mode.as_deref().unwrap_or_default());
+            if access.limited() {
+                name
+            } else {
+                format!("{name} · the parent’s access")
+            }
+        }
+    }
+}
+
+fn show_target(target: &DelegateTarget) {
+    println!(
+        "{}  {} · {}",
+        plain(&target.instance),
+        plain(&target.name),
+        target_access(target)
+    );
+    for line in target.why.iter().chain(&target.allows) {
+        println!("  {}", plain(line));
+    }
+    show_models(&target.models);
+    let Some(limited) = target
+        .read_only
+        .as_ref()
+        .filter(|limited| limited.status == DelegateStatus::Available && !limited.access.is_empty())
+    else {
+        return;
+    };
+    let choices: Vec<_> = limited.access.iter().map(|access| access.id()).collect();
+    let choices = choices.join(" or ");
+    if target.status == DelegateStatus::Available && target.access.is_some_and(DelegateAccess::limited) {
+        println!("  Give it a task with --access {choices}");
+    } else {
+        println!("  To ask for less, use --access {choices}");
+    }
+    if limited.models != target.models {
+        println!("  With less access it offers");
+        show_models(&limited.models);
+    }
+}
+
+pub(crate) fn targets(lever: &mut Connection, thread: &str, instance: Option<&str>) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::DelegateTargets {
         thread: Some(thread.into()),
         cwd: None,
+        in_copy: false,
         parent_instance: None,
         parent_mode: None,
         instance: instance.map(str::to_string),
-        work,
     })?;
-    let Reply::ReviewTargets {
+    let Reply::DelegateTargets {
         thread,
         parent_mode,
         delegation,
-        required_access,
         capacity,
         targets,
     } = reply
@@ -1194,20 +1227,7 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
         refused(&reply);
         return Ok(Ended::Failed);
     };
-    if work {
-        println!(
-            "{} · {}    A child works with this access",
-            plain(&thread),
-            mode_name(&required_access)
-        );
-    } else {
-        println!(
-            "{} · {}    Review requires {}",
-            plain(&thread),
-            mode_name(&parent_mode),
-            mode_name(&required_access)
-        );
-    }
+    println!("{} · {}", plain(&thread), mode_name(&parent_mode));
     if let Some(when) = delegation {
         println!("Delegation · {}", when.label());
     }
@@ -1217,25 +1237,7 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
     if targets.is_empty() {
         println!("No harness instances are configured.");
     }
-    for target in targets {
-        println!(
-            "{}  {} · {}",
-            plain(&target.instance),
-            plain(&target.name),
-            plain(target.reason())
-        );
-        if let Some(access) = target.capabilities {
-            println!("  {} · {}", access.tools.id(), access.description());
-        }
-        for model in target.models {
-            let efforts = match model.efforts {
-                None => "effort unknown".into(),
-                Some(levels) if levels.is_empty() => "no effort selector".into(),
-                Some(levels) => levels.join(", "),
-            };
-            println!("  {}  {}", plain(&model.id), plain(&efforts));
-        }
-    }
+    targets.iter().for_each(show_target);
     Ok(Ended::Done)
 }
 
@@ -1909,6 +1911,27 @@ pub(crate) fn default_start(lever: &mut Connection, update: Option<NewThreadStar
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_harness_whose_models_are_unread_names_the_command_that_reads_them() {
+        use super::{target_access, unread_models};
+        use crowbar_protocol::lever::DelegateTarget;
+        let target = |status: &str| -> DelegateTarget {
+            serde_json::from_value(serde_json::json!({
+                "instance":"work","name":"Work","status":status,"models":[]
+            }))
+            .unwrap()
+        };
+        let command = "Run crowbar-agent models --harness work in the thread’s folder, then try again.";
+        assert_eq!(
+            target_access(&target("catalog-unknown")),
+            format!("Models for this folder have not been checked. {command}")
+        );
+        assert_eq!(target_access(&target("off")), "switched off");
+        let refused = "Assignment 1 (work): Models for this folder have not been checked";
+        assert_eq!(unread_models(refused, "work").as_deref(), Some(command));
+        assert_eq!(unread_models("Assignment 1 (work): switched off", "work"), None);
+    }
 
     #[test]
     fn a_time_is_said_in_the_largest_unit_that_fits() {

@@ -1891,7 +1891,7 @@ fn call(peer: &mut UnixStream, request: Value) -> Value {
     read_until(peer, |v| v.get("reply").is_some())
 }
 
-fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+fn delegate_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     scripted_parent(dir, json!([]))
 }
 
@@ -1899,22 +1899,25 @@ fn sandbox_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     let (lever, mut peer) = configured_parent_in(dir, json!({"version":"2.1.353"}), &dir.join("account"), &[]);
     let cwd = dir.join("work");
     std::fs::create_dir(&cwd).unwrap();
-    let parent = start_review_parent(&mut peer, &cwd);
+    let parent = start_delegate_parent(&mut peer, &cwd);
     (lever, peer, parent)
 }
 
 #[test]
 #[ignore = "requires Bubblewrap user namespaces, socat and ripgrep"]
-fn claude_review_command_isolation_is_checked_before_every_message() {
+fn claude_limited_delegate_command_isolation_is_checked_before_every_message() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = sandbox_parent(&dir.0);
-    let choices = call(&mut peer, json!({"op":"review-targets","thread":parent}));
-    assert_eq!(choices["targets"][0]["capabilities"]["tools"], "commands-with-scratch");
-    let receipt = review(&mut peer, &parent, "command");
+    let choices = call(&mut peer, json!({"op":"delegate-targets","thread":parent}));
+    assert_eq!(
+        choices["targets"][0]["read_only"]["access"],
+        json!(["files-only", "commands-with-scratch"])
+    );
+    let receipt = give_with_access(&mut peer, &parent, "command", "commands-with-scratch");
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done", "{task}");
-    assert_eq!(task["task"]["tools"], "commands-with-scratch");
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(task["task"]["access"], "commands-with-scratch");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let cfg = dir.0.join("account");
     let log = cfg.join("log");
     let launch = live_log_entries(&log)
@@ -1926,7 +1929,7 @@ fn claude_review_command_isolation_is_checked_before_every_message() {
     assert_eq!(launch["has_crowbar_mcp_auth_env"], false);
     common::write_script(
         &cfg,
-        &json!({"version":"2.1.353","review_controls":{"sandbox_enabled":false}}),
+        &json!({"version":"2.1.353","limited_controls":{"sandbox_enabled":false}}),
     );
     let sent = call(
         &mut peer,
@@ -1939,43 +1942,47 @@ fn claude_review_command_isolation_is_checked_before_every_message() {
 
 #[test]
 #[ignore = "requires Bubblewrap, socat and ripgrep for command discovery"]
-fn claude_review_command_isolation_keeps_a_narrower_assignment_on_reuse() {
+fn claude_limited_delegate_command_isolation_keeps_a_narrower_assignment_on_reuse() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = sandbox_parent(&dir.0);
-    let choices = call(&mut peer, json!({"op":"review-targets","thread":parent}));
-    assert_eq!(choices["targets"][0]["capabilities"]["tools"], "commands-with-scratch");
+    let choices = call(&mut peer, json!({"op":"delegate-targets","thread":parent}));
+    assert_eq!(
+        choices["targets"][0]["read_only"]["access"],
+        json!(["files-only", "commands-with-scratch"])
+    );
     let first = call(
         &mut peer,
-        json!({"op":"review","thread":parent,"turn":1,"key":"narrow",
-        "instance":"claude-code","model":"sonnet","effort":"high","tools":"files-only","brief":"Read fixture"}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"narrow","assignments":[
+            {"instance":"claude-code","model":"sonnet","effort":"high","access":"files-only","brief":"Read fixture"}]}),
     );
-    assert_eq!(first["reply"], "review-accepted", "{first}");
+    assert_eq!(first["reply"], "delegated", "{first}");
     let ended = |peer: &mut UnixStream| read_until(peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     let task = ended(&mut peer);
     assert_eq!(task["task"]["state"], "done", "{task}");
-    assert_eq!(task["task"]["tools"], "files-only");
+    assert_eq!(task["task"]["access"], "files-only");
     turn_events(&mut peer, &parent, 2);
-    let mut request = json!({"op":"research","thread":parent,"turn":1,"key":"again","instance":"claude-code",
-        "model":"sonnet","effort":"high","brief":"Withhold command request","reuse_child":first["child"],"tools":"commands"});
+    let mut request = json!({"op":"delegate","thread":parent,"turn":1,"key":"again","assignments":[
+        {"instance":"claude-code","model":"sonnet","effort":"high",
+         "brief":"Withhold command request","continue_child":first["tasks"][0]["child"],"access":"commands"}]});
     let refused = call(&mut peer, request.clone());
     assert_eq!(refused["code"], "refused", "{refused}");
-    assert!(refused["message"].as_str().unwrap().contains("tools"));
-    request.as_object_mut().unwrap().remove("tools");
-    request["brief"] = json!("Read again");
+    assert!(refused["message"].as_str().unwrap().contains("can only read"));
+    request["assignments"][0].as_object_mut().unwrap().remove("access");
+    request["assignments"][0]["brief"] = json!("Read again");
     let accepted = call(&mut peer, request);
-    assert_eq!(accepted["child"], first["child"], "{accepted}");
+    assert_eq!(accepted["tasks"][0]["child"], first["tasks"][0]["child"], "{accepted}");
     let task = ended(&mut peer);
     assert_eq!(task["task"]["state"], "done", "{task}");
-    assert_eq!(task["task"]["tools"], "files-only");
+    assert_eq!(task["task"]["access"], "files-only");
     let log = live_log_entries(&dir.0.join("account/log"));
     assert!(!log.iter().any(|v| v["text"] == "Withhold command request"));
-    let reviews: Vec<_> = log
+    let limited: Vec<_> = log
         .iter()
         .filter(|v| v["event"] == "spawn" && v["argv"].as_array().unwrap().contains(&json!("--restricted")))
         .collect();
-    assert_eq!(reviews.len(), 2);
+    assert_eq!(limited.len(), 2);
     assert!(
-        reviews
+        limited
             .iter()
             .all(|v| v["argv"].as_array().unwrap().contains(&json!("Read,Glob,Grep")))
     );
@@ -1983,21 +1990,21 @@ fn claude_review_command_isolation_keeps_a_narrower_assignment_on_reuse() {
 
 #[test]
 #[ignore = "requires Bubblewrap user namespaces, socat and ripgrep"]
-fn claude_review_command_isolation_refuses_missing_or_contradictory_evidence() {
+fn claude_limited_delegate_command_isolation_refuses_missing_or_contradictory_evidence() {
     for mut script in [
-        json!({"review_controls":{"sandbox_enabled":null}}),
-        json!({"review_controls":{"sandbox_enabled":false}}),
-        json!({"review_controls":{"get_settings":{"effective":{"disableAllHooks":true}}}}),
-        json!({"review_init":{"tools":["Read","Glob","Grep"]}}),
-        json!({"review_init":{"tools":["Read","Glob","Grep","Bash","Agent"]}}),
-        json!({"review_init":{"sandbox_enabled":false}}),
+        json!({"limited_controls":{"sandbox_enabled":null}}),
+        json!({"limited_controls":{"sandbox_enabled":false}}),
+        json!({"limited_controls":{"get_settings":{"effective":{"disableAllHooks":true}}}}),
+        json!({"limited_init":{"tools":["Read","Glob","Grep"]}}),
+        json!({"limited_init":{"tools":["Read","Glob","Grep","Bash","Agent"]}}),
+        json!({"limited_init":{"sandbox_enabled":false}}),
     ] {
         let dir = TempDir::new();
         let (_lever, mut peer, parent) = sandbox_parent(&dir.0);
         script["version"] = json!("2.1.353");
         let cfg = dir.0.join("account");
         common::write_script(&cfg, &script);
-        review(&mut peer, &parent, "bad");
+        give_with_access(&mut peer, &parent, "bad", "commands-with-scratch");
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{script} {task}");
         let reason = task["task"]["error"].as_str().unwrap();
@@ -2045,11 +2052,11 @@ fn parent_with_script(dir: &Path, config: Value) -> (RunningLever, UnixStream, S
     let (lever, mut peer) = configured_parent(dir, config);
     let cwd = dir.join("work");
     std::fs::create_dir(&cwd).unwrap();
-    let parent = start_review_parent(&mut peer, &cwd);
+    let parent = start_delegate_parent(&mut peer, &cwd);
     (lever, peer, parent)
 }
 
-fn start_review_parent(peer: &mut UnixStream, cwd: &Path) -> String {
+fn start_delegate_parent(peer: &mut UnixStream, cwd: &Path) -> String {
     let sent = call(
         peer,
         json!({"op":"send","instance":"claude-code","mode":"full-access","cwd":cwd,"text":"Parent only"}),
@@ -2061,12 +2068,17 @@ fn start_review_parent(peer: &mut UnixStream, cwd: &Path) -> String {
     parent.into()
 }
 
-fn review(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
+fn give_limited(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
+    give_with_access(peer, parent, key, "files-only")
+}
+
+fn give_with_access(peer: &mut UnixStream, parent: &str, key: &str, access: &str) -> Value {
     let receipt = call(
         peer,
-        json!({"op":"review","thread":parent,"turn":1,"key":key,"instance":"claude-code","model":"sonnet","effort":"high","brief":"Review fixture"}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":key,"assignments":[
+            {"instance":"claude-code","model":"sonnet","effort":"high","brief":"Review fixture","access":access}]}),
     );
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     receipt
 }
 
@@ -2095,43 +2107,50 @@ fn claude_side_works_in_its_parents_mode_without_a_restricted_session() {
 #[test]
 fn claude_reassignment_keeps_the_childs_conversation() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let first = review(&mut peer, &parent, "first");
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let first = give_limited(&mut peer, &parent, "first");
     let ended = |peer: &mut UnixStream| read_until(peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(ended(&mut peer)["task"]["state"], "done");
     turn_events(&mut peer, &parent, 2);
     let receipt = call(
         &mut peer,
-        json!({"op":"research","thread":parent,"turn":1,"key":"again","instance":"claude-code",
-        "model":"sonnet","effort":"high","brief":"Check the count","reuse_child":first["child"]}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"again","assignments":[
+            {"instance":"claude-code","model":"sonnet","effort":"high",
+             "brief":"Check the count","continue_child":first["tasks"][0]["child"]}]}),
     );
-    assert_eq!(receipt["child"], first["child"], "{receipt}");
+    assert_eq!(receipt["tasks"][0]["child"], first["tasks"][0]["child"], "{receipt}");
     let result = ended(&mut peer);
     assert_eq!(result["task"]["state"], "done", "{result}");
     assert_eq!(result["task"]["child"]["turn"], 2);
-    let child = resume(&mut peer, first["child"].as_str().unwrap());
+    let child = resume(&mut peer, first["tasks"][0]["child"].as_str().unwrap());
     assert_eq!(child["turns"][1]["answer"], "Stub reply (prior=1): Check the count");
+    let log = live_log_entries(&dir.0.join("log"));
+    let guides: Vec<_> = log
+        .iter()
+        .filter(|entry| entry["event"] == "review" && !entry["guide"].is_null())
+        .map(|entry| (entry["text"].as_str().unwrap(), entry["guide"].as_str().unwrap()))
+        .collect();
+    assert_eq!(guides.len(), 2, "{log:?}");
+    for ((text, guide), brief) in guides.iter().zip(["Review fixture", "Check the count"]) {
+        assert_eq!(*text, brief);
+        assert!(guide.contains("You can’t run commands or change anything."), "{guide}");
+    }
 }
 
 #[test]
-fn claude_review_discloses_file_only_access_and_refuses_required_commands() {
+fn claude_limited_delegate_discloses_file_only_access_and_refuses_required_commands() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let choices = call(&mut peer, json!({"op":"review-targets","thread":parent}));
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let choices = call(&mut peer, json!({"op":"delegate-targets","thread":parent}));
     assert_eq!(choices["capacity"]["available"], 3);
     let target = &choices["targets"][0];
     assert_eq!(target["status"], "available", "{choices}");
-    assert_eq!(
-        target["capabilities"],
-        json!({
-            "tools":"files-only","file_reads":true,"project_writes":false,
-            "command_network":false,"provider_network":true,"integrations":[]
-        })
-    );
-    let mut request = json!({"op":"review","thread":parent,"turn":1,"key":"require","instance":"claude-code",
-        "model":"sonnet","effort":"high","tools":"commands","brief":"Review fixture"});
+    assert_eq!(target["read_only"]["status"], "available", "{choices}");
+    assert_eq!(target["read_only"]["access"], json!(["files-only"]), "{choices}");
+    let mut request = json!({"op":"delegate","thread":parent,"turn":1,"key":"require","assignments":[
+        {"instance":"claude-code","model":"sonnet","effort":"high","access":"commands","brief":"Review fixture"}]});
     for tool in ["commands", "commands-with-scratch"] {
-        request["tools"] = json!(tool);
+        request["assignments"][0]["access"] = json!(tool);
         let reply = call(&mut peer, request.clone());
         assert_eq!(reply["code"], "refused", "{reply}");
         assert!(reply["message"].as_str().unwrap().contains("commands"));
@@ -2141,25 +2160,25 @@ fn claude_review_discloses_file_only_access_and_refuses_required_commands() {
             .iter()
             .any(|v| v["text"] == "Review fixture")
     );
-    request["tools"] = json!("files-only");
+    request["assignments"][0]["access"] = json!("files-only");
     let accepted = call(&mut peer, request.clone());
-    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
+    assert_eq!(accepted["reply"], "delegated", "{accepted}");
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
-    assert_eq!(task["task"]["tools"], "files-only");
+    assert_eq!(task["task"]["access"], "files-only");
     assert_eq!(task["task"]["state"], "done");
-    assert_eq!(call(&mut peer, request.clone())["task"], accepted["task"]);
-    request["tools"] = json!("commands");
+    assert_eq!(call(&mut peer, request.clone()), accepted);
+    request["assignments"][0]["access"] = json!("commands");
     assert_eq!(call(&mut peer, request)["code"], "invalid-request");
 }
 
 #[test]
-fn claude_review_verifies_the_session_and_rechecks_before_a_followup() {
+fn claude_limited_delegate_verifies_the_session_and_rechecks_before_a_followup() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let receipt = review(&mut peer, &parent, "check");
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let receipt = give_limited(&mut peer, &parent, "check");
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done", "{task}");
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let record = resume(&mut peer, child);
     assert_eq!(record["mode"], "read-only+never");
     assert_eq!(record["turns"][0]["answer"], "Stub reply (prior=0): Review fixture");
@@ -2171,7 +2190,7 @@ fn claude_review_verifies_the_session_and_rechecks_before_a_followup() {
     );
     common::write_script(
         &dir.0,
-        &json!({"version":"2.1.345","review_init":{"tools":["Read","Glob","Grep","Agent"]}}),
+        &json!({"version":"2.1.345","limited_init":{"tools":["Read","Glob","Grep","Agent"]}}),
     );
     let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
@@ -2202,45 +2221,45 @@ fn claude_review_verifies_the_session_and_rechecks_before_a_followup() {
 }
 
 #[test]
-fn claude_review_withholds_the_brief_when_any_check_fails() {
+fn claude_limited_delegate_withholds_the_brief_when_any_check_fails() {
     for mut script in [
         json!({"version":"2.1.337"}),
-        json!({"review_init":{"subtype":"status"}}),
-        json!({"review_check_turns":1}),
-        json!({"review_check_message":{"type":"assistant","message":{"model":"claude-sonnet-4-6","content":[{"type":"text","text":"Unexpected"}]}}}),
-        json!({"review_check_message":{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"tool_use"}]}}}),
-        json!({"review_check_message":{"type":"stream_event"}}),
-        json!({"review_check_message":{"type":"system","subtype":"task_progress"}}),
-        json!({"review_check_message":{"type":"system","subtype":"task_updated"}}),
-        json!({"review_check_message":{"type":"system","subtype":"task_notification"}}),
-        json!({"review_init":{"skills":["custom"]}}),
-        json!({"review_init":{"slash_commands":["custom"]}}),
-        json!({"review_init":{"plugins":[{"path":"custom"}]}}),
-        json!({"review_init":{"session_id":"wrong"}}),
-        json!({"review_init":{"cwd":"/"}}),
-        json!({"review_init":{"additional_directories":["/"]}}),
-        json!({"review_init":{"model":"other"}}),
-        json!({"review_init":{"permissionMode":"bypassPermissions"}}),
-        json!({"review_init":{"tools":null}}),
-        json!({"review_init":{"tools":["Read","Glob","Grep","Write"]}}),
-        json!({"review_init":{"tools":["Read","Glob","Grep","mcp__fixture__ping"]}}),
-        json!({"review_controls":{"list_permission_rules":{}}}),
-        json!({"review_controls":{"get_hooks_listing":{"hooks":[{}]}}}),
-        json!({"review_controls":{"mcp_status":{"mcpServers":[{"name":"fixture"}]}}}),
-        json!({"review_controls":{"get_settings":{"effective":{"disableAllHooks":true},"applied":{"model":"claude-sonnet-4-6","effort":"low","advisor":null,"ultracode":false}}}}),
+        json!({"limited_init":{"subtype":"status"}}),
+        json!({"limited_check_turns":1}),
+        json!({"limited_check_message":{"type":"assistant","message":{"model":"claude-sonnet-4-6","content":[{"type":"text","text":"Unexpected"}]}}}),
+        json!({"limited_check_message":{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"tool_use"}]}}}),
+        json!({"limited_check_message":{"type":"stream_event"}}),
+        json!({"limited_check_message":{"type":"system","subtype":"task_progress"}}),
+        json!({"limited_check_message":{"type":"system","subtype":"task_updated"}}),
+        json!({"limited_check_message":{"type":"system","subtype":"task_notification"}}),
+        json!({"limited_init":{"skills":["custom"]}}),
+        json!({"limited_init":{"slash_commands":["custom"]}}),
+        json!({"limited_init":{"plugins":[{"path":"custom"}]}}),
+        json!({"limited_init":{"session_id":"wrong"}}),
+        json!({"limited_init":{"cwd":"/"}}),
+        json!({"limited_init":{"additional_directories":["/"]}}),
+        json!({"limited_init":{"model":"other"}}),
+        json!({"limited_init":{"permissionMode":"bypassPermissions"}}),
+        json!({"limited_init":{"tools":null}}),
+        json!({"limited_init":{"tools":["Read","Glob","Grep","Write"]}}),
+        json!({"limited_init":{"tools":["Read","Glob","Grep","mcp__fixture__ping"]}}),
+        json!({"limited_controls":{"list_permission_rules":{}}}),
+        json!({"limited_controls":{"get_hooks_listing":{"hooks":[{}]}}}),
+        json!({"limited_controls":{"mcp_status":{"mcpServers":[{"name":"fixture"}]}}}),
+        json!({"limited_controls":{"get_settings":{"effective":{"disableAllHooks":true},"applied":{"model":"claude-sonnet-4-6","effort":"low","advisor":null,"ultracode":false}}}}),
     ] {
         let dir = TempDir::new();
-        let (_lever, mut peer, parent) = review_parent(&dir.0);
+        let (_lever, mut peer, parent) = delegate_parent(&dir.0);
         if script["version"].is_null() {
             script["version"] = json!("2.1.345");
         }
         common::write_script(&dir.0, &script);
-        review(&mut peer, &parent, "bad");
+        give_limited(&mut peer, &parent, "bad");
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{script} {task}");
         let reason = task["task"]["error"].as_str().unwrap();
         assert!(reason.len() <= 160 && !reason.contains("Review fixture"));
-        if script["review_init"]["tools"].is_array() {
+        if script["limited_init"]["tools"].is_array() {
             assert!(reason.contains("tools"), "{reason}");
         }
         let history = resume(&mut peer, &parent);
@@ -2255,15 +2274,15 @@ fn claude_review_withholds_the_brief_when_any_check_fails() {
 }
 
 #[test]
-fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
+fn claude_limited_delegate_rechecks_folder_and_policy_after_the_tool_check() {
     for change in ["policy", "missing", "replaced", "registered"] {
         let dir = TempDir::new();
-        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
         let mut watcher = handshake(&lever.person);
         resume(&mut watcher, &parent);
         let hold = dir.0.join("account/hold");
         std::fs::write(&hold, "").unwrap();
-        review(&mut peer, &parent, "hold");
+        give_limited(&mut peer, &parent, "hold");
         let log = dir.0.join("log");
         common::wait_until("local tool check", || {
             live_log_entries(&log).iter().any(|v| v["text"] == "/cost")
@@ -2293,7 +2312,7 @@ fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
 }
 
 #[test]
-fn claude_review_rechecks_the_working_subfolder_before_sending_a_persons_follow_up() {
+fn claude_limited_delegate_rechecks_the_working_subfolder_before_sending_a_persons_follow_up() {
     for replaced in [false, true] {
         let dir = TempDir::new();
         let (lever, mut peer) = configured_parent(&dir.0, json!({"version":"2.1.345","rules":[]}));
@@ -2303,15 +2322,16 @@ fn claude_review_rechecks_the_working_subfolder_before_sending_a_persons_follow_
         std::fs::create_dir_all(&work).unwrap();
         let saved = call(&mut drawer, json!({"op":"open-project","path":book}));
         assert_eq!(saved["reply"], "project-saved", "{saved}");
-        let parent = start_review_parent(&mut peer, &work);
-        let receipt = review(&mut peer, &parent, "chapter");
-        let child = receipt["child"].as_str().unwrap();
+        let parent = start_delegate_parent(&mut peer, &work);
+        let receipt = give_limited(&mut peer, &parent, "chapter");
+        let child = receipt["tasks"][0]["child"].as_str().unwrap();
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "done", "{task}");
         turn_events(&mut peer, &parent, 2);
         let hold = dir.0.join("account/hold");
         std::fs::write(&hold, "").unwrap();
-        let recheck = json!({"op":"recheck","thread":child,"task":receipt["task"],"text":"Check the ending"});
+        let recheck =
+            json!({"op":"recheck","thread":child,"task":receipt["tasks"][0]["task"],"text":"Check the ending"});
         let sent = call(&mut drawer, recheck);
         assert_eq!(sent["turn"], 2, "{sent}");
         let log = dir.0.join("log");
@@ -2338,9 +2358,9 @@ fn claude_review_rechecks_the_working_subfolder_before_sending_a_persons_follow_
 }
 
 #[test]
-fn claude_review_denies_permission_updates_and_stop_reaches_the_child() {
+fn claude_limited_delegate_denies_permission_updates_and_stop_reaches_the_child() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     common::write_script(
         &dir.0,
         &json!({"version":"2.1.345","rules":[{"contains":"Review fixture","steps":[
@@ -2350,7 +2370,7 @@ fn claude_review_denies_permission_updates_and_stop_reaches_the_child() {
     );
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
-    let receipt = review(&mut peer, &parent, "stop");
+    let receipt = give_limited(&mut peer, &parent, "stop");
     let log = dir.0.join("log");
     common::wait_until("denied permission", || {
         live_log_entries(&log).iter().any(|v| {
@@ -2361,29 +2381,29 @@ fn claude_review_denies_permission_updates_and_stop_reaches_the_child() {
     });
     let queued = call(
         &mut peer,
-        json!({"op":"send","thread":receipt["child"],"text":"Wait for verification"}),
+        json!({"op":"send","thread":receipt["tasks"][0]["child"],"text":"Wait for verification"}),
     );
     assert_eq!(queued["reply"], "queued", "{queued}");
-    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
+    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["tasks"][0]["child"]}));
     assert_eq!(stop["reply"], "ok", "{stop}");
     let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "stopped", "{task}");
 }
 
 #[test]
-fn claude_review_stop_during_verification_ends_the_process_without_a_brief() {
+fn claude_limited_delegate_stop_during_verification_ends_the_process_without_a_brief() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (lever, mut peer, parent) = delegate_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     std::fs::write(dir.0.join("account/hold"), "").unwrap();
-    let receipt = review(&mut peer, &parent, "opening");
+    let receipt = give_limited(&mut peer, &parent, "opening");
     let log = dir.0.join("log");
     common::wait_until("local tool check", || {
         live_log_entries(&log).iter().any(|v| v["text"] == "/cost")
     });
-    let pid = review_pid(&log);
-    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
+    let pid = limited_pid(&log);
+    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["tasks"][0]["child"]}));
     assert_eq!(stop["reply"], "ok", "{stop}");
     let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "stopped", "{task}");
@@ -2391,7 +2411,7 @@ fn claude_review_stop_during_verification_ends_the_process_without_a_brief() {
     assert!(!live_log_entries(&log).iter().any(|v| v["text"] == "Review fixture"));
 }
 
-fn review_pid(log: &Path) -> u32 {
+fn limited_pid(log: &Path) -> u32 {
     let entry = live_log_entries(log)
         .into_iter()
         .find(|v| v["text"] == "/cost")
@@ -2400,7 +2420,7 @@ fn review_pid(log: &Path) -> u32 {
 }
 
 #[test]
-fn claude_review_ends_the_process_if_access_widens_or_other_work_starts() {
+fn claude_limited_delegate_ends_the_process_if_access_widens_or_other_work_starts() {
     for (step, reason, message) in [
         (
             json!({"step":"permission_mode","mode":"bypassPermissions"}),
@@ -2420,27 +2440,27 @@ fn claude_review_ends_the_process_if_access_widens_or_other_work_starts() {
         ),
     ] {
         let dir = TempDir::new();
-        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let (lever, mut peer, parent) = delegate_parent(&dir.0);
         common::write_script(
             &dir.0,
             &json!({"version":"2.1.345","rules":[{"contains":"Review fixture","steps":[step,{"step":"sleep_ms","ms":30000}]}]}),
         );
-        review(&mut peer, &parent, "changed");
+        give_limited(&mut peer, &parent, "changed");
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{step} {task}");
         assert!(task["task"]["error"].as_str().unwrap().contains(reason), "{task}");
         let logged = format!("was stopped: it did not keep to its read-only session: {message}");
         common::wait_until("the log to name the message", || lever.log_text().contains(&logged));
-        let pid = review_pid(&dir.0.join("log"));
+        let pid = limited_pid(&dir.0.join("log"));
         common::wait_until("failed review process to exit", || !common::alive(pid));
     }
 }
 
 #[test]
-fn claude_review_cannot_restart_a_missing_session_for_a_followup() {
+fn claude_limited_delegate_cannot_restart_a_missing_session_for_a_followup() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let receipt = review(&mut peer, &parent, "missing");
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let receipt = give_limited(&mut peer, &parent, "missing");
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done", "{task}");
     let log = dir.0.join("log");
@@ -2452,7 +2472,7 @@ fn claude_review_cannot_restart_a_missing_session_for_a_followup() {
         .find(|p| p.file_stem().is_some_and(|s| s == sid))
         .unwrap();
     std::fs::remove_file(file).unwrap();
-    let child = receipt["child"].as_str().unwrap();
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     assert_eq!(turn_events(&mut peer, child, 2).last().unwrap()["event"], "failed");
@@ -2463,7 +2483,7 @@ fn claude_review_cannot_restart_a_missing_session_for_a_followup() {
 }
 
 #[test]
-fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verification() {
+fn claude_limited_delegate_resumes_after_temporary_replacement_with_opencode_during_verification() {
     let dir = TempDir::new();
     let cfg = dir.0.join("account");
     write_stub_account(&cfg, "person@example.org");
@@ -2472,17 +2492,18 @@ fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verifi
     let mut instance = claude_instance_json("work", "Claude Code", &script, None, Some(&cfg));
     instance["args"] = json!([]);
     instance["env"] = json!({"STUB_CLAUDE_SCRIPT":script, "STUB_CLAUDE_LOG":log});
-    let (lever, mut peer, parent) = crate::codex::review_parent_with_instances(&dir.0, vec![instance]);
+    let (lever, mut peer, parent) = crate::codex::delegate_parent_with_instances(&dir.0, vec![instance]);
     wait_for_instance_state(&mut peer, "work", "signed-in");
     call(&mut peer, json!({"op":"models","instance":"work","cwd":"/tmp"}));
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let receipt = call(
         &mut peer,
-        json!({"op":"review","thread":parent,"turn":1,"key":"swap","instance":"work","model":"sonnet","effort":"high","brief":"Review fixture"}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"swap","assignments":[
+            {"instance":"work","model":"sonnet","effort":"high","brief":"Review fixture","access":"files-only"}]}),
     );
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done", "{task}");
     let hold = cfg.join("hold");
@@ -2527,7 +2548,8 @@ fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verifi
 
 fn delegation(id: &str) -> Value {
     json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"delegate","arguments":{
-        "key":"read","assignments":[{"instance":"claude-code","model":"sonnet","effort":"high","brief":"Check the fixture"}]
+        "key":"read","assignments":[{"instance":"claude-code","model":"sonnet","effort":"high","brief":"Check the fixture",
+            "access":"files-only"}]
     }})
 }
 
@@ -2746,8 +2768,9 @@ fn claude_doing_work_for_a_parent_suggests_a_note_from_its_main_agent_alone() {
     };
     let find = |id: &str| step(id, "find_notes", json!({}));
     let mut work = delegation("give");
-    work["arguments"]["work"] = json!({});
-    work["arguments"]["assignments"][0]["brief"] = json!("Fix the count");
+    let assignment = &mut work["arguments"]["assignments"][0];
+    assignment.as_object_mut().unwrap().remove("access");
+    assignment["brief"] = json!("Fix the count");
     let (lever, mut peer) = configured_parent(
         &dir.0,
         json!({"version":"2.1.345","rules":[
@@ -2764,7 +2787,7 @@ fn claude_doing_work_for_a_parent_suggests_a_note_from_its_main_agent_alone() {
     std::fs::create_dir(&book).unwrap();
     let mut person = handshake(&lever.person);
     let project = call(&mut person, json!({"op":"open-project","path":book}))["project"].clone();
-    let parent = start_review_parent(&mut peer, &book);
+    let parent = start_delegate_parent(&mut peer, &book);
     send_to(&mut peer, Some(&parent), None, "Give the work", &book);
     let mut tasks = Value::Null;
     common::wait_until("the child to wait for the person", || {
@@ -2951,16 +2974,18 @@ fn claude_launches_require_a_persons_choice_in_every_limited_mode_and_refuse_pla
 fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
     let dir = TempDir::new();
     let cancel = |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"cancel_task","arguments":{"task":"receipt"}});
+    let mut main = delegation("main");
+    main["ask"] = json!(true);
     let rules = json!([
         {"contains":"Choose a reviewer","steps":[
             {"step":"text","text":"Waiting"},
             {"step":"await_steer","timeout_ms":5000},
-            {"step":"call_mcp","id":"choices","server":"crowbar","tool":"review_targets","arguments":{},"ask":true},
+            {"step":"call_mcp","id":"choices","server":"crowbar","tool":"delegate_targets","arguments":{},"ask":true},
             {"step":"subagent","task_id":"native","tool_use_id":"launch","description":"Check","prompt":"Help","steps":[
-                {"step":"call_mcp","id":"worker-ask","server":"crowbar","tool":"review_targets","arguments":{},"ask":true},
+                {"step":"call_mcp","id":"worker-ask","server":"crowbar","tool":"delegate_targets","arguments":{},"ask":true},
                 delegation("worker"),{"step":"text","text":"Native reply"}
             ]},
-            delegation("main"),
+            main,
             {"step":"subagent","task_id":"other","tool_use_id":"launch2","description":"Check","prompt":"Help","steps":[cancel("worker-stop")]},
             {"step":"call_mcp","id":"read","server":"crowbar","tool":"task_result","arguments":{"task":"receipt"}},
             cancel("main-stop"),
@@ -3038,17 +3063,19 @@ fn claude_parent_stop_retires_confirmation_and_rejects_a_repeated_call_id() {
 fn claude_parent_refusal_retires_the_call_before_a_tool_result() {
     for (answer, allowed) in [("no", false), ("once", true)] {
         let dir = TempDir::new();
-        let mut give = delegation("ask");
-        give["ask"] = json!(true);
-        give["ignore_denial"] = json!(true);
-        let rules = json!([{"contains":"Request a review","steps":[give]}]);
+        let stop = json!({"step":"call_mcp","id":"ask","server":"crowbar","tool":"cancel_task",
+            "arguments":{"task":"receipt"},"ask":true,"ignore_denial":true});
+        let rules = json!([
+            {"contains":"Request a review","steps":[delegation("give"), stop]},
+            {"contains":"Check the fixture","steps":[{"step":"sleep_ms","ms":10000}]}
+        ]);
         let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
         let mut person = handshake(&lever.person);
         let (_, n) = send_to(&mut peer, Some(&parent), None, "Request a review", &dir.0.join("work"));
         let ask = read_until(&mut peer, |v| {
             matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
         });
-        assert_eq!(ask["title"], "crowbar_delegate", "{ask}");
+        assert_eq!(ask["title"], "crowbar_cancel_task", "{ask}");
         let reply = call(
             &mut person,
             json!({"op":"answer","thread":parent,"request":ask["request"],"answer":answer}),
@@ -3061,13 +3088,17 @@ fn claude_parent_refusal_retires_the_call_before_a_tool_result() {
             .find(|v| v["event"] == "mcp" && v["id"] == "ask")
             .unwrap();
         assert_eq!(result["ok"], allowed);
-        let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
-        assert_eq!(tasks["tasks"].as_array().unwrap().len(), usize::from(allowed));
+        let mut state = Value::Null;
+        common::wait_until("the task to settle", || {
+            state = call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"].clone();
+            !allowed || state == "stopped"
+        });
+        assert_eq!(state == "stopped", allowed, "{state}");
     }
 }
 
 #[test]
-fn claude_parent_cannot_use_an_ordinary_permission_to_authorize_a_review() {
+fn claude_parent_cannot_use_an_ordinary_permission_to_authorize_a_task() {
     let dir = TempDir::new();
     let mut give = delegation("collision");
     give["ask"] = json!(true);
@@ -3106,7 +3137,7 @@ fn claude_parent_rejects_a_prompt_reported_between_stop_and_forced_restart() {
 fn check_stopped_prompt(hold_submit_on_turn: Option<u64>) {
     let dir = TempDir::new();
     let targets =
-        |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"review_targets","arguments":{}});
+        |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"delegate_targets","arguments":{}});
     let (lever, mut peer, parent) = parent_with_script(
         &dir.0,
         json!({
@@ -3182,7 +3213,7 @@ fn claude_parent_listing_before_initialization_waits_for_the_cli_version() {
         let response = read_frame(&mut bridge).unwrap();
         let tools = response["tools"].as_array().unwrap();
         for name in [
-            "review_targets",
+            "delegate_targets",
             "delegate",
             "cancel_task",
             "task_result",
@@ -3238,12 +3269,15 @@ fn claude_surface_compact_on_resume_precedes_the_first_desktop_snapshot() {
 #[test]
 fn claude_promotion_keeps_the_verified_session_and_checks_a_followup_after_the_parent_stops() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let receipt = review(&mut peer, &parent, "keep");
+    let (_lever, mut peer, parent) = delegate_parent(&dir.0);
+    let receipt = give_limited(&mut peer, &parent, "keep");
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done");
-    let child = receipt["child"].as_str().unwrap();
-    let promoted = call(&mut peer, json!({"op":"promote","thread":child,"task":receipt["task"]}));
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
+    let promoted = call(
+        &mut peer,
+        json!({"op":"promote","thread":child,"task":receipt["tasks"][0]["task"]}),
+    );
     assert_eq!(promoted["reply"], "ok", "{promoted}");
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
     let send = |peer: &mut UnixStream, text: &str| call(peer, json!({"op":"send","thread":child,"text":text}));
@@ -3254,7 +3288,7 @@ fn claude_promotion_keeps_the_verified_session_and_checks_a_followup_after_the_p
     );
     common::write_script(
         &dir.0,
-        &json!({"version":"2.1.345","review_init":{"tools":["Read","Write"]}}),
+        &json!({"version":"2.1.345","limited_init":{"tools":["Read","Write"]}}),
     );
     assert_eq!(send(&mut peer, "Withheld")["reply"], "sent");
     assert_eq!(turn_events(&mut peer, child, 3).last().unwrap()["event"], "failed");

@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(super) const RESTRICTED: &str =
-    "Image generation requires a live, writable turn outside Plan, read-only and review threads.";
+    "Image generation requires a live, writable turn outside Plan and read-only threads.";
 const CHANGED: &str = "The session, access, project, Provider or Model changed. Request image generation again.";
 const UNVERIFIED: &str =
     "Lever could not verify the image generation limits for this project. Check Projects in Lever Settings.";
@@ -72,7 +72,7 @@ fn refused(message: &str) -> RequestOutcome {
 fn needs_approval(mode: &str) -> Option<bool> {
     match mode {
         "ask-first" | "accept-edits" | "auto" => Some(true),
-        "full-access" | "unrestricted" => Some(false),
+        _ if thread_access::acts_freely(mode) => Some(false),
         _ => (AccessMode::parse(mode)?.writes != WriteScope::ReadOnly).then_some(true),
     }
 }
@@ -219,7 +219,7 @@ impl Service {
         let mode = thread_access::writable_turn(self, thread, turn)?;
         if !needs_approval(&mode)? {
             let confirmation = self.thread_harness(thread)?.bridge_requires_confirmation();
-            if confirmation == Some(true) || (mode == "unrestricted" && confirmation != Some(false)) {
+            if confirmation == Some(true) || AccessMode::parse(&mode).is_some() && confirmation != Some(false) {
                 return None;
             }
         }
@@ -384,7 +384,7 @@ impl Service {
             call.subagent.is_some(),
         ) != Some((call.turn, call.subagent.clone()))
             || self.image_mode(&call.thread, call.turn).as_ref() != Some(&call.mode)
-            || !self.review_settings_current(call.revision)
+            || !self.project_settings_current(call.revision)
             || self.store_dir().as_ref() != Some(&call.store_dir)
         {
             return refused(CHANGED);
@@ -551,7 +551,7 @@ mod tests {
         ] {
             assert_eq!(needs_approval(mode), Some(true));
         }
-        for mode in ["full-access", "unrestricted"] {
+        for mode in ["full-access", "unrestricted", "unrestricted+automatic"] {
             assert_eq!(needs_approval(mode), Some(false));
         }
     }

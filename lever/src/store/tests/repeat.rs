@@ -7,18 +7,18 @@ fn deletion_keeps_the_dispatch_decision_for_each_ending_and_never_the_childs_pro
             let store = three_assignments_with_queued_questions();
             let path = store.path().to_owned();
             store.conn.execute_batch(
-                "UPDATE turns SET state='interrupted',ended_at=11,origin='review',mode='read-only',answer='Earlier reply'
+                "UPDATE turns SET state='interrupted',ended_at=11,origin='assignment',mode='read-only',answer='Earlier reply'
                  WHERE thread_id<>'parent';
                  UPDATE task_groups SET delivery='held';
                  INSERT INTO turns(thread_id,turn_number,message,state,mode,origin,created_at,ended_at)
-                 VALUES ('one',2,'Read','interrupted','read-only','review',12,13),
-                        ('two',2,'Read','failed','read-only','review',12,13),
-                        ('three',2,'Read','stopped','read-only','review',12,13);"
+                 VALUES ('one',2,'Read','interrupted','read-only','assignment',12,13),
+                        ('two',2,'Read','failed','read-only','assignment',12,13),
+                        ('three',2,'Read','stopped','read-only','assignment',12,13);"
             ).unwrap();
             store
                 .conn
                 .execute(
-                    "UPDATE turns SET review_admission=?1,review_source=CASE WHEN ?2='source' THEN '{}' END,
+                    "UPDATE turns SET assignment_start=?1,started_from=CASE WHEN ?2='source' THEN '{}' END,
                     answer=CASE WHEN ?2='answer' THEN 'New reply' ELSE '' END WHERE turn_number=2",
                     params![admission, evidence],
                 )
@@ -75,7 +75,7 @@ fn deletion_keeps_the_dispatch_decision_for_each_ending_and_never_the_childs_pro
 fn deleting_two_held_children_before_a_refresh_publishes_the_latest_group_once() {
     let store = three_assignments_with_queued_questions();
     store.conn.execute_batch(
-        "UPDATE turns SET state='interrupted',ended_at=11,origin='review',mode='read-only',review_admission='initial';
+        "UPDATE turns SET state='interrupted',ended_at=11,origin='assignment',mode='read-only',assignment_start='initial';
          UPDATE tasks SET state='interrupted',ended_at=11;
          UPDATE task_groups SET delivery='held';"
     ).unwrap();
@@ -97,10 +97,10 @@ fn a_saved_stop_before_the_repeat_ended_keeps_earlier_progress_after_restart() {
     store
         .conn
         .execute_batch(
-            "UPDATE turns SET state='interrupted',ended_at=11,origin='review',mode='read-only',answer='Earlier reply'
+            "UPDATE turns SET state='interrupted',ended_at=11,origin='assignment',mode='read-only',answer='Earlier reply'
          WHERE thread_id='one';
-         INSERT INTO turns(thread_id,turn_number,message,state,mode,origin,created_at,review_admission)
-         VALUES ('one',2,'Read','working','read-only','review',12,'send-again');
+         INSERT INTO turns(thread_id,turn_number,message,state,mode,origin,created_at,assignment_start)
+         VALUES ('one',2,'Read','working','read-only','assignment',12,'send-again');
          UPDATE tasks SET child_turn=2,progress_turn=1,stop_scope='task' WHERE id='first';",
         )
         .unwrap();
@@ -152,10 +152,10 @@ fn a_failed_delete_keeps_the_original_progress_and_child_link_together() {
     store
         .conn
         .execute_batch(
-            "UPDATE turns SET state='interrupted',ended_at=11,origin='review',mode='read-only',answer='Earlier reply'
+            "UPDATE turns SET state='interrupted',ended_at=11,origin='assignment',mode='read-only',answer='Earlier reply'
          WHERE thread_id='one';
-         INSERT INTO turns(thread_id,turn_number,message,state,mode,origin,created_at,ended_at,review_admission)
-         VALUES ('one',2,'Read','failed','read-only','review',12,13,'send-again');
+         INSERT INTO turns(thread_id,turn_number,message,state,mode,origin,created_at,ended_at,assignment_start)
+         VALUES ('one',2,'Read','failed','read-only','assignment',12,13,'send-again');
          UPDATE tasks SET child_turn=2,progress_turn=1,state='failed',ended_at=13 WHERE id='first';
          CREATE TRIGGER deny_delete BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT,'full'); END;",
         )

@@ -64,6 +64,7 @@ pub struct TurnAttachments<'a> {
         &'a crowbar_protocol::lever::ThreadLaunch,
         crate::project::FolderFingerprint,
     )>,
+    pub(crate) access: Option<&'a super::SavedAccess>,
 }
 
 pub(crate) struct NewSteer<'a> {
@@ -96,6 +97,7 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) images: Option<&'a str>,
     pub(crate) documents: Option<&'a str>,
     pub(crate) delegate: Option<&'a str>,
+    pub(crate) mode: Option<&'a str>,
     pub(crate) state: QueuedState,
     pub(crate) now: i64,
 }
@@ -133,6 +135,17 @@ impl Store {
         Ok(())
     }
 
+    pub(in crate::store) fn save_access(&self, thread: &str, access: &SavedAccess) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET mode_named = ?1, baseline = ?2, \
+                 baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END WHERE id = ?3",
+                params![access.named, access.baseline, thread],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not save what a thread's access follows: {e}"))
+    }
+
     pub(crate) fn draft_settled(&self, key: &str) -> Result<bool, String> {
         self.conn
             .query_row("SELECT EXISTS (SELECT 1 FROM draft_sends WHERE key=?1)", [key], |r| {
@@ -152,12 +165,13 @@ impl Store {
             .map_err(|e| format!("could not settle the draft send: {e}"))
     }
 
-    fn choose_turn_mode(&self, thread: &str, mode: &str) -> Result<(), String> {
+    fn choose_turn_mode(&self, thread: &str, mode: &str, from_person: bool) -> Result<(), String> {
         self.conn
             .execute(
                 "UPDATE threads SET mode=?1, pending_mode_tightened=0,
+                 mode_named=mode_named AND mode IS ?1 OR ?3 AND baseline_instance IS NOT harness_instance,
                  access_config=CASE WHEN harness_instance<>session_instance THEN access_config END WHERE id=?2",
-                params![mode, thread],
+                params![mode, thread, from_person],
             )
             .map_err(|e| format!("could not set thread mode: {e}"))?;
         self.forget_side_choice(thread)
@@ -185,7 +199,7 @@ impl Store {
             self.create_thread(thread_id, &thread, now)?;
         }
         if let Some(mode) = mode {
-            self.choose_turn_mode(thread_id, mode)?;
+            self.choose_turn_mode(thread_id, mode, true)?;
         }
         let turn = self.create_turn(thread_id, message, context, None, now)?;
         self.person_wrote(thread_id, turn, None)?;
@@ -216,12 +230,15 @@ impl Store {
         if let Some(thread) = new_thread {
             self.create_thread(thread_id, &thread, now)?;
         }
+        if let Some(access) = attachments.access {
+            self.save_access(thread_id, access)?;
+        }
         if let Some((receipt, folder)) = attachments.copy {
             self.claim_copy(receipt, folder)
                 .map_err(|error| error.message().to_owned())?;
         }
         if let Some(mode) = mode {
-            self.choose_turn_mode(thread_id, mode)?;
+            self.choose_turn_mode(thread_id, mode, attachments.from_person)?;
         }
         let turn = self.create_turn(thread_id, message, None, attachments.origin.cloned(), now)?;
         if attachments.from_person {
@@ -447,6 +464,16 @@ impl Store {
             )
             .map_err(|e| format!("could not save the turn's failure: {e}"))?;
         Ok(())
+    }
+
+    pub(crate) fn mark_error_ours(&self, thread: &str, turn: u64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET error_is_ours=1 WHERE thread_id=?1 AND turn_number=?2",
+                params![thread, turn as i64],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not save who worded the turn's error: {e}"))
     }
 
     pub(crate) fn mark_turn_incomplete(&self, thread_id: &str, turn_number: u64) -> Result<(), String> {
@@ -1389,6 +1416,7 @@ impl Store {
             images,
             documents,
             delegate,
+            mode,
             state,
             now,
         } = queued;
@@ -1397,8 +1425,8 @@ impl Store {
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, delegate, state, created_at, from_person, requires_caller, sent_by, mode) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         id,
                         thread_id,
@@ -1414,7 +1442,8 @@ impl Store {
                         now,
                         from_person,
                         requires_caller,
-                        sent_by
+                        sent_by,
+                        mode
                     ],
                 )
                 .map_err(|e| format!("could not queue the message: {e}"))?;
@@ -1441,6 +1470,7 @@ impl Store {
             images: images.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
             documents: documents.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
             delegate: delegate.and_then(|s| serde_json::from_str(s).ok()),
+            mode: mode.map(str::to_owned),
         })
     }
 
@@ -1482,7 +1512,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate FROM queued \
+                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents, from_person, requires_caller, delegate, mode FROM queued \
                  WHERE thread_id = ?1 AND turn_number BETWEEN ?3 AND ?4 AND (state = 'queued' OR (?2 AND state IN ('steering','confirming','dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -1510,6 +1540,7 @@ impl Store {
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
                         delegate: raw_delegate.and_then(|s| serde_json::from_str(&s).ok()),
+                        mode: r.get(12)?,
                     },
                 ))
             })

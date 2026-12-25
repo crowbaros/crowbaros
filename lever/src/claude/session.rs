@@ -37,8 +37,8 @@ impl ClaudeHarness {
 
         // Unsaved runs omit thread ID and start with probe-mode env.
         let unsaved = self.options.unsaved;
-        let review = self.options.review.as_ref();
-        if let Some(session) = review {
+        let limited = self.options.limited.as_ref();
+        if let Some(session) = limited {
             if afresh || session.cwd != spawn.cwd || !PathBuf::from(&spawn.cwd).is_absolute() {
                 return Err(HarnessSpawnError::Harness(
                     "Claude Code needs the original read-only session and folder.".into(),
@@ -52,12 +52,12 @@ impl ClaudeHarness {
         }
         let (env_set, env_remove) = prepare_spawn_env(
             &self.config.env,
-            (!unsaved && review.is_none()).then_some(spawn.thread_id.as_str()),
+            (!unsaved && limited.is_none()).then_some(spawn.thread_id.as_str()),
             self.options.wayland_display.as_deref(),
-            unsaved || review.is_some(),
+            unsaved || limited.is_some(),
         );
-        let sandbox = review
-            .filter(|session| session.tools == Some(crowbar_protocol::lever::ReviewTools::CommandsWithScratch))
+        let sandbox = limited
+            .filter(|session| session.access == Some(crowbar_protocol::lever::DelegateAccess::CommandsWithScratch))
             .map(|session| super::sandbox::Sandbox::prepare(session, &self.config, &self.home, env_set.clone()))
             .transpose()?;
         let settings = sandbox.as_ref().map_or_else(
@@ -65,9 +65,9 @@ impl ClaudeHarness {
             |sandbox| sandbox.settings.clone(),
         );
         let cwd_path = PathBuf::from(&spawn.cwd);
-        let cwd_arg = (review.is_some() || cwd_path.is_dir()).then_some(cwd_path.as_path());
+        let cwd_arg = (limited.is_some() || cwd_path.is_dir()).then_some(cwd_path.as_path());
         let launch = |cgroup| {
-            let mcp_cfg = review
+            let mcp_cfg = limited
                 .is_none()
                 .then(|| write_private_mcp_config(&spawn.mcp_servers))
                 .transpose()?;
@@ -76,7 +76,7 @@ impl ClaudeHarness {
                 resume,
                 mcp_cfg.as_ref().map(transport::TempMcpConfigFile::path),
             );
-            if let Some(session) = review {
+            if let Some(session) = limited {
                 super::review::restrict(&mut args, session, &settings);
             } else {
                 args.extend([
@@ -111,7 +111,7 @@ impl ClaudeHarness {
         }
         .map_err(|err| {
             if sandbox.is_some() && !matches!(err, HarnessSpawnError::Resources(_)) {
-                HarnessSpawnError::Harness(crate::harness::review_failure::SANDBOX.into())
+                HarnessSpawnError::Harness(crate::harness::task_failure::SANDBOX.into())
             } else {
                 err
             }
@@ -119,9 +119,9 @@ impl ClaudeHarness {
         self.in_cgroup = transport.is_in_cgroup();
         let mut transport = transport;
         let req_id = transport.next_request_id();
-        if let Some(session) = review {
-            transport.send_json(&super::protocol::review_initialize_request(&req_id));
-            self.review = Some(super::review::Review::new(
+        if let Some(session) = limited {
+            transport.send_json(&super::protocol::limited_initialize_request(&req_id));
+            self.limited = Some(super::review::Limited::new(
                 session.clone(),
                 session_id,
                 req_id,
@@ -156,7 +156,7 @@ impl ClaudeHarness {
     }
 
     pub(super) fn can_retry_missing_resume(&self) -> bool {
-        self.options.review.is_none()
+        self.options.limited.is_none()
             && self.resuming_existing
             && !self.retried_fresh
             && !self.session_initialized

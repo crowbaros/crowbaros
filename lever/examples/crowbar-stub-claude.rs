@@ -240,13 +240,13 @@ struct Script {
     #[serde(default)]
     prompt_ids: Vec<String>,
     #[serde(default)]
-    review_init: HashMap<String, Value>,
+    limited_init: HashMap<String, Value>,
     #[serde(default)]
-    review_check_turns: u64,
+    limited_check_turns: u64,
     #[serde(default)]
-    review_check_message: Option<Value>,
+    limited_check_message: Option<Value>,
     #[serde(default)]
-    review_controls: HashMap<String, Value>,
+    limited_controls: HashMap<String, Value>,
     #[serde(default)]
     init_error: Option<String>,
     #[serde(default)]
@@ -1061,7 +1061,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 message(&tool_msg);
                 if matches!(
                     tool.as_str(),
-                    "review_targets"
+                    "delegate_targets"
                         | "delegate"
                         | "cancel_task"
                         | "task_result"
@@ -1099,7 +1099,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                         && !is_error
                         && let Ok(receipt) = serde_json::from_str::<Value>(&text)
                     {
-                        guard.last_task = receipt["task"].as_str().map(str::to_string);
+                        guard.last_task = receipt["tasks"][0]["task"].as_str().map(str::to_string);
                     }
                     append_log(
                         guard.log_path.as_deref(),
@@ -1559,6 +1559,22 @@ fn default_models() -> Vec<Value> {
     ]
 }
 
+fn split_guide(val: &Value) -> (Option<String>, String) {
+    let mut val = val.clone();
+    let guide = val
+        .pointer_mut("/message/content")
+        .and_then(Value::as_array_mut)
+        .filter(|blocks| {
+            blocks
+                .first()
+                .and_then(|block| block["text"].as_str())
+                .is_some_and(|text| text.starts_with("<delegated-task>"))
+        })
+        .map(|blocks| blocks.remove(0));
+    let guide = guide.and_then(|block| block["text"].as_str().map(str::to_owned));
+    (guide, extract_prompt_text(&val))
+}
+
 fn extract_prompt_text(val: &Value) -> String {
     let content = val
         .get("message")
@@ -1602,7 +1618,7 @@ fn is_unsaved_run(cli: &Cli) -> bool {
     cli.no_session_persistence && cli.session_id.is_some()
 }
 
-fn review_control(subtype: &str, cwd: &str, tools: &[&str], settings: &Value) -> Value {
+fn limited_control(subtype: &str, cwd: &str, tools: &[&str], settings: &Value) -> Value {
     match subtype {
         "list_permission_rules" => {
             let rules: Vec<_> = [
@@ -1712,7 +1728,7 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let review = args.iter().any(|arg| arg == "--restricted");
+    let limited = args.iter().any(|arg| arg == "--restricted");
     let flag = |name: &str| {
         args.windows(2)
             .find(|pair| pair[0] == name)
@@ -1727,7 +1743,7 @@ fn main() -> ExitCode {
         "additional_directories":[],"model":"claude-sonnet-4-6","permissionMode":cli.permission_mode,
         "mcp_servers":[],"tools":tools,"plugins":[],"skills":[],"slash_commands":[]
     });
-    for (key, value) in &script.review_init {
+    for (key, value) in &script.limited_init {
         init[key] = value.clone();
     }
     let init_model = transcript
@@ -1852,7 +1868,7 @@ fn main() -> ExitCode {
                                 })
                                 .collect()
                         };
-                        let cmds_json: Vec<Value> = if review {
+                        let cmds_json: Vec<Value> = if limited {
                             Vec::new()
                         } else if guard.script.commands.is_empty() {
                             vec![
@@ -1885,7 +1901,7 @@ fn main() -> ExitCode {
                                     "models": models_json,
                                     "commands": cmds_json,
                                     "current_permission_mode": guard.permission_mode,
-                                    "sandbox_enabled":guard.script.review_controls.get("sandbox_enabled")
+                                    "sandbox_enabled":guard.script.limited_controls.get("sandbox_enabled")
                                         .unwrap_or(&settings["sandbox"]["enabled"]),
                                     "session_state":"idle",
                                     "fast_mode_state":"off",
@@ -1897,14 +1913,14 @@ fn main() -> ExitCode {
                         emit(&out, &resp);
                     }
                     "get_context_usage" => {
-                        assert!(!review);
+                        assert!(!limited);
                         assert_eq!(req["detail"], "summary");
                         emit(
                             &out,
                             &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,"response":guard.script.context_usage}}),
                         );
                     }
-                    "list_permission_rules" | "get_hooks_listing" | "mcp_status" | "get_settings" if review => {
+                    "list_permission_rules" | "get_hooks_listing" | "mcp_status" | "get_settings" if limited => {
                         if subtype == "get_settings"
                             && let Some(dir) = config_dir_path()
                         {
@@ -1914,10 +1930,10 @@ fn main() -> ExitCode {
                         }
                         let body = guard
                             .script
-                            .review_controls
+                            .limited_controls
                             .get(subtype)
                             .cloned()
-                            .unwrap_or_else(|| review_control(subtype, &cwd, &tools, &settings));
+                            .unwrap_or_else(|| limited_control(subtype, &cwd, &tools, &settings));
                         emit(
                             &out,
                             &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,"response":body}}),
@@ -2172,7 +2188,7 @@ fn main() -> ExitCode {
                     let inner = resp.get("response").cloned().unwrap_or_else(|| json!({}));
                     let (lock, cv) = &*shared;
                     let mut guard = lock.lock().unwrap();
-                    if review {
+                    if limited {
                         append_log(guard.log_path.as_deref(), &json!({"event":"permission","answer":inner}));
                     }
                     guard.control_replies.insert(req_id.to_string(), inner);
@@ -2180,21 +2196,26 @@ fn main() -> ExitCode {
                 }
             }
             Some("user") => {
-                let prompt = extract_prompt_text(&msg);
+                let (guide, prompt) = if limited {
+                    split_guide(&msg)
+                } else {
+                    (None, extract_prompt_text(&msg))
+                };
                 let uuid = msg.get("uuid").and_then(Value::as_str).unwrap_or("").to_string();
                 let (lock, cv) = &*shared;
                 let mut guard = lock.lock().unwrap();
-                let received = review
-                    .then(|| json!({"event":"review","text":prompt,"pid":std::process::id(),"session_id":session_id}));
-                if review {
+                let received = limited.then(|| {
+                    json!({"event":"review","text":prompt,"guide":guide,"pid":std::process::id(),"session_id":session_id})
+                });
+                if limited {
                     emit(&out, &init);
                     if prompt == "/cost" {
                         append_log(guard.log_path.as_deref(), &received.unwrap_or_default());
                         let local = json!({"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"/cost isn't available in this environment."}]}});
-                        emit(&out, guard.script.review_check_message.as_ref().unwrap_or(&local));
+                        emit(&out, guard.script.limited_check_message.as_ref().unwrap_or(&local));
                         emit(
                             &out,
-                            &json!({"type":"result","subtype":"success","is_error":false,"session_id":session_id,"num_turns":guard.script.review_check_turns}),
+                            &json!({"type":"result","subtype":"success","is_error":false,"session_id":session_id,"num_turns":guard.script.limited_check_turns}),
                         );
                         continue;
                     }
@@ -2257,7 +2278,7 @@ fn main() -> ExitCode {
                 let out_w = Arc::clone(&out);
                 let req_id_w = Arc::clone(&next_req_id);
                 thread::spawn(move || {
-                    if !review {
+                    if !limited {
                         emit(&out_w, &init);
                     }
                     let ctx = StubCtx {
@@ -2265,7 +2286,7 @@ fn main() -> ExitCode {
                         out: &out_w,
                         next_req_id: &req_id_w,
                     };
-                    if !review && !unsaved_run {
+                    if !limited && !unsaved_run {
                         emit(
                             &out_w,
                             &json!({"type":"command_lifecycle","session_id":sid_now,"command_uuid":uuid,"state":"started"}),

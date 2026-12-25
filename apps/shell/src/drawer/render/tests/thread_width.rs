@@ -664,9 +664,9 @@ fn a_back_button_reaches_past_the_edge_wherever_it_shows(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn a_thread_beside_its_review_keeps_its_header_buttons_on_its_own_edges(cx: &mut TestAppContext) {
+fn a_thread_beside_its_delegate_keeps_its_header_buttons_on_its_own_edges(cx: &mut TestAppContext) {
     cx.update(crate::ui::bind_keys);
-    let model = super::open_review(cx);
+    let model = super::open_child(cx);
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1890., false, cx));
     for width in [760., 900., 1000.] {
         resize(win, width, HEIGHT);

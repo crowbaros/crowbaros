@@ -1,0 +1,503 @@
+use super::super::decode::MainCaller;
+use super::super::delegate_access::{FORBIDS_READING, NO_LIMITED_SESSION, give, opened, same_harness};
+use super::super::instances::{ProjectCheck, ProjectResult};
+use super::super::proposed::Given;
+use super::super::sides;
+use super::super::wire::{ReplyFrame, RequestOutcome, default_cwd, error_outcome};
+use super::ordinary::Giving;
+use super::{CatalogDirectory, LIMITED_ACCESS, Service, ThreadMeta, factory, storage};
+use crate::project::{Folder, ProjectError};
+use crowbar_protocol::lever::{
+    DelegateAccess, DelegateModel, DelegateStatus, DelegateTarget, ErrorCode, HarnessInstanceConfig, InstanceState,
+    ProjectDelegation, ReadOnlyTarget, Reply,
+};
+
+pub(in crate::service) struct TargetsQuery<'a> {
+    pub(in crate::service) thread: Option<&'a str>,
+    pub(in crate::service) cwd: Option<&'a str>,
+    pub(in crate::service) in_copy: bool,
+    pub(in crate::service) parent_instance: Option<&'a str>,
+    pub(in crate::service) parent_mode: Option<&'a str>,
+    pub(in crate::service) instance: Option<&'a str>,
+}
+
+pub(super) struct Asking<'a> {
+    pub(super) thread: Option<&'a str>,
+    pub(super) saved: Option<&'a ThreadMeta>,
+    pub(super) cwd: &'a str,
+    pub(super) in_copy: bool,
+    pub(super) instance: Option<&'a str>,
+    pub(super) mode: Option<&'a str>,
+}
+
+fn reply(reply: Reply) -> RequestOutcome {
+    RequestOutcome {
+        reply: Some(reply.into()),
+        subscribe: None,
+        broadcasts: Vec::new(),
+    }
+}
+
+impl Service {
+    pub(in crate::service) fn handle_targets(
+        &mut self,
+        peer: u64,
+        query: TargetsQuery<'_>,
+        caller: Option<Box<MainCaller>>,
+    ) -> RequestOutcome {
+        let (parent, query_cwd) = match query.thread {
+            Some(tid) => match self.delegate_parent(tid) {
+                Ok(parent) => {
+                    let cwd = parent.cwd.clone();
+                    (Some(parent), cwd)
+                }
+                Err(outcome) => return outcome,
+            },
+            None => (None, query.cwd.map_or_else(default_cwd, str::to_owned)),
+        };
+        if self.delegation_settings().is_none() {
+            return self.targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None);
+        }
+        if let Err(outcome) = self.instances_for_query(query.instance) {
+            return outcome;
+        }
+        let copy = match query.thread {
+            Some(tid) => self.recorded().copy_for_thread(tid),
+            None => self.recorded().copy_in_path(&query_cwd),
+        };
+        let copy = match copy {
+            Ok(copy) => copy,
+            Err(error @ ProjectError::Storage(_)) => {
+                return error_outcome(error.code(), error.message());
+            }
+            Err(_) => {
+                return self.targets(&query, parent.as_ref(), &query_cwd, None, None);
+            }
+        };
+        let rules = self.project_delegation();
+        if copy.is_none()
+            && rules.is_empty()
+            && self
+                .recorded()
+                .reserved_project_folders()
+                .is_ok_and(|roots| roots.is_empty())
+        {
+            return self.targets(&query, parent.as_ref(), &query_cwd, Some(&[]), None);
+        }
+        self.check_project_folders(
+            peer,
+            ProjectCheck::Targets {
+                caller,
+                thread: query.thread.map(str::to_owned),
+                in_copy: query.in_copy,
+                parent_instance: query.parent_instance.map(str::to_owned),
+                parent_mode: query.parent_mode.map(str::to_owned),
+                instance: query.instance.map(str::to_owned),
+                cwd: query_cwd,
+                rules: rules.to_vec(),
+            },
+        )
+    }
+
+    pub(in crate::service) fn checked_targets(
+        &self,
+        query: &TargetsQuery<'_>,
+        cwd: &str,
+        rules: &[ProjectDelegation],
+        result: &ProjectResult,
+    ) -> RequestOutcome {
+        let parent = match query.thread {
+            Some(tid) => match self.delegate_parent(tid) {
+                Ok(parent) => Some(parent),
+                Err(outcome) => return outcome,
+            },
+            None => None,
+        };
+        let effective_cwd = parent.as_ref().map_or(cwd, |p| p.cwd.as_str());
+        let directory = match self.delegate_directory(query.thread, cwd, result) {
+            Ok(directory) => Some(directory),
+            Err(outcome)
+                if outcome.reply.as_ref().and_then(ReplyFrame::refusal_code) == Some(&ErrorCode::StorageError) =>
+            {
+                return outcome;
+            }
+            Err(_) => None,
+        };
+        let limits = result
+            .matches()
+            .filter(|_| directory.is_some())
+            .filter(|matches| {
+                matches.len() == rules.len() && effective_cwd == cwd && self.project_delegation() == rules
+            })
+            .map(|matches| {
+                rules
+                    .iter()
+                    .zip(matches)
+                    .filter_map(|(rule, applies)| applies.then_some(rule))
+                    .collect::<Vec<_>>()
+            });
+        self.targets(
+            query,
+            parent.as_ref(),
+            effective_cwd,
+            limits.as_deref(),
+            directory.and_then(|dir| dir.folders),
+        )
+    }
+
+    pub(super) fn target_giver(&self, asking: &Asking<'_>) -> Result<(Option<Giving<'_>>, String), RequestOutcome> {
+        let Asking {
+            thread,
+            saved,
+            cwd,
+            instance: parent_instance,
+            mode: parent_mode,
+            ..
+        } = *asking;
+        let record = self.recorded();
+        let in_copy = asking.in_copy || record.in_managed_copy(thread, cwd).map_err(storage)?;
+        let Some((tid, parent)) = thread.zip(saved) else {
+            let id = parent_instance
+                .map(str::to_owned)
+                .or_else(|| self.default_instance_id());
+            let instance = id.as_deref().and_then(|id| self.instance_config(id));
+            let mode = parent_mode.map_or_else(
+                || {
+                    let start = self.new_thread_start();
+                    if start.mode.is_some() {
+                        start.start_mode(instance).to_owned()
+                    } else {
+                        self.default_mode()
+                    }
+                },
+                str::to_owned,
+            );
+            let giving = instance
+                .filter(|instance| instance.enabled && sides::known(&mode))
+                .map(|instance| Giving {
+                    instance,
+                    mode: mode.clone(),
+                    in_copy,
+                });
+            return Ok((giving, mode));
+        };
+        let as_saved = parent_instance.is_none() && parent_mode.is_none();
+        let session = self.resolve_session_instance(parent);
+        let id = if as_saved {
+            session.clone()
+        } else {
+            parent_instance
+                .map(str::to_owned)
+                .or_else(|| self.resolve_thread_instance(parent))
+                .or_else(|| session.clone())
+        };
+        let mode = parent_mode.unwrap_or(&parent.mode);
+        let instance = id
+            .as_deref()
+            .and_then(|id| self.instance_config(id))
+            .filter(|instance| instance.enabled && sides::known(mode));
+        let confirmed = if as_saved {
+            self.results_fit(tid, parent).map_err(storage)?
+        } else {
+            let source = record.source_access(tid, &parent.cwd).map_err(storage)?;
+            !parent.has_pending_move()
+                && !self.session_change_pending(tid)
+                && !record.archived(tid).map_err(storage)?
+                && instance.is_some_and(|instance| {
+                    !instance.kind.configured_access() || parent_mode.is_some() || session == id && source
+                })
+        };
+        let giving = instance.filter(|_| confirmed).map(|instance| Giving {
+            instance,
+            mode: if mode == parent.mode {
+                self.access_now(tid, mode)
+            } else {
+                mode.to_owned()
+            },
+            in_copy,
+        });
+        Ok((giving, mode.to_owned()))
+    }
+
+    fn targets(
+        &self,
+        query: &TargetsQuery<'_>,
+        parent: Option<&ThreadMeta>,
+        cwd: &str,
+        limits: Option<&[&ProjectDelegation]>,
+        folders: Option<&[Folder]>,
+    ) -> RequestOutcome {
+        let directory = CatalogDirectory {
+            cwd: Some(cwd),
+            folders,
+        };
+        let (giving, parent_mode) = match self.target_giver(&Asking {
+            thread: query.thread,
+            saved: parent,
+            cwd,
+            in_copy: query.in_copy,
+            instance: query.parent_instance,
+            mode: query.parent_mode,
+        }) {
+            Ok(giver) => giver,
+            Err(outcome) => return outcome,
+        };
+        let instances = match self.instances_for_query(query.instance) {
+            Ok(instances) => instances,
+            Err(outcome) => return outcome,
+        };
+        let giving = giving.as_ref();
+        let thread = query.thread.unwrap_or_default().to_owned();
+        let delegation = self.delegation_settings().map(|settings| settings.when);
+        let targets: Vec<_> = instances
+            .iter()
+            .map(|inst| self.delegate_target(inst, directory, limits, giving))
+            .collect();
+        reply(Reply::DelegateTargets {
+            thread,
+            parent_mode: giving.map_or(parent_mode, |giving| giving.mode.clone()),
+            delegation,
+            capacity: query
+                .thread
+                .filter(|_| targets.iter().any(takes_work))
+                .and_then(|thread| self.delegate_capacity(thread).ok()),
+            targets,
+        })
+    }
+
+    pub(super) fn read_only_offer(
+        &self,
+        inst: &HarnessInstanceConfig,
+        cwd: &str,
+    ) -> Result<DelegateAccess, &'static str> {
+        let version = self.instance_status(inst).version;
+        let version = version.as_deref();
+        if let Some((_, reason)) = self.read_only_block(inst, version, cwd) {
+            return Err(reason);
+        }
+        if factory::limited_efforts(inst, version).is_empty() {
+            return Err(NO_LIMITED_SESSION);
+        }
+        Ok(factory::best_limit(inst, version, cwd))
+    }
+
+    fn read_only_block(
+        &self,
+        inst: &HarnessInstanceConfig,
+        version: Option<&str>,
+        cwd: &str,
+    ) -> Option<(DelegateStatus, &'static str)> {
+        factory::limited_block(inst, version).or_else(|| {
+            self.forbidden_modes(&inst.id, cwd)
+                .contains(&LIMITED_ACCESS.id())
+                .then_some((DelegateStatus::UnsupportedSettings, FORBIDS_READING))
+        })
+    }
+
+    pub(super) fn delegate_target(
+        &self,
+        inst: &HarnessInstanceConfig,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
+        giving: Option<&Giving<'_>>,
+    ) -> DelegateTarget {
+        let (status, models) = self.ordinary_models(inst, directory, limits);
+        let mut target = DelegateTarget {
+            instance: inst.id.clone(),
+            name: inst.name.clone(),
+            status,
+            detail: None,
+            access: None,
+            mode: None,
+            allows: None,
+            why: None,
+            messages: false,
+            models,
+            read_only: None,
+        };
+        let Some(giving) = giving else {
+            if status == DelegateStatus::Available {
+                target.status = DelegateStatus::IncompatibleAccess;
+            }
+            return target;
+        };
+        let cwd = directory.cwd.unwrap_or_default();
+        let read_only = self.read_only_target(inst, directory, limits);
+        let given = give(
+            Some(&giving.giver()),
+            same_harness(giving.instance, inst),
+            inst.kind,
+            None,
+            self.read_only_offer(inst, cwd),
+            self.forbidden_modes(&inst.id, cwd),
+        );
+        match given {
+            Ok(Given::Parent(mode)) => {
+                if status == DelegateStatus::Available {
+                    target.access = Some(DelegateAccess::Parent);
+                    target.allows = Some(factory::ordinary_access(&mode));
+                    target.mode = Some(mode);
+                    target.messages = self.callers_unknown(None, inst).is_none();
+                }
+            }
+            other => {
+                target.status = read_only.status;
+                target.detail.clone_from(&read_only.detail);
+                target.models.clone_from(&read_only.models);
+                match other {
+                    Ok(Given::Limited(access, why)) if read_only.status == DelegateStatus::Available => {
+                        target.access = Some(access);
+                        target.mode = Some(LIMITED_ACCESS.id());
+                        target.allows = Some(factory::limited_access(inst, access, cwd));
+                        target.why = why.map(str::to_owned);
+                        target.messages = read_only.messages;
+                    }
+                    Err(reason) if read_only.detail.is_some() || read_only.status == DelegateStatus::Unverified => {
+                        target.detail = Some(reason);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if target.status == DelegateStatus::Available || read_only.status == DelegateStatus::Available {
+            target.read_only = Some(read_only);
+        }
+        target
+    }
+
+    pub(super) fn read_only_target(
+        &self,
+        inst: &HarnessInstanceConfig,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
+    ) -> ReadOnlyTarget {
+        let instance = self.instance_status(inst);
+        let cwd = directory.cwd.unwrap_or_default();
+        let block = self.read_only_block(inst, instance.version.as_deref(), cwd);
+        let supported = if block.is_some() {
+            &[]
+        } else {
+            factory::limited_efforts(inst, instance.version.as_deref())
+        };
+        let (status, models) = match self.offered_models(inst, directory, limits, instance.state, supported) {
+            Err(
+                DelegateStatus::NotSignedIn
+                | DelegateStatus::CatalogUnknown
+                | DelegateStatus::NoModelSelection
+                | DelegateStatus::NoModels,
+            ) if let Some((status, _)) = block
+                && (status != DelegateStatus::Unverified || instance.version.is_some()) =>
+            {
+                (status, Vec::new())
+            }
+            Err(status) => (status, Vec::new()),
+            Ok(models) if !supported.is_empty() => (DelegateStatus::Available, models),
+            Ok(models) => (block.map_or(DelegateStatus::Unverified, |(status, _)| status), models),
+        };
+        let available = status == DelegateStatus::Available;
+        let offer = self.read_only_offer(inst, cwd);
+        ReadOnlyTarget {
+            status,
+            detail: block
+                .filter(|(blocked, _)| *blocked == status)
+                .map(|(_, reason)| reason.to_owned()),
+            access: offer.ok().filter(|_| available).map_or_default(|best| {
+                DelegateAccess::LIMITS
+                    .into_iter()
+                    .filter(|access| opened(inst.kind, best, *access).is_ok())
+                    .collect()
+            }),
+            messages: available && factory::can_collaborate(inst.kind),
+            models,
+        }
+    }
+
+    pub(super) fn ordinary_models(
+        &self,
+        inst: &HarnessInstanceConfig,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
+    ) -> (DelegateStatus, Vec<DelegateModel>) {
+        let state = self.instance_status(inst).state;
+        match self.offered_models(inst, directory, limits, state, &[]) {
+            Err(status) => (status, Vec::new()),
+            Ok(models) => {
+                let models: Vec<_> = models
+                    .into_iter()
+                    .filter(|model| model.efforts.as_ref().is_some_and(|levels| !levels.is_empty()))
+                    .collect();
+                let status = if models.is_empty() {
+                    DelegateStatus::NoModels
+                } else {
+                    DelegateStatus::Available
+                };
+                (status, models)
+            }
+        }
+    }
+
+    fn offered_models(
+        &self,
+        inst: &HarnessInstanceConfig,
+        directory: CatalogDirectory<'_>,
+        limits: Option<&[&ProjectDelegation]>,
+        state: InstanceState,
+        supported: &[&str],
+    ) -> Result<Vec<DelegateModel>, DelegateStatus> {
+        if !inst.enabled {
+            return Err(DelegateStatus::Off);
+        }
+        self.delegate_permission(&inst.id, limits)?;
+        let instance = &inst.id;
+        let dir = self.models_dir(instance, directory.cwd);
+        let catalog = self
+            .matching_model_catalog(instance, &dir, directory.folders)
+            .filter(|_| !self.any_free_models_stale_for(instance) && !self.models_refresh_pending(instance));
+        match state.for_work(inst.kind) {
+            InstanceState::Off => return Err(DelegateStatus::Off),
+            InstanceState::Locked => return Err(DelegateStatus::Locked),
+            InstanceState::NotInstalled => return Err(DelegateStatus::NotInstalled),
+            InstanceState::UnsupportedVersion => return Err(DelegateStatus::UnsupportedVersion),
+            InstanceState::NotSignedIn => {
+                let provider = factory::describe(inst.kind).live_models_imply_signin
+                    && catalog.is_some_and(|c| c.supported && !c.models.is_empty());
+                if !provider && !self.free_hosted_models_for(instance) {
+                    return Err(DelegateStatus::NotSignedIn);
+                }
+            }
+            InstanceState::SignedIn | InstanceState::Ready => {}
+        }
+        let catalog = catalog.ok_or(DelegateStatus::CatalogUnknown)?;
+        if !catalog.supported {
+            return Err(DelegateStatus::NoModelSelection);
+        }
+        let models: Vec<_> = self
+            .customized_models_for(instance, catalog, false)
+            .into_iter()
+            .filter(|m| !m.added && (supported.is_empty() || factory::limited_model(inst.kind, &m.id)))
+            .map(|m| DelegateModel {
+                efforts: self.effort_levels(instance, &dir, &m.id).map(|levels| {
+                    levels
+                        .iter()
+                        .filter(|level| supported.is_empty() || supported.contains(&level.id.as_str()))
+                        .map(|level| level.id.clone())
+                        .collect()
+                }),
+                id: m.id,
+            })
+            .filter(|model| supported.is_empty() || model.efforts.as_ref().is_some_and(|levels| !levels.is_empty()))
+            .collect();
+        if models.is_empty() {
+            return Err(DelegateStatus::NoModels);
+        }
+        Ok(models)
+    }
+}
+
+pub(in crate::service) fn takes_work(target: &DelegateTarget) -> bool {
+    target.status == DelegateStatus::Available
+        || target
+            .read_only
+            .as_ref()
+            .is_some_and(|limited| limited.status == DelegateStatus::Available)
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::projects::{control_bounds, deliver, has};
-use super::{click_drawer_control, review_drawer};
+use super::{child_drawer, click_drawer_control};
 use crate::agent::AgentIntent;
 use crate::drawer::{AgentSurface, ThreadAction};
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, Window, px, size};
@@ -19,7 +19,7 @@ fn rows() -> Value {
         {"thread":"side","title":"Side draft","updated":80,
          "side":{"thread":"parent","turn":1,"independent":false,"context":"native"}},
         {"thread":"task","title":"Task draft","updated":80,
-         "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+         "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"test"}}
     ]})
 }
 
@@ -69,7 +69,7 @@ fn card<'a>(cx: &'a mut TestAppContext, search: Option<&str>) -> (Entity<AgentSu
     cx.update(crowbar_ui::bind_text_input_keys);
     cx.update(crate::composer::bind);
     cx.update(crate::ui::bind_keys);
-    let model = review_drawer(cx);
+    let model = child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
     win.simulate_resize(size(px(420.), px(960.)));
@@ -500,7 +500,7 @@ fn every_control_fits_a_narrow_or_short_drawer_with_larger_text_and_a_long_reaso
     let long = "Compare it with a draft. ".repeat(41);
     assert_eq!(long.trim().len(), 1024);
     for (text, reason) in [(20, "Compare it"), (20, long.trim()), (14, long.trim())] {
-        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        let (mut cx, model) = super::large_text_drawer(child_drawer);
         cx.update(crowbar_ui::bind_text_input_keys);
         cx.update(crate::ui::bind_keys);
         model.update(&mut cx, |m, _| {
@@ -616,7 +616,7 @@ fn a_whole_row_stays_in_view_and_nothing_behind_allow_can_be_chosen_beside_files
         (20, 8, true, false),
         (20, 8, true, true),
     ] {
-        let (mut cx, model) = super::large_text_drawer(review_drawer);
+        let (mut cx, model) = super::large_text_drawer(child_drawer);
         cx.update(crowbar_ui::bind_text_input_keys);
         cx.update(crate::ui::bind_keys);
         model.update(&mut cx, |m, _| {

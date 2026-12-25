@@ -256,7 +256,10 @@ pub(super) fn spawn(
     session: EphemeralImageSession,
 ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
     let refused = |msg: &str| HarnessSpawnError::Harness(msg.to_string());
-    if !options.unsaved || options.mcp_server.is_some() || options.review.is_some() || options.wayland_display.is_some()
+    if !options.unsaved
+        || options.mcp_server.is_some()
+        || options.limited.is_some()
+        || options.wayland_display.is_some()
     {
         return Err(refused(
             "Antigravity ephemeral image generation requires an unsaved headless launch without MCP or Wayland access.",

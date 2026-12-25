@@ -1,22 +1,24 @@
-use super::desktop::task;
+use super::limits::task;
 use super::*;
-use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn};
-use crowbar_protocol::lever::{ReviewTools, TaskReport};
+use crate::store::{CheckedFolder, DelegatePlan, TaskReturn};
+use crowbar_protocol::lever::{DelegateAccess, TaskReport};
 
 fn give(store: &Store, child: &str) -> String {
-    let mut request: ReviewGroup = task().into();
+    let mut request = task();
     request.key = child.into();
-    let plan = ReviewPlan::Launch {
-        tools: ReviewTools::FilesOnly,
+    let plan = DelegatePlan::Limited {
+        why: None,
+        session_id: None,
+        access: DelegateAccess::FilesOnly,
         child: child.into(),
         name: "Example".into(),
         continuation_key: None,
     };
-    let folder = ReviewFolder {
+    let folder = CheckedFolder {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     };
-    let (_, tasks) = store.begin_review(&request, &folder, &[plan], true, 12).unwrap();
+    let (_, tasks) = store.begin_group(&request, &folder, &[plan], true, 12).unwrap();
     tasks[0].id.clone()
 }
 
@@ -58,7 +60,7 @@ fn groups_that_report_together_stay_together_and_none_is_announced_twice() {
         let turn = |id: &str| {
             let task = tasks.iter().find(|task| task.id == id).unwrap();
             let child = &task.child.as_ref().unwrap().thread;
-            store.review_evidence(child, task, None).unwrap().unwrap().return_turn
+            store.delegate_evidence(child, task, None).unwrap().unwrap().return_turn
         };
         assert_eq!((turn(&reported), turn(&waiting)), (Some(2), None));
         store.close().unwrap();
@@ -73,24 +75,26 @@ fn groups_that_report_together_stay_together_and_none_is_announced_twice() {
 }
 
 fn give_both(store: &Store, report: &TaskReport) -> [String; 2] {
-    let mut request: ReviewGroup = task().into();
+    let mut request = task();
     request.report = report.clone();
-    request.assignments.extend(ReviewGroup::from(task()).assignments);
-    let plans = ["chosen", "other"].map(|child| ReviewPlan::Launch {
-        tools: ReviewTools::FilesOnly,
+    request.assignments.extend(task().assignments);
+    let plans = ["chosen", "other"].map(|child| DelegatePlan::Limited {
+        why: None,
+        session_id: None,
+        access: DelegateAccess::FilesOnly,
         child: child.into(),
         name: "Example".into(),
         continuation_key: None,
     });
-    let folder = ReviewFolder {
+    let folder = CheckedFolder {
         cwd: "/tmp".into(),
         identity: "folder".into(),
     };
-    let (_, tasks) = store.begin_review(&request, &folder, &plans, true, 12).unwrap();
+    let (_, tasks) = store.begin_group(&request, &folder, &plans, true, 12).unwrap();
     [tasks[0].id.clone(), tasks[1].id.clone()]
 }
 
-fn end(store: &Store, child: &str, state: &TurnState) -> Option<ReviewReturn> {
+fn end(store: &Store, child: &str, state: &TurnState) -> Option<TaskReturn> {
     store.finish_turn(child, 1, state, None, 13).unwrap();
     let ended = store.finish_task(child, 1, 13).unwrap().unwrap();
     ended.ready.map(|mut ready| {
@@ -99,7 +103,7 @@ fn end(store: &Store, child: &str, state: &TurnState) -> Option<ReviewReturn> {
     })
 }
 
-fn report(store: &Store, ready: &ReviewReturn) -> u64 {
+fn report(store: &Store, ready: &TaskReturn) -> u64 {
     let turn = store.begin_result_turn(ready, "Results", 14).unwrap();
     store.finish_turn("parent", turn, &TurnState::Done, None, 15).unwrap();
     turn
@@ -294,7 +298,7 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
                 .conn
                 .execute("UPDATE task_groups SET delivery='ready' WHERE delivery='held'", [])
                 .unwrap();
-            let ready = ready.unwrap_or_else(|| ReviewReturn {
+            let ready = ready.unwrap_or_else(|| TaskReturn {
                 tasks: vec![chosen.into()],
                 recovered: true,
                 parent: "parent".into(),
@@ -317,22 +321,24 @@ fn hears(store: &Store, way: &str, [chosen, other]: [&str; 2], others: bool, end
             }
         }
         _ if way.starts_with("approved") => {
-            let mut request: ReviewGroup = task().into();
+            let mut request = task();
             request.turn = turn;
             request.key = "approved".into();
             let named = way != "approved without naming it";
             request.replaces = named.then(|| chosen.into()).into_iter().collect();
-            let plan = |child: &str| ReviewPlan::Launch {
-                tools: ReviewTools::FilesOnly,
+            let plan = |child: &str| DelegatePlan::Limited {
+                why: None,
+                session_id: None,
+                access: DelegateAccess::FilesOnly,
                 child: child.into(),
                 name: "Example".into(),
                 continuation_key: None,
             };
-            let folder = ReviewFolder {
+            let folder = CheckedFolder {
                 cwd: "/tmp".into(),
                 identity: "folder".into(),
             };
-            let give = |child: &str| store.begin_review(&request, &folder, &[plan(child)], false, 18);
+            let give = |child: &str| store.begin_group(&request, &folder, &[plan(child)], false, 18);
             assert!(give("parent").is_err());
             let settled = "SELECT count(*) FROM tasks WHERE replaced_turn IS NOT NULL";
             let settled = || store.conn.query_row(settled, [], |row| row.get::<_, i64>(0)).unwrap();
@@ -570,7 +576,7 @@ fn check_readers(store: &Store, every: &[Standing]) {
         .conn
         .query_row("SELECT id FROM task_groups", [], |row| row.get(0))
         .unwrap();
-    let target = ReviewReturn {
+    let target = TaskReturn {
         tasks: Vec::new(),
         recovered: false,
         parent: "parent".into(),
@@ -600,7 +606,7 @@ fn check_readers(store: &Store, every: &[Standing]) {
         let ended = standing.state != "working";
         let open = ["collecting", "ready", "held"].contains(&standing.delivery);
         let next = store
-            .review_results(&target)
+            .group_results(&target)
             .unwrap()
             .iter()
             .any(|result| result.task.id == tasks[0]);

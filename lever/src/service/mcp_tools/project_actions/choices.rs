@@ -131,7 +131,7 @@ impl PendingProjectAction {
             Plan::Page { rows, .. } => {
                 job.rows.clone_from(rows);
                 if let Some((_, cwd)) = self.caller.thread() {
-                    let rules = service.review_folders(cwd.to_owned());
+                    let rules = service.folder_rules(cwd.to_owned());
                     if !rules.rules.is_empty() {
                         let owner = self.caller.owner(service)?.ok_or_else(|| refused(UNAVAILABLE))?;
                         let project = service.recorded().action_project(&owner).map_err(project_error)?;
@@ -142,7 +142,7 @@ impl PendingProjectAction {
                 }
             }
             Plan::Run(run) => {
-                job.rules = Some(service.review_folders(run.source.path.clone()));
+                job.rules = Some(service.folder_rules(run.source.path.clone()));
                 job.copy.clone_from(&run.copy);
                 job.targets.push(run.source.clone());
                 if run.destination != run.source {
@@ -162,7 +162,7 @@ impl PendingProjectAction {
                 {
                     return Ok(());
                 }
-                job.rules = Some(service.review_folders(next.primary.path.clone()));
+                job.rules = Some(service.folder_rules(next.primary.path.clone()));
                 job.targets.push(next.primary.clone());
                 if change.scripts.is_some() || change.trusted_setup.is_some() {
                     let existing = current.scripts.iter().filter(|_| self.caller.thread().is_some());

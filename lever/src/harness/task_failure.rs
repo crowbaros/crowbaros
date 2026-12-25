@@ -1,4 +1,4 @@
-use crowbar_protocol::lever::{ReviewStatus, StartFailure, TaskRetry, TurnFailure};
+use crowbar_protocol::lever::{DelegateStatus, StartFailure, TaskRetry, TurnFailure};
 use std::borrow::Cow;
 
 pub(crate) const TOOLS: &str = "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings. An update to the harness can also cause this.";
@@ -7,8 +7,7 @@ pub(crate) const ACCESS: &str =
 pub(crate) const MODEL: &str = "The requested Model or effort is unavailable. Check the choices in Lever Settings.";
 pub(crate) const SANDBOX: &str =
     "Command isolation could not be verified. Check the harness and sandbox tools before trying again.";
-pub(crate) const START: &str =
-    "Claude Code exited before the command review began. Check its sign-in and the sandbox tools before trying again.";
+pub(crate) const START: &str = "Claude Code exited before the read-only session began. Check its sign-in and the sandbox tools before trying again.";
 pub(crate) const SETTINGS: &str = "The harness could not verify its settings. Check the instance in Lever Settings.";
 pub(crate) const HOOKS: &str =
     "The harness could not confirm that hooks are off. Choose an instance without required hooks.";
@@ -25,11 +24,9 @@ pub(crate) const RECORD: &str = "Antigravity’s own session record did not conf
 pub(crate) const CUSTOMIZED: &str = "Lever cannot confirm a read-only Antigravity session in this folder. It may have its own agent settings, such as an .agents folder, or be reached through a link.";
 pub(crate) const DISCUSSION: &str =
     "The harness could not verify the task message tools. Check the instance’s tool servers.";
-pub(crate) const DESKTOP: &str =
-    "The harness could not verify the desktop tools for this task. Check the instance’s tool servers.";
-pub(crate) const WORKSPACE: &str = "The desktop task lost its workspace or access. No message was sent.";
 pub(crate) const FOLDER_CHECK: &str =
     "Lever could not check the folder in time, so no message was sent. Try again shortly.";
+pub(crate) const UNCHECKED: &str = "Lever could not check this task before its brief was sent. Nothing was sent.";
 pub(crate) const UNAVAILABLE: &str =
     "The harness became unavailable before the task could start. Check it in Lever Settings.";
 pub(crate) const INDEPENDENT: &str =
@@ -47,13 +44,14 @@ pub(crate) const SERVERS_CHANGED: &str =
 pub(crate) const MODE_CHANGED: &str =
     "The session left its read-only mode. Check the child thread before starting another task.";
 
-pub(crate) fn explanation(
-    error: Option<&str>,
+pub(crate) fn explanation<'a>(
+    error: Option<&'a str>,
+    ours: bool,
     failure: Option<&TurnFailure>,
     failed_start: Option<&TaskRetry>,
     checked_folder: bool,
     never_sent: bool,
-) -> Cow<'static, str> {
+) -> Cow<'a, str> {
     let failed_start = failed_start.filter(|_| never_sent);
     if let Some(retry) = failed_start.filter(|retry| retry.reason != StartFailure::Exited) {
         return retry.advice().into();
@@ -63,6 +61,9 @@ pub(crate) fn explanation(
     }
     if let Some(retry) = failed_start {
         return retry.advice().into();
+    }
+    if let Some(reason) = error.filter(|_| ours) {
+        return reason.into();
     }
     if let Some(reason) = failure.and_then(TurnFailure::reason) {
         return reason.into();
@@ -74,12 +75,15 @@ pub(crate) fn explanation(
     }
 }
 
+pub(crate) fn for_the_parent(reason: &str) -> String {
+    reason
+        .replace("Open the child thread", "Ask the person to open the child thread")
+        .replace("Check the child thread", "Ask the person to check the child thread")
+}
+
 fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
     Some(match error {
-        Some(
-            TOOLS
-            | "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.",
-        ) => TOOLS,
+        Some(TOOLS) => TOOLS,
         Some(ACCESS | "The live session does not match the requested read-only settings.") => ACCESS,
         Some(MODEL) => MODEL,
         Some(CHANGED) => CHANGED,
@@ -102,9 +106,8 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
         Some(RECORD) => RECORD,
         Some(CUSTOMIZED) => CUSTOMIZED,
         Some(DISCUSSION) => DISCUSSION,
-        Some(DESKTOP) => DESKTOP,
-        Some(WORKSPACE) => WORKSPACE,
         Some(FOLDER_CHECK) => FOLDER_CHECK,
+        Some(UNCHECKED) => UNCHECKED,
         Some(UNAVAILABLE) => UNAVAILABLE,
         Some(INDEPENDENT) => INDEPENDENT,
         Some("The harness exited unexpectedly.") if never_sent => return None,
@@ -118,11 +121,12 @@ fn known(error: Option<&str>, never_sent: bool) -> Option<&'static str> {
             | "The task folder could not be checked.",
         ) => "The folder could not be verified. Check the project location before trying again.",
         Some(reason)
-            if reason == ReviewStatus::DelegationOff.label() || reason == ReviewStatus::ProjectRestricted.label() =>
+            if reason == DelegateStatus::DelegationOff.label()
+                || reason == DelegateStatus::ProjectRestricted.label() =>
         {
             "Delegation is disabled for this task. Check the project and instance in Lever Settings."
         }
-        Some(reason) if reason == ReviewStatus::NotSignedIn.label() => {
+        Some(reason) if reason == DelegateStatus::NotSignedIn.label() => {
             "The harness needs a sign-in. Open Lever Settings to connect it."
         }
         _ => return None,
@@ -134,8 +138,8 @@ mod tests {
     use super::*;
     use crowbar_protocol::lever::{FailureCause, RetryState};
 
-    fn explanation(error: Option<&str>, checked_folder: bool) -> Cow<'static, str> {
-        super::explanation(error, None, None, checked_folder, false)
+    fn explanation(error: Option<&str>, checked_folder: bool) -> Cow<'_, str> {
+        super::explanation(error, false, None, None, checked_folder, false)
     }
 
     #[test]
@@ -162,23 +166,23 @@ mod tests {
         ] {
             let failure = failed(cause);
             for checked in [false, true] {
-                let named = super::explanation(Some("Private detail"), Some(&failure), None, checked, false);
+                let named = super::explanation(Some("Private detail"), false, Some(&failure), None, checked, false);
                 assert_eq!(named, expected);
                 assert_eq!(
-                    super::explanation(Some(MODEL), Some(&failure), None, checked, false),
+                    super::explanation(Some(MODEL), true, Some(&failure), None, checked, false),
                     MODEL
                 );
             }
         }
         let other = failed(FailureCause::Other("private-word".into()));
-        assert!(super::explanation(None, Some(&other), None, true, false).contains("cause is unknown"));
+        assert!(super::explanation(None, false, Some(&other), None, true, false).contains("cause is unknown"));
         let exit = Some("The harness exited unexpectedly.");
         let stopped = failed(FailureCause::HarnessStopped);
         assert_eq!(
-            super::explanation(exit, Some(&stopped), None, false, true),
+            super::explanation(exit, false, Some(&stopped), None, false, true),
             "Codex stopped before it finished."
         );
-        assert!(super::explanation(exit, Some(&stopped), None, true, false).contains("Check the child thread"));
+        assert!(super::explanation(exit, false, Some(&stopped), None, true, false).contains("Check the child thread"));
     }
 
     #[test]
@@ -190,14 +194,37 @@ mod tests {
                 reason: reason.clone(),
                 state: RetryState::Unsent,
             };
-            let said = |never_sent| super::explanation(Some("Private detail"), None, Some(&retry), false, never_sent);
+            let said =
+                |never_sent| super::explanation(Some("Private detail"), false, None, Some(&retry), false, never_sent);
             assert!(said(true).starts_with(retry.reason()), "{reason}");
             assert!(said(true).len() > retry.reason().len(), "{reason}");
             assert!(said(false).contains("failed during setup"), "{reason}");
             for ours in [START, TOOLS, FOLDER_CHECK] {
-                let told = super::explanation(Some(ours), None, Some(&retry), false, true);
+                let told = super::explanation(Some(ours), true, None, Some(&retry), false, true);
                 assert_eq!(told == ours, *reason == StartFailure::Exited, "{reason} {told}");
             }
+        }
+    }
+
+    #[test]
+    fn the_parent_is_never_sent_to_a_thread_it_cannot_read() {
+        let mut reasons: Vec<String> = [CHANGED, HELPER, ACCESS, MODE_CHANGED].map(str::to_owned).into();
+        reasons.extend([false, true].map(|checked| explanation(None, checked).into_owned()));
+        reasons.extend(StartFailure::KNOWN.iter().map(|reason| {
+            let spent = TaskRetry {
+                attempt: 3,
+                limit: 3,
+                reason: reason.clone(),
+                state: RetryState::Unsent,
+            };
+            spent.advice()
+        }));
+        for reason in reasons {
+            let told = for_the_parent(&reason);
+            for person in ["Open the child", "Check the child"] {
+                assert!(!told.contains(person), "{told}");
+            }
+            assert_eq!(told == reason, !reason.contains("the child thread"), "{told}");
         }
     }
 
@@ -219,8 +246,6 @@ mod tests {
             RECORD,
             CUSTOMIZED,
             DISCUSSION,
-            DESKTOP,
-            WORKSPACE,
             CHANGED,
             HELPER,
             BACKGROUND,
@@ -238,17 +263,18 @@ mod tests {
         let named = format!("{FEATURES} Feature: private_name.");
         assert_eq!(explanation(Some(&named), true), FEATURES);
         for (reason, expected) in [
-            (
-                "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.",
-                "update to the harness",
-            ),
-            (ReviewStatus::NotSignedIn.label(), "needs a sign-in"),
-            (ReviewStatus::DelegationOff.label(), "Delegation is disabled"),
-            (ReviewStatus::ProjectRestricted.label(), "Delegation is disabled"),
+            (DelegateStatus::NotSignedIn.label(), "needs a sign-in"),
+            (DelegateStatus::DelegationOff.label(), "Delegation is disabled"),
+            (DelegateStatus::ProjectRestricted.label(), "Delegation is disabled"),
             ("The task folder could not be checked.", "folder could not be verified"),
             ("The harness exited unexpectedly.", "exited unexpectedly"),
         ] {
             assert!(explanation(Some(reason), true).contains(expected), "{reason}");
+        }
+        let own = "Codex access has changed. Choose access before continuing this thread.";
+        for checked in [false, true] {
+            assert_eq!(super::explanation(Some(own), true, None, None, checked, !checked), own);
+            assert_ne!(super::explanation(Some(own), false, None, None, checked, !checked), own);
         }
         for private in [Some("Private detail in a personal folder"), Some(""), None] {
             assert!(explanation(private, true).contains("cause is unknown"));

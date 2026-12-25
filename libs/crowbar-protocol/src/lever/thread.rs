@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::delegate::TurnDelegate;
+use super::delegate::{DelegateAccess, TurnDelegate};
 use super::desktop::{ShareAudit, ShareRequestWire};
 use super::directory::DirectoryIdentity;
 use super::harness::{HarnessKind, Switches};
@@ -11,8 +11,8 @@ use super::serde_helpers::{
 use super::starts::ProjectStart;
 use super::task_retry::TaskRetry;
 use super::words::{
-    ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskKind,
-    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
+    ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskReport,
+    TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -54,14 +54,14 @@ pub struct SideSource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools: Option<super::harness::ReviewTools>,
+    pub access: DelegateAccess,
+    /// The mode the child has now.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ParentActivity>,
-    #[serde(default, skip_serializing_if = "TaskKind::is_review")]
-    pub kind: TaskKind,
     pub thread: String,
     pub turn: u64,
     pub group: String,
@@ -70,11 +70,9 @@ pub struct TaskParent {
 
 impl TaskParent {
     pub fn promotion_explanation(&self) -> &'static str {
-        if self.kind == TaskKind::Desktop {
-            "Making this thread independent stops its active desktop task. Later messages have read-only access. \
-             Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
-        } else if self.kind == TaskKind::Work {
-            "This thread will keep the access it has now, and the parent’s access will no longer limit it. \
+        if !self.access.limited() {
+            "This thread will keep the access it has now, unless Lever can’t compare it with the parent’s access or keep to both. \
+             In that case it asks first, and a Codex thread only reads, until you pick another mode. The parent’s access will no longer limit it. \
              Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
         } else {
             PROMOTION_EXPLANATION
@@ -83,14 +81,14 @@ impl TaskParent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewEvidence {
+pub struct DelegateEvidence {
     pub task: String,
     pub outcome: TaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_turn: Option<u64>,
-    pub assigned: ReviewTurn,
+    pub assigned: EvidenceTurn,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latest: Option<ReviewTurn>,
+    pub latest: Option<EvidenceTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,15 +96,15 @@ pub struct ReviewEvidence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewTurn {
+pub struct EvidenceTurn {
     pub turn: u64,
     pub answer_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<ReviewSource>,
+    pub source: Option<EvidenceSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewSource {
+pub struct EvidenceSource {
     pub observed: i64,
     pub access: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,7 +117,7 @@ pub struct ReviewSource {
     pub settings_changed: Option<bool>,
 }
 
-pub const REVIEW_EXCERPT_BYTES: usize = 4096;
+pub const RESULT_EXCERPT_BYTES: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskChild {
@@ -164,7 +162,7 @@ impl TaskMessage {
                 {
                     label.to_owned()
                 }
-                _ => format!("{} {}", task.kind.label(), task.position + 1),
+                _ => format!("Task {}", task.position + 1),
             }
         };
         let from = name(&self.sender.thread);
@@ -244,7 +242,7 @@ impl RecoveryState {
             Self::Unsent => "Prompt not sent".into(),
             Self::Uncertain => "Prompt may have been sent".into(),
             Self::Held => "Report on hold".into(),
-            Self::Resumed => "Group resumed".into(),
+            Self::Resumed => "Resumed".into(),
             Self::Returning => "Waiting to report to the parent".into(),
             Self::Claimed { turn } => format!("Report saved in parent turn {turn}"),
             Self::ReturnInterrupted { turn } => {
@@ -258,10 +256,20 @@ impl RecoveryState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    pub access: DelegateAccess,
+    /// The mode the child has now, or the one it was given when it is gone.
+    /// Empty when no child was started.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
+    /// Why the child got less access than its parent, or than was chosen for
+    /// its target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// Files that changed while a child with its parent's access worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<Box<TaskChanges>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discussion: Option<Box<TaskDiscussion>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools: Option<super::harness::ReviewTools>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<TaskRecovery>,
     /// Present once a start of this assignment failed before its prompt was sent.
@@ -271,8 +279,6 @@ pub struct TaskSummary {
     pub waiting: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
-    #[serde(default, skip_serializing_if = "TaskKind::is_review")]
-    pub kind: TaskKind,
     pub id: String,
     pub group: String,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -317,10 +323,10 @@ pub struct TaskSummary {
     /// Thread-wide chronological sequence number across timeline items.
     #[serde(rename = "order", default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
-    /// Files that a child doing work may share with another thread that
-    /// worked at the same time.
+    /// Files that a child with its parent's access may share with another
+    /// thread that worked at the same time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub overlaps: Vec<WorkOverlap>,
+    pub overlaps: Vec<TaskOverlap>,
 }
 
 /// How Lever knows that two threads work on the same file.
@@ -336,9 +342,9 @@ pub enum OverlapEvidence {
     Expected,
 }
 
-/// Files of a child doing work that another thread changed too, or may change.
+/// Files of a child that another thread changed too, or may change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkOverlap {
+pub struct TaskOverlap {
     pub thread: String,
     /// The other thread's title, or none for the parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -350,7 +356,7 @@ pub struct WorkOverlap {
     pub count: u32,
 }
 
-impl WorkOverlap {
+impl TaskOverlap {
     /// How many files an overlap names at most.
     pub const NAMED: usize = 8;
 
@@ -361,11 +367,7 @@ impl WorkOverlap {
             Some(".") => "This folder".to_owned(),
             Some(file) => on_one_line(file),
         };
-        let files = match self.count {
-            0 | 1 => first,
-            2 => format!("{first} and 1 other file"),
-            n => format!("{first} and {} other files", n - 1),
-        };
+        let files = and_others(first, self.count);
         let other = self
             .title
             .as_ref()
@@ -381,19 +383,53 @@ impl WorkOverlap {
     }
 }
 
-pub fn task_result_heading(message: &str) -> &str {
+/// Files that changed while a child worked, from the task's folder or whole
+/// when they are outside it. At most [`TaskOverlap::NAMED`] of each kind are
+/// named, and each count covers them all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskChanges {
+    /// Files the child's harness reported that it changed.
+    #[serde(default)]
+    pub reported: Vec<String>,
+    #[serde(default)]
+    pub reported_count: u32,
+    /// Files that changed and that no harness accounts for.
+    #[serde(default)]
+    pub unattributed: Vec<String>,
+    #[serde(default)]
+    pub unattributed_count: u32,
+}
+
+impl TaskChanges {
+    /// One sentence for each kind of change, for the person to read.
+    pub fn lines(&self) -> Vec<String> {
+        let files = |files: &[String], count: u32| files.first().map(|file| and_others(on_one_line(file), count));
+        let reported = files(&self.reported, self.reported_count).map(|files| format!("Changed {files}."));
+        let unattributed = files(&self.unattributed, self.unattributed_count).map(|files| {
+            let it = if self.unattributed_count > 1 { "them" } else { "it" };
+            format!("{files} changed while this thread worked. Lever can’t tell who changed {it}.")
+        });
+        reported.into_iter().chain(unattributed).collect()
+    }
+}
+
+fn and_others(first: String, count: u32) -> String {
+    match count {
+        0 | 1 => first,
+        2 => format!("{first} and 1 other file"),
+        n => format!("{first} and {} other files", n - 1),
+    }
+}
+
+/// The heading to show for a turn that brings results back to a parent.
+pub fn task_result_heading(message: &str) -> String {
     message
         .lines()
         .next()
         .and_then(|line| line.strip_suffix('.'))
-        .filter(|line| {
-            line.strip_prefix("Review results for turn ")
-                .or_else(|| line.strip_prefix("Research results for turn "))
-                .or_else(|| line.strip_prefix("Desktop results for turn "))
-                .or_else(|| line.strip_prefix("Work results for turn "))
-                .is_some_and(|n| n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty())
-        })
-        .unwrap_or("Review results")
+        .and_then(|line| line.strip_prefix("Results for turn "))
+        .filter(|turn| !turn.is_empty() && turn.len() <= 20 && turn.bytes().all(|b| b.is_ascii_digit()))
+        .map_or_else(|| "Results".into(), |turn| format!("Results for turn {turn}"))
 }
 
 impl TaskSummary {
@@ -554,6 +590,9 @@ impl TaskSummary {
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
                             || arrival > prior_arrival
+                            || self.changes != previous.changes
+                            || self.overlaps != previous.overlaps
+                            || self.mode != previous.mode
                             || previous.recovery.is_none() && self.recovery.is_some_and(|r| r.state.held())
                             || previous.recovery.is_some_and(|r| r.state.held())
                                 && !self.recovery.is_some_and(|r| r.state.held())
@@ -1860,16 +1899,18 @@ mod proofs {
             _ => TaskState::Other(String::new()),
         };
         TaskSummary {
+            access: DelegateAccess::Commands,
+            mode: String::new(),
+            why: None,
+            changes: None,
             discussion: Some(Box::new(TaskDiscussion {
                 revision,
                 ..TaskDiscussion::default()
             })),
             recovery: None,
             retry: None,
-            tools: None,
             waiting: false,
             independent: false,
-            kind: TaskKind::Research,
             id: String::new(),
             group: String::new(),
             group_stopped: stopped,

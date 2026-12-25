@@ -17,7 +17,9 @@ use crate::keyring::Keyring;
 use crate::opencode;
 #[cfg(test)]
 use crate::opencode::OpenCodeAcpDialect;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, ReviewCapabilities, ReviewStatus, ReviewTools};
+use crowbar_protocol::lever::{
+    AccessMode, DelegateAccess, DelegateStatus, HarnessInstanceConfig, HarnessKind, mode_can_write,
+};
 use std::sync::Arc;
 
 type DiscovererBuilder =
@@ -115,24 +117,20 @@ pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: O
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReviewVerification {
+pub(crate) enum LimitedVerification {
     Account,
     Store,
 }
 
-pub(crate) fn supports_desktop_assignment(kind: HarnessKind) -> bool {
-    kind == HarnessKind::Codex
-}
-
-pub(crate) fn review_verification(kind: HarnessKind) -> Option<ReviewVerification> {
+pub(crate) fn limited_verification(kind: HarnessKind) -> Option<LimitedVerification> {
     match kind {
-        HarnessKind::Codex => Some(ReviewVerification::Account),
-        HarnessKind::ClaudeCode => Some(ReviewVerification::Store),
+        HarnessKind::Codex => Some(LimitedVerification::Account),
+        HarnessKind::ClaudeCode => Some(LimitedVerification::Store),
         _ => None,
     }
 }
 
-pub(crate) fn review_store(
+pub(crate) fn limited_store(
     instance: &HarnessInstanceConfig,
     resolve: impl FnOnce(&[String]) -> Option<HarnessConfig>,
 ) -> Option<String> {
@@ -145,7 +143,7 @@ pub(crate) fn review_store(
         .filter(|name| claude::account_variable(name))
         .cloned()
         .collect();
-    Some(claude::review_store_key(&resolve(&variables)?, &variables))
+    Some(claude::limited_store_key(&resolve(&variables)?, &variables))
 }
 
 pub(crate) fn can_resume_parent(
@@ -174,24 +172,24 @@ pub(crate) fn can_resume_parent(
     }
 }
 
-pub(crate) fn can_resume_review(kind: HarnessKind, configured: &str, saved: &str) -> bool {
+pub(crate) fn can_resume_limited(kind: HarnessKind, configured: &str, saved: &str) -> bool {
     match kind {
         HarnessKind::Codex => codex::plausible_account_key(configured, saved),
         _ => configured == saved,
     }
 }
 
-pub(crate) fn review_key_known(key: &str) -> bool {
+pub(crate) fn limited_key_known(key: &str) -> bool {
     !key.is_empty() && !claude::instance_only_key(key)
 }
 
-pub(crate) fn private_review_store(key: &str) -> bool {
+pub(crate) fn private_limited_store(key: &str) -> bool {
     key.starts_with("opencode:") || key.starts_with("antigravity:")
 }
 
-/// Whether a harness of this kind reviews where the person's other files are
+/// Whether a limited session of this kind runs where the person's other files are
 /// hidden, so that a path outside its folder may name another file there.
-pub(crate) fn review_sees_only_its_folder(kind: HarnessKind) -> bool {
+pub(crate) fn limited_sees_only_its_folder(kind: HarnessKind) -> bool {
     kind == HarnessKind::ClaudeCode
 }
 
@@ -199,60 +197,47 @@ pub(crate) fn can_collaborate(kind: HarnessKind) -> bool {
     matches!(kind, HarnessKind::Codex | HarnessKind::OpenCode)
 }
 
-pub(crate) fn review_capabilities(
-    instance: &HarnessInstanceConfig,
-    version: Option<&str>,
-    cwd: &str,
-) -> ReviewCapabilities {
-    let tools = match instance.kind {
-        HarnessKind::Codex => ReviewTools::Commands,
-        HarnessKind::ClaudeCode if claude::sandbox::offered(instance, version, cwd) => ReviewTools::CommandsWithScratch,
-        _ => ReviewTools::FilesOnly,
-    };
-    ReviewCapabilities {
-        tools,
-        file_reads: true,
-        project_writes: false,
-        session_in_folder: instance.kind == HarnessKind::ClaudeCode && claude::sandbox::may_save_inside(instance, cwd),
-        command_network: crate::harness::REVIEW_ACCESS.network,
-        provider_network: true,
-        free_hosted: instance.kind == HarnessKind::OpenCode && instance.free_hosted_models,
-        integrations: Vec::new(),
-    }
-}
-
-pub(crate) fn work_capabilities(instance: &HarnessInstanceConfig, command_network: bool) -> ReviewCapabilities {
-    ReviewCapabilities {
-        tools: ReviewTools::Commands,
-        file_reads: true,
-        project_writes: true,
-        session_in_folder: false,
-        command_network,
-        provider_network: true,
-        free_hosted: instance.kind == HarnessKind::OpenCode && instance.free_hosted_models,
-        integrations: Vec::new(),
-    }
-}
-
-pub(crate) fn select_review_tools(
-    kind: HarnessKind,
-    offered: ReviewTools,
-    required: Option<ReviewTools>,
-) -> Result<ReviewTools, &'static str> {
-    match required {
-        None => Ok(offered),
-        Some(tools) if offered == tools => Ok(tools),
-        Some(ReviewTools::FilesOnly) if kind == HarnessKind::ClaudeCode => Ok(ReviewTools::FilesOnly),
-        Some(ReviewTools::FilesOnly) => Err("This harness cannot disable commands. Choose a files-only reviewer."),
-        Some(ReviewTools::Commands) if offered == ReviewTools::CommandsWithScratch => Ok(offered),
-        Some(ReviewTools::Commands) => Err("This reviewer cannot run commands. Choose a reviewer that can run them."),
-        Some(ReviewTools::CommandsWithScratch) => {
-            Err("This reviewer cannot run commands with private scratch space. Check the available reviewers.")
+pub(crate) fn best_limit(instance: &HarnessInstanceConfig, version: Option<&str>, cwd: &str) -> DelegateAccess {
+    match instance.kind {
+        HarnessKind::Codex => DelegateAccess::Commands,
+        HarnessKind::ClaudeCode if claude::sandbox::offered(instance, version, cwd) => {
+            DelegateAccess::CommandsWithScratch
         }
+        _ => DelegateAccess::FilesOnly,
     }
 }
 
-pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
+pub(crate) fn limited_access(instance: &HarnessInstanceConfig, access: DelegateAccess, cwd: &str) -> String {
+    let mut allows = access.description().to_owned();
+    if instance.kind == HarnessKind::ClaudeCode && claude::sandbox::may_save_inside(instance, cwd) {
+        allows.push_str(" The harness may save its own session under this folder.");
+    }
+    allows.push_str(" The harness can contact its provider.");
+    if instance.kind == HarnessKind::OpenCode && instance.free_hosted_models {
+        allows.push_str(" Free hosted Models only.");
+    }
+    allows
+}
+
+pub(crate) fn ordinary_access(mode: &str) -> String {
+    let network = AccessMode::parse(mode).is_none_or(|mode| mode.network);
+    let access = match (mode_can_write(mode), network) {
+        (true, true) => "Can change files and run commands with network access.",
+        (true, false) => "Can change files and run commands offline.",
+        (false, _) => "Can read files but not change them.",
+    };
+    format!("{access} The harness can contact its provider.")
+}
+
+pub(crate) fn instances_share_modes(kind: HarnessKind) -> bool {
+    kind != HarnessKind::Acp
+}
+
+pub(crate) fn can_leave_out_commands(kind: HarnessKind) -> bool {
+    kind == HarnessKind::ClaudeCode
+}
+
+pub(crate) fn limited_model(kind: HarnessKind, model: &str) -> bool {
     match kind {
         HarnessKind::OpenCode => opencode::review::free_model(model),
         HarnessKind::Antigravity => model == antigravity::review::MODEL,
@@ -260,60 +245,60 @@ pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
     }
 }
 
-pub(crate) fn check_review_program(instance: &HarnessInstanceConfig) -> Result<(), &'static str> {
+pub(crate) fn check_limited_program(instance: &HarnessInstanceConfig) -> Result<(), &'static str> {
     if instance.kind == HarnessKind::OpenCode
         && !instance.program.contains('/')
         && instance.sensitive_env.iter().any(|k| k == "PATH")
     {
-        return Err("Choose an absolute program path for OpenCode reviews when the keyring sets PATH.");
+        return Err("Choose an absolute program path for read-only OpenCode delegates when the keyring sets PATH.");
     }
     Ok(())
 }
 
 /// Why this instance cannot take read-only work, before a session is opened.
 /// A session still has to pass its own checks.
-pub(crate) fn review_block(
+pub(crate) fn limited_block(
     instance: &HarnessInstanceConfig,
     version: Option<&str>,
-) -> Option<(ReviewStatus, &'static str)> {
-    let too_old = |reason| Some((ReviewStatus::UnsupportedVersion, reason));
-    let settings = |reason| Some((ReviewStatus::UnsupportedSettings, reason));
+) -> Option<(DelegateStatus, &'static str)> {
+    let too_old = |reason| Some((DelegateStatus::UnsupportedVersion, reason));
+    let settings = |reason| Some((DelegateStatus::UnsupportedSettings, reason));
     let parsed = version.and_then(crate::version::parse_semver);
     match instance.kind {
         HarnessKind::Codex | HarnessKind::Acp => None,
         _ if parsed.is_none() => Some((
-            ReviewStatus::Unverified,
+            DelegateStatus::Unverified,
             "Lever could not read the version of this harness. Check the program in Lever Settings.",
         )),
-        HarnessKind::ClaudeCode if !claude::supports_review(version) => {
-            too_old("Reviews need Claude Code 2.1.345 or newer.")
+        HarnessKind::ClaudeCode if !claude::supports_limited(version) => {
+            too_old("Read-only delegates need Claude Code 2.1.345 or newer.")
         }
         HarnessKind::ClaudeCode if !instance.args.is_empty() => {
-            settings("Claude Code reviews need an instance without extra arguments.")
+            settings("Read-only Claude Code delegates need an instance without extra arguments.")
         }
         HarnessKind::ClaudeCode => None,
         HarnessKind::Antigravity if parsed.is_some_and(|v| v < antigravity::review::MIN_VERSION) => {
-            too_old("Reviews need Antigravity 1.5.30 or newer.")
+            too_old("Read-only delegates need Antigravity 1.5.30 or newer.")
         }
         HarnessKind::Antigravity if !antigravity::review::supported(instance) => settings(
-            "Antigravity reviews need the default config folder and sign-in. Clear the instance’s Config folder and environment.",
+            "Read-only Antigravity delegates need the default config folder and sign-in. Clear the instance’s Config folder and environment.",
         ),
         HarnessKind::Antigravity => None,
         HarnessKind::OpenCode if parsed.is_none_or(|v| v < opencode::review::MIN_VERSION) => {
-            too_old("Reviews need OpenCode 2.4.5 or newer. Base includes one.")
+            too_old("Read-only delegates need OpenCode 2.4.5 or newer. Base includes one.")
         }
         HarnessKind::OpenCode if !instance.free_hosted_models => {
-            settings("Turn on Free hosted Models to use OpenCode for reviews.")
+            settings("Turn on Free hosted Models to use OpenCode for read-only delegates.")
         }
         HarnessKind::OpenCode
-            if check_review_program(instance).is_err()
+            if check_limited_program(instance).is_err()
                 || !opencode::review::supported_launch(
                     &crowbar_protocol::lever::expand_tilde(&instance.program).to_string_lossy(),
                     &instance.effective_args(),
                     true,
                 ) =>
         {
-            settings("OpenCode reviews need an absolute program path and acp as the only argument.")
+            settings("Read-only OpenCode delegates need an absolute program path and acp as the only argument.")
         }
         HarnessKind::OpenCode => None,
     }
@@ -327,11 +312,11 @@ pub(crate) fn callers_unknown(kind: HarnessKind, version: Option<&str>) -> Optio
     (kind == HarnessKind::Antigravity && version < antigravity::NAMES_CALLERS).then_some(antigravity::CALLERS_UNKNOWN)
 }
 
-pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
-    if review_block(instance, version).is_some() {
+pub(crate) fn limited_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
+    if limited_block(instance, version).is_some() {
         return &[];
     }
-    describe(instance.kind).review_efforts
+    describe(instance.kind).limited_efforts
 }
 
 /// Default configuration of the built-in OpenCode instance.
@@ -365,25 +350,13 @@ impl HarnessFactory for ProductionHarnessFactory {
         options: HarnessLaunchOptions,
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         let spec = describe(config.kind);
-        if options.desktop_assignment
-            && (!supports_desktop_assignment(config.kind)
-                || options.review.is_none()
-                || options.thread_id.is_none()
-                || options.cgroup_dir.is_none()
-                || options.wayland_display.is_some()
-                || options.unsaved)
-        {
-            return Err(HarnessSpawnError::Harness(
-                "The desktop task needs a restricted session in its own control group.".into(),
-            ));
-        }
         if options.image_generation.is_some() {
             if spec.native_image_generator.is_none() {
                 return Err(HarnessSpawnError::Harness(
                     "This harness does not support ephemeral native image generation.".into(),
                 ));
             }
-            if options.review.is_some()
+            if options.limited.is_some()
                 || options.mcp_server.is_some()
                 || options.wayland_display.is_some()
                 || !options.unsaved
@@ -394,21 +367,21 @@ impl HarnessFactory for ProductionHarnessFactory {
                 ));
             }
         }
-        if let Some(tools) = options.review.as_ref().and_then(|review| review.tools) {
-            let fits = match config.kind {
-                HarnessKind::Codex => tools == ReviewTools::Commands,
-                HarnessKind::ClaudeCode => matches!(tools, ReviewTools::FilesOnly | ReviewTools::CommandsWithScratch),
-                _ => tools == ReviewTools::FilesOnly,
+        if let Some(limited) = &options.limited {
+            let fits = match limited.access {
+                None => true,
+                Some(DelegateAccess::Commands) => config.kind == HarnessKind::Codex,
+                Some(DelegateAccess::CommandsWithScratch) => config.kind == HarnessKind::ClaudeCode,
+                Some(DelegateAccess::FilesOnly) => config.kind != HarnessKind::Codex,
+                Some(DelegateAccess::Parent) => false,
             };
             if !fits {
-                return Err(HarnessSpawnError::Harness(
-                    crate::harness::review_failure::CHANGED.into(),
-                ));
+                return Err(HarnessSpawnError::Harness(crate::harness::task_failure::CHANGED.into()));
             }
         }
-        if options.review.as_ref().is_some_and(|review| {
-            !spec.review_efforts.contains(&review.effort.as_str())
-                || review.collaborate && !can_collaborate(config.kind)
+        if options.limited.as_ref().is_some_and(|limited| {
+            !spec.limited_efforts.contains(&limited.effort.as_str())
+                || limited.collaborate && !can_collaborate(config.kind)
         }) {
             return Err(HarnessSpawnError::Harness(
                 "This harness cannot verify a read-only session.".into(),
@@ -475,57 +448,37 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn a_reviewer_that_may_save_its_session_under_the_folder_says_so() {
+    fn a_read_only_delegate_that_may_save_its_session_under_the_folder_says_so() {
+        let says_so = |instance: &HarnessInstanceConfig, folder: &str| {
+            let access = best_limit(instance, None, folder);
+            let allows = limited_access(instance, access, folder);
+            assert!(allows.starts_with(access.description()), "{allows}");
+            assert!(allows.contains("can contact its provider"), "{allows}");
+            allows.contains("may save its own session")
+        };
         let mut claude = test_instance("claude", HarnessKind::ClaudeCode);
         claude
             .env
             .insert(CLAUDE_CONFIG_DIR_ENV.into(), "/projects/book/.account".into());
         for (folder, told) in [("/projects/book", true), ("/projects/other", false)] {
-            let access = review_capabilities(&claude, None, folder);
-            assert_eq!(access.tools, ReviewTools::FilesOnly);
-            assert_eq!(access.session_in_folder, told, "{folder}");
-            assert_eq!(
-                access.description().contains("may save its own session"),
-                told,
-                "{folder}"
-            );
+            assert_eq!(best_limit(&claude, None, folder), DelegateAccess::FilesOnly);
+            assert_eq!(says_so(&claude, folder), told, "{folder}");
         }
         for hidden in ["HOME", CLAUDE_CONFIG_DIR_ENV] {
             let mut claude = test_instance("claude", HarnessKind::ClaudeCode);
             claude.sensitive_env = vec![hidden.into()];
-            assert!(
-                review_capabilities(&claude, None, "/projects/book").session_in_folder,
-                "{hidden}"
-            );
+            assert!(says_so(&claude, "/projects/book"), "{hidden}");
         }
-        let codex = review_capabilities(&test_instance("codex", HarnessKind::Codex), None, "/projects/book");
-        assert!(!codex.session_in_folder);
+        assert!(!says_so(&test_instance("codex", HarnessKind::Codex), "/projects/book"));
     }
 
     #[test]
-    fn every_review_requirement_is_honored_or_refused_before_launch() {
-        use HarnessKind::{Antigravity, ClaudeCode, Codex, OpenCode};
-        use ReviewTools::{Commands, CommandsWithScratch, FilesOnly};
-        for (kind, offered) in [
-            (ClaudeCode, CommandsWithScratch),
-            (ClaudeCode, FilesOnly),
-            (Codex, Commands),
-            (OpenCode, FilesOnly),
-            (Antigravity, FilesOnly),
-        ] {
-            assert_eq!(select_review_tools(kind, offered, None), Ok(offered));
-            for required in ReviewTools::ALL {
-                let expected = match required {
-                    FilesOnly => (kind != Codex).then_some(FilesOnly),
-                    Commands => (offered != FilesOnly).then_some(offered),
-                    CommandsWithScratch => (offered == CommandsWithScratch).then_some(offered),
-                };
-                assert_eq!(
-                    select_review_tools(kind, offered, Some(required)).ok(),
-                    expected,
-                    "{kind:?} {offered:?} {required:?}"
-                );
-            }
+    fn a_read_only_delegate_on_free_hosted_models_says_so() {
+        let mut opencode = builtin_opencode();
+        for free in [false, true] {
+            opencode.free_hosted_models = free;
+            let allows = limited_access(&opencode, DelegateAccess::FilesOnly, "/projects/book");
+            assert_eq!(allows.ends_with("Free hosted Models only."), free, "{allows}");
         }
     }
 
@@ -554,60 +507,60 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_reviews_require_the_checked_cli_model_effort_and_default_sign_in() {
+    fn limited_antigravity_delegates_require_the_checked_cli_model_effort_and_default_sign_in() {
         let mut instance = (antigravity::HARNESS_SPEC.builtin_instance.unwrap())();
         instance.enabled = true;
         for version in [None, Some("unknown"), Some("1.5.28")] {
-            assert!(review_efforts(&instance, version).is_empty());
+            assert!(limited_efforts(&instance, version).is_empty());
         }
         for version in ["1.5.30", "1.6.3", "2.0.0"] {
-            assert_eq!(review_efforts(&instance, Some(version)), &["high"]);
+            assert_eq!(limited_efforts(&instance, Some(version)), &["high"]);
         }
         let (major, minor, patch) = antigravity::review::MIN_VERSION;
         for version in [None, Some("unknown")] {
-            let (status, reason) = review_block(&instance, version).unwrap();
-            assert_eq!(status, ReviewStatus::Unverified);
+            let (status, reason) = limited_block(&instance, version).unwrap();
+            assert_eq!(status, DelegateStatus::Unverified);
             assert!(reason.contains("could not read the version"), "{reason}");
         }
-        let (_, reason) = review_block(&instance, Some("1.0.0")).unwrap();
+        let (_, reason) = limited_block(&instance, Some("1.0.0")).unwrap();
         assert!(reason.contains(&format!("{major}.{minor}.{patch}")), "{reason}");
-        assert!(review_model(instance.kind, "gemini-4-neon"));
-        assert!(!review_model(instance.kind, "other"));
+        assert!(limited_model(instance.kind, "gemini-4-neon"));
+        assert!(!limited_model(instance.kind, "other"));
         instance.config_dir = Some("/tmp/other".into());
-        assert!(review_efforts(&instance, Some("1.5.30")).is_empty());
+        assert!(limited_efforts(&instance, Some("1.5.30")).is_empty());
         instance.config_dir = None;
         instance.sensitive_env.push("GEMINI_API_KEY".into());
-        assert!(review_efforts(&instance, Some("1.5.30")).is_empty());
+        assert!(limited_efforts(&instance, Some("1.5.30")).is_empty());
         instance.sensitive_env.clear();
         instance.env.insert("HOME".into(), "/tmp/different".into());
-        assert!(review_efforts(&instance, Some("1.5.30")).is_empty());
+        assert!(limited_efforts(&instance, Some("1.5.30")).is_empty());
     }
 
     #[test]
-    fn opencode_review_targets_require_free_models_and_the_verified_cli() {
+    fn opencode_read_only_targets_require_free_models_and_the_verified_cli() {
         let mut instance = builtin_opencode();
-        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+        assert!(limited_efforts(&instance, Some("2.4.5")).is_empty());
         instance.free_hosted_models = true;
         for version in [None, Some("unknown"), Some("2.4.4")] {
-            assert!(review_efforts(&instance, version).is_empty());
+            assert!(limited_efforts(&instance, version).is_empty());
         }
         for version in ["2.4.5", "2.6.7", "3.0.0"] {
-            assert!(review_efforts(&instance, Some(version)).contains(&"high"));
+            assert!(limited_efforts(&instance, Some(version)).contains(&"high"));
         }
         let (major, minor, patch) = opencode::review::MIN_VERSION;
-        let (_, reason) = review_block(&instance, Some("1.0.0")).unwrap();
+        let (_, reason) = limited_block(&instance, Some("1.0.0")).unwrap();
         assert!(reason.contains(&format!("{major}.{minor}.{patch}")), "{reason}");
         instance.program = "opencode".into();
         instance.sensitive_env.push("PATH".into());
-        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+        assert!(limited_efforts(&instance, Some("2.4.5")).is_empty());
         instance.sensitive_env.clear();
         instance.args.push("--config".into());
-        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+        assert!(limited_efforts(&instance, Some("2.4.5")).is_empty());
         instance.args.pop();
         instance.program.clear();
-        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+        assert!(limited_efforts(&instance, Some("2.4.5")).is_empty());
         instance.program = "./opencode".into();
-        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+        assert!(limited_efforts(&instance, Some("2.4.5")).is_empty());
     }
 
     #[test]
@@ -628,13 +581,13 @@ mod tests {
     }
 
     #[test]
-    fn claude_review_targets_require_a_known_capable_version_and_no_extra_arguments() {
+    fn claude_read_only_targets_require_a_known_capable_version_and_no_extra_arguments() {
         let mut instance = builtin_claude_code();
-        assert!(review_efforts(&instance, None).is_empty());
-        assert!(review_efforts(&instance, Some("2.1.337")).is_empty());
-        assert!(review_efforts(&instance, Some("2.1.345")).contains(&"high"));
+        assert!(limited_efforts(&instance, None).is_empty());
+        assert!(limited_efforts(&instance, Some("2.1.337")).is_empty());
+        assert!(limited_efforts(&instance, Some("2.1.345")).contains(&"high"));
         instance.args.push("--tools=default".into());
-        assert!(review_efforts(&instance, Some("2.1.345")).is_empty());
+        assert!(limited_efforts(&instance, Some("2.1.345")).is_empty());
     }
 
     struct TestDir(PathBuf);

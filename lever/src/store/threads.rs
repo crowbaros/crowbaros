@@ -1,5 +1,6 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
+mod delegates;
 mod discussion;
 mod forks;
 mod instructions;
@@ -8,7 +9,6 @@ mod projects;
 mod recovery;
 mod retries;
 mod returns;
-mod reviews;
 mod search;
 mod sides;
 
@@ -21,8 +21,8 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory, Switches};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, HarnessKind, NotePlace, RecoveryState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskState,
-    TaskSummary, ThreadState, TurnOrigin, TurnState,
+    AccessMode, ActState, DelegateAccess, HarnessKind, NotePlace, SubagentState, TaskChild, TaskHistory, TaskParent,
+    TaskState, TaskSummary, ThreadState, TurnOrigin, TurnState,
 };
 use returns::Arrival;
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -134,12 +134,12 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
     place as u64
 }
 
-pub(in crate::store::threads) const REVIEW_THREADS: &str = "WITH reviews AS (
-    SELECT child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,folder_id,access,1 AS independent,
+pub(in crate::store::threads) const DELEGATE_THREADS: &str = "WITH delegates AS (
+    SELECT child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,folder_id,access,1 AS independent,
            discussion_profile
       FROM promotions
     UNION ALL
-    SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,g.kind,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0,
+    SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,t.limited_to,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0,
            EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)
       FROM tasks t JOIN task_groups g ON g.id=t.group_id
      WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
@@ -184,13 +184,13 @@ pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
 
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
                     t.child_thread,t.child_turn,COALESCE(
-                        (SELECT c.created_at FROM turns c WHERE c.review_admission IN ('resume','send-again')
+                        (SELECT c.created_at FROM turns c WHERE c.assignment_start IN ('resume','send-again')
                          AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn), t.created_at),
                     t.ended_at,
                     CASE WHEN t.state='refused' THEN substr(t.error,1,512)
                          WHEN t.state='failed' THEN (SELECT substr(ct.error,1,512) FROM turns ct
                                WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
-                    END,g.purpose,t.purpose,g.kind,
+                    END,g.purpose,t.purpose,t.limited_to,
                     EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread),
                     CASE WHEN t.state IN ('starting','working') AND t.child_thread IS NOT NULL THEN COALESCE(
                         (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn AND a.state='working' ORDER BY a.seq DESC LIMIT 1),
@@ -217,10 +217,13 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     END AS progress_turn,
                     (SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=t.id)
                         AS prompt_may_have_been_sent,
+                    t.ended_at IS NULL AND EXISTS (
+                        SELECT 1 FROM turns c WHERE c.assignment_start IN ('resume','send-again')
+                          AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn) AS resumed,
                     CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
                         SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
                         WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                          AND c.state='interrupted' AND c.origin=g.kind AND c.mode=t.access AND g.kind<>'work'
+                          AND c.state='interrupted' AND c.origin='assignment' AND c.mode=t.access AND t.limited_to<>'parent'
                           AND NOT h.archived AND NOT h.waits_stopped
                           AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
                           AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
@@ -238,10 +241,9 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                           AND later.origin IS NOT 'harness')) AS waiting_for_person,
                     CASE WHEN t.state='failed' THEN EXISTS (
                         SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
-                          AND ct.review_source IS NOT NULL
+                          AND ct.started_from IS NOT NULL
                     ) END AS checked_folder,
-                    (SELECT c.review_tools FROM threads c WHERE c.id=t.child_thread) AS review_tools,
-                    CASE WHEN g.kind='work' THEN (
+                    CASE WHEN t.limited_to='parent' THEN (
                         SELECT json_group_array(json(o.entry)) FROM (
                             SELECT json_object('thread',p.thread_id,
                                 'title',CASE WHEN p.thread_id<>g.parent_thread THEN coalesce(
@@ -255,10 +257,17 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     t.starts,t.start_failure,t.last_start_failed,
                     t.state IN ('failed','stopped','interrupted') AND EXISTS (
                         SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                          AND c.review_admission='initial' AND c.review_source IS NULL) AS never_sent,
+                          AND c.assignment_start='initial' AND c.started_from IS NULL) AS never_sent,
                     CASE WHEN t.state='failed' THEN (SELECT ct.failure FROM turns ct
                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
-                    END AS turn_failure";
+                    END AS turn_failure,
+                    EXISTS (SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
+                        AND ct.error_is_ours) AS error_is_ours,
+                    coalesce((SELECT c.mode FROM threads c WHERE c.id=t.child_thread),t.access) AS mode,
+                    t.why";
+
+pub(in crate::store::threads) const CHILD_MODE: &str =
+    "coalesce((SELECT mode FROM main.threads WHERE id=child_thread),'') AS child_mode";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
@@ -324,6 +333,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let return_pending = arrival == Arrival::Next || arrival == Arrival::Later && ended.is_none() && independent;
     let recovery = recovery::summary(r, independent, arrival)?;
     let retry = retries::summary(r, ended.is_none())?;
+    let maybe_sent: Option<bool> = r.get("prompt_may_have_been_sent")?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
         TaskState::Failed if child.is_some() => {
@@ -332,8 +342,9 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
                 .get::<_, Option<String>>("turn_failure")?
                 .and_then(|failure| serde_json::from_str(&failure).ok());
             let last_start_failed: bool = r.get("last_start_failed")?;
-            let explanation = crate::harness::review_failure::explanation(
+            let explanation = crate::harness::task_failure::explanation(
                 reason.as_deref(),
+                r.get("error_is_ours")?,
                 failure.as_ref(),
                 retry
                     .as_ref()
@@ -343,7 +354,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             );
             Some(explanation.into_owned())
         }
-        TaskState::Interrupted if child.is_some() && recovery.is_some_and(|r| r.state == RecoveryState::Unsent) => {
+        TaskState::Interrupted if child.is_some() && maybe_sent == Some(false) => {
             Some("The task was interrupted before its prompt was sent. No work had started for this assignment.".into())
         }
         TaskState::Interrupted if child.is_some() => {
@@ -352,6 +363,10 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         _ => None,
     };
     Ok(TaskSummary {
+        access: limited_to(r)?,
+        mode: r.get("mode")?,
+        why: r.get("why")?,
+        changes: None,
         discussion: r
             .get::<_, Option<String>>("discussion")?
             .map(|data| {
@@ -364,15 +379,10 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
                 })
             })
             .transpose()?,
-        tools: r
-            .get::<_, Option<String>>("review_tools")?
-            .as_deref()
-            .and_then(crowbar_protocol::lever::ReviewTools::parse),
         recovery,
         retry,
         waiting: r.get("waiting_for_person")?,
         independent,
-        kind: r.get::<_, String>(16)?.into(),
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,
         id: r.get(3)?,
@@ -389,7 +399,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         purpose: r.get(15)?,
         activity: first_line_preview(r.get(18)?),
         progress_turn: r.get::<_, Option<i64>>("progress_turn")?.map(|turn| turn as u64),
-        prompt_may_have_been_sent: r.get("prompt_may_have_been_sent")?,
+        prompt_may_have_been_sent: maybe_sent,
         excerpt: single_line_preview(r.get(19)?),
         at: r.get::<_, Option<i64>>(20)?.map(|at| at as u64),
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
@@ -403,17 +413,24 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     })
 }
 
+fn limited_to(row: &rusqlite::Row<'_>) -> rusqlite::Result<DelegateAccess> {
+    DelegateAccess::parse(&row.get::<_, String>("limited_to")?).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            row.as_ref().column_index("limited_to").unwrap_or_default(),
+            rusqlite::types::Type::Text,
+            "The saved access is unknown.".into(),
+        )
+    })
+}
+
 fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
     Ok(TaskParent {
-        tools: row
-            .get::<_, Option<String>>("review_tools")?
-            .as_deref()
-            .and_then(crowbar_protocol::lever::ReviewTools::parse),
+        access: limited_to(row)?,
+        mode: row.get("child_mode")?,
         thread: row.get("parent_thread")?,
         turn: row.get::<_, i64>("parent_turn")? as u64,
         group: row.get("group_id")?,
         task: row.get("task_id")?,
-        kind: row.get::<_, String>("kind")?.into(),
         independent: row.get("independent")?,
         activity: None,
     })
@@ -445,6 +462,14 @@ impl Store {
             })
     }
 
+    pub(crate) fn with_changes<T>(&self, mut tasks: T) -> Result<T, String>
+    where
+        for<'a> &'a mut T: IntoIterator<Item = &'a mut (String, TaskSummary)>,
+    {
+        self.add_changes((&mut tasks).into_iter().map(|(_, task)| task))?;
+        Ok(tasks)
+    }
+
     pub(crate) fn active_task_for_child(&self, child_thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
         self.conn
             .query_row(
@@ -460,10 +485,10 @@ impl Store {
             .map_err(|e| format!("could not read the active child task: {e}"))
     }
 
-    pub(crate) fn review_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
+    pub(crate) fn delegate_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
         self.conn
             .query_row(
-                &format!("{REVIEW_THREADS} SELECT reviews.*, (SELECT review_tools FROM threads WHERE id=?1) AS review_tools FROM reviews WHERE child_thread=?1"),
+                &format!("{DELEGATE_THREADS} SELECT *,{CHILD_MODE} FROM delegates WHERE child_thread=?1"),
                 [thread],
                 |row| Ok((task_parent(row)?, row.get("instance")?)),
             )
@@ -472,12 +497,12 @@ impl Store {
     }
 
     pub(crate) fn task_parent(&self, thread: &str) -> Result<Option<TaskParent>, String> {
-        Ok(self.review_thread(thread)?.map(|(parent, _)| parent))
+        Ok(self.delegate_thread(thread)?.map(|(parent, _)| parent))
     }
 
     #[cfg(test)]
     pub(crate) fn promote(&self, thread: &str, task: &str) -> Result<Vec<(String, TaskSummary)>, String> {
-        self.promote_in(thread, task, None)
+        self.promote_in(thread, task, None, &[])
     }
 
     /// Makes a child independent, in `mode` when it cannot keep its own.
@@ -486,21 +511,22 @@ impl Store {
         thread: &str,
         task: &str,
         mode: Option<&str>,
+        over: &[String],
     ) -> Result<Vec<(String, TaskSummary)>, String> {
         self.all_or_none("make the thread independent", || {
             let changed = self.conn.execute(
-                &format!("{REVIEW_THREADS}
-                 INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,
+                &format!("{DELEGATE_THREADS}
+                 INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,limited_to,instance,model,effort,cwd,access,
                                          child_turn,folder_id,discussion_profile)
-                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.instance,r.model,r.effort,r.cwd,
-                        CASE WHEN r.kind='work' THEN c.mode ELSE r.access END,t.child_turn,g.folder_id,r.discussion_profile
-                 FROM reviews r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
+                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.limited_to,r.instance,r.model,r.effort,r.cwd,
+                        CASE WHEN r.limited_to='parent' THEN c.mode ELSE r.access END,t.child_turn,g.folder_id,r.discussion_profile
+                 FROM delegates r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
                    AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)
                    AND c.harness_instance=r.instance AND c.cwd=r.cwd
-                   AND (r.kind='work' OR c.model=r.model AND c.effort=r.effort AND c.mode=r.access AND r.access=?3)"),
-                params![thread,task,crate::harness::REVIEW_ACCESS.id()],
+                   AND (r.limited_to='parent' OR c.model=r.model AND c.effort=r.effort AND c.mode=r.access AND r.access=?3)"),
+                params![thread,task,crate::harness::LIMITED_ACCESS.id()],
             ).map_err(|e| format!("could not make the thread independent: {e}"))?;
             if changed == 0 {
                 return Ok(Vec::new());
@@ -516,6 +542,7 @@ impl Store {
                     })
                     .map_err(|e| format!("could not lower the thread's access: {e}"))?;
             }
+            self.forget_these_waiting_modes(thread, over)?;
             self.assignments_for_child(thread)
         })
     }
@@ -644,7 +671,7 @@ impl Store {
                     .ok_or("The finished task has no parent.".to_string())
             };
             let mut assignment = read()?;
-            let ready = self.finish_review_group(&assignment.0, &assignment.1)?;
+            let ready = self.finish_group(&assignment.0, &assignment.1)?;
             if assignment.1.state == TaskState::Interrupted || ready.is_some() && assignment.1.recovery.is_some() {
                 assignment = read()?;
             }
@@ -667,8 +694,9 @@ impl Store {
             .map_err(failed)?
             .query_map([thread], |row| Ok((row.get(0)?, task_summary(row)?)))
             .map_err(failed)?
-            .collect::<Result<_, _>>()
+            .collect::<Result<Vec<_>, _>>()
             .map_err(failed)
+            .and_then(|tasks| self.with_changes(tasks))
     }
 
     pub(crate) fn child_assignment(
@@ -688,11 +716,13 @@ impl Store {
             )
             .optional()
             .map_err(|e| format!("could not read the child's task: {e}"))
+            .and_then(|task| self.with_changes(task))
     }
 
     pub(crate) fn earlier_tasks(&self, thread: &str, before: u64) -> Result<Vec<TaskSummary>, String> {
         let failed = |e| format!("could not read earlier tasks: {e}");
-        self.conn
+        let mut tasks = self
+            .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
                  FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
@@ -708,8 +738,10 @@ impl Store {
             .map_err(failed)?
             .query_map(params![thread, before as i64], task_summary)
             .map_err(failed)?
-            .collect::<Result<_, _>>()
-            .map_err(failed)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        self.add_changes(&mut tasks)?;
+        Ok(tasks)
     }
 
     fn attach_tasks(&self, thread: &str, first: i64, last: i64, turns: &mut [TurnRecord]) -> Result<(), String> {
@@ -726,7 +758,8 @@ impl Store {
             .query_map(params![thread, first, last], task_summary)
             .map_err(failed)?;
         for row in rows {
-            let task = row.map_err(failed)?;
+            let mut task = row.map_err(failed)?;
+            self.add_changes([&mut task])?;
             if let Ok(index) = turns.binary_search_by_key(&task.turn, |turn| turn.turn) {
                 turns[index].tasks.push(task);
             }
@@ -734,12 +767,12 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn collecting_research(&self, parent: Option<&str>) -> Result<HashSet<String>, String> {
-        let failed = |e| format!("could not check pending research: {e}");
+    pub(crate) fn groups_collecting(&self, parent: Option<&str>) -> Result<HashSet<String>, String> {
+        let failed = |e| format!("could not check pending tasks: {e}");
         self.conn
             .prepare(
                 "SELECT g.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
-             WHERE t.ended_at IS NULL AND g.kind='research' AND g.delivery='collecting'
+             WHERE t.ended_at IS NULL AND g.delivery='collecting'
                AND (?1 IS NULL OR g.parent_thread=?1)",
             )
             .map_err(failed)?
@@ -756,7 +789,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,kind,stopped,delivery,recovery_version,report FROM task_groups
+             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,stopped,delivery,recovery_version,report FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g
@@ -792,6 +825,7 @@ impl Store {
             }
             page.tasks.push(task_summary(row).map_err(failed)?);
         }
+        self.add_changes(&mut page.tasks)?;
         Ok(page)
     }
 
@@ -1179,6 +1213,7 @@ impl Store {
                         "UPDATE threads \
                          SET harness_instance = ?1, harness_name = ?2, model = ?3, mode = ?4, \
                              effort = ?5, pending_mode_tightened = ?6, updated_at = ?7, \
+                             mode_named = ?10 OR mode_named AND harness_instance = ?1 AND mode IS ?4, \
                              pending_task_move = pending_task_move OR ?9 \
                          WHERE id = ?8",
                         params![
@@ -1191,6 +1226,7 @@ impl Store {
                             now,
                             thread_id,
                             update.task_handoff,
+                            update.mode_named,
                         ],
                     )
                     .map_err(|e| format!("could not retarget pending move: {e}"))?;
@@ -1202,6 +1238,7 @@ impl Store {
                              effort = ?5, pending_mode_tightened = ?6, \
                              pre_move_harness_name = ?7, pre_move_kind = ?8, pre_move_accent = ?9, \
                              pre_move_model = ?10, pre_move_mode = ?11, pre_move_effort = ?12, \
+                             pre_move_named = mode_named, mode_named = ?16, \
                              updated_at = ?13, pending_task_move = ?15 \
                          WHERE id = ?14",
                         params![
@@ -1220,11 +1257,12 @@ impl Store {
                             now,
                             thread_id,
                             update.task_handoff,
+                            update.mode_named,
                         ],
                     )
                     .map_err(|e| format!("could not enter pending move: {e}"))?;
             }
-            Ok(())
+            self.forget_waiting_modes(thread_id)
         })
     }
 
@@ -1273,6 +1311,7 @@ impl Store {
                          access_session_id = CASE WHEN ?8 AND access_instance = ?1 THEN access_session_id END, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
+                         mode_named = ?9 OR pre_move_named, pre_move_named = 0, \
                          pending_mode_tightened = 0, pending_task_move = 0, updated_at = ?6 \
                      WHERE id = ?7",
                     params![
@@ -1283,10 +1322,12 @@ impl Store {
                         effort,
                         now,
                         thread_id,
-                        restore_access
+                        restore_access,
+                        mode_override.is_some()
                     ],
                 )
                 .map_err(|e| format!("could not cancel pending move: {e}"))?;
+            self.forget_waiting_modes(thread_id)?;
             Ok(restored_mode)
         })
     }
@@ -1307,9 +1348,10 @@ impl Store {
                      model = ?3, \
                      mode = COALESCE(?4, mode), \
                      access_config = NULL, access_cwd = NULL, access_instance = NULL, access_session_id = NULL, \
+                     mode_named = ?8, baseline = NULL, baseline_instance = NULL, \
                      effort = ?5, \
                      pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
-                     pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
+                     pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, pre_move_named = 0, \
                      pending_mode_tightened = 0, pending_task_move = 0, \
                      updated_at = ?6 \
                  WHERE id = ?7",
@@ -1321,10 +1363,11 @@ impl Store {
                     target.effort,
                     now,
                     thread_id,
+                    target.mode_named,
                 ],
             )
             .map_err(|e| format!("could not update thread target: {e}"))?;
-        Ok(())
+        self.forget_waiting_modes(thread_id)
     }
 
     /// Clears `pending_mode_tightened` while preserving `pre_move_mode` when
@@ -1470,6 +1513,8 @@ impl Store {
                          access_config = ?10, access_cwd = CASE WHEN ?10 IS NOT NULL THEN cwd END, \
                          access_instance = CASE WHEN ?10 IS NOT NULL THEN ?1 END, \
                          access_session_id = CASE WHEN ?10 IS NOT NULL THEN ?4 END, \
+                         baseline = ?10, baseline_instance = CASE WHEN ?10 IS NOT NULL THEN ?1 END, \
+                         mode_named = mode_named AND ?10 IS NULL, pre_move_named = 0, \
                          needs_handoff = ?5, handoff_kind = ?6, handoff_from_harness = ?7, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
@@ -2513,6 +2558,50 @@ impl Store {
             .map_err(|e| format!("could not read thread access: {e}"))
     }
 
+    pub(crate) fn saved_access(&self, thread: &str) -> Result<SavedAccess, String> {
+        self.conn
+            .query_row(
+                "SELECT mode_named, CASE WHEN baseline_instance = harness_instance THEN baseline END \
+                 FROM threads WHERE id = ?1",
+                [thread],
+                |r| {
+                    Ok(SavedAccess {
+                        named: r.get(0)?,
+                        baseline: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+            .map_err(|e| format!("could not read what a thread's access follows: {e}"))
+    }
+
+    pub(crate) fn assigned_mode(&self, child: &str, turn: u64) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT access FROM tasks WHERE child_thread = ?1 AND child_turn = ?2",
+                params![child, turn as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not read the access an assignment gives: {e}"))
+    }
+
+    pub(super) fn inherit_access(&self, child: &str, parent: &str) -> Result<(), String> {
+        let baseline: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT p.baseline FROM threads p JOIN threads c ON c.harness_instance = p.baseline_instance \
+                 WHERE p.id = ?1 AND c.id = ?2",
+                [parent, child],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(|e| format!("could not read what the parent's access follows: {e}"))?;
+        self.save_access(child, &SavedAccess::begun(baseline.as_deref()))
+    }
+
     pub(crate) fn set_effective_access(
         &self,
         thread_id: &str,
@@ -2524,11 +2613,18 @@ impl Store {
     ) -> Result<(), String> {
         let confirmed = mode != crowbar_protocol::lever::CHOOSE_ACCESS && session.is_some_and(|s| !s.is_empty());
         self.all_or_none("record thread access", || {
+            let saved = self.saved_access(thread_id)?;
+            let before = saved.baseline.as_deref().filter(|_| confirmed && !saved.named);
+            if let Some((before, now)) = before.and_then(AccessMode::parse).zip(AccessMode::parse(configured)) {
+                self.keep_side_choice(thread_id, before, now)?;
+            }
             self.conn
                 .execute(
                     "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3, \
                      access_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
-                     access_session_id = CASE WHEN ?2 IS NOT NULL THEN ?5 END WHERE id = ?4",
+                     access_session_id = CASE WHEN ?2 IS NOT NULL THEN ?5 END, \
+                     baseline = ?2, baseline_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
+                     mode_named = 0 WHERE id = ?4",
                     params![
                         mode,
                         confirmed.then_some(configured),
@@ -2553,7 +2649,7 @@ impl Store {
     pub fn set_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET mode = ?1, updated_at = ?2, \
+                "UPDATE threads SET mode = ?1, updated_at = ?2, mode_named = mode_named AND mode IS ?1, \
                  access_config = CASE WHEN harness_instance <> session_instance THEN access_config END WHERE id = ?3",
                 params![mode, now, thread_id],
             )
@@ -2561,10 +2657,50 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn choose_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
+        self.all_or_none("save the chosen mode", || {
+            self.set_thread_mode(thread_id, mode, now)?;
+            self.conn
+                .execute("UPDATE threads SET mode_named=1 WHERE id=?1", [thread_id])
+                .map_err(|e| format!("could not keep the chosen mode: {e}"))?;
+            self.forget_side_choice(thread_id)?;
+            self.forget_waiting_modes(thread_id)
+        })
+    }
+
+    fn forget_waiting_modes(&self, thread_id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE queued SET mode = NULL WHERE thread_id = ?1 AND mode IS NOT NULL",
+                [thread_id],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not update the waiting messages: {e}"))
+    }
+
+    pub(crate) fn waiting_modes(&self, thread_id: &str) -> Result<Vec<String>, String> {
+        self.conn
+            .prepare_cached("SELECT DISTINCT mode FROM queued WHERE thread_id = ?1 AND mode IS NOT NULL")
+            .and_then(|mut query| query.query_map([thread_id], |row| row.get(0))?.collect())
+            .map_err(|e| format!("could not read the modes of waiting messages: {e}"))
+    }
+
+    fn forget_these_waiting_modes(&self, thread_id: &str, modes: &[String]) -> Result<(), String> {
+        for mode in modes {
+            self.conn
+                .execute(
+                    "UPDATE queued SET mode = NULL WHERE thread_id = ?1 AND mode = ?2",
+                    [thread_id, mode],
+                )
+                .map_err(|e| format!("could not update the waiting messages: {e}"))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_mode_before_move(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET pre_move_mode = ?1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE threads SET pre_move_named = pre_move_named AND pre_move_mode IS ?1, pre_move_mode = ?1, updated_at = ?2 WHERE id = ?3",
                 params![mode, now, thread_id],
             )
             .map_err(|e| format!("could not update the mode before a move: {e}"))?;
@@ -2828,7 +2964,7 @@ impl Store {
                 SELECT child.child_thread FROM tasks live
                 JOIN task_groups parent ON parent.id=live.group_id
                 JOIN tasks child ON child.group_id=live.group_id
-                WHERE live.ended_at IS NULL AND parent.kind='research' AND parent.delivery='collecting'
+                WHERE live.ended_at IS NULL AND parent.delivery='collecting'
                   AND parent.parent_thread IN (SELECT value FROM json_each(?1))
                   AND child.child_thread IS NOT NULL
              )",
@@ -2856,8 +2992,9 @@ impl Store {
                         COALESCE(p.parent_turn,g.parent_turn) AS parent_turn,
                         COALESCE(p.group_id,a.group_id) AS group_id,
                         COALESCE(p.task_id,a.id) AS task_id,
-                        COALESCE(p.kind,g.kind) AS kind, p.child_thread IS NOT NULL AS independent,
-                        t.project_id, t.project_choices, t.rowid AS list_order, t.review_tools,
+                        COALESCE(p.limited_to,a.limited_to) AS limited_to, p.child_thread IS NOT NULL AS independent,
+                        coalesce(t.mode,'') AS child_mode,
+                        t.project_id, t.project_choices, t.rowid AS list_order,
                         EXISTS (SELECT 1 FROM queued WHERE thread_id = t.id AND state = 'queued') AS has_queued,
                         {last_reply} AS last_reply, f.source, f.boundary, f.message, f.before, f.native,
                         t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source,
@@ -3071,7 +3208,8 @@ impl Store {
             )).map_err(failed)?
                 .query_map([assignments], |row| Ok((row.get(0)?, task_summary(row)?)))
                 .map_err(failed)?
-                .collect::<Result<_,_>>().map_err(failed)
+                .collect::<Result<Vec<_>,_>>().map_err(failed)
+                .and_then(|tasks| self.with_changes(tasks))
         })
     }
 

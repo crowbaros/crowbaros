@@ -43,13 +43,13 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `viewed-image`, `viewed-images`, `viewed-image-removed`, `viewed-image-full`, `viewed-image-side`, `viewed-images-subagent`, `video`, `video-no-still`, `video-long-name`, `video-failed`, `follow-up`, `follow-up-taken`, `follow-up-runs-on`, `follow-up-list`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `request-thread`, `request-thread-chosen`, `request-thread-read`, `request-note`, `request-note-long`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `list-guidance`, `list-guidance-all`, `list-guidance-off`, `empty`, `first-run`, `first-run-signed-out`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `subagent-work`, `subagent-work-open`, `subagent-work-folded`, `subagent-prompt`, `subagent-prompt-whole`, `failed`, `failed-ask`, `failed-queued`, `failed-sign-in`, `signed-out`, `offline`, `project`, `project-name`, `project-folder`, `project-clone`, `project-clone-parent`, `notes`, `notes-empty`, `note-changed`, `draft-folder`, `draft-writers`, `draft-unchecked`, `draft-copying`, `draft-copy-failed`, `draft-copy`, `folder-picker`, `folder-picker-plain`, `project-actions`, `action-review`, `action-running`, `action-failed`, `action-notice`, `delete`, `long`,
-`reviews`, `reviews-done`, `reviews-failed`, `reviews-retrying`, `reviews-retry-spent`, the [assignment recovery scenes](#assignment-recovery-scenes),
-`review-child`, `review-brief`, `review-brief-whole`, `review-child-retrying`, `review-question`,
-`review-finding`, `review-stale`, `review-proof`, `review-recheck`,
-`review-unknown`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
+`delegates`, `delegates-done`, `delegates-failed`, `delegates-retrying`, `delegates-retry-spent`, the [assignment recovery scenes](#assignment-recovery-scenes),
+`delegate-child`, `delegate-brief`, `delegate-brief-whole`, `delegate-child-retrying`, `delegate-question`,
+`delegate-finding`, `delegate-stale`, `delegate-proof`, `delegate-recheck`,
+`delegate-unknown`, `delegates-editing`, `delegate-editing`, `delegate-ask`, `delegate-ask-group`, `delegate-picker`, `delegate-empty`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
-shows the Model picker, a pending move, reviews and their evidence.
+shows the Model picker, a pending move, tasks and their evidence.
 The [keyboard and pointer checks](../../docs/development/lever-keyboard-2026-12-15.md)
 cover search results and unfinished answers during Detach.
 
@@ -132,15 +132,15 @@ that the confirmation wraps without hiding **Cancel**.
 
 | Scene | What to check |
 | --- | --- |
-| `reviews-interrupted` | A saved answer and two prompts that never left Lever. Resume one or both. |
-| `reviews-continuing` | One review continues while another still needs a decision. |
-| `reviews-uncertain` | The last observed work and a warning before **Send again**. Escape cancels. |
-| `reviews-repeat-failed` | Two repeats failed before dispatch. Both warn about an earlier prompt. Only one has progress to show. Neither offers another repeat. |
-| `reviews-repeat-stopped` | A stopped repeat shows its earlier progress. A failed repeat with a deleted child keeps only the warning. |
-| `reviews-resumed` | A long command and a question waiting for the person. |
-| `reviews-saved` | All answers are saved. Return them to the parent. |
-| `reviews-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |
-| `reviews-stopped` | A saved answer remains available. No continuation or report is offered. |
+| `delegates-interrupted` | A saved answer and two prompts that never left Lever. Resume one or both. |
+| `delegates-continuing` | One task continues while another still needs a decision. |
+| `delegates-uncertain` | The last observed work and a warning before **Send again**. Escape cancels. |
+| `delegates-repeat-failed` | Two repeats failed before dispatch. Both warn about an earlier prompt. Only one has progress to show. Neither offers another repeat. |
+| `delegates-repeat-stopped` | A stopped repeat shows its earlier progress. A failed repeat with a deleted child keeps only the warning. |
+| `delegates-resumed` | A long command and a question waiting for the person. |
+| `delegates-saved` | All answers are saved. Return them to the parent. |
+| `delegates-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |
+| `delegates-stopped` | A saved answer remains available. No continuation or report is offered. |
 
 Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
 The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
@@ -615,9 +615,9 @@ exercise the choices and verify which prompts reach the harness.
   It takes less room in a narrow or short drawer and beside an open request.
   Click anywhere in it that is not on a control to write.
   From 760 pixels wide, the thread list fits beside the conversation. An
-  open review takes that space for the parent. At 1,024 pixels the list
+  open task takes that space for the parent. At 1,024 pixels the list
   fits alongside both.
-- Drag either column edge to make room for thread names or a longer review.
+- Drag either column edge to make room for thread names or a longer task.
   Escape cancels a drag. Double-click the edge to reset that width. With
   the keyboard, Tab to the edge, move it with Left or Right, and hold
   Shift for one pixel at a time. Home and End move the edge to its
@@ -761,7 +761,7 @@ exercise the choices and verify which prompts reach the harness.
   the message or custom answer has more lines than the box can show.
 - The composer also includes quiet **Clipboard**, **Window/Display**, and
   **Use** (`share-use`) Share icon buttons in its bottom toolbar on new and
-  open threads outside a review.
+  open threads outside a task.
   **Share once** attaches the clipboard (and primary selection) or a window/display
   to the next message only (or, for Use, grants a turn-scoped use share that ends
   when that turn finishes), while **Allow in thread** grants a memory-only
@@ -831,10 +831,16 @@ exercise the choices and verify which prompts reach the harness.
   to see the current order.
 - Type `@` to reference files or name a delegate. **Reference files**
   stays beside the message box while the delegates load. Down moves
-  from it to the first delegate. Each choice shows its effort and
-  [review tools](../../lever/README.md#review-tools). The heading shows
-  free places when known. A choice whose tools change stays unavailable
+  from it to the first delegate. Each choice shows its effort and the
+  [access a delegate would have](../../lever/README.md#access-of-a-delegate),
+  such as **Full access**. Where that is less than this thread has, the
+  choice says why, as in **Read-only commands · Can’t match Ask first** or
+  **Files only · In a project copy**. A draft that will start in a separate
+  copy shows the choices for that copy, even before the copy exists. The heading shows
+  free places when known. A choice whose access changes stays unavailable
   under the pointer or keyboard highlight. Select the new choice to use it.
+  If the access changes between the choice and the message, Lever refuses
+  the message and keeps your draft.
   If two harnesses have the same name, the drawer shows their instance IDs.
   Enter on an unavailable delegate explains why. Removing a delegate
   returns the keyboard to the draft. Type `$` to look for a skill. Both lists
@@ -1164,8 +1170,10 @@ exercise the choices and verify which prompts reach the harness.
   keeps the records. **Make independent** asks for confirmation, gives
   the thread its own row and lets it keep working when the parent stops.
   It keeps the access it has and follows the ordinary project history
-  rules. If the parent is planning then, pick another mode in the thread
-  to let it do more.
+  rules. If its mode and the parent's [differ in when they ask
+  you](../../lever/README.md#set-mode) so that Lever can't keep to both, it asks
+  first and only reads until you pick another mode. If the parent is planning
+  then, pick another mode in the thread to let it do more.
   See the [scripted drawer check](../../lab/void/README.md#review-side).
 - A thread link in an answer or a quoted passage from a thread shows the
   thread's current title and status. So does a bare `crowbar-thread://`
@@ -1412,7 +1420,14 @@ exercise the choices and verify which prompts reach the harness.
   in either shows as its link. A row stays open or folded while the thread is in front.
   A search result, a quote's source or another link to a brief opens it whole. When Markdown hides
   the words that were found, the saved text around them shows right under the brief.
-- A [research task](../../lever/README.md#research) or [review](../../lever/README.md#tasks)
+- When an Agent [gives work to other threads](../../lever/README.md#delegate)
+  and has to ask first, the request is titled **Give this work to another
+  thread?** or **Give this work to 2 threads?**. For each thread it shows the
+  harness, Model, effort, folder, access and why that is less, then the
+  whole brief. It scrolls inside the request, which takes up to half the
+  room above the message box. A note says that a Model can receive the
+  brief and the files it reads.
+- A [task](../../lever/README.md#tasks) the Agent gave out
   appears on the parent turn under the group's purpose and ID. **Stop group**
   (`stop-group:<id>`) stops unfinished attached assignments and cancels that
   group's automatic return. While a group of several works, its heading
@@ -1430,11 +1445,24 @@ exercise the choices and verify which prompts reach the harness.
   keep working.
   Each assignment renders inline at its chronological place as a row
   (`task:<id>`) showing the harness mark (with a tooltip naming the Model,
-  effort, assigned turn and tools when recorded),
-  purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
+  effort, assigned turn and access),
+  purpose or **Task 2** when it has none, optional **Waiting for you** badge, **Can edit** or
+  **Read only**, live activity or settled excerpt,
   optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
+  In a narrow drawer the access shows as its icon alone, and beside **Waiting for
+  you** it can give way entirely. The row’s spoken name
+  gives it in a sentence, such as **Has its parent’s access: Ask first.** It
+  says that only while the two are the same. A child with another mode than
+  its parent has now is named by its own, such as **Access: Ask first.** When a
+  child got less than its parent, or less than was chosen for its target, a
+  line below gives the reason.
   A failure, interruption or refusal can add a reason and next step
-  within the same keyboard target.
+  within the same keyboard target. So can the files that changed while a
+  thread with its parent’s access worked. **Changed worker/store.rs and 2 other
+  files.** names what its harness reported. A warning names a file that
+  Lever can’t account for, or one that another thread changed too. The row
+  shows two of these lines and says how many more there are. They update after the
+  task ends, as Lever learns more.
   When an assignment fails to start before its prompt is sent and
   [Lever starts it again](../../lever/README.md#tasks), its row says
   **Trying again** in muted text. The line below names the next attempt,
@@ -1446,7 +1474,7 @@ exercise the choices and verify which prompts reach the harness.
   keep working and open as usual. Clicking a delegated row opens the
   child thread in the right-side pane beside the parent (at 760 pixels
   wide or more) or full-width on narrow screens. **Back** (`review-back`)
-  or Escape returns to the parent. When you open a review by keyboard,
+  or Escape returns to the parent. When you open a task by keyboard,
   focus returns to its row if still visible. A refusal or deleted child
   has no thread to open.
   A [collaborating group](../../lever/README.md#task-messages) shows
@@ -1455,9 +1483,9 @@ exercise the choices and verify which prompts reach the harness.
   Press Ctrl+Shift+L to visit the waiting child, choose the request if
   several are waiting and use Alt+Left to return to the parent.
   [Check the keyboard route](../../lab/void/README.md#review-task-messages).
-  A partial review group notes
+  A group with an unfinished answer notes
   how many results are available and links straight to a single available result. **Waiting for
-  you** above the parent conversation opens the asking child, even if the review is on an
+  you** above the parent conversation opens the asking child, even if the task is on an
   earlier page. Lever brings results back automatically when the parent is free; if the parent
   reuses an idle child, each task still opens at its assigned turn and only the latest task
   shows live activity. The brief and answer are labelled separately from personal follow-ups.
@@ -1472,14 +1500,14 @@ exercise the choices and verify which prompts reach the harness.
   active members, **Report and close group** sends the saved answers and
   partial progress to the parent without repeating work. If the parent
   already claimed the report, open the indicated turn to see how far it got.
-- The child shows the Agent’s brief, the Model, effort, folder access and
-  a separate conversation. Type a follow-up or answer a question there.
+- The child shows the Agent’s brief, the Model, effort, access and
+  a separate conversation. The access is the thread’s mode, or a limit such as **Read-only commands**. Type a follow-up or answer a question there.
   It can reference paths. Its assignment fixes the Model and access.
   Attachments, Shares and permission changes stay with the parent.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the
   drawer shows the parent conversation beside the child. Read replies as
   they arrive or open a sibling. **Reply in parent** returns to the parent
-  composer. **Hide review** returns without stopping the work. The × beside
+  composer. **Hide task** returns without stopping the work. The × beside
   Pop out puts away the whole drawer. In split view, **Drawer** labels
   both controls. At 1,024 pixels the list fits too. If the parent is archived or unavailable,
   the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
@@ -1488,21 +1516,27 @@ exercise the choices and verify which prompts reach the harness.
   any unfinished answer. Read what will continue, then choose **Make
   independent** (`confirm-promotion`) or **Cancel** (`cancel-promotion`). The
   [independent thread](../../lever/README.md#promote) gets its own row
-  and keeps its read-only access. **Open source** returns to the turn
-  that asked. The original task can still return its result once.
+  and keeps the access it has, unless Lever [can't compare its mode with the
+  parent's or keep to both](../../lever/README.md#access-of-a-delegate). In
+  that case it asks first, and a Codex thread only reads, until you pick another
+  mode. **Open source** returns to the turn that asked. The original task can still return its result once.
   **Stop thread** reaches this branch. Stopping the former parent leaves
   the branch running. Super+Escape still stops everything.
-- **Show evidence** opens the [local comparison](../../lever/README.md#review-evidence)
-  for the latest assigned turn and describes its tools when recorded.
+- **Show evidence** opens the [local comparison](../../lever/README.md#task-evidence)
+  for the latest assigned turn and describes the thread’s access.
   A change to the revision, folder or Lever settings
   can make the answer stale. **Refresh** checks again without contacting a
-  Model. A missing observation stays unknown. Choose the revision to copy
+  Model. A missing observation stays unknown. If Lever can’t read the
+  comparison, **Try again** asks for it. A thread with its parent’s access
+  that changed files in its folder has none, since its own edits would make its answer look
+  stale. Its row lists the files instead. An independent one has none either,
+  since no parent is left to check it against. Choose the revision to copy
   it, or a turn to inspect its work. When the assigned turn has an
   answer and its comparison shows a change, the parent marks the open
   assignment and its group’s return. Switching
-  reviews or reopening the drawer mid-check discards the old result
-  and checks the open review.
-  A matching project-relative path means the reviewer reported reading
+  tasks or reopening the drawer mid-check discards the old result
+  and checks the open task.
+  A matching project-relative path means the thread reported reading
   it and the assigning turn reported an edit. The comparison cannot
   identify the changed file or tell when an edit happened. Capture counts
   include only Share records of delivered images. **Read more** retrieves
@@ -1512,13 +1546,13 @@ exercise the choices and verify which prompts reach the harness.
   answer. Only completed, fully loaded answers supply a quote. The warning,
   answer link and draft refer to the latest follow-up when it has an
   answer and either the assignment has none or only the follow-up shows a
-  change. If neither turn has an answer, the draft asks the reviewer to
+  change. If neither turn has an answer, the draft asks the thread to
   check the assignment. The person can add
   text quotes and choose what to send. **Clear** removes an unedited
   suggestion, even after reading more of the answer. A restart keeps the
-  draft tied to its assignment. If the reviewer has a different assignment
+  draft tied to its assignment. If the thread has a different assignment
   when the person returns, the draft stays visible and cannot be sent to it.
-  If another message reaches the reviewer first, the draft stays ready to retry. An accepted
+  If another message reaches the thread first, the draft stays ready to retry. An accepted
   [recheck](../../lever/README.md#recheck) gets its own turn and leaves
   both the original answer and the return to the parent intact. A message sent to a Model
   cannot be recalled.
@@ -1526,20 +1560,20 @@ exercise the choices and verify which prompts reach the harness.
   drawer or popping it out keeps each draft and unfinished question with
   its thread. The shell remembers the reading position and whether the
   composer had focus in the last 16 conversations. It can load earlier
-  pages to return to the same turn. The parent beside a review scrolls
+  pages to return to the same turn. The parent beside a task scrolls
   independently. A follow-up in the child leaves the assigned answer intact.
 - The thread list shows the parent where its most recent attached child activity
-  would appear. It counts working reviews, questions and child drafts on
+  would appear. It counts working tasks, questions and child drafts on
   that row. Search includes the children. A child whose parent is missing
   or archived still has its own row. Groups working on an earlier page
   stay above the loaded turns. An older child's follow-up can still ask
   for attention there. **Show earlier turns** brings the group back to
   the turn that asked.
-- **Review results** introduces the parent's answer and names the
+- **Results for turn 2** introduces the parent's answer and names the
   originating turn. Neither the return prompt nor the assignment brief
   has a personal message bubble or **Retry**. **Stop all** in the
-  parent, including alongside a review, stops that parent and its
-  attached work, even between parent turns. **Stop review** (**Stop** in
+  parent, including alongside a task, stops that parent and its
+  attached work, even between parent turns. **Stop task** (**Stop** in
   a narrow pane) stops just that child. While a child works, the parent’s Send arrow stays beside
   **Stop all** and lights up when a message is ready.
 - The mark covers every thread, from Lever's `activity` and Fulcrum's
@@ -1722,7 +1756,7 @@ exercise the choices and verify which prompts reach the harness.
   starts open and includes work outside home that Lever has left unrelated
   to a project. A folded heading shows urgent activity and identifies the
   current thread. At 760 pixels the list stays beside the thread. An open
-  review gives that space to its parent until all three columns fit.
+  task gives that space to its parent until all three columns fit.
   An expanded heading shows drafts and the five most recently active threads.
   Older threads stay visible when selected, waiting, working, queued or
   holding a draft. **Show more** reveals up to five more threads at a time.

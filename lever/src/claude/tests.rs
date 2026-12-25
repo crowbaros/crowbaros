@@ -878,9 +878,8 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
             free_hosted_models: false,
             background_compaction: None,
             prompt_suggestions: false,
-            desktop_assignment: false,
-            review: None,
-            review_home: None,
+            limited: None,
+            limited_home: None,
             image_generation: None,
             unsaved: false,
         };
@@ -1004,9 +1003,8 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
             free_hosted_models: false,
             background_compaction: None,
             prompt_suggestions: false,
-            desktop_assignment: false,
-            review: None,
-            review_home: None,
+            limited: None,
+            limited_home: None,
             image_generation: None,
             unsaved: false,
         },
@@ -1093,9 +1091,8 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
             free_hosted_models: false,
             background_compaction: None,
             prompt_suggestions: false,
-            desktop_assignment: false,
-            review: None,
-            review_home: None,
+            limited: None,
+            limited_home: None,
             image_generation: None,
             unsaved: false,
         },
@@ -1273,9 +1270,8 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
             free_hosted_models: false,
             background_compaction: None,
             prompt_suggestions: false,
-            desktop_assignment: false,
-            review: None,
-            review_home: None,
+            limited: None,
+            limited_home: None,
             image_generation: None,
             unsaved: false,
         },
@@ -1342,9 +1338,8 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
                 free_hosted_models: false,
                 background_compaction: None,
                 prompt_suggestions: false,
-                desktop_assignment: false,
-                review: None,
-                review_home: None,
+                limited: None,
+                limited_home: None,
                 image_generation: None,
                 unsaved: false,
             },
@@ -1460,9 +1455,8 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
             free_hosted_models: false,
             background_compaction: None,
             prompt_suggestions: false,
-            desktop_assignment: false,
-            review: None,
-            review_home: None,
+            limited: None,
+            limited_home: None,
             image_generation: None,
             unsaved: false,
         },
@@ -1531,9 +1525,8 @@ fn a_program_that_cannot_be_executed_fails_the_turn_as_missing() {
         free_hosted_models: false,
         background_compaction: None,
         prompt_suggestions: false,
-        desktop_assignment: false,
-        review: None,
-        review_home: None,
+        limited: None,
+        limited_home: None,
         image_generation: None,
         unsaved: false,
     };
@@ -1744,17 +1737,17 @@ fn claude_catalog_offers_efforts_without_answering_unrequested_probes() {
 }
 
 #[test]
-fn claude_review_refuses_extra_arguments_before_starting_the_cli() {
+fn claude_limited_delegate_refuses_extra_arguments_before_starting_the_cli() {
     use super::ClaudeHarness;
-    use crate::harness::{Harness, HarnessEvent, HarnessLaunchOptions, ReviewSession};
+    use crate::harness::{Harness, HarnessEvent, HarnessLaunchOptions, LimitedSession};
 
     let mut config = claude_thread_config();
     config.args.push("--dangerously-skip-permissions".into());
     let options = HarnessLaunchOptions {
         thread_id: Some("review".into()),
-        review: Some(ReviewSession {
+        limited: Some(LimitedSession {
             collaborate: false,
-            tools: None,
+            access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
             cwd: "/tmp".into(),
             model: "sonnet".into(),
             effort: "high".into(),
@@ -1770,7 +1763,7 @@ fn claude_review_refuses_extra_arguments_before_starting_the_cli() {
 }
 
 #[test]
-fn review_discovery_only_waits_while_a_session_is_opening() {
+fn target_discovery_only_waits_while_a_session_is_opening() {
     use super::{ClaudeHarness, PendingControl, PendingSessionSpawn};
     use crate::harness::{Harness, HarnessLaunchOptions};
     use std::task::Poll;
@@ -1795,9 +1788,9 @@ fn review_discovery_only_waits_while_a_session_is_opening() {
             requested_hooks: true,
         },
     );
-    assert_eq!(harness.review_calls_ready(), Poll::Pending);
+    assert_eq!(harness.task_calls_ready(), Poll::Pending);
     harness.pending_session = None;
-    assert_eq!(harness.review_calls_ready(), Poll::Ready(false));
+    assert_eq!(harness.task_calls_ready(), Poll::Ready(false));
 }
 
 #[test]
@@ -2069,23 +2062,23 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
         let saved = first.session_continuation_key().unwrap().to_string();
         assert!(!saved.contains("private-home") && !saved.contains(expected));
         drop(first);
-        let reviewer_key = || {
-            crate::factory::review_store(&instance, |vars| {
+        let limited_key = || {
+            crate::factory::limited_store(&instance, |vars| {
                 assert_eq!(vars, [key]);
                 let values = keys.read_env(&instance.id, vars).ok()?;
                 Some(to_harness_config_with_secrets(&instance, &values))
             })
         };
-        let reviewer = || {
+        let limited = || {
             let values = keys.read_env(&instance.id, &instance.sensitive_env).unwrap();
             let config = to_harness_config_with_secrets(&instance, &values);
             let options = HarnessLaunchOptions {
                 thread_id: Some("reader".into()),
                 session_continuation_key: Some(saved.clone()),
                 sensitive_env: instance.sensitive_env.clone(),
-                review: Some(crate::harness::ReviewSession {
+                limited: Some(crate::harness::LimitedSession {
                     collaborate: false,
-                    tools: None,
+                    access: Some(crowbar_protocol::lever::DelegateAccess::FilesOnly),
                     cwd: "/tmp".into(),
                     model: "sonnet".into(),
                     effort: "high".into(),
@@ -2094,8 +2087,8 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
             };
             ClaudeHarness::spawn_with_options(&config, options)
         };
-        assert!(reviewer_key().as_ref() == Some(&saved));
-        assert!(reviewer().unwrap().session_continuation_key() == Some(saved.as_str()));
+        assert!(limited_key().as_ref() == Some(&saved));
+        assert!(limited().unwrap().session_continuation_key() == Some(saved.as_str()));
         let can_recover = || {
             crate::factory::can_resume_parent(&instance, Some(&saved), &scope, None, || {
                 let secrets = keys.read_env(&instance.id, &instance.sensitive_env).ok()?;
@@ -2111,8 +2104,8 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
 
         keys.seed(&instance.id, key, root.join("different").to_str().unwrap());
         assert!(!can_recover());
-        assert!(reviewer_key().as_ref() != Some(&saved));
-        assert!(reviewer().is_err());
+        assert!(limited_key().as_ref() != Some(&saved));
+        assert!(limited().is_err());
         let mut changed = launch(Some(saved.clone()));
         changed.ensure_session("thread", 3, root.to_str().unwrap(), Some(&id), &[]);
         assert!(changed.transport.is_none());
@@ -2122,8 +2115,8 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
         ));
         keys.seed(&instance.id, key, value);
         assert!(can_recover());
-        assert!(reviewer_key().as_ref() == Some(&saved));
-        assert!(reviewer().is_ok());
+        assert!(limited_key().as_ref() == Some(&saved));
+        assert!(limited().is_ok());
     }
     std::fs::remove_dir_all(root).unwrap();
 }

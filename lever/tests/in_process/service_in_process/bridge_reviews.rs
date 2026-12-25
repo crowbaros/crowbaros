@@ -17,11 +17,11 @@ fn caller(dir: &TempDir, kind: HarnessKind) -> Caller {
     setup_caller(dir, kind, false)
 }
 
-fn setup_caller(dir: &TempDir, kind: HarnessKind, reviewer: bool) -> Caller {
+fn setup_caller(dir: &TempDir, kind: HarnessKind, child: bool) -> Caller {
     let (mut svc, handle, mut log, path) =
         build_with_config(dir, full_capabilities(), None, HarnessConfig { kind, ..fake_config() });
-    if reviewer {
-        super::composer_delegate::add_reviewer(&mut svc, &handle, &mut log, dir.0.to_str().unwrap());
+    if child {
+        super::composer_delegate::add_delegate_instance(&mut svc, &handle, &mut log, dir.0.to_str().unwrap());
     }
     let sent = svc
         .handle_request(
@@ -75,8 +75,8 @@ pub(super) fn saved_answer(dir: &TempDir, db: &rusqlite::Connection, parent: &st
     )
     .unwrap();
     db.execute_batch(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-           SELECT 'item','group',0,'fake','example',cwd,'read-only','done',1,2,'child',1 FROM threads WHERE id='child';
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+           SELECT 'item','group',0,'fake','example',cwd,'read-only','commands','done',1,2,'child',1 FROM threads WHERE id='child';
          INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
            VALUES ('tool','child',1,'call','command','Private command','done','Private log',1);
          INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
@@ -189,12 +189,21 @@ fn task_result_reports_the_assigned_failure_without_forwarding_private_details()
         "Private\n/folder",
     ] {
         db.execute(
-            "UPDATE turns SET error=?1,review_source='{}' WHERE thread_id='child' AND turn_number=1",
+            "UPDATE turns SET error=?1,started_from='{}' WHERE thread_id='child' AND turn_number=1",
             [error],
         )
         .unwrap();
-        assert_eq!(read(), "The cause is unknown. Open the child thread to check its work.");
+        let general = "The cause is unknown. Ask the person to open the child thread to check its work.";
+        assert_eq!(read(), general);
     }
+    let own = "Codex access has changed. Choose access before continuing this thread.";
+    db.execute(
+        "UPDATE turns SET error=?1,error_is_ours=1 WHERE thread_id='child' AND turn_number=1",
+        [own],
+    )
+    .unwrap();
+    assert_eq!(read(), own);
+    db.execute("UPDATE turns SET error_is_ours=0", []).unwrap();
     db.execute(
         "UPDATE turns SET failure='{\"cause\":\"usage-limit\",\"harness\":\"Codex\"}' WHERE thread_id='child' AND turn_number=1",
         [],
@@ -211,7 +220,7 @@ fn a_failed_task_without_a_reply_shows_its_last_act_and_whether_its_prompt_was_s
     saved_answer(&dir, &db, &parent, "");
     db.execute_batch(
         "UPDATE tasks SET state='failed',person_chose=0 WHERE id='item';
-         UPDATE turns SET state='failed',origin='review',review_admission='initial',review_source='{}'
+         UPDATE turns SET state='failed',origin='assignment',assignment_start='initial',started_from='{}'
           WHERE thread_id='child' AND turn_number=1;
          UPDATE acts SET title='cargo test' WHERE id='tool';
          INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,seq)
@@ -229,7 +238,7 @@ fn a_failed_task_without_a_reply_shows_its_last_act_and_whether_its_prompt_was_s
     assert_eq!(sent["prompt_sent"], true);
     assert_eq!(sent["person_chose_target"], false);
     assert!(sent["answer"].is_null() && sent["activity"].is_null());
-    db.execute_batch("DELETE FROM acts; UPDATE turns SET review_source=NULL WHERE thread_id='child';")
+    db.execute_batch("DELETE FROM acts; UPDATE turns SET started_from=NULL WHERE thread_id='child';")
         .unwrap();
     let unsent = read();
     assert_eq!(unsent["prompt_sent"], false, "{unsent}");
@@ -300,11 +309,11 @@ fn task_result_checks_the_offset_and_stops_at_an_exact_page_boundary() {
 }
 
 #[test]
-fn review_targets_keep_empty_discovery_private_before_and_after_the_folder_check() {
+fn targets_keep_empty_discovery_private_before_and_after_the_folder_check() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _, _, auth, _) = caller(&dir, HarnessKind::OpenCode);
     let spawns = handle.spawns();
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     for restricted in [false, true] {
         if restricted {
             let rules = json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":dir.0,"allowed":[]}]});
@@ -316,43 +325,45 @@ fn review_targets_keep_empty_discovery_private_before_and_after_the_folder_check
         let reply = outcome.reply.unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
         assert_eq!(reply["ok"], true);
         let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            choices,
-            json!({"targets":[],"message":"No harness can take this task right now. Check Lever Settings, choose another harness or try again later."})
-        );
+        let message = if restricted {
+            "No harness can take this task right now. Check Lever Settings, choose another harness or try again later."
+        } else {
+            "Lever hasn’t read the Models for this folder. Call list_harnesses with the instance you want, then ask again."
+        };
+        assert_eq!(choices, json!({"targets":[],"message":message}));
     }
     assert_eq!(handle.spawns(), spawns);
     svc.shutdown(&mut log).unwrap();
 }
 
 #[test]
-fn incompatible_access_explains_how_to_proceed_without_exposing_the_parent_mode() {
+fn access_lever_cannot_confirm_explains_how_to_proceed_without_exposing_the_parent_mode() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, parent, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
-    db.execute("UPDATE threads SET mode='ask-first' WHERE id=?1", [&parent])
+    db.execute("UPDATE threads SET mode='configured' WHERE id=?1", [&parent])
         .unwrap();
     let spawns = handle.spawns();
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     let reply = svc.handle_request(2, false, true, &targets, &mut log).reply.unwrap();
     assert_eq!(reply["ok"], true);
     let choices: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         choices,
-        json!({"targets":[],"message":"No harness can take this task with the current access. Use the parent thread or confirm compatible access there."})
+        json!({"targets":[],"message":"Lever can’t confirm this thread’s access, so no harness can take a task. Check its mode with the person or do the work here."})
     );
     assert_eq!(handle.spawns(), spawns);
     svc.shutdown(&mut log).unwrap();
 }
 
 #[test]
-fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_returns() {
+fn targets_count_each_child_with_follow_ups_once_when_the_folder_check_returns() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, thread, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
     let rules =
         json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":dir.0,"allowed":["review-codex"]}]});
     assert!(svc.handle_request(1, true, false, &rules, &mut log).reply.is_none());
     assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "ok");
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     let spawns = handle.spawns();
     let pending = svc.handle_request(2, false, true, &targets, &mut log);
     assert!(pending.reply.is_none() && pending.broadcasts.is_empty());
@@ -368,9 +379,9 @@ fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_re
          INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
          VALUES ('one',1,'First','done',1,2), ('two',1,'Second','done',1,2),
                 ('one',2,'Follow up','working',3,NULL);
-         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-         VALUES ('first','group',0,'fake','example','/tmp','read-only','done',1,2,'one',1),
-                ('second','group',1,'fake','example','/tmp','read-only','done',1,2,'two',1);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('first','group',0,'fake','example','/tmp','read-only','commands','done',1,2,'one',1),
+                ('second','group',1,'fake','example','/tmp','read-only','commands','done',1,2,'two',1);
          INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
          VALUES ('next','two',1,'Follow up','queued',3), ('later','two',1,'More','queued',4);"
     ).unwrap();
@@ -385,10 +396,10 @@ fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_re
 }
 
 #[test]
-fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
+fn targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, thread, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     let reply = svc.handle_request(2, false, true, &targets, &mut log).reply.unwrap();
     let choices: serde_json::Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
     assert_eq!(choices["capacity"]["available"], 3);
@@ -414,8 +425,8 @@ fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
         )
         .unwrap();
         db.execute(
-            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-             VALUES (?1,'other',?2,'fake','example','/tmp','read-only','working',2,?1,1)",
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+             VALUES (?1,'other',?2,'fake','example','/tmp','read-only','commands','working',2,?1,1)",
             rusqlite::params![child, i],
         )
         .unwrap();
@@ -433,10 +444,10 @@ fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
 }
 
 #[test]
-fn review_targets_report_an_unreadable_count_without_guessing_or_starting_work() {
+fn targets_report_an_unreadable_count_without_guessing_or_starting_work() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, _, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
-    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
     let spawns = handle.spawns();
     let polls = svc.wait_poll_fds().len();
     db.execute_batch("ALTER TABLE queued RENAME TO unavailable").unwrap();
@@ -530,7 +541,7 @@ fn group_stop_requires_one_owned_group_and_the_live_main_session_in_its_folder()
 }
 
 #[test]
-fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
+fn task_tools_require_a_verified_adapter_owner_and_live_main_turn() {
     for kind in [HarnessKind::Acp, HarnessKind::OpenCode] {
         let dir = TempDir::new();
         let (mut svc, handle, mut log, db, thread, auth, token) = caller(&dir, kind);
@@ -544,14 +555,15 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
             "task_result",
             "task_message",
             "task_messages",
-            "review_targets",
+            "delegate_targets",
             "launch_thread",
             "send_thread",
             "stop_thread",
         ] {
             assert_eq!(tools.iter().any(|t| t["name"] == name), eligible, "{name}");
         }
-        let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+        let targets =
+            json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate_targets","arguments":{}});
         let ask = |svc: &mut Service, log: &mut Log, frame: &serde_json::Value| {
             svc.handle_request(3, false, true, frame, log).reply.unwrap()
         };
@@ -584,8 +596,8 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
                 [&thread],
             )
             .unwrap();
-            db.execute("INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-                       VALUES('item','group',0,'fake','example','/tmp','read-only','working',2,?1,1)",[&thread]).unwrap();
+            db.execute("INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,limited_to,state,created_at,child_thread,child_turn)
+                       VALUES('item','group',0,'fake','example','/tmp','read-only','commands','working',2,?1,1)",[&thread]).unwrap();
             let nested = ask(&mut svc, &mut log, &list);
             assert!(
                 !nested["tools"]
@@ -607,7 +619,7 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
 }
 
 #[test]
-fn a_review_folder_check_cannot_authorize_a_different_turn() {
+fn a_delegate_folder_check_cannot_authorize_a_different_turn() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, thread, auth, _) = caller(&dir, HarnessKind::OpenCode);
     let pending = svc.handle_request(2, false, true, &give(&auth), &mut log);
@@ -637,7 +649,7 @@ fn a_review_folder_check_cannot_authorize_a_different_turn() {
 }
 
 #[test]
-fn review_confirmation_belongs_to_the_person_and_expires_with_the_bridge() {
+fn task_confirmation_belongs_to_the_person_and_expires_with_the_bridge() {
     let dir = TempDir::new();
     let (mut svc, _handle, mut log, db, thread, auth, _) = caller(&dir, HarnessKind::OpenCode);
     let when = json!({"op":"set-delegation","expected":{},"delegation":{"when":"only-when-i-ask"}});
@@ -682,7 +694,7 @@ fn review_confirmation_belongs_to_the_person_and_expires_with_the_bridge() {
 }
 
 #[test]
-fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief() {
+fn a_changed_session_keeps_the_catalog_update_but_never_gets_the_brief() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_with_config(
         &dir,
@@ -699,16 +711,16 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
         "INSERT INTO threads (id,title,cwd,harness_instance,session_instance,harness_session_id,
              session_continuation_key,mode,model,effort,access_instance,access_session_id,access_cwd,access_config,created_at,updated_at)
          VALUES ('parent','Question',?1,'fake','fake','main',NULL,'read-only+never','example','high','fake','main',?1,'read-only',1,2),
-                ('child','Research',?1,'fake','fake','original',?2,'read-only+never','example','high','fake','original',?1,'read-only',2,3)",
+                ('child','Count',?1,'fake','fake','original',?2,'read-only+never','example','high','fake','original',?1,'read-only',2,3)",
         rusqlite::params![cwd, format!("codex:{}", "a".repeat(64))],
     ).unwrap();
     db.execute_batch(
         "INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
           VALUES ('parent',1,'Question','done',1,2), ('child',1,'First','done',2,3);
-         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,kind)
-          VALUES ('group','parent',1,'original','hash',2,'research');
-         INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,child_thread,child_turn)
-          SELECT 'first','group',0,'fake',model,effort,cwd,mode,'done',2,3,id,1 FROM threads WHERE id='child';"
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+          VALUES ('group','parent',1,'original','hash',2);
+         INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,limited_to,state,created_at,ended_at,child_thread,child_turn)
+          SELECT 'first','group',0,'fake',model,effort,cwd,mode,'commands','done',2,3,id,1 FROM threads WHERE id='child';"
     ).unwrap();
     svc.handle_request(1, true, false, &json!({"op":"models"}), &mut log);
     handle.push_events([
@@ -726,13 +738,13 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
         },
     ]);
     svc.on_harness_readable(&mut log);
-    let ask = json!({"op":"research","thread":"parent","turn":1,"key":"next","brief":"Another question",
-                     "model":"example","effort":"high","instance":"fake","reuse_child":"child"});
+    let ask = json!({"op":"delegate","thread":"parent","turn":1,"key":"next","assignments":[
+        {"brief":"Another question","model":"example","effort":"high","instance":"fake","continue_child":"child"}]});
     let receipt = svc
         .handle_request(2, true, false, &ask, &mut log)
         .reply
         .unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
-    assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
     drive_harness_start(&mut svc, &mut log, "child");
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
@@ -852,6 +864,7 @@ fn check_launch_card(workspace: &str, title: &str) {
         afresh: false,
         catalog: Some(ModelCatalog {
             modes: vec!["ask-first".into()],
+            forbidden: Vec::new(),
             ..one_model_catalog("example")
         }),
         current_model: Some("example".into()),
@@ -1017,9 +1030,10 @@ fn a_verified_parent_gets_only_the_assigned_answer_and_history_cannot_replay_tas
     .unwrap();
     db.execute(
         "INSERT INTO turns (thread_id,turn_number,message,answer,state,origin,created_at,ended_at)
-         VALUES (?1,2,'Review results for turn 1.' || char(10) || 'Private evidence','Summary','done','task-result',3,4)",
+         VALUES (?1,2,'Results for turn 1.' || char(10) || 'Private evidence','Summary','done','task-result',3,4)",
         [&parent],
-    ).unwrap();
+    )
+    .unwrap();
     db.execute(
         "INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
          VALUES ('result',?1,1,'result','other','mcp__crowbar__task_result','done','Assigned answer',2),
@@ -1052,7 +1066,8 @@ fn a_verified_parent_gets_only_the_assigned_answer_and_history_cannot_replay_tas
             let list: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
             assert_eq!(list["total"], 1);
         } else if args.get("thread_id").is_none() && args.get("turn").is_none() {
-            assert!(reply.to_string().contains("Review results for turn 1"));
+            let shown = reply.to_string();
+            assert!(shown.contains("Results for turn 1"));
             assert!(reply.to_string().contains("Summary"));
         }
         for hidden in ["Private", "Assigned answer", "Later answer", "child", "evidence"] {

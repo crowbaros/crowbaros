@@ -61,11 +61,11 @@ mod markdown_view;
 mod notes;
 mod picker;
 mod quotes;
-mod reviews;
 mod shares;
 pub(super) mod shimmer;
 mod side;
 mod subagent_pane;
+mod tasks;
 #[cfg(test)]
 mod tests;
 mod tray;
@@ -210,20 +210,20 @@ impl AgentSurface {
             && !self.model.read(cx).agent.header_menu_open()
     }
 
-    fn restore_review_focus(&mut self, state: &agent::AgentState, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(saved) = self.scroll.review_focus.as_mut() else {
+    fn restore_task_focus(&mut self, state: &agent::AgentState, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.scroll.task_focus.as_mut() else {
             return;
         };
         if state.thread() == Some(&saved.child) && saved.pending {
             return;
         }
         if state.thread() != Some(&saved.parent) || state.list_view() {
-            self.scroll.review_focus = None;
+            self.scroll.task_focus = None;
             return;
         }
         if !state.loading() && std::mem::take(&mut saved.pending) && self.focus.is_focused(window) {
             cx.on_next_frame(window, |this, w, cx| {
-                let Some(saved) = &this.scroll.review_focus else {
+                let Some(saved) = &this.scroll.task_focus else {
                     return;
                 };
                 let state = this.model.read(cx).agent.state();
@@ -369,7 +369,7 @@ impl Render for AgentSurface {
         };
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
         let state = &controller.state;
-        self.restore_review_focus(state, window, cx);
+        self.restore_task_focus(state, window, cx);
         self.track_list_target(&previous, state.list_revision(), window, cx);
         let agent = &self.model.read(cx).agent;
         self.navigation_mut().check_search(agent);
@@ -463,7 +463,7 @@ impl Render for AgentSurface {
             .as_deref()
             .filter(|_| in_thread && changes.is_none())
             .and_then(|id| state.find_subagent(id));
-        let parent = controller.review_parent.as_ref().filter(|_| {
+        let parent = controller.parent_state.as_ref().filter(|_| {
             in_thread
                 && state.beside_parent().is_some()
                 && viewport_width >= style::WIDE_FROM
@@ -663,7 +663,7 @@ impl Render for AgentSurface {
             4.
         } else if self.picker_open {
             8.
-        } else if controller.review_details || inline_question || decision.is_some() {
+        } else if controller.task_details || inline_question || decision.is_some() {
             12.
         } else {
             24.
@@ -941,7 +941,7 @@ impl Render for AgentSurface {
                                 p,
                                 cx,
                             ));
-                            body = body.children(surface.earlier_review_links(&controller, before, p, cx));
+                            body = body.children(surface.earlier_task_links(&controller, before, p, cx));
                         }
                         for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
                             body = body.child(surface.inline_task_group(&controller, state, group, p, now, cx));
@@ -1291,14 +1291,14 @@ impl Render for AgentSurface {
                 in_thread && (state.task_parent().is_some() || state.in_side()),
                 |main| {
                     main.child(self.related_identity(&controller, column, p, cx))
-                        .children(self.review_ownership(&controller, column, p, cx))
+                        .children(self.child_ownership(&controller, column, p, cx))
                 },
             )
             .when(in_thread && !self.picker_open, |main| {
                 main.children(self.side_details(&controller, column, parent.is_some(), p, cx))
             })
             .when(in_thread, |main| {
-                main.children(self.waiting_reviews(state, state.thread(), thread_width, p, cx))
+                main.children(self.waiting_tasks(state, state.thread(), thread_width, p, cx))
             })
             .when_some(changes, |main, view| {
                 main.child(self.change_heading(state, view, column, p, window, cx))

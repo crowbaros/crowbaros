@@ -1392,7 +1392,7 @@ fn project_delegation_is_private_and_a_recreated_harness_needs_permission_again(
     let mut lever = start();
     let mut person = handshake(&lever.person);
     let mut surface = handshake(&lever.surface);
-    let query = json!({"op":"review-targets","thread":thread,"instance":"alpha"});
+    let query = json!({"op":"delegate-targets","thread":thread,"instance":"alpha"});
     assert_eq!(
         ask_lever(&mut person, json!({"op":"instances"}))["project_delegation"],
         rules
@@ -1478,10 +1478,10 @@ fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
     let mut surface = handshake(&lever.surface);
     let (tid, turn) = send_on(&mut p, "alpha", "hello");
     turn_events(&mut p, &tid, turn);
-    let query = json!({"op":"review-targets","thread":tid,"instance":"alpha"});
+    let query = json!({"op":"delegate-targets","thread":tid,"instance":"alpha"});
     let first = ask_lever(&mut p, query.clone());
     assert_eq!(first["delegation"], "whenever-useful", "{first}");
-    assert_eq!(first["targets"][0]["status"], "incompatible-access");
+    assert_eq!(first["targets"][0]["status"], "no-models");
     let ask = json!({"when":"ask-before-delegating","disabled":["alpha"]});
     let save = json!({"op":"set-delegation","expected":{},"delegation":ask});
     assert_eq!(ask_lever(&mut surface, save.clone())["code"], "unsupported");
@@ -1548,7 +1548,7 @@ fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
 }
 
 #[test]
-fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
+fn targets_explain_unavailable_instances_without_disclosing_settings() {
     let dir = TempDir::new();
     let script = write_script(
         &dir.0,
@@ -1579,9 +1579,9 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
     let instances = ask_lever(&mut p, json!({"op":"instances"}));
     assert_eq!(find_instance(&instances, "signed-out")["state"], "not-signed-in");
     assert_eq!(find_instance(&instances, "free")["state"], "not-signed-in");
-    let query = json!({"op":"review-targets","thread":tid});
+    let query = json!({"op":"delegate-targets","thread":tid});
     let reply = ask_lever(&mut p, query.clone());
-    assert_eq!(reply["reply"], "review-targets", "{reply}");
+    assert_eq!(reply["reply"], "delegate-targets", "{reply}");
     assert_eq!(ask_lever(&mut surface, query), reply);
     let targets = reply["targets"].as_array().unwrap();
     for (id, status) in [
@@ -1590,13 +1590,11 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
         ("signed-out", "unsupported-settings"),
         ("free", "catalog-unknown"),
         ("missing", "not-installed"),
-        ("alpha", "incompatible-access"),
+        ("alpha", "no-models"),
     ] {
         let target = targets.iter().find(|t| t["instance"] == id).unwrap();
         assert_eq!(target["status"], status, "{target}");
-        if id == "alpha" {
-            assert_eq!(target["models"], json!([{"id":"one","efforts":[]}]));
-        }
+        assert_eq!(target["models"], json!([]), "{target}");
     }
     for private in [
         "EXAMPLE_OPTION",
@@ -1614,7 +1612,7 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
         ask_lever(&mut p, json!({"op":"remove-instance","id":"off"}))["reply"],
         "ok"
     );
-    let absent = ask_lever(&mut p, json!({"op":"review-targets","thread":tid,"instance":"off"}));
+    let absent = ask_lever(&mut p, json!({"op":"delegate-targets","thread":tid,"instance":"off"}));
     assert_eq!(absent["code"], "no-instance");
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

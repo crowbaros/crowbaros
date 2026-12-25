@@ -35,8 +35,8 @@ fn is_plain_name(thread: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn review_cleanup_warning(previous: Option<&str>) -> String {
-    let message = "Lever could not remove the private review home. Its files may remain.";
+fn limited_cleanup_warning(previous: Option<&str>) -> String {
+    let message = "Lever could not remove this thread’s private session folder. Its files may remain.";
     match previous {
         Some(warning) => format!("{warning} {message}"),
         None => message.to_owned(),
@@ -139,7 +139,7 @@ impl Service {
             self.flush_pending_session_reset(thread);
             let mut broadcasts = Vec::new();
             if archived {
-                self.cancel_reviews(Some(thread), None);
+                self.cancel_checks(Some(thread), None);
                 broadcasts.extend(self.stop_attached(&children, log));
                 self.turns.stop_pending_steers(thread);
                 broadcasts.extend(self.drop_stopped_queue(thread, log));
@@ -246,13 +246,13 @@ impl Service {
             && let Some(session_inst) = self.resolve_session_instance(&meta)
         {
             let active_ck = self.effective_session_continuation_key(&meta);
-            let private_review = active_ck.as_deref().is_some_and(crate::factory::private_review_store)
+            let private_session = active_ck.as_deref().is_some_and(crate::factory::private_limited_store)
                 && match self.recorded().read_only_thread(thread) {
                     Ok(link) => link.is_some(),
                     Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                 };
             let owned_by_other = self.session_owned_by_other(&session_inst, thread, session);
-            if !private_review
+            if !private_session
                 && !owned_by_other
                 && !sessions
                     .iter()
@@ -308,11 +308,11 @@ impl Service {
             Ok(Some(meta)) => meta
                 .session_continuation_key
                 .as_deref()
-                .is_some_and(crate::factory::private_review_store),
+                .is_some_and(crate::factory::private_limited_store),
             Ok(None) => false,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
-        let private_review = private_store
+        let private_session = private_store
             && match self.recorded().read_only_thread(thread) {
                 Ok(link) => link.is_some(),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
@@ -342,12 +342,12 @@ impl Service {
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
-        let warning = if private_review && let Err(err) = self.recorded().remove_review_home(thread) {
+        let warning = if private_session && let Err(err) = self.recorded().remove_limited_home(thread) {
             let _ = log.write(
                 Event::Error,
-                &format!("could not remove the private review home for {thread}: {err}"),
+                &format!("could not remove the private session folder of {thread}: {err}"),
             );
-            Some(review_cleanup_warning(warning))
+            Some(limited_cleanup_warning(warning))
         } else {
             warning.map(str::to_owned)
         };
@@ -730,14 +730,14 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_plain_name, review_cleanup_warning};
+    use super::{is_plain_name, limited_cleanup_warning};
 
     #[test]
-    fn a_review_cleanup_failure_keeps_both_warnings() {
+    fn a_delegate_cleanup_failure_keeps_both_warnings() {
         let original = "The harness has no Models.";
-        let combined = review_cleanup_warning(Some(original));
+        let combined = limited_cleanup_warning(Some(original));
         assert!(combined.starts_with(original));
-        assert!(combined.ends_with(&review_cleanup_warning(None)));
+        assert!(combined.ends_with(&limited_cleanup_warning(None)));
     }
 
     #[test]

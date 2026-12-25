@@ -4,7 +4,7 @@ use crowbar_lever::settings::{LeverSettings, SettingsManager};
 use crowbar_protocol::lever::{DirectoryIdentity, HarnessInstanceConfig, InstanceState, QueuedState};
 use std::path::Path;
 
-fn review_catalog() -> ModelCatalog {
+fn delegate_catalog() -> ModelCatalog {
     let mut catalog = one_model_catalog("org/neon-8");
     catalog.models[0].name = "Neon 8".into();
     catalog.models[0].provider = Some(("gem".into(), "Gemini".into()));
@@ -99,12 +99,12 @@ fn read_copy_catalog(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Lo
     }
     handle.push_event(HarnessEvent::ModelsProbed {
         cwd: cwd.to_str().unwrap().into(),
-        result: Ok(review_catalog()),
+        result: Ok(delegate_catalog()),
     });
     assert_eq!(project_replies(svc, log, 1)[0].message["reply"], "models");
 }
 
-struct CopyReviewEnv {
+struct CopyDelegateEnv {
     state: TempDir,
     root: TempDir,
     svc: Service,
@@ -117,7 +117,7 @@ struct CopyReviewEnv {
     parent: String,
 }
 
-impl CopyReviewEnv {
+impl CopyDelegateEnv {
     fn new() -> Self {
         let state = TempDir::new();
         let root = TempDir::new();
@@ -171,7 +171,7 @@ impl CopyReviewEnv {
             thread_id: parent.clone(),
             session_id: "parent-sess".into(),
             afresh: false,
-            catalog: Some(review_catalog()),
+            catalog: Some(delegate_catalog()),
             current_model: Some("org/neon-8".into()),
         });
         svc.on_harness_readable(&mut log);
@@ -204,25 +204,17 @@ impl CopyReviewEnv {
         }
     }
 
-    fn assign_review(&mut self, key: &str, session_id: &str) -> (String, String) {
+    fn assign_delegate(&mut self, key: &str, session_id: &str) -> (String, String) {
         let assigned = reply_for(
             &mut self.svc,
             &mut self.log,
             1,
-            &json!({
-                "op": "review",
-                "thread": self.parent,
-                "turn": 1,
-                "key": key,
-                "instance": "fake",
-                "model": "org/neon-8",
-                "effort": "high",
-                "brief": "Check copy."
-            }),
+            &json!({"op":"delegate","thread":self.parent,"turn":1,"key":key,"assignments":[
+                {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Check copy.","access":"commands"}]}),
         );
-        assert_eq!(assigned["reply"], "review-accepted", "{assigned}");
-        let child = assigned["child"].as_str().unwrap().to_owned();
-        let task = assigned["task"].as_str().unwrap().to_owned();
+        assert_eq!(assigned["reply"], "delegated", "{assigned}");
+        let child = assigned["tasks"][0]["child"].as_str().unwrap().to_owned();
+        let task = assigned["tasks"][0]["task"].as_str().unwrap().to_owned();
         drive_harness_start(&mut self.svc, &mut self.log, &child);
         self.handle.push_event(HarnessEvent::Initialized);
         self.svc.on_harness_readable(&mut self.log);
@@ -240,14 +232,14 @@ impl CopyReviewEnv {
             thread_id: child.clone(),
             session_id: session_id.into(),
             afresh: false,
-            catalog: Some(review_catalog()),
+            catalog: Some(delegate_catalog()),
             current_model: Some("org/neon-8".into()),
         });
         self.svc.on_harness_readable(&mut self.log);
         (child, task)
     }
 
-    fn start_review_prompt(&mut self, child: &str) {
+    fn start_delegate_prompt(&mut self, child: &str) {
         let idle = self.svc.wait_poll_fds().len();
         self.svc.on_wake(&mut self.log);
         finish_checks(&mut self.svc, &mut self.log, idle);
@@ -332,8 +324,8 @@ fn restart_service(state: &TempDir) -> (Service, FakeHarnessHandle, Log) {
 }
 
 #[test]
-fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_destination_and_automatic() {
-    let mut env = CopyReviewEnv::new();
+fn recover_project_folder_race_refuses_in_flight_assign_prompt_steer_destination_and_automatic() {
+    let mut env = CopyDelegateEnv::new();
     let moved = TempDir::new();
     let recover = recover_req(&env.project, &env.root.0, &moved.0);
     let restore = recover_req(&env.project, &moved.0, &env.root.0);
@@ -345,7 +337,7 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
             &mut env.svc,
             &mut env.log,
             11,
-            &json!({"op":"review-targets","thread":env.parent,"instance":"fake"}),
+            &json!({"op":"delegate-targets","thread":env.parent,"instance":"fake"}),
         )
         .is_none()
     );
@@ -372,16 +364,8 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
             &mut env.svc,
             &mut env.log,
             11,
-            &json!({
-                "op": "review",
-                "thread": env.parent,
-                "turn": 1,
-                "key": "race-assign",
-                "instance": "fake",
-                "model": "org/neon-8",
-                "effort": "high",
-                "brief": "Race assign"
-            }),
+            &json!({"op":"delegate","thread":env.parent,"turn":1,"key":"race-assign","assignments":[
+                {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Race assign","access":"commands"}]}),
         )
         .is_none()
     );
@@ -401,8 +385,8 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
         "project-saved"
     );
 
-    let (steer_child, _) = env.assign_review("race-steer", "rev-steer");
-    env.start_review_prompt(&steer_child);
+    let (steer_child, _) = env.assign_delegate("race-steer", "rev-steer");
+    env.start_delegate_prompt(&steer_child);
     let idle = env.svc.wait_poll_fds().len();
     assert!(request(&mut env.svc, &mut env.log, 10, &recover).is_none());
     assert!(
@@ -447,7 +431,7 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
     finish_turn(&mut env.svc, &env.handle, &mut env.log, &steer_child, 1);
     env.svc.on_wake(&mut env.log);
 
-    let (prompt_child, _) = env.assign_review("race-prompt", "rev-prompt");
+    let (prompt_child, _) = env.assign_delegate("race-prompt", "rev-prompt");
     let idle = env.svc.wait_poll_fds().len();
     env.svc.on_wake(&mut env.log);
     wait_for_workers(&env.svc, idle, 1);
@@ -547,7 +531,7 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
         .finish_turn(&env.parent, turn2_num, &TurnState::Done, None, unix_now())
         .unwrap();
     drop(store);
-    let CopyReviewEnv {
+    let CopyDelegateEnv {
         state,
         root,
         project,
@@ -580,14 +564,14 @@ fn recover_project_folder_race_refuses_in_flight_review_assign_prompt_steer_dest
 }
 
 #[test]
-fn steer_refuses_when_review_harness_process_cwd_leaves_the_copy() {
-    let mut env = CopyReviewEnv::new();
+fn steer_refuses_when_delegate_harness_process_cwd_leaves_the_copy() {
+    let mut env = CopyDelegateEnv::new();
     let other = TempDir::new();
-    let (child, _) = env.assign_review("proc-cwd", "rev-proc");
-    env.handle.set_review_process_cwd(&child, env.copy_path.clone());
-    env.start_review_prompt(&child);
+    let (child, _) = env.assign_delegate("proc-cwd", "rev-proc");
+    env.handle.set_session_process_cwd(&child, env.copy_path.clone());
+    env.start_delegate_prompt(&child);
 
-    env.handle.set_review_process_cwd(&child, other.0.clone());
+    env.handle.set_session_process_cwd(&child, other.0.clone());
     let refused = reply_for(
         &mut env.svc,
         &mut env.log,
@@ -602,7 +586,7 @@ fn steer_refuses_when_review_harness_process_cwd_leaves_the_copy() {
             .any(|call| matches!(call, RecordedCall::Steer { .. }))
     );
 
-    env.handle.set_review_process_cwd(&child, env.copy_path.clone());
+    env.handle.set_session_process_cwd(&child, env.copy_path.clone());
     let idle = env.svc.wait_poll_fds().len();
     assert!(
         request(
@@ -626,9 +610,9 @@ fn steer_refuses_when_review_harness_process_cwd_leaves_the_copy() {
 
 #[test]
 fn queued_copy_followup_settles_as_changed_when_copy_row_disappears_during_automatic_check() {
-    let mut env = CopyReviewEnv::new();
-    let (child, task) = env.assign_review("auto-del", "rev-auto");
-    env.start_review_prompt(&child);
+    let mut env = CopyDelegateEnv::new();
+    let (child, task) = env.assign_delegate("auto-del", "rev-auto");
+    env.start_delegate_prompt(&child);
     finish_turn(&mut env.svc, &env.handle, &mut env.log, &child, 1);
     env.svc.on_wake(&mut env.log);
     assert_eq!(
@@ -674,7 +658,7 @@ fn queued_copy_followup_settles_as_changed_when_copy_row_disappears_during_autom
         .finish_turn(&child, 2, &TurnState::Done, None, unix_now())
         .unwrap();
     drop(store);
-    let CopyReviewEnv {
+    let CopyDelegateEnv {
         state,
         db_path,
         copy_id,
@@ -711,9 +695,9 @@ fn queued_copy_followup_settles_as_changed_when_copy_row_disappears_during_autom
 
 #[test]
 fn promoted_managed_copy_child_refuses_steer_when_copy_is_reserved() {
-    let mut env = CopyReviewEnv::new();
-    let (child, task) = env.assign_review("promoted-res", "rev-res");
-    env.start_review_prompt(&child);
+    let mut env = CopyDelegateEnv::new();
+    let (child, task) = env.assign_delegate("promoted-res", "rev-res");
+    env.start_delegate_prompt(&child);
     finish_turn(&mut env.svc, &env.handle, &mut env.log, &child, 1);
     env.svc.on_wake(&mut env.log);
     assert_eq!(
@@ -762,11 +746,11 @@ fn promoted_managed_copy_child_refuses_steer_when_copy_is_reserved() {
         thread_id: child.clone(),
         session_id: "rev-res".into(),
         afresh: false,
-        catalog: Some(review_catalog()),
+        catalog: Some(delegate_catalog()),
         current_model: Some("org/neon-8".into()),
     });
     env.svc.on_harness_readable(&mut env.log);
-    env.start_review_prompt(&child);
+    env.start_delegate_prompt(&child);
     {
         let db = rusqlite::Connection::open(&env.db_path).unwrap();
         db.execute(
@@ -870,7 +854,7 @@ fn launch_prompt_revalidates_copy_across_recover_project_folder_race() {
         thread_id: thread.clone(),
         session_id: "launch-sess".into(),
         afresh: false,
-        catalog: Some(review_catalog()),
+        catalog: Some(delegate_catalog()),
         current_model: Some("org/neon-8".into()),
     });
     svc.on_harness_readable(&mut log);
@@ -999,7 +983,7 @@ fn capture_send_in_managed_copy_passes_and_revalidates_checked_copy_across_recov
         thread_id: parent.clone(),
         session_id: "parent-sess".into(),
         afresh: false,
-        catalog: Some(review_catalog()),
+        catalog: Some(delegate_catalog()),
         current_model: Some("org/neon-8".into()),
     });
     svc.on_harness_readable(&mut log);
@@ -1144,7 +1128,7 @@ fn symlink_alias_and_sibling_traversal_refuse_automatic_delivery_in_copy() {
             thread_id: thread.clone(),
             session_id: "direct-sess".into(),
             afresh: false,
-            catalog: Some(review_catalog()),
+            catalog: Some(delegate_catalog()),
             current_model: Some("org/neon-8".into()),
         });
         svc.on_harness_readable(&mut log);
@@ -1197,8 +1181,8 @@ fn symlink_alias_and_sibling_traversal_refuse_automatic_delivery_in_copy() {
 }
 
 #[test]
-fn review_targets_checks_copy_when_no_project_folders_remain() {
-    let mut env = CopyReviewEnv::new();
+fn targets_checks_copy_when_no_project_folders_remain() {
+    let mut env = CopyDelegateEnv::new();
     {
         let db = rusqlite::Connection::open(&env.db_path).unwrap();
         assert_eq!(
@@ -1221,8 +1205,38 @@ fn review_targets_checks_copy_when_no_project_folders_remain() {
         &mut env.svc,
         &mut env.log,
         1,
-        &json!({"op":"review-targets","thread":env.parent,"instance":"fake"}),
+        &json!({"op":"delegate-targets","thread":env.parent,"instance":"fake"}),
     );
-    assert_eq!(reply["reply"], "review-targets", "{reply}");
+    assert_eq!(reply["reply"], "delegate-targets", "{reply}");
     assert_eq!(reply["targets"][0]["status"], "project-unavailable", "{reply}");
+}
+
+#[test]
+fn a_delegate_from_a_copy_reads_and_never_gets_the_parents_access() {
+    let mut env = CopyDelegateEnv::new();
+    let request = json!({"op":"delegate","thread":env.parent,"turn":1,"key":"write","assignments":[
+        {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Fix the copy.","access":"parent"}]});
+    let refused = reply_for(&mut env.svc, &mut env.log, 1, &request);
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("needs the parent’s access"),
+        "{refused}"
+    );
+    let why = "A delegate from a project copy can only read for now.";
+    let query = json!({"op":"delegate-targets","thread":env.parent,"instance":"fake"});
+    let target = reply_for(&mut env.svc, &mut env.log, 1, &query)["targets"][0].clone();
+    assert_eq!(
+        (&target["status"], &target["why"]),
+        (&json!("available"), &json!(why)),
+        "{target}"
+    );
+    let own = json!({"op":"delegate","thread":env.parent,"turn":1,"key":"own","assignments":[
+        {"instance":"fake","model":"org/neon-8","effort":"high","brief":"Check the copy."}]});
+    let less = reply_for(&mut env.svc, &mut env.log, 1, &own);
+    assert!(less["message"].as_str().unwrap().starts_with(why), "{less}");
+    let (child, _) = env.assign_delegate("read", "rev-read");
+    env.start_delegate_prompt(&child);
 }

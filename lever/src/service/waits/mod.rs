@@ -626,10 +626,7 @@ impl Service {
                 .get_mut(&tid)
                 .map(ThreadContextWatcher::drain_events);
             match result {
-                Some(Ok(mut events)) => {
-                    if self.desktop_slot(&tid).is_some() {
-                        events.retain(|event| event_belongs_to(event, &tid));
-                    }
+                Some(Ok(events)) => {
                     self.waits.record_thread_window_events(&tid, events);
                 }
                 Some(Err(_)) => {
@@ -650,20 +647,6 @@ impl Service {
 
         let mut effects = Effects::default();
 
-        if !self.waits.active_draws.is_empty() || !self.waits.active.is_empty() {
-            let expired: Vec<_> = self
-                .active_desktop_tasks()
-                .filter(|(child, _)| !self.desktop_workspace_live(child))
-                .map(|(child, turn)| (child.clone(), turn))
-                .collect();
-            for (child, turn) in expired {
-                effects.broadcasts.extend(self.cancel_waits(
-                    |id, number, _| id == child && number == turn,
-                    "The desktop task lost its workspace or access.",
-                    true,
-                ));
-            }
-        }
         if !self.waits.active_draws.is_empty() {
             let active_draws = std::mem::take(&mut self.waits.active_draws);
             let mut remaining_draws = Vec::with_capacity(active_draws.len());
@@ -991,13 +974,5 @@ impl Service {
     pub(super) fn wait_fds_ready(&mut self) -> Effects {
         let effects = self.process_waits();
         self.settle(effects)
-    }
-}
-
-fn event_belongs_to(event: &crate::wayland::WindowEvent, child: &str) -> bool {
-    match event {
-        crate::wayland::WindowEvent::Opened(window) | crate::wayland::WindowEvent::Closed(window) => {
-            window.thread.as_deref() == Some(child)
-        }
     }
 }

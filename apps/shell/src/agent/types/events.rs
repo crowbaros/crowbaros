@@ -11,8 +11,8 @@ use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Compaction, Note, Queued, Steer, Subagent, Turn};
 use super::{
     CommandInfo, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot,
-    LastPick, LeverReviewTarget, NewThreadStart, Offer, PendingMoveWire, SendDelegate, SendDocument, SendImage,
-    SendShare, ShareAudit, ThreadMoveWire, ThreadSummary, TurnDelegate, WaitWire,
+    LastPick, NewThreadStart, Offer, PendingMoveWire, SendDelegate, SendDocument, SendImage, SendShare, ShareAudit,
+    ThreadMoveWire, ThreadSummary, TurnDelegate, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,11 +67,12 @@ pub(crate) struct CatalogScope {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReviewTargetsKey {
+pub(crate) struct DelegateTargetsKey {
     pub(crate) thread: Option<String>,
     pub(crate) cwd: Option<String>,
     pub(crate) parent_instance: Option<String>,
     pub(crate) parent_mode: Option<String>,
+    pub(crate) in_copy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,15 +187,15 @@ pub(crate) enum AgentEvent {
     },
     Guidance(Box<crowbar_protocol::lever::Guidance>),
     GuidanceRefused(crowbar_protocol::lever::GuidanceTarget),
-    ReviewEvidence {
+    TaskEvidence {
         thread: String,
-        evidence: Option<Box<crowbar_protocol::lever::ReviewEvidence>>,
+        evidence: Option<Box<crowbar_protocol::lever::DelegateEvidence>>,
     },
     MessageSlice(crowbar_protocol::lever::TextSliceWire),
     AnswerSlice(crowbar_protocol::lever::TextSliceWire),
     ThoughtSlice(crowbar_protocol::lever::TextSliceWire),
     ActSlice(crowbar_protocol::lever::TextSliceWire),
-    ReviewParent {
+    TaskParent {
         thread: String,
         parent: Option<Box<ResumedThread>>,
     },
@@ -430,13 +431,14 @@ pub(crate) enum AgentEvent {
         commands: Vec<CommandInfo>,
         known: bool,
     },
-    ReviewTargets {
-        capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
-        key: ReviewTargetsKey,
-        targets: Vec<LeverReviewTarget>,
+    DelegateTargets {
+        parent_mode: String,
+        capacity: Option<crowbar_protocol::lever::DelegateCapacity>,
+        key: DelegateTargetsKey,
+        targets: Vec<crowbar_protocol::lever::DelegateTarget>,
     },
-    ReviewTargetsError {
-        key: ReviewTargetsKey,
+    DelegateTargetsError {
+        key: DelegateTargetsKey,
         message: String,
     },
     ModelSet {
@@ -569,7 +571,7 @@ pub(crate) enum AgentCommand {
         text: String,
         request: Option<String>,
     },
-    ReviewEvidence {
+    TaskEvidence {
         thread: String,
     },
     ReadChanges {
@@ -600,7 +602,7 @@ pub(crate) enum AgentCommand {
         subagent: Option<String>,
         offset: u64,
     },
-    ReviewParent {
+    TaskParent {
         thread: String,
     },
     EarlierTurns {
@@ -745,8 +747,8 @@ pub(crate) enum AgentCommand {
         thread: Option<String>,
         instance: Option<String>,
     },
-    FetchReviewTargets {
-        key: ReviewTargetsKey,
+    FetchDelegateTargets {
+        key: DelegateTargetsKey,
     },
     Stop {
         thread: String,

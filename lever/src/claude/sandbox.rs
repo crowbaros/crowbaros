@@ -1,11 +1,11 @@
-use crate::harness::{HarnessConfig, HarnessSpawnError, ReviewSession, resolve_executable, review_failure};
-use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, HarnessInstanceConfig, ReviewTools};
+use crate::harness::{HarnessConfig, HarnessSpawnError, LimitedSession, resolve_executable, task_failure};
+use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, DelegateAccess, HarnessInstanceConfig};
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 
 const BWRAP: &str = "/usr/bin/bwrap";
 const SOCAT: &str = "/usr/bin/socat";
-const SCRATCH: &str = "/tmp/lever-review";
+const SCRATCH: &str = "/tmp/lever-scratch";
 const SYSTEM_PATH: &str = "/usr/bin:/bin";
 
 pub(super) fn supported_version(version: Option<&str>) -> bool {
@@ -117,16 +117,16 @@ pub(super) struct Sandbox {
 
 impl Sandbox {
     pub(super) fn prepare(
-        session: &ReviewSession,
+        session: &LimitedSession,
         config: &HarnessConfig,
         home: &Path,
         mut env: Vec<(String, String)>,
     ) -> Result<Self, HarnessSpawnError> {
-        let unavailable = || HarnessSpawnError::Harness(review_failure::SANDBOX.into());
+        let unavailable = || HarnessSpawnError::Harness(task_failure::SANDBOX.into());
         let cwd = Path::new(&session.cwd);
         let account = account_folder(&mut env, home);
 
-        if session.tools != Some(ReviewTools::CommandsWithScratch)
+        if session.access != Some(DelegateAccess::CommandsWithScratch)
             || !helpers_available()
             || !folders(cwd, home, &account)
             || !account.is_dir()
@@ -321,7 +321,7 @@ mod tests {
             "/home/person/.claude.json",
             "/tmp",
             SCRATCH,
-            "/tmp/lever-review/sub",
+            "/tmp/lever-scratch/sub",
             "/usr/share",
             "/proc",
             "/dev",

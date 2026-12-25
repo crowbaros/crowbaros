@@ -1,5 +1,5 @@
 use super::super::workers::uuid;
-use super::{DENY, INSTRUCTIONS, Review, plain_workspace};
+use super::{DENY, INSTRUCTIONS, Limited, plain_workspace};
 use rusqlite::{Connection, OpenFlags};
 use std::fmt::Write;
 use std::io::{ErrorKind, Read};
@@ -215,7 +215,7 @@ fn step<'a>(data: &'a [u8], index: u32, session: &str, run: &[u8]) -> Option<Mes
     .then_some(step)
 }
 
-impl Review {
+impl Limited {
     fn matches(&self, session: &str, row: &rusqlite::Row<'_>) -> Option<()> {
         let blob = |index: usize| row.get_ref(index).ok()?.as_blob().ok();
         let trajectory = Message::parse(blob(0)?)?;

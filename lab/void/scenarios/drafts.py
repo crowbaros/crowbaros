@@ -10,7 +10,7 @@ from scenarios.agent_threads import StubModelSession
 from scenarios.project_timing import register_projects
 
 
-ARCHIVE = '/home/crowbar-shell/.local/state/crowbaros-shell/drafts-v1.json'
+ARCHIVE = '/home/crowbar-shell/.local/state/crowbaros-shell/drafts-v2.json'
 RELAY = '/run/user/1001/draft-check'
 SURFACE = '/run/crowbar-lever/surface'
 UPSTREAM = SURFACE + '-draft-check'

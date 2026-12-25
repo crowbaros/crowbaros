@@ -61,7 +61,7 @@ pub(super) fn activate_once(
         }))
 }
 
-pub(super) struct ReviewFocus {
+pub(super) struct TaskFocus {
     pub(super) parent: String,
     pub(super) child: String,
     pub(super) control: String,

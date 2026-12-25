@@ -3,7 +3,6 @@
 
 mod actions;
 mod caller;
-mod desktop;
 mod discussion;
 mod guidance;
 mod harnesses;
@@ -12,12 +11,14 @@ mod launch;
 mod make_project;
 mod notes;
 mod project_actions;
-mod reviews;
 mod secrets;
+mod tasks;
 mod thread_request;
 
 use super::decode::McpCall;
+use super::delegation::Card;
 use super::instances::ProjectCaller;
+use super::proposed::Proposed;
 use super::secrets::boottime;
 use super::shares::{CaptureSite, PendingInputOp};
 use super::thread_recordings::RecordingCaller;
@@ -29,11 +30,11 @@ use crate::mcp::{self, McpServerSpec};
 use crate::project::ProjectTarget;
 use crate::sys;
 use crowbar_protocol::lever::{ErrorCode, ProjectCapabilityRule, Reply as WireReply};
-pub(super) use reviews::{review_reply, stale_review_caller};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+pub(super) use tasks::{stale_caller, task_reply};
 
 const NOT_A_HELPERS_PROJECT: &str = "Only the main thread can be made into a project, not a subagent.";
 
@@ -58,8 +59,14 @@ impl Confirmation {
     }
 }
 
+struct AllowedWork {
+    text: String,
+    members: Vec<Proposed>,
+}
+
 struct Approval {
     turn: u64,
+    work: Option<AllowedWork>,
     replaces: Vec<String>,
 }
 
@@ -277,11 +284,11 @@ impl Service {
     }
 
     pub(super) fn restricted_bridge(&self, thread: &str) -> bool {
-        self.review_slot(thread).is_some() || !matches!(self.recorded().read_only_thread(thread), Ok(None))
+        self.limited_slot(thread).is_some() || !matches!(self.recorded().read_only_thread(thread), Ok(None))
     }
 
     pub(super) fn discussion_bridge(&self, thread: &str) -> bool {
-        self.review_slot(thread).is_some_and(|(id, session, stale)| {
+        self.limited_slot(thread).is_some_and(|(id, session, stale)| {
             session.collaborate
                 && !stale
                 && self
@@ -296,12 +303,12 @@ impl Service {
     }
 
     pub(super) fn offers_main_tools(&self, thread: &str) -> bool {
-        self.review_parent_slot(thread)
+        self.ordinary_slot(thread)
             .and_then(|instance| self.instance_config(instance))
-            .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_review_caller)
+            .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_task_caller)
             && self
                 .thread_harness(thread)
-                .is_some_and(|h| h.review_calls_ready() == std::task::Poll::Ready(true))
+                .is_some_and(|h| h.task_calls_ready() == std::task::Poll::Ready(true))
             && matches!(self.recorded().read_only_thread(thread), Ok(None))
     }
 
@@ -323,7 +330,7 @@ impl Service {
         if let HarnessKey::Thread(thread) = &owner
             && (self
                 .thread_harness(thread)
-                .is_some_and(|h| h.review_calls_ready().is_pending())
+                .is_some_and(|h| h.task_calls_ready().is_pending())
                 || (matches!(self.recorded().read_only_thread(thread), Ok(None))
                     && self.capabilities().provider_keys_busy()))
         {
@@ -349,10 +356,15 @@ impl Service {
         self.mcp_tool_list(owner, Ok(None))
     }
 
-    fn assignment_tools(&mut self, thread: &str) -> Option<Vec<Value>> {
-        if self.desktop_slot(thread).is_some() {
-            return Some(self.desktop_tools(thread));
+    fn kept_from(&self, tool: &str, thread: &str) -> bool {
+        if mcp::DISCUSSION_TOOLS.contains(&tool) {
+            return !self.may_discuss(thread);
         }
+        (mcp::delegates(tool) || mcp::reaches_past_the_child(tool) && self.began_as_delegate(thread))
+            && !self.may_delegate(thread)
+    }
+
+    fn assignment_tools(&self, thread: &str) -> Option<Vec<Value>> {
         if !self.restricted_bridge(thread) {
             return None;
         }
@@ -368,11 +380,13 @@ impl Service {
         let mut tools = self.actions.mcp_tool_definitions();
         if self.offers_main_tools(thread) {
             if self.may_delegate(thread) {
-                tools.extend(mcp::review_tool_definitions());
-                tools.extend(mcp::discussion_tool_definitions());
+                tools.extend(mcp::task_tool_definitions());
                 tools.push(mcp::launch_tool_definition());
             }
-            if !self.began_as_work(thread) {
+            if self.may_discuss(thread) {
+                tools.extend(mcp::discussion_tool_definitions());
+            }
+            if !self.began_as_delegate(thread) {
                 tools.extend(mcp::thread_action_definitions());
                 tools.push(mcp::update_project_tool());
                 tools.push(mcp::run_project_script_tool());
@@ -500,24 +514,17 @@ impl Service {
         {
             return mcp_error("The tool session has ended.");
         }
-        let desktop = self.desktop_slot(&owner_tid).is_some();
-        if desktop && let Err(message) = self.check_desktop_call(&owner_tid, &call) {
-            return mcp_error(message);
-        }
         if tool.is_empty() {
             return mcp_error("Missing tool name.");
         }
-        if (mcp::delegates(tool) || mcp::reaches_past_the_child(tool) && self.began_as_work(&owner_tid))
-            && matches!(self.recorded().read_only_thread(&owner_tid), Ok(None))
-            && !self.may_delegate(&owner_tid)
-        {
+        if self.kept_from(tool, &owner_tid) && matches!(self.recorded().read_only_thread(&owner_tid), Ok(None)) {
             return mcp_error(self.cannot_delegate(&owner_tid));
         }
 
         if mcp::DISCUSSION_TOOLS.contains(&tool) {
             return self.start_discussion(peer_id, &owner_tid, &call);
         }
-        if !desktop && self.restricted_bridge(&owner_tid) {
+        if self.restricted_bridge(&owner_tid) {
             return mcp_error(match tool {
                 mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS | mcp::TOOL_WAIT_THREAD => {
                     crate::thread_read::UNAVAILABLE
@@ -547,15 +554,15 @@ impl Service {
         if mcp::THREAD_ACTIONS.contains(&tool) {
             return self.thread_action(peer_id, &owner_tid, &call);
         }
-        let review = if mcp::is_review_tool(tool) {
-            match self.review_call(&owner_tid, &call, approval) {
-                Ok(review) => Some(review),
-                Err(err) => return review_reply(err),
+        let task = if mcp::is_task_tool(tool) {
+            match self.task_call(&owner_tid, &call, approval) {
+                Ok(task) => Some(task),
+                Err(err) => return task_reply(err),
             }
         } else {
             None
         };
-        let (thread_id, caller_session_id, is_subagent) = if let Some((caller, _)) = &review {
+        let (thread_id, caller_session_id, is_subagent) = if let Some((caller, _)) = &task {
             (owner_tid, Some(caller.session.clone()), false)
         } else if tool == mcp::TOOL_MAKE_PROJECT && meta_session == Some(mcp::OTHER_AGENT) {
             return mcp_error(NOT_A_HELPERS_PROJECT);
@@ -614,24 +621,18 @@ impl Service {
         }
         if !mcp::is_builtin_tool(tool) {
             self.refresh_actions();
-            if desktop && (!self.desktop_current(&thread_id) || self.desktop_launch_action().is_none()) {
-                return mcp_error("This task can no longer start apps in its workspace.");
-            }
         }
-        if confirmation.is_some() || review.is_some() {
+        if confirmation.is_some() || task.is_some() {
             let changes = matches!(
                 tool,
-                mcp::TOOL_SET_WAIT
-                    | mcp::TOOL_END_WAIT
-                    | mcp::TOOL_MAKE_PROJECT
-                    | mcp::TOOL_DELEGATE
-                    | mcp::TOOL_CANCEL_TASK
+                mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_MAKE_PROJECT | mcp::TOOL_CANCEL_TASK
             ) || self.actions.get(tool).is_some_and(|a| a.mutates && !a.needs_root);
-            let review_ask = review
-                .as_ref()
-                .map_or(reviews::ReviewAsk::No, |(_, op)| self.review_ask(&thread_id, op));
-            let ask = !matches!(review_ask, reviews::ReviewAsk::No);
-            if ((confirmation == Some(true) && changes) || ask) && confirmed.is_none() {
+            let proposal = match &task {
+                Some((_, tasks::TaskTool::Give(proposal))) if confirmed.is_none() => Some(proposal),
+                _ => None,
+            };
+            let card = proposal.and_then(|proposal| self.assignment_card(proposal));
+            if ((confirmation == Some(true) && changes) || card.is_some()) && confirmed.is_none() {
                 let (turn, subagent) =
                     match self
                         .recorded()
@@ -643,25 +644,25 @@ impl Service {
                 if !super::requests::public_scope(self.secret_files(), &thread_id, arguments) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
-                let (title, detail, replaces) = match review_ask {
-                    reviews::ReviewAsk::Substitution {
-                        requested,
-                        proposed,
-                        replaces,
-                    } => (
-                        "Replace requested delegate",
-                        format!("Requested: {requested}\nProposed: {proposed}\n\n{arguments}"),
-                        replaces,
-                    ),
-                    reviews::ReviewAsk::Work { detail, replaces } => (mcp::WORK_APPROVAL_TITLE, detail, replaces),
-                    reviews::ReviewAsk::DelegationPolicy | reviews::ReviewAsk::No => {
-                        (tool, arguments.to_string(), Vec::new())
-                    }
-                };
+                let work = proposal.map(|proposal| AllowedWork {
+                    text: proposal.work.clone(),
+                    members: proposal.members.clone(),
+                });
+                let Card {
+                    title,
+                    detail,
+                    replaces,
+                } = card.unwrap_or_else(|| Card {
+                    title: tool.to_owned(),
+                    detail: arguments.to_string(),
+                    replaces: Vec::new(),
+                });
                 if detail.len() > 16 * 1024 {
-                    return mcp_error(
-                        "Shorten the request. The complete arguments must fit in 16 KiB of JSON for confirmation.",
-                    );
+                    return mcp_error(if work.is_some() {
+                        "Shorten the briefs so the person can read them, or give the work one at a time."
+                    } else {
+                        "Shorten the request. The complete arguments must fit in 16 KiB of JSON for confirmation."
+                    });
                 }
                 if !super::requests::can_record_scope(&detail)
                     || self.mcp.confirmations.contains_key(&peer_id)
@@ -676,7 +677,7 @@ impl Service {
                     act: None,
                     subagent: subagent.as_deref(),
                     kind: "other",
-                    title,
+                    title: &title,
                     detail: Some(&detail),
                     path: None,
                     answers: &answers,
@@ -693,7 +694,7 @@ impl Service {
                 self.mcp.confirmations.insert(
                     peer_id,
                     Confirmation::Action(ConfirmedAction {
-                        approval: Approval { turn, replaces },
+                        approval: Approval { turn, work, replaces },
                         auth: auth.into(),
                         session: session.into(),
                         meta: meta_session.map(str::to_string),
@@ -709,8 +710,8 @@ impl Service {
             }
         }
 
-        if let Some((caller, op)) = review {
-            return self.run_review_tool(peer_id, &thread_id, caller, op, log);
+        if let Some((caller, op)) = task {
+            return self.run_task_tool(peer_id, &thread_id, caller, op, log);
         }
         match tool {
             mcp::TOOL_MAKE_PROJECT => {
@@ -793,18 +794,10 @@ impl Service {
                     Value::Object(_) => return mcp_error("desktop_context takes no arguments."),
                     _ => return mcp_error("desktop_context arguments must be a JSON object."),
                 }
-                let Some(mut snapshot) = self.fetch_fulcrum_snapshot() else {
+                let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
                     return mcp_error("Desktop context is not available right now.");
                 };
-                let closed = if desktop {
-                    if !self.desktop_current(&thread_id) {
-                        return mcp_error(desktop::UNAVAILABLE);
-                    }
-                    desktop::limit_context(&mut snapshot, &thread_id);
-                    &[][..]
-                } else {
-                    self.windows_closed_while_idle(&thread_id)
-                };
+                let closed = self.windows_closed_while_idle(&thread_id);
                 RequestOutcome {
                     reply: Some(mcp_result(
                         true,
@@ -1062,21 +1055,9 @@ impl Service {
                 if !matches!(arguments, Value::Null | Value::Object(_)) {
                     return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name));
                 }
-                let (cgroup_dir, wayland_display, workspace) = if desktop {
-                    let Some(scope) = self.desktop_slot(&thread_id) else {
-                        return mcp_error(desktop::UNAVAILABLE);
-                    };
-                    (
-                        self.cgroups.thread_dir(&thread_id),
-                        Some(scope.socket.clone()),
-                        Some(scope.workspace),
-                    )
-                } else {
-                    let group = self.cgroups.prepare_thread_group(&thread_id, log);
-                    let display = self.thread_wayland_socket(&thread_id, log);
-                    self.sync_fulcrum_wayland_generation();
-                    (group, display, None)
-                };
+                let cgroup_dir = self.cgroups.prepare_thread_group(&thread_id, log);
+                let wayland_display = self.thread_wayland_socket(&thread_id, log);
+                self.sync_fulcrum_wayland_generation();
                 self.pending_actions.spawn(super::ActionInvocationRequest {
                     peer_id,
                     thread_id,
@@ -1086,7 +1067,6 @@ impl Service {
                     arguments: arguments.clone(),
                     cgroup_dir,
                     wayland_display,
-                    workspace,
                 });
                 RequestOutcome {
                     reply: None,

@@ -2,6 +2,7 @@
 //! steering capability) and the peer requests that query or mutate them.
 
 mod cache;
+mod copies;
 mod launch;
 mod probes;
 mod search;
@@ -30,8 +31,8 @@ use crate::log::Log;
 use crate::project::{Folder, FolderFingerprint, SavedFingerprint};
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, ErrorCode, Event as WireEvent, HarnessInstanceConfig,
-    InstanceState, ProjectStart, Reply as WireReply, starting_mode,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ErrorCode, Event as WireEvent, HarnessInstanceConfig, InstanceState,
+    ProjectStart, Reply as WireReply, starting_mode,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -219,7 +220,7 @@ pub(super) struct CatalogState {
     session_folders: HashMap<String, FolderFingerprint>,
     next_folder_check: u64,
     folder_errors: HashMap<u64, &'static str>,
-    checking: Vec<(SendClient, ClientRequest)>,
+    checking: Vec<copies::WaitingRequest>,
     /// Commands each thread's own session last reported.
     thread_commands: HashMap<String, Vec<HarnessCommand>>,
     pending_set_models: Vec<PendingSetModel>,
@@ -306,7 +307,7 @@ impl CatalogState {
     }
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
-        self.checking.retain(|(client, _)| client.peer_id != peer_id);
+        self.checking.retain(|waiting| waiting.client.peer_id != peer_id);
         for pending in &mut self.pending_set_modes {
             if pending.peer_id == Some(peer_id) {
                 pending.peer_id = None;
@@ -683,6 +684,11 @@ impl Service {
             Some(cwd) => cwd.to_string(),
             None => default_cwd(),
         }
+    }
+
+    pub(super) fn forbidden_modes(&self, instance: &str, cwd: &str) -> &[String] {
+        self.model_catalog(instance, &self.models_dir(instance, Some(cwd)))
+            .map_or(&[], |catalog| &catalog.forbidden)
     }
 
     /// The working directory whose Models a thread is offered, on the
@@ -2000,6 +2006,7 @@ impl Service {
                 target_mode: &new_mode,
                 target_effort: reconciled_effort.as_deref(),
                 mode_tightened,
+                mode_named: requested_mode.is_some(),
                 task_handoff: self.recorded().needs_task_handoff(thread_id).map_err(|err| {
                     store_failed(log, &err);
                     error_outcome(ErrorCode::StorageError, &err)
@@ -2073,6 +2080,7 @@ impl Service {
                 harness_name: Some(target_name),
                 model,
                 mode: Some(&new_mode),
+                mode_named: requested_mode.is_some(),
                 effort: reconciled_effort.as_deref(),
             };
             if let Err(err) = self.record().set_thread_target_same_session(thread_id, &target) {
@@ -2335,7 +2343,7 @@ impl Service {
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         }
         if meta.has_pending_move() {
-            if let Err(err) = self.store.set_thread_mode(thread_id, mode, unix_now()) {
+            if let Err(err) = self.store.choose_thread_mode(thread_id, mode, unix_now()) {
                 store_failed(log, &err);
                 return error_outcome(ErrorCode::StorageError, &err);
             }
@@ -2442,12 +2450,9 @@ impl Service {
     }
 
     fn save_mode(&mut self, thread_id: &str, mode: &str, log: &mut Log) -> RequestOutcome {
-        if let Err(err) = self.store.set_thread_mode(thread_id, mode, unix_now()) {
+        if let Err(err) = self.store.choose_thread_mode(thread_id, mode, unix_now()) {
             store_failed(log, &err);
             return error_outcome(ErrorCode::StorageError, &err);
-        }
-        if let Err(err) = self.record().forget_side_choice(thread_id) {
-            store_failed(log, &err);
         }
         mode_set(thread_id, mode)
     }

@@ -69,7 +69,7 @@ fn projects() -> Value {
 }
 
 fn small_project_thread(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     model.update(cx, |m, _| {
         for message in [
             json!({"event":"projects","projects":[
@@ -1274,7 +1274,7 @@ pub(super) fn waiting_threads(first: bool, second: bool) -> Value {
     json!({"event":"threads","threads":[
         {"thread":"parent","project":"one","title":"Parent of review","cwd":"/work/Books"},
         {"thread":"child","title":"Review chapter","waiting":first,"working":first,
-            "parent":{"thread":"parent","turn":1,"group":"check","task":"child"},
+            "parent":{"access":"files-only","thread":"parent","turn":1,"group":"check","task":"child"},
             "pending":waiting("child",first)},
         {"thread":"second","project":"two","title":"Second project","waiting":second,"working":second,
             "pending":waiting("second",second)},
@@ -1289,7 +1289,8 @@ pub(super) fn request_source(owner: &str) -> Value {
                 "requests":[{"request":"same","kind":"question","title":"Question",
                     "questions":[{"id":"part","prompt":"Which part?"}]}]}]}});
     if owner == "child" {
-        reply["source"]["parent"] = json!({"thread":"parent","turn":1,"group":"check","task":"child"});
+        reply["source"]["parent"] =
+            json!({"access":"files-only","thread":"parent","turn":1,"group":"check","task":"child"});
     }
     reply
 }
@@ -2178,7 +2179,7 @@ fn stopping_a_request_never_counts_the_withdrawn_command_as_running(cx: &mut Tes
 #[gpui::test]
 fn a_turn_reports_stopping_until_a_fresh_request_or_an_outcome_arrives(cx: &mut TestAppContext) {
     bind(cx);
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 428., false, cx));
     win.simulate_resize(size(px(428.), px(760.)));
@@ -2235,7 +2236,7 @@ fn stopping_a_parent_tracks_the_attached_work_and_releases_a_new_request_on_firs
     assert!(has(win, Role::Status, "1 stopping"));
     assert!(has(win, Role::Status, "1 working"));
     click_drawer_control(&view, win, "thread-details:parent");
-    assert!(has(win, Role::Label, "1 review stopping"));
+    assert!(has(win, Role::Label, "1 task stopping"));
     deliver(&view, win, json!({"event":"activity","working":["other"],"waiting":[]}));
     assert!(has(win, Role::Status, "1 stopping"));
     let mut replacement = waiting_threads(true, false);
@@ -2243,7 +2244,7 @@ fn stopping_a_parent_tracks_the_attached_work_and_releases_a_new_request_on_firs
     deliver(&view, win, replacement);
     assert!(has(win, Role::Status, "1 waiting"));
     assert!(!has(win, Role::Status, "1 stopping"));
-    assert!(has(win, Role::Label, "1 review waiting"));
+    assert!(has(win, Role::Label, "1 task waiting"));
     assert!(has(win, Role::Button, "Stop Parent of review"));
 }
 
@@ -2959,7 +2960,7 @@ fn back_from_a_request_restores_the_passage_and_keyboard_in_a_thread_with_an_uns
         .collect();
     let history = json!({"reply":"resumed","thread":"parent","turns":turns});
     for width in [360., 760.] {
-        let model = super::review_drawer(cx);
+        let model = super::child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
         win.simulate_resize(size(px(width), px(720.)));
@@ -3087,7 +3088,7 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
                     {"thread":"notes","project":"one","title":title,"cwd":"/work/Notes","instance":"opencode","harness_name":"OpenCode",
                         "model":"books/writer","effort":"high","working":true,"queued":true},
                     {"thread":"review","title":"Check footnotes","state":"failed","unread":true,
-                        "parent":{"thread":"notes","turn":1,"group":"check","task":"review"}},
+                        "parent":{"access":"files-only","thread":"notes","turn":1,"group":"check","task":"review"}},
                     {"thread":"home","title":"Unrelated","cwd":"/work/Books"}
                 ]}),
             );
@@ -4306,7 +4307,7 @@ fn an_unconfirmed_delivery_can_be_checked_after_editing_or_clearing_the_message(
 fn returning_from_the_sidebar_restores_the_caret_or_the_transcript(cx: &mut TestAppContext) {
     bind(cx);
     for (writing, resize) in [(true, false), (false, false), (true, true), (false, true)] {
-        let model = super::review_drawer(cx);
+        let model = super::child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
         win.simulate_resize(size(px(960.), px(740.)));
@@ -4344,7 +4345,7 @@ fn returning_from_the_sidebar_restores_the_caret_or_the_transcript(cx: &mut Test
 #[gpui::test]
 fn offline_navigation_skips_opening_threads_and_keeps_their_details_available(cx: &mut TestAppContext) {
     bind(cx);
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
     win.simulate_resize(size(px(960.), px(740.)));
@@ -4371,7 +4372,7 @@ fn offline_navigation_skips_opening_threads_and_keeps_their_details_available(cx
 fn a_narrowing_sidebar_keeps_a_search_or_rename_visible_and_editable(cx: &mut TestAppContext) {
     bind(cx);
     for rename in [false, true] {
-        let model = super::review_drawer(cx);
+        let model = super::child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
         win.simulate_resize(size(px(960.), px(740.)));
@@ -4423,7 +4424,7 @@ fn a_narrowing_sidebar_keeps_a_search_or_rename_visible_and_editable(cx: &mut Te
 fn opening_a_thread_keeps_the_composer_in_place_until_its_controls_are_ready(cx: &mut TestAppContext) {
     bind(cx);
     for width in [340., 428., 600., 1080.] {
-        let model = super::review_drawer(cx);
+        let model = super::child_drawer(cx);
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
         win.simulate_resize(size(px(width), px(740.)));
@@ -4469,7 +4470,7 @@ fn opening_a_thread_keeps_the_composer_in_place_until_its_controls_are_ready(cx:
 #[gpui::test]
 fn a_filtered_sidebar_keeps_the_writers_place_when_they_change_threads(cx: &mut TestAppContext) {
     bind(cx);
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
     win.simulate_resize(size(px(960.), px(740.)));
@@ -4511,7 +4512,7 @@ fn a_filtered_sidebar_keeps_the_writers_place_when_they_change_threads(cx: &mut 
 #[gpui::test]
 fn a_sidebar_without_matches_takes_ctrl_l_in_its_filter(cx: &mut TestAppContext) {
     bind(cx);
-    let model = super::review_drawer(cx);
+    let model = super::child_drawer(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 960., false, cx));
     win.simulate_resize(size(px(960.), px(740.)));

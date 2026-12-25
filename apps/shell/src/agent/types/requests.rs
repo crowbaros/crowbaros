@@ -62,6 +62,10 @@ impl Request {
         self.kind == crowbar_protocol::lever::TOOL_KEEP_NOTE
     }
 
+    pub(crate) fn gives_work(&self) -> bool {
+        self.kind != "command" && crowbar_protocol::lever::gives_work(self.title.trim())
+    }
+
     pub(crate) fn wire_state(&self) -> crowbar_protocol::lever::RequestState {
         use crowbar_protocol::lever::RequestState as Wire;
         match self.state {

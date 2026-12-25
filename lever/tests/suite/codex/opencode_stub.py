@@ -9,7 +9,7 @@ import time
 root = Path(__file__).parent
 home = Path.home()
 model = "opencode/example-free"
-agent = "crowbar-review"
+agent = "crowbar-limited"
 sid = "ses_" + home.name
 case = (root / "case").read_text() if (root / "case").exists() else ""
 installed = (root / "version").read_text() if (root / "version").exists() else "2.4.5"
@@ -87,10 +87,10 @@ def refresh():
         "sessionUpdate": "config_option_update", "configOptions": opts}})
 
 
-def options(review):
+def options(is_limited):
     return [option("model", "model", model, [model, "opencode/paid", "other/example-free"]),
             option("effort", "thought_level", "high", ["high", "default"]),
-            option("mode", "mode", agent if review else "plan", [agent, "plan", "build"])]
+            option("mode", "mode", agent if is_limited else "plan", [agent, "plan", "build"])]
 
 
 def api(args):
@@ -101,7 +101,7 @@ def api(args):
         info = {"default_agent": agent, "update": "disable", "share": "disabled", "permissions": rules,
                 "policies": [{"action": "provider.use", "resource": "*", "effect": "deny"},
                              {"action": "provider.use", "resource": "opencode", "effect": "allow"}],
-                "agents": {agent: {"description": "Read-only review", "mode": "primary", "permissions": rules}},
+                "agents": {agent: {"description": "Read-only session", "mode": "primary", "permissions": rules}},
                 "snapshots": False}
         result = [{"type": "directory", "path": str(home / ".config/opencode")}, {"type": "document", "info": info}]
         if case == "project":
@@ -142,9 +142,9 @@ if "--version" in sys.argv:
     print(installed)
     sys.exit()
 
-review = os.getenv("OPENCODE_CONFIG_PROJECT_DISABLE") == "1"
+is_limited = os.getenv("OPENCODE_CONFIG_PROJECT_DISABLE") == "1"
 assert os.getenv("OPENCODE_DISABLE_PROJECT_CONFIG") == os.getenv("OPENCODE_CONFIG_PROJECT_DISABLE")
-if review:
+if is_limited:
     assert os.getcwd() == "/tmp"
     assert "OPENCODE_CONFIG_DIR" not in os.environ and "EXTRA" not in os.environ
     config = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
@@ -155,19 +155,19 @@ if review:
     assert config["permission"] == config["agent"][agent]["permission"] == permissions
     assert "mcp" not in config and config["enabled_providers"] == ["opencode"]
 if sys.argv[1] == "api":
-    assert review
+    assert is_limited
     print(json.dumps(api(sys.argv[2:])))
     sys.exit()
 
 assert sys.argv[1:] == ["acp"]
-if review:
+if is_limited:
     publish_pid("pid")
 for line in sys.stdin:
     req = json.loads(line)
     method = req.get("method")
     params = req.get("params", {})
     if method == "initialize":
-        version = "2.4.4" if review and case == "version" else installed
+        version = "2.4.4" if is_limited and case == "version" else installed
         result = {"protocolVersion": 1, "_meta": {"steering": {"supported": True}},
                   "agentInfo": {"name": "OpenCode", "version": version},
                   "agentCapabilities": {"sessionCapabilities": {"resume": {}, "delete": {}}}}
@@ -175,8 +175,8 @@ for line in sys.stdin:
         note("delete session")
         result = {}
     elif method == "session/new":
-        assert not review
-        opened = f"probe-{os.getpid()}" if case == "side-parent" else "probe"
+        assert not is_limited
+        opened = f"probe-{os.getpid()}" if case in ("parent", "side-parent") else "probe"
         result = {"sessionId": opened, "configOptions": options(False)}
     elif method == "session/set_config_option":
         opts = options(False)
@@ -184,7 +184,7 @@ for line in sys.stdin:
         selected["currentValue"] = params["value"]
         result = {"configOptions": opts}
     elif method == "session/resume":
-        assert review and params["sessionId"] == sid and params["cwd"] == os.getcwd()
+        assert is_limited and params["sessionId"] == sid and params["cwd"] == os.getcwd()
         assert not params.get("additionalDirectories")
         if case == "discussion":
             server, = params["mcpServers"]
@@ -204,15 +204,15 @@ for line in sys.stdin:
         if case == "low":
             opts[1]["currentValue"] = "low"
         result = {"configOptions": opts}
-    elif method == "session/prompt" and not review and case == "side-parent":
+    elif method == "session/prompt" and not is_limited and case in ("parent", "side-parent"):
         texts = [block["text"] for block in params["prompt"]]
-        assert texts == ["Check dates"] or "This is Side" in texts[0] and texts[-1] == "Which day?", texts
+        assert case == "parent" or texts == ["Check dates"] or "This is Side" in texts[0] and texts[-1] == "Which day?", texts
         send(method="session/update", params={"sessionId": params["sessionId"], "update": {
             "sessionUpdate": "tool_call", "kind": "read", "name": "read", "title": "read",
             "toolCallId": "parent-read", "status": "completed"}})
         result = {"stopReason": "end_turn"}
     elif method == "session/prompt":
-        assert review and params["sessionId"] == sid
+        assert is_limited and params["sessionId"] == sid
         assert not params["prompt"][0]["text"].lstrip().startswith("/")
         note(json.dumps(params["prompt"]))
         prompt = req["id"]

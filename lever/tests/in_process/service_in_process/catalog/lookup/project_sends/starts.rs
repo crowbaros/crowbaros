@@ -1,4 +1,4 @@
-use super::reviews::{ready, session_ready, start_review};
+use super::reviews::{ready, session_ready, start_delegate};
 use super::*;
 use crowbar_lever::harness::{Failure, HarnessSpawnError};
 use crowbar_protocol::lever::{FailureCause, StartFailure};
@@ -17,7 +17,7 @@ struct Started {
 impl Started {
     fn new(pause: Duration) -> Self {
         let dirs = [TempDir::new(), TempDir::new()];
-        let (mut svc, handle, mut log, child) = start_review(&dirs[0], None, &dirs[1]);
+        let (mut svc, handle, mut log, child) = start_delegate(&dirs[0], None, &dirs[1]);
         svc.set_start_again_after(pause);
         let parent = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":child}))["parent"]["thread"]
             .as_str()
@@ -152,6 +152,33 @@ fn starts_run_out_and_the_report_is_ready_without_anything_sent() {
     assert_eq!(failed["recovery"], Value::Null);
     assert_eq!((run.handle.spawns() - spawned, run.briefs()), (2, 0));
     assert_eq!(failed["return_pending"], true, "{failed}");
+}
+
+#[test]
+fn a_start_that_fails_names_its_cause_only_in_levers_own_words() {
+    let own = "Codex access has changed. Choose access before continuing this thread.";
+    let theirs = "Private provider detail".to_owned();
+    let unknown = "The task failed during setup. Open the child thread to check what happened.";
+    for (failure, told) in [
+        (Failure::from(own), own),
+        (Failure::from(theirs.clone()), unknown),
+        (
+            Failure::new(theirs.clone(), Some(FailureCause::UsageLimit)),
+            "has reached a usage limit.",
+        ),
+        (
+            Failure::new(theirs, Some(FailureCause::NotSignedIn)),
+            "needs you to sign in.",
+        ),
+    ] {
+        let mut run = Started::new(PAUSE);
+        run.open();
+        run.fail_session(failure);
+        let task = run.task();
+        assert_eq!(task["state"], "failed", "{task}");
+        assert!(task["error"].as_str().unwrap().ends_with(told), "{task}");
+        assert_eq!(run.briefs(), 0);
+    }
 }
 
 #[test]
@@ -307,7 +334,10 @@ fn a_start_that_is_refused_ends_the_task_with_its_own_cause() {
     let mut run = Started::new(PAUSE);
     run.exit();
     run.open();
-    run.fail_session(Failure::new("Private refusal", Some(FailureCause::NotSignedIn)));
+    run.fail_session(Failure::new(
+        "Private refusal".to_owned(),
+        Some(FailureCause::NotSignedIn),
+    ));
     let task = run.task();
     assert_eq!(task["state"], "failed", "{task}");
     assert_eq!(task["retry"]["attempt"], 2, "{task}");

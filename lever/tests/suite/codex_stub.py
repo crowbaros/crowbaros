@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import threading
 import time
 import sys
 from contextlib import contextmanager
@@ -32,16 +33,16 @@ helper_turn = None
 offline = {"message": "Reconnecting... waiting for network", "additionalDetails": "Connection failed: error sending request",
            "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}, "misalignment": None}
 ready = False
-review = "agents.enabled=false" in sys.argv
-desktop = review and (home / "desktop-calls").exists()
+is_limited = "agents.enabled=false" in sys.argv
+windows = owner and not is_limited and (home / "window-calls").exists()
 bridge = None
 command = None
-if review and (home / "exit-early").exists():
+if is_limited and (home / "exit-early").exists():
     left = int((home / "exit-early").read_text())
     if left:
         (home / "exit-early").write_text(str(left - 1))
         sys.exit("Private startup trouble")
-if review:
+if is_limited:
     assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
     (home / "review-opened").touch()
 
@@ -77,14 +78,25 @@ def features():
             for name, on in states.items() if name not in read_lines(home / "features-gone")]
 
 
+def repository(cwd):
+    folders = [Path(cwd), *Path(cwd).parents]
+    return next((str(at) for at in folders if (at / ".git" / "HEAD").exists() or (at / ".git").is_file()), None)
+
+
 def emit(method, **params):
     send(method=method, params={"threadId": sid, **params})
 
 
 @contextmanager
 def tool_server(bridge):
+    apart = (home / "bridge-apart").exists()
     proc = subprocess.Popen([bridge["command"], *bridge["args"]], env={**os.environ, **bridge["env"]},
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                            process_group=0 if apart else None)
+    if apart:
+        (home / "bridge-up").touch()
+        while not (home / "placed").exists():
+            time.sleep(.01)
 
     def rpc(method, params):
         print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), file=proc.stdin, flush=True)
@@ -111,7 +123,7 @@ def call_tools(bridge, calls):
                 call["_meta"]["threadId"] = sid if caller == "main" else caller
             if call.get("arguments", {}).get("task") == "receipt":
                 call["arguments"]["task"] = task
-            if desktop and call.get("arguments", {}).get("id") == "opened-window":
+            if windows and call.get("arguments", {}).get("id") == "opened-window":
                 assert window
                 call["arguments"]["id"] = window
             reply = rpc("tools/call", call)
@@ -122,24 +134,21 @@ def call_tools(bridge, calls):
                 try:
                     result = json.loads(text)
                 except json.JSONDecodeError:
-                    if not desktop:
+                    if not windows:
                         raise
                     result = {"text": text}
-                if "task" in result and isinstance(result["task"], str):
-                    task = result["task"]
-                if desktop and isinstance(result, dict) and result.get("event") == "window_opened":
+                if result.get("reply") == "delegated":
+                    task = result["tasks"][0]["task"]
+                if windows and isinstance(result, dict) and result.get("event") == "window_opened":
                     window = result["window"]["id"]
-                    deadline = time.monotonic() + 90
-                    while (home / "hold-desktop").exists() and time.monotonic() < deadline:
-                        time.sleep(.05)
                 replies.append(result)
         return {"tools": listed, "replies": replies}
 
 
 def task_call(name, **arguments):
     result = call_tools(bridge, [{"name": name, "arguments": arguments}])
-    if review:
-        assert sorted(result["tools"]) == ["task_message", "task_messages"]
+    messages = {"task_message", "task_messages"}
+    assert set(result["tools"]) == messages if is_limited else messages <= set(result["tools"])
     reply = result["replies"][0]
     assert "error" not in reply, reply
     return reply
@@ -156,7 +165,10 @@ def instruct(session, items):
 
 def discuss_draft():
     receipt = task_call("delegate", **json.loads((home / "discussion").read_text()))
-    group = receipt["group"]
+    answer_draft(receipt["group"])
+
+
+def answer_draft(group):
     page = task_call("task_messages", group=group, wait_ms=10000)
     question = page["messages"][0]
     assert question["kind"] == "question"
@@ -168,20 +180,23 @@ def discuss_draft():
 
 
 def ask_parent():
-    isolated = call_tools(bridge, [
+    outside = [
         {"name":"task_messages", "caller":"helper", "arguments":{}},
         {"name":"task_messages", "arguments":{"group":"other"}},
         {"name":"task_message", "arguments":{"to":"group","text":"unavailable","key":"other","group":"other"}},
-        {"name":"read_thread", "arguments":{"thread":owner}},
-        {"name":"list_threads", "arguments":{}},
         {"name":"delegate", "arguments":{}},
-        {"name":"request_secret", "arguments":{}},
         {"name":"task_result", "arguments":{"task":"another"}},
         {"name":"send_thread", "arguments":{}},
+    ]
+    beyond_reading = [
+        {"name":"read_thread", "arguments":{"thread":owner}},
+        {"name":"list_threads", "arguments":{}},
+        {"name":"request_secret", "arguments":{}},
         {"name":"start_recording", "arguments":{}},
         {"name":"stop_recording", "arguments":{}},
         {"name":"apps_start", "arguments":{"id":"sample.desktop"}},
-    ])
+    ]
+    isolated = call_tools(bridge, outside + (beyond_reading if is_limited else []))
     assert all("error" in reply for reply in isolated["replies"])
     question = task_call("task_message", key="question", kind="question", to="parent",
                          text="Which section needs a check?")
@@ -210,12 +225,13 @@ def count_examples():
 
 def run_council(bridge):
     request = json.loads((home / "council").read_text())
-    targets = call_tools(bridge, [{"name": "review_targets", "arguments": {}}])["replies"][0]["targets"]
-    choices = {(t["instance"], model["id"], effort)
-               for t in targets if t["status"] == "available"
-               for model in t["models"] for effort in model.get("efforts", [])}
+    targets = call_tools(bridge, [{"name": "delegate_targets", "arguments": {}}])["replies"][0]["targets"]
+    choices = {(t["instance"], limited, model["id"], effort)
+               for t in targets for limited, offer in ((False, t), (True, t.get("read_only", {"status": "off"})))
+               if offer["status"] == "available"
+               for model in offer["models"] for effort in model.get("efforts", [])}
     for a in request["assignments"]:
-        if (a["instance"], a["model"], a["effort"]) not in choices:
+        if (a["instance"], a.get("access", "parent") != "parent", a["model"], a["effort"]) not in choices:
             return f"{a['instance']} is unavailable"
     receipt = call_tools(bridge, [{"name": "delegate", "arguments": request}])["replies"][0]
     return json.dumps(receipt)
@@ -242,6 +258,18 @@ def done(text, status="completed"):
         for _ in range(2):
             emit("item/completed", turnId=str(turn), item={"type": "agentMessage", "id": "a", "text": text})
     emit("turn/completed", turn={"id": str(turn), "status": status})
+
+
+held = None
+
+
+def end_when_released(mine):
+    release = home / f"release-{owner}"
+    while held == mine and not release.exists():
+        time.sleep(.01)
+    if held == mine:
+        release.unlink()
+        done("released")
 
 
 planning = home / f"planning-{owner}"
@@ -314,7 +342,7 @@ for line in sys.stdin:
             if owner and (home / "no-launch-effort").exists():
                 result["data"][0]["supportedReasoningEfforts"] = []
                 result["data"][0].pop("defaultReasoningEffort")
-            if review and (home / "changed-catalog").exists():
+            if is_limited and (home / "changed-catalog").exists():
                 result["data"][0]["supportedReasoningEfforts"] = []
             if (home / "no-limits").exists() or (home / "second-model").exists():
                 result["data"].append({"id": "basic", "displayName": "Basic"})
@@ -349,30 +377,37 @@ for line in sys.stdin:
         continue
     elif method == "config/read":
         full = (home / "full").exists() or params["cwd"] == "/var"
+        tightened = (home / "read-only").exists()
         if owner and (home / "tighten-at-open").exists():
-            full = False
+            tightened = True
         hold = home / "hold-launch-catalog"
         target = hold.read_text() if not owner and hold.exists() else None
         if target == params["cwd"] or (target == "copy" and Path(params["cwd"]).parent.name == "copies"):
             (home / "checking-launch-catalog").touch()
             while hold.exists():
                 time.sleep(.01)
-        if owner and not review and (home / "opened").exists():
+        if owner and not is_limited and (home / "opened").exists():
             if (home / "tighten-before-prompt").exists():
-                full = False
+                tightened = True
             if (home / "hold-check").exists():
                 (home / "checking-parent").touch()
                 while (home / "hold-check").exists():
                     time.sleep(.01)
-        result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
-                             "approval_policy": "never" if full else "on-request"}}
+        full = full and not tightened
+        result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only" if tightened else None,
+                             "approval_policy": "never" if full else "on-request",
+                             "projects": {folder: {"trust_level": "trusted"} for folder in read_lines(home / "trusted")}}}
+        if (home / "reviews-itself").exists():
+            result["config"]["approvals_reviewer"] = "auto_review"
         if (home / "own-instructions").exists():
             result["config"]["developer_instructions"] = (home / "own-instructions").read_text()
         if (home / "never-asks").exists():
             result["config"].update({"sandbox_mode": "workspace-write", "approval_policy": "never"})
+        if (home / "configured").exists():
+            result["config"].update(json.loads((home / "configured").read_text()))
         if (home / "configured-tier").exists():
             result["config"]["service_tier"] = (home / "configured-tier").read_text()
-        if review:
+        if is_limited:
             result["config"].update({"agents": {"enabled": False},
                 "web_search": "disabled", "mcp_servers": {"example": {"enabled": True}}, "plugins": {}})
             if (home / "helpers-enabled").exists():
@@ -382,28 +417,21 @@ for line in sys.stdin:
     elif method == "experimentalFeature/list":
         assert params.get("threadId") in (None, sid) and params["limit"] == 1000
         result = {"data": features(), "nextCursor": None}
-    elif method == "configRequirements/read" and review:
+    elif method == "configRequirements/read" and (home / "requirements").exists():
+        result = {"requirements": json.loads((home / "requirements").read_text())}
+    elif method == "configRequirements/read" and is_limited:
         result = {"requirements": None}
         if (home / "required-approval").exists():
             result = {"requirements":{"allowedApprovalPolicies":["on-request"]}}
         if (home / "missing-requirements").exists():
             result = {}
     elif method == "mcpServerStatus/list":
-        assert review and params["threadId"] == sid
+        assert is_limited and params["threadId"] == sid
         if (home / "tools-error").exists():
             send(id=i, error={"code": -32603, "message": "tools check failed"})
             continue
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
-        if desktop:
-            if (home / "hold-list").exists():
-                (home / "listing-tools").touch()
-                while (home / "hold-list").exists():
-                    time.sleep(.01)
-            names = call_tools(bridge, [])["tools"]
-            result["data"].append({"name": "crowbar", "runtimeStatus": "connected",
-                                   "tools": {name: {"name": name} for name in names},
-                                   "resources": [], "resourceTemplates": []})
-        elif bridge:
+        if bridge:
             listed = call_tools(bridge, [])["tools"]
             assert sorted(listed) == ["task_message", "task_messages"]
             if (home / "extra-discussion-tool").exists():
@@ -493,7 +521,9 @@ for line in sys.stdin:
             if source in read_lines(archived_file) and not params.get("archived"):
                 send(id=i, result={"data": []})
                 continue
-            scope = {"id": source, "source": "appServer", "cwd": "/tmp", "ephemeral": False}
+            began = home / f"{source}.cwd"
+            scope = {"id": source, "source": "appServer", "cwd": began.read_text() if began.exists() else "/tmp",
+                     "ephemeral": False}
             if (home / "foreign-folder").exists():
                 scope["cwd"] = "/other"
             if (home / "foreign-source").exists():
@@ -557,26 +587,29 @@ for line in sys.stdin:
         elif method == "thread/fork" and told(params["threadId"]).exists():
             items = json.loads(told(params["threadId"]).read_text())
             instruct(sid, [item for item in items if item[0] < int(params["lastTurnId"])])
+        if owner:
+            (home / f"{sid}.cwd").write_text(cwd)
         configured = params.get("config") or {}
         assert params["runtimeWorkspaceRoots"] == [cwd]
+        workspace = configured.get("sandbox_workspace_write", {})
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
-                   "workspace-write": {"type": "workspaceWrite", "networkAccess": False},
+                   "workspace-write": {"type": "workspaceWrite",
+                                       "networkAccess": workspace.get("network_access", False),
+                                       "excludeSlashTmp": workspace.get("exclude_slash_tmp", False),
+                                       "excludeTmpdirEnvVar": workspace.get("exclude_tmpdir_env_var", False)},
                    "danger-full-access": {"type": "dangerFullAccess"}}[params["sandbox"]]
-        if review:
+        if is_limited:
             assert params["config"]["features.brand_new"] is False and "features.shell_tool" not in params["config"]
             assert params["model"] == "fixture" and params["config"]["model_reasoning_effort"] == "high"
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
             assert not any(key.startswith("mcp_servers.") for key in params["config"])
             bridge = params["config"]["mcp_servers"].get("crowbar")
-            assert bridge or not desktop
             if bridge:
                 assert bridge["args"] == ["mcp-bridge"] and bridge["env"]["CROWBAR_MCP_SESSION"]
                 assert bridge["enabled"] is True
                 assert bridge["default_tools_approval_mode"] == "approve"
-                if desktop:
-                    assert "WAYLAND_DISPLAY" not in os.environ and "enabled_tools" not in bridge
-                else:
-                    assert bridge["enabled_tools"] == ["task_message", "task_messages"]
+                assert bridge["enabled_tools"] == ["task_message", "task_messages"]
+                (home / "review-bridge").touch()
             assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
             with (home / "review-sessions").open("a") as output:
                 print(method, file=output)
@@ -599,15 +632,19 @@ for line in sys.stdin:
             assert bridge["args"] == ["mcp-bridge"]
         if method == "thread/resume":
             assert params["threadId"] == sid
-            if review and (home / "defer-rollout").exists() and not (home / f"{sid}.rollout").exists():
+            if is_limited and (home / "defer-rollout").exists() and not (home / f"{sid}.rollout").exists():
                 send(id=i, error={"code": -32600, "message": f"no rollout found for thread id {sid}"})
                 continue
             if (home / "busy").exists():
                 send(id=i, error={"code": -32600, "message": "thread already has an active writer"})
                 continue
+        root = repository(cwd)
+        if method == "thread/start" and root and params["sandbox"] != "read-only" and root not in read_lines(home / "trusted"):
+            with (home / "trusted").open("a") as output:
+                print(root, file=output)
         result = {"thread": {"id": sid, "cwd": cwd}, "cwd": cwd, "runtimeWorkspaceRoots": [cwd],
                   "activePermissionProfile": None, "model": "fixture", "reasoningEffort": "high",
-                  "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
+                  "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": params["approvalsReviewer"],
                   "sandbox": sandbox}
         if method != "thread/resume" and (home / "opens-planning").exists():
             planning.write_text("plan")
@@ -653,13 +690,13 @@ for line in sys.stdin:
                 result["thread"]["turns"] = saved
             if (home / "bad-fork-turn").exists():
                 result["thread"]["turns"] = [{**turns[0], "id": "wrong"}]
-        if review and (home / "different-model").exists():
+        if is_limited and (home / "different-model").exists():
             result["model"] = "other"
-        if review and (home / "different-effort").exists():
+        if is_limited and (home / "different-effort").exists():
             result["reasoningEffort"] = "low"
         if (home / "different-session").exists():
             result["thread"]["parentThreadId"] = "another"
-        if review and (home / "different-id").exists():
+        if is_limited and (home / "different-id").exists():
             result["thread"]["id"] = "replacement"
         if (home / "subagent-source").exists():
             result["thread"]["source"] = {"subAgent": "review"}
@@ -687,16 +724,28 @@ for line in sys.stdin:
         assert policy in ("readOnly", "workspaceWrite", "dangerFullAccess")
         if owner:
             (home / "access").write_text(policy + "/" + params["approvalPolicy"])
-            if review:
+            if is_limited:
                 (home / "review-tier").write_text(str(params.get("serviceTier", "as configured")))
-            if not review and (home / "record-parent").exists():
+            if not is_limited and (home / "record-parent").exists():
                 with (home / "parent-prompts").open("a") as output:
                     print(json.dumps([block["text"] for block in params["input"] if block["type"] == "text"]), file=output)
         turn += 1
         prompt = params["input"]
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
-        if review:
-            assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
+        if owner and (home / "record-prompts").exists():
+            with (home / "prompts").open("a") as output:
+                print(json.dumps([owner, text, policy, params["approvalPolicy"]]), file=output)
+        briefed = any(block.get("text", "").startswith("<delegated-task>") for block in params["input"])
+        delegate = is_limited or briefed
+        if briefed:
+            with (home / "briefs").open("a") as out:
+                print(text, file=out)
+            with (home / "guides").open("a") as out:
+                print(params["input"][0]["text"], file=out)
+        if is_limited:
+            guide = params["input"][:-1]
+            assert len(guide) <= 1 and all(block["type"] == "text" for block in params["input"])
+            assert all(block["text"].startswith("<delegated-task>") for block in guide)
             assert params["model"] == "fixture" and params["effort"] == "high"
             assert policy == "readOnly" and params["sandboxPolicy"]["networkAccess"] is False
             assert params["approvalPolicy"] == "never"
@@ -711,41 +760,46 @@ for line in sys.stdin:
             while not (home / "release").exists():
                 time.sleep(.01)
         send(id=i, result={"turn": {"id": str(turn)}})
-        if review and "serviceTier" in params:
+        if is_limited and "serviceTier" in params:
             emit("thread/settings/updated", threadSettings={
                 **params, "environments": [{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}],
                 "serviceTier": params["serviceTier"] or "default"})
         emit("turn/started", turn={"id": str(turn)})
         emit("unknown/future", secret="never-persist")
-        if desktop:
-            done(json.dumps(call_tools(bridge, json.loads((home / "desktop-calls").read_text()))))
+        held = turn if text.startswith("until released") else None
+        if held:
+            threading.Thread(target=end_when_released, args=(held,), daemon=True).start()
+        elif windows and text == "Open the sample app.":
+            done(json.dumps(call_tools(bridge, json.loads((home / "window-calls").read_text()))))
         elif text == "Discuss the draft":
             discuss_draft()
-        elif review and bridge and text.startswith("Check the draft."):
+        elif text == "Answer the draft":
+            answer_draft((home / "discussion-group").read_text())
+        elif delegate and bridge and "Check the draft." in text:
             ask_parent()
-        elif review and bridge and text.startswith("Count the examples."):
+        elif delegate and bridge and "Count the examples." in text:
             count_examples()
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
-        elif forks and not review and Path(__file__).with_name("visual_turn.py").is_file():
+        elif forks and not is_limited and Path(__file__).with_name("visual_turn.py").is_file():
             from visual_turn import respond
             with tool_server(bridge) as rpc:
                 answer = respond(home, owner, sid, text, rpc)
             done(answer)
         elif text == "Run the council":
             done(run_council(bridge))
-        elif text.startswith("Review results for turn ") and (home / "council").exists():
+        elif text.startswith("Results for turn ") and (home / "council").exists():
             done(council_summary(text))
         elif forks and (home / "side-answer").exists():
             done((home / "side-answer").read_text())
-        elif review and (home / "fail-finding").exists():
+        elif delegate and (home / "fail-finding").exists():
             done("", status="failed")
-        elif review and (home / "partial-finding").exists():
+        elif delegate and (home / "partial-finding").exists():
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta=(home / "partial-finding").read_text())
-        elif review and (home / "finding").exists():
+        elif delegate and (home / "finding").exists():
             if answer := (home / "finding").read_text():
                 done(answer)
-        elif review and text in ("part 1", "part 2", "part 3"):
+        elif delegate and text in ("part 1", "part 2", "part 3"):
             index = text[-1]
             (home / f"ready-{index}").touch()
             while not (home / f"release-{index}").exists():
@@ -790,10 +844,10 @@ for line in sys.stdin:
             send(id="command", method="item/commandExecution/requestApproval",
                  params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
                          "itemId": "act", "reason": reason, "availableDecisions": ["accept", "decline"]})
-        elif review and text == "lost command":
+        elif delegate and text == "lost command":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "check", "command": "cargo test"})
             sys.exit()
-        elif review and text == "long command":
+        elif delegate and text == "long command":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "check", "command": "cargo test"})
         elif text == "run":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": "pwd"})
@@ -823,7 +877,7 @@ for line in sys.stdin:
             (home / f"command-{owner}").write_text(str(command.pid))
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "work", "command": "sleep 300"})
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
-        elif text == "wait" or (review and text.endswith("</thread-history>\n\nwait")):
+        elif text == "wait" or (is_limited and text.endswith("</thread-history>\n\nwait")):
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
         elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
                       "missing wait", "empty wait", "invalid wait", "no metadata"):
@@ -932,7 +986,7 @@ for line in sys.stdin:
             done("answered")
         continue
     elif method == "thread/sample":
-        assert not review and owner
+        assert not is_limited and owner
         assert params["expectedTurnId"] == str(turn) and params["threadId"] == sid
         assert params["effort"] == "low"
         if (home / "suggestions").exists():
@@ -958,6 +1012,7 @@ for line in sys.stdin:
             emit("turn/completed", threadId="worker", turn={"id": params["turnId"], "status": "interrupted"})
         else:
             assert params["turnId"] == str(turn)
+            held = None
             if command:
                 command.kill()
                 command.wait()
@@ -965,7 +1020,7 @@ for line in sys.stdin:
             done("", "interrupted")
     elif method == "turn/steer":
         assert params["expectedTurnId"] == str(turn)
-        if review:
+        if is_limited:
             assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
             (home / "review-steer").write_text(params["input"][0]["text"])
         steer = params["input"][-1]["text"]
@@ -976,6 +1031,10 @@ for line in sys.stdin:
             continue
         if steer == "disconnect":
             sys.exit()
+        if held:
+            taken = steer.startswith("steered")
+            send(id=i, **({"result": {"turnId": str(turn)}} if taken else {"error": {"code": -32600, "message": "turn ended"}}))
+            continue
         if steer == "hold":
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="received")
             continue

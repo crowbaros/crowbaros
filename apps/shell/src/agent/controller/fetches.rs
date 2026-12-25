@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::types::AgentEffect;
 use crate::agent::slash::{Menu, MenuKind, Wants};
-use crate::agent::state::{AgentState, ReviewTargetsKey};
+use crate::agent::state::{AgentState, DelegateTargetsKey};
 use crate::agent::types::{AgentCommand, CatalogScope};
 use crowbar_protocol::lever::{Guidance, GuidanceTarget, ThreadSummary};
 
@@ -40,7 +40,7 @@ pub(super) struct CatalogFetches {
     picker_open: bool,
     asked_efforts: HashSet<(Option<String>, String)>,
     asked_commands: Option<(Option<String>, Option<String>)>,
-    asked_review_targets: Option<ReviewTargetsKey>,
+    asked_delegate_targets: Option<DelegateTargetsKey>,
 }
 
 impl CatalogFetches {
@@ -56,7 +56,7 @@ impl CatalogFetches {
             picker_open: false,
             asked_efforts: HashSet::new(),
             asked_commands: None,
-            asked_review_targets: None,
+            asked_delegate_targets: None,
         }
     }
 
@@ -67,7 +67,7 @@ impl CatalogFetches {
         self.asked_instance_offers.clear();
         self.asked_efforts.clear();
         self.asked_commands = None;
-        self.asked_review_targets = None;
+        self.asked_delegate_targets = None;
         self.picker_open = false;
         self.guidance = None;
     }
@@ -274,7 +274,7 @@ impl CatalogFetches {
             }
             self.asked_efforts.clear();
             self.asked_commands = None;
-            self.asked_review_targets = None;
+            self.asked_delegate_targets = None;
         }
     }
 
@@ -293,7 +293,7 @@ impl CatalogFetches {
             self.asked_commands = None;
         }
         if closed == Some(MenuKind::Targets) {
-            self.asked_review_targets = None;
+            self.asked_delegate_targets = None;
         }
     }
 
@@ -447,11 +447,13 @@ impl CatalogFetches {
                         }));
                     }
                 }
-                Some(Wants::ReviewTargets) => {
-                    let key = state.review_targets_key();
-                    if state.connected() && self.asked_review_targets.as_ref() != Some(&key) {
-                        self.asked_review_targets = Some(key.clone());
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchReviewTargets { key }));
+                Some(Wants::DelegateTargets) => {
+                    let key = state.delegate_targets_key();
+                    if state.connected() && self.asked_delegate_targets.as_ref() != Some(&key) {
+                        self.asked_delegate_targets = Some(key.clone());
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchDelegateTargets {
+                            key,
+                        }));
                     }
                 }
                 _ => {}
@@ -495,8 +497,8 @@ impl CatalogFetches {
         self.asked_commands = None;
     }
 
-    pub(super) fn forget_review_targets(&mut self) {
-        self.asked_review_targets = None;
+    pub(super) fn forget_delegate_targets(&mut self) {
+        self.asked_delegate_targets = None;
     }
 }
 

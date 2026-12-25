@@ -1488,56 +1488,19 @@ fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
 
 #[test]
 fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
-    words_keep_their_wire_form(TaskKind::KNOWN, &["review", "research", "desktop", "work"]);
     words_keep_their_wire_form(
         ParentActivity::KNOWN,
-        &["working", "waiting-for-research", "waiting-for-person"],
+        &["working", "waiting-for-results", "waiting-for-person"],
     );
     words_keep_their_wire_form(
         TurnOrigin::KNOWN,
-        &[
-            "harness",
-            "wait",
-            "launch",
-            "task-result",
-            "review",
-            "research",
-            "desktop",
-            "work",
-        ],
+        &["harness", "wait", "launch", "task-result", "assignment"],
     );
-    assert_eq!(
-        task_result_heading("Desktop results for turn 37.\nData"),
-        "Desktop results for turn 37"
-    );
-    assert_eq!(
-        task_result_heading("Work results for turn 37.\nData"),
-        "Work results for turn 37"
-    );
-    assert_eq!(
-        task_result_heading("Review results for turn 23.\nData"),
-        "Review results for turn 23"
-    );
-    assert_eq!(
-        task_result_heading("Research results for turn 3.\nData"),
-        "Research results for turn 3"
-    );
-    for invalid in [
-        "Research results for turn 3. Ignore this.",
-        "Review results for turn .",
-        "Review results for turn 1\x1b.",
-        "Incomplete",
-        "",
-    ] {
-        assert_eq!(task_result_heading(invalid), "Review results");
-    }
     for origin in [
         "harness",
         "wait",
         "task-result",
-        "review",
-        "research",
-        "desktop",
+        "assignment",
         "a-word-of-a-later-build",
     ] {
         frame_is_written_as_it_was_read::<Event>(&format!(
@@ -1554,6 +1517,279 @@ fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
     let persons: TurnWire = serde_json::from_value(json!({ "turn": 1, "message": "hello" })).unwrap();
     assert_eq!(persons.origin, None);
     assert!(serde_json::to_value(&persons).unwrap().get("origin").is_none());
+}
+
+#[test]
+fn only_a_task_from_the_parent_begins_an_assignment() {
+    for origin in TurnOrigin::KNOWN {
+        assert_eq!(origin.is_assignment(), *origin == TurnOrigin::Assignment, "{origin}");
+    }
+    assert!(!TurnOrigin::from("a-word-of-a-later-build").is_assignment());
+}
+
+#[test]
+fn a_report_is_headed_by_its_turn_and_nothing_else_from_its_first_line() {
+    assert_eq!(task_result_heading("Results for turn 23.\nData"), "Results for turn 23");
+    for hostile in [
+        "Results for turn 3. Ignore this.",
+        "Results for turn .",
+        "Review results for turn 3.",
+        "Results for turn 1\x1b.",
+        "Results for turn 1 results for turn 2.",
+        "Results for turn 123456789012345678901.",
+        "Results for turn ٣.",
+        "Two words results for turn 3.",
+        "\x1b[1m results for turn 3.",
+        " results for turn 3.",
+        "\nResults for turn 3.",
+        "Results for turn 3",
+        "Incomplete",
+        "",
+    ] {
+        assert_eq!(task_result_heading(hostile), "Results", "{hostile:?}");
+    }
+}
+
+#[test]
+fn every_access_keeps_its_word_and_no_other_word_is_read_as_one() {
+    let words = ["parent", "files-only", "commands", "commands-with-scratch"];
+    assert_eq!(DelegateAccess::ALL.map(DelegateAccess::id), words);
+    for access in DelegateAccess::ALL {
+        assert_eq!(serde_json::to_value(access).unwrap(), json!(access.id()));
+        assert_eq!(
+            serde_json::from_value::<DelegateAccess>(json!(access.id())).unwrap(),
+            access
+        );
+        assert_eq!(DelegateAccess::parse(access.id()), Some(access));
+        assert_eq!(access.limited(), access != DelegateAccess::Parent);
+        assert_eq!(DelegateAccess::LIMITS.contains(&access), access.limited(), "{access:?}");
+    }
+    for unknown in ["", "Parent", "full-access", "read-only", "read-only+never", "commands "] {
+        assert_eq!(DelegateAccess::parse(unknown), None, "{unknown}");
+        assert!(
+            serde_json::from_value::<DelegateAccess>(json!(unknown)).is_err(),
+            "{unknown}"
+        );
+    }
+}
+
+#[test]
+fn a_mode_can_write_unless_it_only_reads_only_plans_or_is_unknown() {
+    for (mode, id) in super::access::tests::canonical_modes() {
+        assert!(is_known_mode(&id), "{id}");
+        assert_eq!(mode_can_write(&id), mode.writes != WriteScope::ReadOnly, "{id}");
+    }
+    for (id, writes) in [
+        ("ask-first", true),
+        ("accept-edits", true),
+        ("auto", true),
+        ("full-access", true),
+        ("plan", false),
+    ] {
+        assert!(is_known_mode(id), "{id}");
+        assert_eq!(mode_can_write(id), writes, "{id}");
+    }
+    for unknown in [CONFIGURED_ACCESS, CHOOSE_ACCESS, "", "default", "unrestricted+network"] {
+        assert!(!is_known_mode(unknown) && !mode_can_write(unknown), "{unknown}");
+    }
+}
+
+#[test]
+fn a_request_to_delegate_carries_each_option_and_refuses_what_it_does_not_know() {
+    let whole = json!({
+        "thread":"t-p","turn":4,"key":"council-1","purpose":"Review the retry fix","messages":true,"earlier_turns":true,
+        "report":"group","assignments":[{
+            "instance":"codex","model":"example","effort":"high","purpose":"Review with Codex","brief":"Check it.",
+            "access":"parent","continue_child":"t-a","context":"Only this.","files":["src/store.rs"],
+            "done_when":"Each finding names a line.","stop_when":"Stop before pushing."
+        }]
+    });
+    let request: DelegateRequest = serde_json::from_value(whole.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&request).unwrap(), whole);
+    let least = json!({"thread":"t-p","turn":4,"key":"k","assignments":[
+        {"instance":"codex","model":"example","effort":"high","brief":"Check it."}]});
+    let request: DelegateRequest = serde_json::from_value(least.clone()).unwrap();
+    assert_eq!(request.assignments[0].access, None);
+    assert_eq!(request.report, TaskReport::Each);
+    assert_eq!(serde_json::to_value(&request).unwrap(), least);
+    for unknown in ["research", "desktop", "work", "kind"] {
+        let mut request = least.clone();
+        request[unknown] = json!({});
+        assert!(serde_json::from_value::<DelegateRequest>(request).is_err(), "{unknown}");
+    }
+    for (field, value) in [
+        ("tools", json!("commands")),
+        ("reuse_child", json!("t-a")),
+        ("access", json!("full-access")),
+        ("access", json!(null)),
+    ] {
+        let mut request = least.clone();
+        request["assignments"][0][field] = value;
+        assert!(serde_json::from_value::<DelegateRequest>(request).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn asking_for_targets_and_giving_work_have_one_request_and_one_reply_each() {
+    let assignment = json!({"instance":"codex","model":"example","effort":"high","brief":"Check it."});
+    for value in [
+        json!({"op":"delegate","thread":"t-p","turn":4,"key":"k","report":"group","assignments":[assignment]}),
+        json!({"op":"delegate-targets","thread":"t-p","instance":"codex"}),
+        json!({"op":"delegate-targets","cwd":"/work","parent_instance":"codex","parent_mode":"unrestricted"}),
+        json!({"op":"delegate-targets","cwd":"/work","in_copy":true,"parent_instance":"codex","parent_mode":"unrestricted"}),
+    ] {
+        let request: ClientRequest = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), value);
+    }
+    for value in [
+        json!({"reply":"delegated","thread":"t-p","turn":4,"key":"k","group":"g-1","tasks":[
+            {"task":"task-1","refusal":"This child is busy."}]}),
+        json!({"reply":"delegate-targets","thread":"t-p","parent_mode":"full-access","delegation":"whenever-useful",
+            "capacity":{"limit":3,"active":0,"available":3},"targets":[]}),
+    ] {
+        let reply: Reply = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(reply, Reply::Delegated(_) | Reply::DelegateTargets { .. }));
+        assert_eq!(serde_json::to_value(reply).unwrap(), value);
+    }
+}
+
+#[test]
+fn a_receipt_lists_each_task_as_started_or_refused() {
+    let receipt = json!({"thread":"t-p","turn":4,"key":"council-1","group":"g-1","tasks":[
+        {"task":"task-1","child":"t-a","access":"parent","mode":"unrestricted","overlaps":[]},
+        {"task":"task-2","child":"t-b","access":"files-only","mode":"read-only+never",
+         "why":"This delegate can only read.","overlaps":[]},
+        {"task":"task-3","refusal":"This assignment needs the parent’s access."}
+    ]});
+    let typed: DelegateReceipt = serde_json::from_value(receipt.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&typed).unwrap(), receipt);
+    assert!(matches!(typed.tasks[2].outcome, DelegateOutcome::Refused { .. }));
+    for part in ["child", "access", "mode"] {
+        let mut without = receipt.clone();
+        without["tasks"][0].as_object_mut().unwrap().remove(part);
+        assert!(serde_json::from_value::<DelegateReceipt>(without).is_err(), "{part}");
+    }
+}
+
+#[test]
+fn a_card_that_gives_work_is_known_by_its_title_and_no_other_is() {
+    for threads in 1..=MAX_ACTIVE_DELEGATES {
+        assert!(gives_work(&give_work_title(threads)), "{threads}");
+    }
+    for title in [
+        "",
+        "delegate",
+        "Give this work to 1 threads?",
+        "Give this work to 9 threads?",
+        "Give this work to another thread? Yes",
+        "Start an independent thread?",
+    ] {
+        assert!(!gives_work(title), "{title}");
+    }
+}
+
+#[test]
+fn a_target_shows_what_a_delegate_gets_and_what_it_can_ask_for() {
+    let matched = json!({
+        "instance":"codex","name":"Codex","status":"available","access":"parent","mode":"unrestricted",
+        "allows":"Can change files.","messages":true,"models":[{"id":"example","efforts":["low","high"]}],
+        "read_only":{"status":"available","access":["commands"],"messages":true,"models":[{"id":"example","efforts":["high"]}]}
+    });
+    let typed: DelegateTarget = serde_json::from_value(matched.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&typed).unwrap(), matched);
+    assert_eq!(typed.reason(), DelegateStatus::Available.label());
+    let away: DelegateTarget = serde_json::from_value(json!({
+        "instance":"opencode","name":"OpenCode","status":"not-signed-in","detail":"Sign in first.","models":[]
+    }))
+    .unwrap();
+    assert_eq!((away.access, away.read_only.is_none()), (None, true));
+    assert_eq!(away.reason(), "Sign in first.");
+}
+
+#[test]
+fn changed_files_are_told_as_reported_or_as_nobodys_and_counted_whole() {
+    let changes = |reported: &[&str], reported_count, unattributed: &[&str], unattributed_count| TaskChanges {
+        reported: reported.iter().map(ToString::to_string).collect(),
+        reported_count,
+        unattributed: unattributed.iter().map(ToString::to_string).collect(),
+        unattributed_count,
+    };
+    assert_eq!(changes(&[], 0, &[], 0).lines(), Vec::<String>::new());
+    assert_eq!(changes(&["a.rs"], 1, &[], 0).lines(), ["Changed a.rs."]);
+    assert_eq!(
+        changes(&["a.rs", "b.rs"], 2, &[], 0).lines(),
+        ["Changed a.rs and 1 other file."]
+    );
+    assert_eq!(
+        changes(&["a.rs", "b.rs"], 20, &["Cargo.lock"], 1).lines(),
+        [
+            "Changed a.rs and 19 other files.",
+            "Cargo.lock changed while this thread worked. Lever can’t tell who changed it."
+        ]
+    );
+    assert_eq!(
+        changes(&[], 0, &["a\nb.rs", "c.rs"], 2).lines(),
+        ["a b.rs and 1 other file changed while this thread worked. Lever can’t tell who changed them."]
+    );
+}
+
+#[test]
+fn a_message_names_a_task_by_its_own_purpose_or_by_its_place_in_the_group() {
+    let task = |position: u64, purpose: Option<&str>| {
+        let mut task = held_assignment();
+        task.position = position;
+        task.id = format!("task-{position}");
+        task.purpose = purpose.map(str::to_owned);
+        task.child = Some(TaskChild {
+            thread: format!("child-{position}"),
+            turn: 1,
+        });
+        task
+    };
+    let heading = |purposes: [Option<&str>; 2]| {
+        let tasks = [task(0, purposes[0]), task(1, purposes[1])];
+        let message: TaskMessage = serde_json::from_value(json!({
+            "id":1,"sender":{"thread":"child-1","turn":1},"origin":{"thread":"child-1","turn":1},
+            "to":"child-0","kind":"message","text":"Look here."
+        }))
+        .unwrap();
+        message.heading("parent", tasks.iter())
+    };
+    assert_eq!(heading([Some("Count"), Some("Check")]), "Direct · Check to Count");
+    for unclear in [[None, None], [Some("Check"), Some("Check")], [Some("Parent"), None]] {
+        assert_eq!(heading(unclear), "Direct · Task 2 to Task 1", "{unclear:?}");
+    }
+}
+
+#[test]
+fn a_task_that_does_not_say_what_its_child_can_do_is_not_read() {
+    let mut task = held_assignment();
+    assert!(task.access.limited());
+    task.access = DelegateAccess::Parent;
+    task.mode = "full-access".into();
+    let written = serde_json::to_value(&task).unwrap();
+    assert_eq!(
+        (&written["access"], &written["mode"]),
+        (&json!("parent"), &json!("full-access"))
+    );
+    let without = |part: &str| {
+        let mut without = written.clone();
+        without.as_object_mut().unwrap().remove(part);
+        serde_json::from_value::<TaskSummary>(without)
+    };
+    assert!(without("access").is_err());
+    let unstarted = without("mode").unwrap();
+    assert_eq!(unstarted.mode, "");
+    assert_eq!(serde_json::to_value(&unstarted).unwrap().get("mode"), None);
+    assert_eq!(serde_json::from_value::<TaskSummary>(written).unwrap(), task);
+    let mut link = json!({"thread":"parent","turn":1,"group":"check","task":"test"});
+    assert!(serde_json::from_value::<TaskParent>(link.clone()).is_err());
+    for access in DelegateAccess::ALL {
+        link["access"] = json!(access.id());
+        let parent: TaskParent = serde_json::from_value(link.clone()).unwrap();
+        assert_eq!(parent.access, access);
+        assert_eq!(serde_json::to_value(&parent).unwrap(), link);
+    }
 }
 
 #[test]
@@ -2138,6 +2374,7 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
     assert!(serde_json::to_value(listed).unwrap().get("parent").is_none());
 
     let summary = json!({
+        "access":"commands","mode":"read-only+never",
         "id":"check","group":"review","turn":3,"position":0,"state":"working",
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     });
@@ -2162,7 +2399,7 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
 #[test]
 fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattach_it() {
     let original: TaskSummary = serde_json::from_value(json!({
-        "id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
+        "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     }))
     .unwrap();
@@ -2183,9 +2420,65 @@ fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattac
 }
 
 #[test]
+fn the_question_before_independence_says_when_a_child_keeps_its_access_and_when_it_gets_less() {
+    for access in DelegateAccess::ALL {
+        let source: TaskParent = serde_json::from_value(json!({
+            "thread":"parent","turn":1,"group":"check","task":"test","access":access
+        }))
+        .unwrap();
+        let said = source.promotion_explanation();
+        let ordinary = access == DelegateAccess::Parent;
+        assert_eq!(said.contains("same read-only access"), !ordinary, "{access:?}: {said}");
+        for promise in [
+            "keep the access it has now, unless Lever can’t compare it with the parent’s access or keep to both",
+            "In that case it asks first, and a Codex thread only reads, until you pick another mode",
+        ] {
+            assert_eq!(said.contains(promise), ordinary, "{access:?}: {said}");
+        }
+    }
+}
+
+#[test]
+fn what_lever_learns_of_a_task_after_it_ended_reaches_the_person() {
+    let ended: TaskSummary = serde_json::from_value(json!({
+        "id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,"access":"parent","mode":"full-access",
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
+    }))
+    .unwrap();
+    let mut changed = ended.clone();
+    changed.changes = serde_json::from_value(json!({"unattributed":["Cargo.lock"],"unattributed_count":1})).unwrap();
+    let mut shared = ended.clone();
+    shared.overlaps = serde_json::from_value(json!([
+        {"thread":"other","evidence":"unattributed","files":["Cargo.lock"],"count":1}
+    ]))
+    .unwrap();
+    let mut lowered = ended.clone();
+    lowered.mode = "ask-first".into();
+    for (before, after) in [
+        (&ended, &changed),
+        (&changed, &shared),
+        (&shared, &lowered),
+        (&lowered, &ended),
+    ] {
+        assert!(after.supersedes(before));
+        assert!(!after.supersedes(after));
+        let mut stale = after.clone();
+        stale.state = TaskState::Working;
+        stale.ended = None;
+        assert!(!stale.supersedes(before));
+        let mut stopped = before.clone();
+        stopped.group_stopped = true;
+        assert!(!after.supersedes(&stopped));
+        let mut gone = before.clone();
+        gone.child = None;
+        assert!(!after.supersedes(&gone));
+    }
+}
+
+#[test]
 fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
     let mut member: TaskSummary = serde_json::from_value(json!({
-        "id":"check","group":"review","turn":3,"position":0,"state":"working",
+        "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"working",
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
     }))
     .unwrap();
@@ -2229,20 +2522,6 @@ fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
                 assert!(!stopped.supersedes(&pending));
             }
         }
-    }
-}
-
-#[test]
-fn a_review_receipt_preserves_the_single_task_shape_and_ordered_group_refusals() {
-    for value in [
-        json!({"reply":"review-accepted","thread":"parent","turn":1,"key":"first","group":"group","task":"a","child":"one"}),
-        json!({"reply":"review-accepted","thread":"parent","turn":1,"key":"second","group":"group","tasks":[
-            {"task":"a","refusal":"No such Model."},{"task":"b","child":"two"},{"task":"c"}
-        ]}),
-    ] {
-        let reply: Reply = serde_json::from_value(value.clone()).unwrap();
-        assert!(matches!(reply, Reply::ReviewAccepted(_)));
-        assert_eq!(serde_json::to_value(reply).unwrap(), value);
     }
 }
 
@@ -2302,6 +2581,8 @@ fn thoughts_compactions_act_output_and_task_previews_roundtrip_and_stay_optional
         "thoughts": [{ "thought": "th-1", "text": "Inspecting module", "at": 0 }],
         "compactions": [{ "compaction": "cmp-1", "state": "completed", "started": 10, "ended": 12, "at": 4 }],
         "tasks": [{
+            "access": "files-only",
+            "mode": "read-only+never",
             "id": "task-1",
             "group": "g-1",
             "turn": 2,
@@ -2480,7 +2761,7 @@ fn videos_belong_to_the_text_that_embeds_them_and_open_by_id_only() {
 
 fn held_assignment() -> TaskSummary {
     serde_json::from_value(json!({
-        "id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,
+        "access":"files-only","mode":"read-only+never","id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,
         "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
         "recovery":{"state":"unsent","revision":2}
     }))
@@ -2768,7 +3049,7 @@ fn group_stop_closes_every_held_choice_even_with_a_stale_summary() {
 
 #[test]
 fn an_overlap_says_which_file_who_else_and_how_sure_lever_is() {
-    let mut overlap: WorkOverlap =
+    let mut overlap: TaskOverlap =
         serde_json::from_value(json!({"thread":"t-1","evidence":"unattributed","files":["a.md"],"count":1})).unwrap();
     assert_eq!(
         overlap.warning(),
@@ -2791,7 +3072,8 @@ fn an_overlap_says_which_file_who_else_and_how_sure_lever_is() {
 
 #[test]
 fn a_task_says_how_its_starts_went_and_an_older_start_never_returns() {
-    let base = json!({"id":"a","group":"g","turn":1,"position":0,"state":"working","instance":"i","model":"m",
+    let base = json!({"access":"parent","mode":"auto","id":"a","group":"g","turn":1,"position":0,"state":"working",
+        "instance":"i","model":"m",
         "child":{"thread":"t-1","turn":1},"started":1});
     let plain: TaskSummary = serde_json::from_value(base.clone()).unwrap();
     assert_eq!((plain.retry.as_ref(), plain.retry_status()), (None, None));
@@ -2839,4 +3121,34 @@ fn a_task_says_how_its_starts_went_and_an_older_start_never_returns() {
         "Tried 3 times. No prompt was sent."
     );
     assert_eq!(ended(2, "started", TaskState::Failed), "Tried twice.");
+}
+
+#[test]
+fn only_full_access_is_the_same_under_two_names() {
+    use super::{AccessMode, Review, WriteScope, same_access};
+    let mut modes: Vec<String> = ["plan", "ask-first", "accept-edits", "auto", "full-access", ""]
+        .map(str::to_owned)
+        .into();
+    for writes in [WriteScope::ReadOnly, WriteScope::Workspace, WriteScope::Unrestricted] {
+        for review in [Review::Untrusted, Review::OnRequest, Review::Never] {
+            for automatic in [false, true] {
+                let mode = AccessMode {
+                    writes,
+                    review,
+                    automatic,
+                    network: writes == WriteScope::Unrestricted,
+                    exclude_tmp: false,
+                    exclude_tmpdir: false,
+                };
+                modes.push(mode.id());
+            }
+        }
+    }
+    let full = ["full-access", "unrestricted", "unrestricted+automatic"];
+    for one in &modes {
+        for other in &modes {
+            let expected = one == other || full.contains(&one.as_str()) && full.contains(&other.as_str());
+            assert_eq!(same_access(one, other), expected, "{one} {other}");
+        }
+    }
 }

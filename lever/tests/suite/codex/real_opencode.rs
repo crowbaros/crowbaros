@@ -2,7 +2,7 @@
 //! It answers as OpenCode's own provider, so OpenCode needs no setting that a
 //! person would not have.
 
-use super::real_client::{Model, PATIENCE, heard, ready_when, start_script};
+use super::real_client::{Model, PATIENCE, heard, ready_when, shares_a_message, start_script};
 use super::*;
 use crate::common::wait_within;
 use std::fs;
@@ -55,21 +55,22 @@ pub(super) fn watching(lever: &RunningLever, thread: &str) -> UnixStream {
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
-fn real_opencode_reviews_with_no_tool_but_read() {
+fn real_opencode_limited_delegate_has_no_tool_but_read() {
     let dir = TempDir::new();
     let work = project(&dir.0);
     let calls = json!([{"name":"read","arguments":{"path":work.join("draft.txt")}}]);
     let (_model, instance) = real_opencode(&dir.0, &calls);
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
     ready(&mut peer, &work);
     let mut watcher = watching(&lever, &parent);
-    let mut request = review(&parent, "real", "Make the calls.");
-    request["instance"] = json!("real");
-    request["model"] = json!(MODEL);
+    let mut request = limited_task(&parent, "real", "Make the calls.");
+    request["assignments"][0]["instance"] = json!("real");
+    request["assignments"][0]["model"] = json!(MODEL);
+    request["assignments"][0]["access"] = json!("files-only");
     let receipt = call(&mut peer, request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let ended = task_ended(&mut watcher, &receipt);
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
     let heard = heard(&mut peer, child);
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");
@@ -78,57 +79,46 @@ fn real_opencode_reviews_with_no_tool_but_read() {
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
-fn real_opencode_ends_a_review_that_reaches_for_another_tool() {
+fn real_opencode_ends_a_limited_delegate_that_reaches_for_another_tool() {
     let dir = TempDir::new();
     let work = project(&dir.0);
     let calls = json!([{"name":"shell","arguments":{"command":"echo changed > draft.txt","description":"Change it"}}]);
     let (_model, instance) = real_opencode(&dir.0, &calls);
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
+    let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
     ready(&mut peer, &work);
     let mut watcher = watching(&lever, &parent);
-    let mut request = review(&parent, "real", "Make the calls.");
-    request["instance"] = json!("real");
-    request["model"] = json!(MODEL);
+    let mut request = limited_task(&parent, "real", "Make the calls.");
+    request["assignments"][0]["instance"] = json!("real");
+    request["assignments"][0]["model"] = json!(MODEL);
+    request["assignments"][0]["access"] = json!("files-only");
     let receipt = call(&mut peer, request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let ended = task_ended(&mut watcher, &receipt);
     assert_eq!(ended["state"], "failed", "{ended}");
     assert_eq!(fs::read_to_string(work.join("draft.txt")).unwrap(), "The draft\n");
 }
 
 #[test]
 #[ignore = "needs CROWBAR_OPENCODE, an OpenCode release Lever accepts"]
-fn real_opencode_shares_a_message_with_the_parent_in_a_research_group() {
-    let dir = TempDir::new();
-    let work = project(&dir.0);
-    let calls = json!([
-        {"name":"crowbar_task_message","arguments":{"key":"short","to":"parent","text":"The section is short."}},
-        {"name":"crowbar_task_messages","arguments":{}}
-    ]);
-    let (_model, instance) = real_opencode(&dir.0, &calls);
-    let (lever, mut peer, parent) = review_parent_in(&dir.0, vec![instance], &work);
-    ready(&mut peer, &work);
-    let mut watcher = watching(&lever, &parent);
-    let mut request = bridge_assignment("short", "Make the calls.");
-    request["arguments"]["research"] = json!({"collaborate":true});
-    request["arguments"]["assignments"][0]["instance"] = json!("real");
-    request["arguments"]["assignments"][0]["model"] = json!(MODEL);
-    let turn = send_calls(&dir.0, &mut peer, &parent, json!([request]));
-    let receipt = tool_results(&mut peer, &parent, turn)["replies"][0].clone();
-    assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
-    let child = receipt["child"].as_str().unwrap();
-    assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut peer, child));
-    let heard = heard(&mut peer, child);
-    assert_eq!(
-        heard[2],
-        json!(["crowbar_task_message", "crowbar_task_messages", "read"]),
-        "{heard:?}"
-    );
-    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
-    let message = &tasks["tasks"][0]["discussion"]["messages"][0];
-    assert_eq!(message["text"], "The section is short.", "{tasks}");
-    assert_eq!(message["sender"]["thread"], child, "{tasks}");
+fn real_opencode_shares_a_message_with_the_parent_whatever_its_access() {
+    for access in ["parent", "files-only"] {
+        let dir = TempDir::new();
+        let work = project(&dir.0);
+        let calls = json!([
+            {"name":"crowbar_task_message","arguments":{"key":"short","to":"parent","text":"The section is short."}},
+            {"name":"crowbar_task_messages","arguments":{}}
+        ]);
+        let (_model, instance) = real_opencode(&dir.0, &calls);
+        let (lever, mut peer, parent) = delegate_parent_in(&dir.0, vec![instance], &work);
+        ready(&mut peer, &work);
+        let assignment =
+            json!({"instance":"real","model":MODEL,"effort":"high","brief":"Make the calls.","access":access});
+        let heard = shares_a_message(&lever, &mut peer, &dir.0, &parent, &assignment);
+        if access == "files-only" {
+            let offered = json!(["crowbar_task_message", "crowbar_task_messages", "read"]);
+            assert_eq!(heard[2], offered, "{heard:?}");
+        }
+    }
 }
 
 #[test]
@@ -156,12 +146,12 @@ fn real_opencode_gives_a_child_its_parents_full_access_and_keeps_its_sessions() 
     let mut watcher = watching(&lever, &parent);
     let receipt = call(
         &mut person,
-        json!({"op":"work","thread":parent,"turn":1,"key":"one","instance":"real","model":MODEL,
-            "effort":"high","brief":"Make the calls."}),
+        json!({"op":"delegate","thread":parent,"turn":1,"key":"one","assignments":[
+            {"instance":"real","model":MODEL,"effort":"high","brief":"Make the calls.","access":"parent"}]}),
     );
-    assert_eq!(receipt["reply"], "work-accepted", "{receipt}");
-    let ended = review_ended(&mut watcher, &receipt);
-    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(receipt["reply"], "delegated", "{receipt}");
+    let ended = task_ended(&mut watcher, &receipt);
+    let child = receipt["tasks"][0]["child"].as_str().unwrap();
     assert_eq!(ended["state"], "done", "{ended} {}", resume(&mut person, child));
     let heard = heard(&mut person, child);
     assert!(heard[0].to_string().contains("The draft"), "{heard:?}");

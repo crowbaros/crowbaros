@@ -7,7 +7,7 @@ fn request(parent: &str, key: usize, text: &str) -> Value {
 
 pub(super) fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("with-forks"), "").unwrap();
-    let (lever, _, parent) = review_parent(dir);
+    let (lever, _, parent) = delegate_parent(dir);
     let peer = handshake(&lever.surface);
     (lever, peer, parent)
 }
@@ -147,6 +147,38 @@ fn a_native_side_has_its_parents_access_its_own_session_and_no_delivery() {
     assert_eq!(text_of(&turn_events(&mut drawer, &child, 2)), "answered");
     assert_eq!(prompts(&dir.0)[1], ["Follow up"]);
     assert_eq!(resume(&mut drawer, &parent)["turns"], before["turns"]);
+}
+
+#[test]
+fn a_side_tells_its_parent_only_from_a_process_in_its_own_control_group() {
+    for placed in [false, true] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("with-forks"), "").unwrap();
+        let fulcrum = manager_with_groups(&dir.0);
+        let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+        let mut drawer = handshake(&lever.surface);
+        let (parent, turn) = send(&mut drawer, None, "Write the plan");
+        assert_eq!(text_of(&turn_events(&mut drawer, &parent, turn)), "answered");
+        let tell = json!({"name":"send_thread","arguments":{"thread_id":parent,"message":"Wait for the dates."}});
+        std::fs::write(dir.0.join("tool-calls"), json!([tell, tell]).to_string()).unwrap();
+        std::fs::write(dir.0.join("bridge-apart"), "").unwrap();
+        let side = ask(&mut drawer, &parent, 1, "Use the review tools");
+        crate::common::wait_until("the bridge to start", || dir.0.join("bridge-up").exists());
+        if placed {
+            real_client::place_in_group(&thread_groups(&dir.0), &side);
+        }
+        std::fs::write(dir.0.join("placed"), "").unwrap();
+        let replies = tool_results(&mut drawer, &side, 1)["replies"].clone();
+        if placed {
+            assert_eq!(replies[0]["delivered"], "started", "{replies}");
+            assert_eq!(replies[1]["delivered"], "already", "{replies}");
+        } else {
+            let refused = "The caller, destination or permissions changed. Check the thread and try again.";
+            assert_eq!(replies, json!([{"error":refused},{"error":refused}]));
+        }
+        let turns = resume(&mut drawer, &parent)["turns"].clone();
+        assert_eq!(turns.as_array().unwrap().len(), 1 + usize::from(placed), "{turns}");
+    }
 }
 
 fn command(dir: &Path, thread: &str) -> u32 {
@@ -404,11 +436,12 @@ fn side_refuses_stale_choices_extra_authority_and_non_surface_launches() {
     for mut request in [
         json!({"op":"send","mode":"danger-full-access+never","text":"Wider"}),
         json!({"op":"send","text":"Another","instance":"other"}),
-        json!({"op":"send","text":"Another","delegate":{"instance":"fixture","model":"fixture","effort":"high"}}),
+        json!({"op":"send","text":"Another","delegate":{"kind":"exact","access":"commands","instance":"fixture","model":"fixture","effort":"high"}}),
     ] {
         request["thread"] = json!(child);
         let reply = call(&mut drawer, request.clone());
         assert_eq!(reply["reply"], "error", "{request} {reply}");
+        assert_ne!(reply["code"], "invalid-request", "{request} {reply}");
     }
     assert_eq!(resume(&mut drawer, &child)["turns"].as_array().unwrap().len(), 1);
 }
