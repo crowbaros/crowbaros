@@ -253,11 +253,11 @@ impl Browser {
 
     pub(crate) fn reselect(&mut self) {
         let results = self.results();
-        self.cursor = self
-            .live
-            .as_ref()
-            .map(|live| live.choice.clone())
-            .filter(|c| results.contains(&c.index))
+        let loading = self.pending.as_ref().map(|pending| &pending.choice);
+        self.cursor = loading
+            .or(self.live.as_ref().map(|live| &live.choice))
+            .filter(|choice| results.contains(&choice.index))
+            .cloned()
             .or_else(|| self.active.filter(|i| results.contains(i)).map(Choice::theme))
             .or_else(|| results.first().copied().map(Choice::theme));
     }

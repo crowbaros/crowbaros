@@ -755,7 +755,7 @@ impl ThemeSwitcher {
         if browser.themes.is_empty() {
             return StatusLine::Keys(vec![escape]);
         }
-        if self.tone_focused(w) {
+        if self.tone_focused(w) && !self.menu_open {
             let mut keys = vec![("← →", "Change tone")];
             if layout.results > 0 {
                 keys.push(("Enter", "Themes"));

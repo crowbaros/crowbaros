@@ -43,6 +43,17 @@ fn says(ui: &mut Switcher, text: &str) -> bool {
     assert_window_tree(&mut ui.window).find(Role::Status, text).is_some()
 }
 
+fn desktop_changed(ui: &mut Switcher) {
+    ui.published(3);
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(&super::nullkeel_light(), None);
+        });
+        cx.refresh_windows();
+    });
+    ui.window.run_until_parked();
+}
+
 #[gpui::test]
 fn every_filter_lists_exactly_the_themes_it_names_in_the_order_of_the_whole_list(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
@@ -207,14 +218,7 @@ fn the_filter_and_the_search_stay_when_the_desktop_changes(cx: &mut TestAppConte
     ui.keys("ctrl-2 ctrl-t");
     ui.keys("right");
     assert!(focused(&mut ui).name.contains("nord"));
-    ui.published(3);
-    ui.window.update(|_, cx| {
-        ui.model.update(cx, |m, _| {
-            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(&super::nullkeel_light(), None);
-        });
-        cx.refresh_windows();
-    });
-    ui.window.run_until_parked();
+    desktop_changed(&mut ui);
     assert!(says(&mut ui, "The desktop changed. Review the current choice."));
     assert_eq!(tone(&mut ui), "Dark");
     assert!(
@@ -714,4 +718,80 @@ fn filtering_leaves_the_first_tile_where_it_was(cx: &mut TestAppContext) {
             assert_eq!(first(&mut ui), whole, "{keys} at {width}");
         }
     }
+}
+
+#[gpui::test]
+fn a_filter_chosen_while_a_preview_loads_keeps_that_theme_chosen(cx: &mut TestAppContext) {
+    for (width, height) in [(1024., 768.), (320., 200.)] {
+        for filter in ["ctrl-t", "ctrl-2", "ctrl-3"] {
+            let mut ui = Switcher::open(false, cx);
+            resize(&mut ui, width, height);
+            ui.keys(&format!("end {filter}"));
+            ui.observe(1);
+            assert!(focused(&mut ui).name.starts_with("Theme: Nord"), "{width} {filter}");
+            ui.keys("enter");
+            let trials = ui.trials();
+            assert_eq!(trials.len(), 2, "{width} {filter}");
+            assert_eq!(
+                (&trials[1]["id"], &trials[1]["action"]),
+                (&"nord".into(), &"apply".into())
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn choosing_a_filter_or_searching_puts_an_old_notice_away(cx: &mut TestAppContext) {
+    let notice = "The desktop changed. Review the current choice.";
+    for (keys, status) in [
+        ("ctrl-t", "Dark · 1/2"),
+        ("ctrl-2", "Favorites · 1/1"),
+        ("n o r d", "1/1"),
+    ] {
+        let mut ui = Switcher::open(false, cx);
+        resize(&mut ui, 320., 200.);
+        desktop_changed(&mut ui);
+        assert!(says(&mut ui, notice), "{keys}");
+        ui.keys(keys);
+        assert!(!says(&mut ui, notice), "{keys}");
+        assert!(says(&mut ui, status), "{keys}");
+    }
+}
+
+#[gpui::test]
+fn the_footer_teaches_the_tone_keys_only_outside_the_menu(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let teaches = |ui: &mut Switcher| {
+        assert_window_tree(&mut ui.window)
+            .controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.contains("Change tone"))
+    };
+    resize(&mut ui, 1024., 768.);
+    ui.click(Role::RadioButton, "Dark");
+    let handle = focus_tone(&mut ui, Some(Appearance::Dark));
+    assert!(handle && teaches(&mut ui));
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.update(cx, |this, cx| {
+            this.menu_open = true;
+            cx.notify();
+        });
+    });
+    ui.window.run_until_parked();
+    assert!(!teaches(&mut ui));
+}
+
+fn focus_tone(ui: &mut Switcher, tone: Option<Appearance>) -> bool {
+    let focused = ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.update(cx, |this, cx| {
+            let handle = this.controls.handle(SwitcherControl::Tone(tone), cx);
+            w.focus(&handle, cx);
+            cx.notify();
+            this.tone_focused(w)
+        })
+    });
+    ui.window.run_until_parked();
+    focused
 }

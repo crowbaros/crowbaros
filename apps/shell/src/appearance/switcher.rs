@@ -175,6 +175,7 @@ impl ThemeSwitcher {
     }
 
     fn show_scope(&mut self, cx: &mut Context<Self>) {
+        self.browser.message = None;
         self.browser.narrow();
         let search = format!("Search {}", self.browser.scope());
         self.input.update(cx, |input, cx| input.set_placeholder(search, cx));
@@ -302,6 +303,7 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
                 let subscription = cx.subscribe(&input, |this: &mut ThemeSwitcher, input, event, cx| {
                     if event == &TextInputEvent::Changed {
                         this.browser.query = input.read(cx).text().into();
+                        this.browser.message = None;
                         this.browser.narrow();
                         cx.notify();
                     }
