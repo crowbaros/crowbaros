@@ -205,11 +205,22 @@ impl Updates {
         if let Err(error) = self.follow_updates(cx) {
             self.say(error.message);
         }
+        if self.has_found_more_since_the_result() {
+            self.leave_the_result(cx);
+        }
         if self.ready.is_old() && matches!(self.view(), View::List) {
             self.look_for_updates(cx);
         }
         self.read_snapshots(cx);
         cx.notify();
+    }
+
+    fn has_found_more_since_the_result(&self) -> bool {
+        let Some((job, result)) = self.report.job.as_ref().zip(self.report.result()) else {
+            return false;
+        };
+        let restart_waits = !result.restart.is_empty() && !job.is_of_an_earlier_boot();
+        self.ready.count() > 0 && self.ready.checked_at > result.finished_at && !restart_waits
     }
 
     fn follow_updates(&mut self, cx: &mut Context<Self>) -> Result<(), ActionError> {

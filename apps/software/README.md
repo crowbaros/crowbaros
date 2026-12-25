@@ -64,7 +64,8 @@ the raw output behind **Details**. The update runs in a process of its own, so
 closing the window never stops it. While one runs, and until the person has left
 its result, Packages opens on this page. Closing the window while it shows the
 result counts as leaving it. A result that came while no window showed it is
-there at the next opening.
+there at the next opening. It gives way to the list once a later look has found
+updates, unless it still waits for a restart.
 
 The result puts first what needs the person:
 

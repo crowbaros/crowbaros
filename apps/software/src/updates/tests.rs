@@ -222,6 +222,38 @@ fn what_is_ready_is_listed_apps_first_under_one_button(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn updates_found_after_a_result_are_listed_unless_it_waits_for_a_restart(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let finished_at = result(UpdateOutcome::Updated).finished_at;
+    for (checked_at, restart, of_another_boot, listed) in [
+        (finished_at - 1, None, false, false),
+        (finished_at + 1, None, false, true),
+        (finished_at + 1, Some(RestartReason::Kernel), false, false),
+        (finished_at + 1, Some(RestartReason::Kernel), true, true),
+    ] {
+        let mut done = result(UpdateOutcome::Updated);
+        done.restart = restart.into_iter().collect();
+        let mut last = job(Some(done));
+        if of_another_boot {
+            last.boot = "before".into();
+        }
+        let ready = ReadyUpdates { checked_at, ..ready() };
+        let mut page = Screen::open(cx);
+        let write = |file: &str, bytes: Vec<u8>| std::fs::write(page.folder.path().join(file), bytes).unwrap();
+        write("update.json", serde_json::to_vec(&last).unwrap());
+        write("ready.json", serde_json::to_vec(&ready).unwrap());
+        page.set(|app, cx| {
+            app.open(cx);
+            assert_eq!(app.said, None);
+        });
+        let tree = assert_window_tree(page.win);
+        let heading = if listed { "Updates" } else { "Nothing was updated" };
+        tree.assert_visible(Role::Heading, heading);
+        assert_eq!(tree.find(Role::Button, "Update everything").is_some(), listed);
+    }
+}
+
+#[gpui::test]
 fn a_snapshot_is_promised_only_when_the_system_is_updated(cx: &mut TestAppContext) {
     let mut page = Screen::open(cx);
     page.set(|app, _| app.ready = ready());
