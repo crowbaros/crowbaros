@@ -25,6 +25,7 @@
 //!   name is checked.
 //! - [`unlock`]: the request the shell writes on the unlock helper's socket
 //!   and the reply the helper writes back.
+//! - [`utc`]: a moment as its date and time of day in UTC.
 //!
 //! The desktop's wire contracts (Lever's protocol, the launcher's requests,
 //! the notification link, and the action catalog) are `crowbar-protocol`,
@@ -55,5 +56,6 @@ pub mod settings_bridge;
 pub mod shell_control;
 pub mod time_zone;
 pub mod unlock;
+pub mod utc;
 
 pub use peer::{PeerCred, current_euid, peer_cred, peer_uid};

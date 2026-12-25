@@ -26,6 +26,7 @@ pub mod gsettings;
 pub mod idle_art;
 pub mod input;
 pub mod iwd;
+pub mod job;
 pub mod meminfo;
 pub mod network;
 pub mod open_with;

@@ -31,10 +31,10 @@ const ARCH: &str = std::env::consts::ARCH;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("cb-va-actions-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
@@ -49,7 +49,7 @@ impl Drop for TempDir {
     }
 }
 
-fn tarball(bin_name: &str, script: &[u8]) -> Vec<u8> {
+pub(super) fn tarball(bin_name: &str, script: &[u8]) -> Vec<u8> {
     let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     let mut header = tar::Header::new_gnu();
     header.set_size(script.len() as u64);
@@ -67,14 +67,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", h.finalize())
 }
 
-struct StandIn {
+pub(super) struct StandIn {
     port: u16,
-    routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    pub(super) routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     downloads: Arc<AtomicU32>,
 }
 
 impl StandIn {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let routes: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
@@ -119,11 +119,11 @@ impl StandIn {
         }
     }
 
-    fn base(&self) -> String {
+    pub(super) fn base(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    fn publish_github(&self, repo: &str, tag: &str, asset: &str, payload: Vec<u8>) {
+    pub(super) fn publish_github(&self, repo: &str, tag: &str, asset: &str, payload: Vec<u8>) {
         let digest = sha256_hex(&payload);
         let dl_path = format!("/download/{tag}/{asset}");
         let release_json = json!({

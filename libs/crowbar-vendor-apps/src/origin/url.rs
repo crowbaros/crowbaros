@@ -38,6 +38,7 @@ pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
                 name,
                 key: None,
                 digest: None,
+                size: None,
             })
             .collect(),
         tag: version,

@@ -36,8 +36,8 @@ publication. Theme packages supply no vendor recipe or program to run.
 | `launcher.rs`, `desktop_entry.rs` | The app's launcher entry and icons |
 | `leftovers.rs` | What an app leaves of its own once removed: the processes still running from its folder or from what it keeps, and the size of what it keeps |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
-| `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, whether Void carries a name, and which Void packages are installed, so that only the missing ones raise an ask |
-| `install/` | Install, list, show, save, update, check, and remove, built from the rest |
+| `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
+| `install/` | Install, list, show, save, update, check, and remove, built from the rest, and `planned.rs`, the updates of an update of everything |
 
 ## Who calls it
 
@@ -53,6 +53,17 @@ publication. Theme packages supply no vendor recipe or program to run.
 - Base's [vendor-app update check](../../base/README.md#vendor-app-updates)
   runs the `crowbar` command's `vendor-apps check`, and does not link this
   crate.
+
+`VendorAppsPort::plan_updates` is for an [update of everything](../crowbar-actions/README.md#updating-everything),
+which asks once for all apps. It looks up every installed app, four at a time as
+`check` does, and checks that
+its newer release can go in place, and gives each one's missing Void packages
+to the caller instead of sending an ask of its own. The caller has those
+installed, then has each release fetched to `apps/.download-<name>`, checked
+against its published checksum, and put in place, where it is checked again. A
+download the caller gives up ends at once, even while the vendor says nothing.
+An app whose recipe has a `[[root.install]]` command is not planned: its
+command needs an ask that shows it.
 
 The crate is a library alone: it has no program of its own.
 

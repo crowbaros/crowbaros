@@ -44,6 +44,12 @@ pub fn peer_login_uid(socket: &impl AsRawFd, pid: u32) -> io::Result<Option<u32>
     }
 }
 
+/// The login user ID of this process, or None when no login started it, as
+/// on the desktop.
+pub fn own_login_uid() -> Option<u32> {
+    login_uid_from(&std::fs::read("/proc/self/loginuid").ok()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +74,6 @@ mod tests {
             .ok()
             .and_then(|content| login_uid_from(&content));
         assert_eq!(peer_login_uid(&ours, pid).unwrap(), own);
+        assert_eq!(own_login_uid(), own);
     }
 }

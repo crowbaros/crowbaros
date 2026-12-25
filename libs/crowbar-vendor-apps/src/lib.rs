@@ -34,10 +34,11 @@ mod version;
 mod void;
 
 use crowbar_actions::error::ActionError;
+use crowbar_actions::job::OnProgress;
 use crowbar_actions::root_helper;
 use crowbar_actions::vendor_apps::{
-    VendorAppCheckResult, VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult,
-    VendorAppSaveArgs, VendorAppSaveResult, VendorAppUpdateResult, VendorAppsPort,
+    PlannedUpdates, VendorAppCheckResult, VendorAppDetails, VendorAppInstallResult, VendorAppList,
+    VendorAppRemoveResult, VendorAppSaveArgs, VendorAppSaveResult, VendorAppUpdateResult, VendorAppsPort,
 };
 use crowbar_ipc::root_helper::OutputStream;
 use output::Output;
@@ -89,6 +90,10 @@ impl VendorAppsPort for Engine {
 
     fn check(&self, names: &[String]) -> Result<VendorAppCheckResult, ActionError> {
         check(names)
+    }
+
+    fn plan_updates(&self, on: OnProgress<'_>) -> Result<Box<dyn PlannedUpdates + '_>, ActionError> {
+        Ok(Box::new(install::plan_updates(install::Context::from_env()?, on)?))
     }
 }
 

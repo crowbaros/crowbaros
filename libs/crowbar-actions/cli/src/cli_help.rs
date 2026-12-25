@@ -402,6 +402,18 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar software remove <pkg>... [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::SoftwareCheck => format!(
+            "Usage: crowbar software check [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareUpdateEverything => format!(
+            "Usage: crowbar software update-everything [--without-snapshot] [--background] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareProgress => format!(
+            "Usage: crowbar software progress [--wait <seconds>] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::SoftwareUpdate => format!(
             "Usage: crowbar software update [--json] [--input <json|->]\n\n{}\n",
             desc.description

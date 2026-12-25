@@ -25,6 +25,7 @@ mod tests {
             key: None,
             url: "https://example.org/codex.tar.gz".into(),
             digest: digest.map(String::from),
+            size: None,
         }
     }
 

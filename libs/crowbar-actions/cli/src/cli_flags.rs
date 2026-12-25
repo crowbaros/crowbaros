@@ -227,10 +227,13 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             Ok(json!({ "names": flags }))
         }
         ActionId::VendorAppsSave => parse_vendor_apps_save_flags(flags),
-        ActionId::SoftwareUpdate => {
+        ActionId::SoftwareUpdateEverything => parse_update_everything_flags(flags),
+        ActionId::SoftwareProgress => parse_software_progress_flags(flags),
+        ActionId::SoftwareUpdate | ActionId::SoftwareCheck => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
-                    "Unexpected argument '{unexpected}' for software update."
+                    "Unexpected argument '{unexpected}' for software {}.",
+                    id.act()
                 )));
             }
             Ok(json!({}))
@@ -1332,6 +1335,42 @@ fn placement_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError>
         map.insert(key.into(), parsed);
     }
     Ok(Value::Object(map))
+}
+
+fn parse_update_everything_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut args = serde_json::Map::new();
+    for flag in flags {
+        let name = match flag.as_str() {
+            "--without-snapshot" => "without_snapshot",
+            "--background" => "background",
+            other => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unexpected argument '{other}' for software update-everything."
+                )));
+            }
+        };
+        args.insert(name.to_string(), json!(true));
+    }
+    Ok(Value::Object(args))
+}
+
+fn parse_software_progress_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let words: Vec<&str> = match flags {
+        [one] => split_flag(one)
+            .1
+            .map_or(vec![one.as_str()], |value| vec![split_flag(one).0, value]),
+        more => more.iter().map(String::as_str).collect(),
+    };
+    match words.as_slice() {
+        [] => Ok(json!({})),
+        ["--wait", seconds] => seconds
+            .parse::<u64>()
+            .map(|seconds| json!({ "wait": seconds }))
+            .map_err(|_| ActionError::invalid_input("--wait takes a number of seconds.")),
+        _ => Err(ActionError::invalid_input(
+            "Usage: crowbar software progress [--wait <seconds>]",
+        )),
+    }
 }
 
 fn parse_software_search_flags(flags: &[String]) -> Result<Value, ActionError> {

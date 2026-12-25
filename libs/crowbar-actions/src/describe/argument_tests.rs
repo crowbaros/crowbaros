@@ -22,6 +22,7 @@ use crate::packs::{FontsAddArgs, FontsRemoveArgs, PackArgs, PacksListArgs};
 use crate::power::{PowerActArgs, PowerGetArgs, PowerSetArgs};
 use crate::services::{ServiceNameArgs, ServicesListArgs};
 use crate::snapshots::{SnapshotLabelArgs, SnapshotsListArgs};
+use crate::software::updates::{SoftwareCheckArgs, SoftwareProgressArgs, SoftwareUpdateEverythingArgs};
 use crate::software::{
     SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
@@ -137,6 +138,9 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::SoftwareInstall => args_type::<SoftwareInstallArgs>(),
         ActionId::SoftwareRemove => args_type::<SoftwareRemoveArgs>(),
         ActionId::SoftwareUpdate => args_type::<SoftwareUpdateArgs>(),
+        ActionId::SoftwareCheck => args_type::<SoftwareCheckArgs>(),
+        ActionId::SoftwareUpdateEverything => args_type::<SoftwareUpdateEverythingArgs>(),
+        ActionId::SoftwareProgress => args_type::<SoftwareProgressArgs>(),
         ActionId::WindowsList => args_type::<WindowsListArgs>(),
         ActionId::WorkspacesShow => args_type::<WorkspacesShowArgs>(),
         ActionId::WindowsMove => args_type::<WindowsMoveArgs>(),

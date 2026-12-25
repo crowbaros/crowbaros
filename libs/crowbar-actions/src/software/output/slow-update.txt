@@ -1,0 +1,89 @@
+[*] Updating repository `https://repo.example.org/x86_64-repodata' ...
+x86_64-repodata: [1365B 100%] 1371KB/s ETA: 00m00s
+x86_64-repodata: 1365B [avg rate: 1371KB/s]
+4 packages will be downloaded:
+
+  app-1.1_1 
+  linux6.19-6.19.1_1 
+  linux-6.19_1 
+  linux6.18-6.18.10_1 
+1 package will be installed:
+
+  linux6.19-6.19.1_1 
+3 packages will be updated:
+
+  app (1.0_1 -> 1.1_1) 
+  linux (6.18_1 -> 6.19_1) 
+  linux6.18 (6.18.9_1 -> 6.18.10_1) 
+
+Size to download:               14MB
+Size required on disk:          14MB
+Space available on disk:      1519GB
+
+
+[*] Downloading packages
+app-1.1_1.x86_64.xbps.sig2: [256B 100%] 6089B/s ETA: 00m00s
+app-1.1_1.x86_64.xbps.sig2: 256B [avg rate: 6089B/s]
+app-1.1_1.x86_64.xbps: [2932KB 0%] 10MB/s ETA: 00m00s
+app-1.1_1.x86_64.xbps: [2932KB 33%] 962KB/s ETA: 00m01s
+app-1.1_1.x86_64.xbps: [2932KB 66%] 963KB/s ETA: 00m00s
+app-1.1_1.x86_64.xbps: [2932KB 100%] 953KB/s ETA: 00m00s
+app-1.1_1.x86_64.xbps: 2932KB [avg rate: 953KB/s]
+app-1.1_1: verifying RSA signature...
+linux6.19-6.19.1_1.x86_64.xbps.sig2: [256B 100%] -- stalled -- ETA: 00m00s
+linux6.19-6.19.1_1.x86_64.xbps.sig2: 256B [avg rate: -- stalled --]
+linux6.19-6.19.1_1.x86_64.xbps: [5863KB 0%] 18MB/s ETA: 00m00s
+linux6.19-6.19.1_1.x86_64.xbps: [5863KB 11%] 924KB/s ETA: 00m07s
+linux6.19-6.19.1_1.x86_64.xbps: [5863KB 28%] 949KB/s ETA: 00m05s
+linux6.19-6.19.1_1.x86_64.xbps: [5863KB 45%] 955KB/s ETA: 00m03s
+linux6.19-6.19.1_1.x86_64.xbps: [5863KB 61%] 958KB/s ETA: 00m02s
+linux6.19-6.19.1_1.x86_64.xbps: [5863KB 78%] 960KB/s ETA: 00m01s
+linux6.19-6.19.1_1.x86_64.xbps: [5863KB 94%] 972KB/s ETA: 00m00s
+linux6.19-6.19.1_1.x86_64.xbps: 5863KB [avg rate: 1029KB/s]
+linux6.19-6.19.1_1: verifying RSA signature...
+linux-6.19_1.x86_64.xbps.sig2: [256B 100%] 6315B/s ETA: 00m00s
+linux-6.19_1.x86_64.xbps.sig2: 256B [avg rate: 6315B/s]
+linux-6.19_1.x86_64.xbps: [585B 100%] 16KB/s ETA: 00m00s
+linux-6.19_1.x86_64.xbps: 585B [avg rate: 16KB/s]
+linux-6.19_1: verifying RSA signature...
+linux6.18-6.18.10_1.x86_64.xbps.sig2: [256B 100%] 6277B/s ETA: 00m00s
+linux6.18-6.18.10_1.x86_64.xbps.sig2: 256B [avg rate: 6277B/s]
+linux6.18-6.18.10_1.x86_64.xbps: [5863KB 0%] 23MB/s ETA: 00m00s
+linux6.18-6.18.10_1.x86_64.xbps: [5863KB 3%] 957KB/s ETA: 00m28s
+linux6.18-6.18.10_1.x86_64.xbps: [5863KB 19%] 958KB/s ETA: 00m08s
+linux6.18-6.18.10_1.x86_64.xbps: [5863KB 36%] 963KB/s ETA: 00m05s
+linux6.18-6.18.10_1.x86_64.xbps: [5863KB 53%] 963KB/s ETA: 00m03s
+linux6.18-6.18.10_1.x86_64.xbps: [5863KB 70%] 963KB/s ETA: 00m02s
+linux6.18-6.18.10_1.x86_64.xbps: [5863KB 86%] 963KB/s ETA: 00m00s
+linux6.18-6.18.10_1.x86_64.xbps: 5863KB [avg rate: 1112KB/s]
+linux6.18-6.18.10_1: verifying RSA signature...
+
+[*] Collecting package files
+app-1.1_1: collecting files...
+app-1.0_1: collecting files...
+linux6.19-6.19.1_1: collecting files...
+linux-6.19_1: collecting files...
+linux-6.18_1: collecting files...
+linux6.18-6.18.10_1: collecting files...
+linux6.18-6.18.9_1: collecting files...
+
+[*] Unpacking packages
+app-1.0_1: updating to 1.1_1 ...
+app-1.1_1: unpacking ...
+linux6.19-6.19.1_1: unpacking ...
+linux-6.18_1: updating to 6.19_1 ...
+linux-6.19_1: unpacking ...
+linux6.18-6.18.9_1: updating to 6.18.10_1 ...
+linux6.18-6.18.10_1: unpacking ...
+
+[*] Configuring unpacked packages
+app-1.1_1: configuring ...
+app-1.1_1: updated successfully.
+linux6.19-6.19.1_1: configuring ...
+linux6.19-6.19.1_1: installed successfully.
+linux-6.19_1: configuring ...
+linux-6.19_1: updated successfully.
+linux6.18-6.18.10_1: configuring ...
+linux6.18-6.18.10_1: updated successfully.
+
+4 downloaded, 1 installed, 3 updated, 4 configured, 0 removed, 0 on hold.

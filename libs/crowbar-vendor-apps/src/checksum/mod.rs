@@ -77,6 +77,7 @@ mod tests {
             key: Some("linux_amd64.json".into()),
             url: "https://example.org/cli_linux_x64.tar.gz".into(),
             digest: digest.map(String::from),
+            size: None,
         }
     }
 

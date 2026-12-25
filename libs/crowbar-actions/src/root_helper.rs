@@ -10,8 +10,8 @@
 use crate::error::{ActionError, ErrorKind};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    BeginError, Exchange, MAX_REPLY_FRAME, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest,
-    password_frame, resolve_socket_path,
+    BeginError, Exchange, MAX_REPLY_FRAME, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest, UpdateAnswer,
+    UpdateRequest, password_frame, resolve_socket_path,
 };
 use crowbar_ipc::secret::Secret;
 use serde_json::Value;
@@ -196,7 +196,7 @@ pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionErr
             .next_reply_before(deadline)
             .map_err(|e| map_frame_error(e, "reply"))?
         {
-            RootReply::Output { .. } | RootReply::Running => {}
+            RootReply::Output { .. } | RootReply::Running | RootReply::Step { .. } => {}
             // A query that takes a password is not one to ask in 10 seconds.
             RootReply::Password { .. } => return Err(no_terminal()),
             terminal => return Ok(terminal),
@@ -212,11 +212,23 @@ pub fn call_streaming(
     request: &RootRequest,
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<RootReply, ActionError> {
+    call_told(socket, request, output_alone(on_output))
+}
+
+fn output_alone(mut on_output: impl FnMut(OutputStream, &str)) -> impl FnMut(RootReply) {
+    move |reply| {
+        if let RootReply::Output { stream, text } = reply {
+            on_output(stream, &text);
+        }
+    }
+}
+
+fn call_told(socket: &Path, request: &RootRequest, on_reply: impl FnMut(RootReply)) -> Result<RootReply, ActionError> {
     call_streaming_with_source(
         socket,
         request,
         CALL_TIMEOUT,
-        on_output,
+        on_reply,
         PASSWORD_SOURCE.get().map(Box::as_ref),
         ROOT_UID,
     )
@@ -226,7 +238,7 @@ fn call_streaming_with_source(
     socket: &Path,
     request: &RootRequest,
     handshake_timeout: Duration,
-    on_output: impl FnMut(OutputStream, &str),
+    on_reply: impl FnMut(RootReply),
     source: Option<&dyn PasswordSource>,
     password_peer_uid: u32,
 ) -> Result<RootReply, ActionError> {
@@ -236,7 +248,7 @@ fn call_streaming_with_source(
         Some(prompt) => prompt,
         None => &mut fallback,
     };
-    call_streaming_with(socket, request, handshake_timeout, on_output, prompt, password_peer_uid)
+    call_streaming_with(socket, request, handshake_timeout, on_reply, prompt, password_peer_uid)
 }
 
 /// The root helper runs as root: the only peer a password goes to.
@@ -249,7 +261,14 @@ fn call_streaming_with_handshake_timeout(
     handshake_timeout: Duration,
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<RootReply, ActionError> {
-    call_streaming_with_source(socket, request, handshake_timeout, on_output, None, ROOT_UID)
+    call_streaming_with_source(
+        socket,
+        request,
+        handshake_timeout,
+        output_alone(on_output),
+        None,
+        ROOT_UID,
+    )
 }
 
 /// How long the caller has to send the password once it has it.
@@ -259,7 +278,7 @@ fn call_streaming_with(
     socket: &Path,
     request: &RootRequest,
     handshake_timeout: Duration,
-    mut on_output: impl FnMut(OutputStream, &str),
+    mut on_reply: impl FnMut(RootReply),
     prompt: &mut dyn PasswordPrompt,
     password_peer_uid: u32,
 ) -> Result<RootReply, ActionError> {
@@ -284,12 +303,11 @@ fn call_streaming_with(
             }
         }
         let reply = exchange.next_reply().map_err(|e| map_frame_error(e, "reply"))?;
-        let RootReply::Password { act, account, wrong } = reply else {
+        let RootReply::Password { act, account, wrong } = &reply else {
             // Restore the terminal once the helper moves past password prompts.
             prompt.done();
             match reply {
-                RootReply::Output { stream, text } => on_output(stream, &text),
-                RootReply::Running => {}
+                RootReply::Output { .. } | RootReply::Running | RootReply::Step { .. } => on_reply(reply),
                 terminal => return Ok(terminal),
             }
             continue;
@@ -302,7 +320,8 @@ fn call_streaming_with(
                 "The root helper's socket is served by user ID {peer}, not root, so no password was asked for or sent. Nothing ran."
             )));
         }
-        let password = match prompt.ask(&act, &account, wrong, exchange.as_fd()) {
+        on_reply(reply.clone());
+        let password = match prompt.ask(act, account, *wrong, exchange.as_fd()) {
             PasswordAnswer::Password(password) => password,
             PasswordAnswer::Cancelled => {
                 prompt.done();
@@ -334,16 +353,20 @@ fn call_streaming_with(
 /// with no ask, within the 10 s of [`call`], forwarding `CROWBAR_THREAD_ID`
 /// when set and non-empty.
 pub fn run_query(socket: &Path, act: RootAct) -> Result<Value, ActionError> {
+    query_answer(socket, act)?
+}
+
+pub(crate) type Answered<T> = Result<Result<T, ActionError>, ActionError>;
+
+pub(crate) fn query_answer(socket: &Path, act: RootAct) -> Answered<Value> {
     let req = RootRequest::Act {
         act,
         thread_id: thread_id_from_env(),
     };
     match call(socket, &req)? {
-        RootReply::Ok { result } => Ok(result),
-        RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
-        RootReply::Status { .. } | RootReply::Output { .. } | RootReply::Running | RootReply::Password { .. } => {
-            Err(ActionError::internal("Unexpected reply from the root helper."))
-        }
+        RootReply::Ok { result } => Ok(Ok(result)),
+        RootReply::Error { code, message } => Ok(Err(ActionError::new(map_error_code(code), message))),
+        _ => Err(ActionError::internal("Unexpected reply from the root helper.")),
     }
 }
 
@@ -386,9 +409,24 @@ pub fn run_acts_streaming_with_thread(
     match call_streaming(socket, &req, on_output)? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
-        RootReply::Status { .. } | RootReply::Output { .. } | RootReply::Running | RootReply::Password { .. } => {
-            Err(ActionError::internal("Unexpected reply from the root helper."))
-        }
+        _ => Err(ActionError::internal("Unexpected reply from the root helper.")),
+    }
+}
+
+pub(crate) fn run_update(
+    socket: &Path,
+    request: &UpdateRequest,
+    on_reply: impl FnMut(RootReply),
+) -> Result<UpdateAnswer, ActionError> {
+    let request = RootRequest::Act {
+        act: RootAct::software_update_everything(request),
+        thread_id: thread_id_from_env(),
+    };
+    match call_told(socket, &request, on_reply)? {
+        RootReply::Ok { result } => serde_json::from_value(result)
+            .map_err(|e| ActionError::corrupt_state(format!("Unreadable update result from root helper: {e}"))),
+        RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
+        _ => Err(ActionError::internal("Unexpected reply from the root helper.")),
     }
 }
 
@@ -515,7 +553,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_, _| {},
+            |_| {},
             &mut FnPrompt(ask),
             own_uid(),
         )
@@ -549,7 +587,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_, _| {},
+            |_| {},
             &mut FnPrompt(ask),
             own_uid(),
         )
@@ -583,7 +621,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_, _| {},
+            |_| {},
             &mut FnPrompt(ask),
             ROOT_UID,
         )
@@ -603,7 +641,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_, _| {},
+            |_| {},
             &mut FnPrompt(|_: &str, _: &str, _: bool| PasswordAnswer::Cancelled),
             own_uid(),
         )
@@ -614,8 +652,8 @@ mod tests {
 
         let _ = std::fs::remove_file(&sock);
         let helper = password_taking_helper(UnixListener::bind(&sock).unwrap(), b"test-only-pw");
-        let err = call_streaming_with_source(&sock, &install_request(), CALL_TIMEOUT, |_, _| {}, None, own_uid())
-            .unwrap_err();
+        let err =
+            call_streaming_with_source(&sock, &install_request(), CALL_TIMEOUT, |_| {}, None, own_uid()).unwrap_err();
         assert!(helper.join().unwrap().is_empty(), "the helper heard no password");
         let _ = std::fs::remove_file(&sock);
         assert_eq!(err.kind, ErrorKind::Unavailable);
@@ -644,7 +682,7 @@ mod tests {
             &sock,
             &install_request(),
             CALL_TIMEOUT,
-            |_, _| {},
+            |_| {},
             Some(&source),
             own_uid(),
         )

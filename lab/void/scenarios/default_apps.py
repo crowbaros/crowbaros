@@ -66,10 +66,10 @@ ln -s {repo}/nonfree.conf /etc/xbps.d/10-repository-nonfree.conf""")
             session.key('ret')
             time.sleep(0.8)
 
-        def transaction(name, before, after, payload):
+        def transaction(name, before, after, payload, act=None):
             session.capture('packages-' + name + '-preview')
             asks = session.count('root helper connected')
-            audit = f'op=act:software.{name} outcome=ok'
+            audit = f'op=act:software.{act or name} outcome=ok'
             completed = session.count(audit, service='root-helper')
             click(632, 873)
             session.wait('Fulcrum receives the ' + name + ' request',
@@ -99,8 +99,11 @@ ln -s {repo}/nonfree.conf /etc/xbps.d/10-repository-nonfree.conf""")
         click(205, 294)  # Preview install
         transaction('install', '', first, '1')
         publish(session, repo, 2)
-        click(200, 101)  # Check updates
-        transaction('update', first, second, '2')
+        click(74, 101)  # Repositories
+        search()
+        click(1220, 248)  # Details for the sole result
+        click(205, 294)  # Preview update
+        transaction('update', first, second, '2', act='install')
         search()
         click(1210, 351)  # Remove the selected row
         transaction('remove', second, '', None)
