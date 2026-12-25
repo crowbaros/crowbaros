@@ -521,7 +521,11 @@ impl Studio {
     }
 
     fn follow_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.opening() || self.busy || self.dirty() || !self.superseded() {
+        if !self.superseded() {
+            self.followed = None;
+            return;
+        }
+        if self.opening() || self.busy || self.dirty() {
             return;
         }
         let Some((id, name)) = self

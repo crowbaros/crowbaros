@@ -489,6 +489,11 @@ fn opening_a_theme_that_changed_since_the_list_was_read_settles_on_the_latest(cx
     read(&studio, cx, |s| assert!(s.dirty() && !s.superseded()));
     keys(cx, "ctrl-s");
     says(cx, "Saved.");
+    for name in ["Dune", "Cove", "Dune"] {
+        renamed(&desk, "bay", name);
+        keys(cx, "ctrl-r");
+        read(&studio, cx, |s| assert_eq!(s.theme().unwrap().name, name));
+    }
     desk.untouched();
 }
 
