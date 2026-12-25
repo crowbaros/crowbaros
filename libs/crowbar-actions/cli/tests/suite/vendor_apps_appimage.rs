@@ -350,7 +350,10 @@ fn removing_the_app_takes_the_appimage_its_entry_and_icons_and_keeps_its_data() 
     let out = person.ok(&["vendor-apps", "remove", "t3-code"]);
     assert!(out.contains("Removed its launcher entry and icons, 3 files."), "{out}");
     assert!(
-        out.contains("To delete them: rm -r ~/.config/t3code-v2 ~/.t3/userdata\n"),
+        out.contains(
+            "They can hold settings, sign-in, threads and saved workflows.\n\
+             To delete them: rm -r ~/.config/t3code-v2 ~/.t3/userdata\n"
+        ),
         "{out}"
     );
     assert_eq!(person.files_in_local(), Vec::<String>::new());

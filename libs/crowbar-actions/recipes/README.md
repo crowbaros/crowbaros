@@ -91,11 +91,14 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   `~/.claude.json` or `~/.t3/userdata`, stays. Then the
   command names each process still running whose program is in the app's
   folder or in a path `remove.keeps` lists, with `kill` and the process ids
-  to stop them, and each of those paths with its size, and one `rm -r` that
-  deletes them. It stops and deletes none of them itself, and `--json` gives
-  them as `still_running` and `kept`. A folder `remove.work` lists stays too.
-  Where it holds anything, the command says that the person's own work can be
-  in it, and gives no command to delete it. `--json` gives it as `work`.
+  to stop them, and each of those paths with its size, what they can hold,
+  from `remove.holds`, and one `rm -r` that deletes them. Where such a path is
+  itself a link, what it points at is not the app's, and nothing that runs from
+  there is named. It stops and deletes none of them itself, and `--json` gives
+  them as `still_running`, `kept` and `holds`. A folder `remove.work` lists
+  stays too. Where it holds anything, the command says that the person's own
+  work can be in it, and gives no command to delete it. `--json` gives it as
+  `work`.
   So do the files an app writes for itself as it runs. T3 Code, when it
   first starts, registers itself for its `t3code:` links: it writes
   `~/.local/share/applications/com.t3tools.T3Code.desktop`, an entry with
@@ -272,7 +275,7 @@ Every key:
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
 | `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the release supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. For a `.deb` that keeps its entry elsewhere, and always for a tarball, its path in the app's folder: `usr/share/spotify/spotify.desktop`. `desktop.icons`: for a tarball, or a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. `desktop.app_id`: the Wayland application ID of the app's windows, written as the entry's `StartupWMClass`, for an app whose own entry does not name it, at most 255 characters. |
 | `[start]` | no, and only for a `.deb` with `[desktop]` | A program Base ships in `/usr/local/lib/crowbaros/start` that starts the app. `start.with`: its name there. The app's folder gets a script, `crowbar-start`, which gives that program the path of the one `version` names, then the arguments. On a Base without it, the script starts the app's own program, and refuses the actions below and any start by a thread, whose windows would open in the person's app. The link and the launcher entry both run the script. `[[start.actions]]`: actions to add to the launcher entry, each with an `id`, the `name` the launcher shows and the one `argument` it passes, such as `--sign-in`. |
-| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.work`: where the person's own work can be, written the same way. See [below](#the-persons-own-work). `remove.holds`: one line of up to 120 characters that says what is in them, such as `settings and sign-in`. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
+| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. `remove.work`: where the person's own work can be, written the same way. See [below](#the-persons-own-work). `remove.holds`: one line of up to 120 characters that says what is in them, such as `settings and sign-in`. Removing the app says it before how to delete them. It is only for a recipe with `keeps`, and a shipped recipe with `keeps` has it. |
 | `[root]` | no | Void packages the app needs and, in a shipped recipe, commands to run as root. See [below](#optional-root-section-behind-one-ask). |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
@@ -322,10 +325,10 @@ Removing the app then says that the work stays. A recipe where a path of
 
 | Recipe | `remove.work` | What is there |
 | --- | --- | --- |
-| `antigravity-cli` | `~/.gemini/antigravity-cli/scratch` | What older versions made when started outside a folder the person trusts |
+| `antigravity-cli` | `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-cli/scratch` | The plans, notes and pictures made in each conversation, and what older versions made when started outside a folder the person trusts |
 | `claude-code` | `~/.claude/worktrees` | Git worktrees, when the home is itself a repository |
 | `codex` | `~/.codex/worktrees`, `~/.codex/generated_images` | Git worktrees from `codex --worktree`, and images Codex drew |
-| `cursor` | `~/.cursor/worktrees` | Git worktrees of its agents |
+| `cursor` | `~/.cursor/worktrees`, `~/.cursor/projects` | Git worktrees of its agents, and the canvases they made, in a folder for each workspace beside records of its chats |
 | `t3-code` | `~/.t3/worktrees`, `~/.t3/scratch`, `~/.t3/projects` | Git worktrees, the folders of threads with no project, and projects made in the app |
 
 An app may have a new folder in its next version, so list what is known to be
@@ -334,7 +337,8 @@ is said of it.
 
 Some of what a person wrote cannot be parted from the app's own files: text an
 editor holds that was never saved to a file, or instructions and skills written
-for an agent. Say in `remove.holds` that it is there.
+for an agent. Say in `remove.holds` that it is there: removing the app shows
+that line before it says how to delete the paths.
 
 ### The vendor's install step
 

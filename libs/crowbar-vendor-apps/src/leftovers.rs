@@ -71,6 +71,14 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
+/// `path` with every link above it resolved, and none in its own place.
+pub(crate) fn resolved_above(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(above), Some(name)) => resolved(above).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Text as it may be shown at a terminal: each control character is `?`.
 pub(crate) fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()

@@ -48,12 +48,11 @@ keeps = [
     ".cursor/extensions",
     ".cursor/plugins",
     ".cursor/plans",
-    ".cursor/projects",
     ".cursor/ai-tracking",
     ".cursor/sandbox-policies",
 ]
-work = [".cursor/worktrees"]
-holds = "settings, extensions, sign-in, past chats, and text you had not saved to a file"
+work = [".cursor/worktrees", ".cursor/projects"]
+holds = "settings, extensions, sign-in, past chats, plans, skills and rules, and text you had not saved to a file"
 
 [signature]
 pgp = "dists/stable/InRelease"

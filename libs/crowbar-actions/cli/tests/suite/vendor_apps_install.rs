@@ -1005,6 +1005,10 @@ fn the_result_of_removing_codex_names_what_still_runs_and_what_it_keeps() {
         result["kept"],
         serde_json::json!([{ "path": ".codex/packages", "bytes": bytes }])
     );
+    assert_eq!(
+        result["holds"],
+        "settings, sign-in, past sessions, and the skills and instructions you wrote for it"
+    );
     assert_eq!(result["work"], serde_json::json!([]));
 }
 
@@ -1020,7 +1024,33 @@ fn a_program_run_from_a_worktree_is_not_the_app_s_to_stop_nor_the_worktree_to_de
     let result: serde_json::Value = serde_json::from_str(&printed).unwrap();
     assert_eq!(result["still_running"], serde_json::json!([]));
     assert_eq!(result["kept"], serde_json::json!([]));
+    assert_eq!(result["holds"], serde_json::Value::Null);
     assert_eq!(result["work"], serde_json::json!([".codex/worktrees"]));
+    assert!(Path::new(&format!("/proc/{}", server.pid)).exists());
+}
+
+#[test]
+fn a_program_in_the_person_s_folder_that_a_kept_path_links_to_is_not_the_app_s_to_stop() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let server = Daemon::start_in(&person, "dotfiles/skills");
+    std::fs::create_dir_all(person.home().join(".codex")).unwrap();
+    std::os::unix::fs::symlink(
+        person.home().join("dotfiles/skills"),
+        person.home().join(".codex/skills"),
+    )
+    .unwrap();
+    person.stand_in.publish("0.2.0", None, None);
+    let checked: serde_json::Value =
+        serde_json::from_str(&person.ok(&["vendor-apps", "check", "codex", "--json"])).unwrap();
+    assert_eq!(checked["results"][0]["status"], "available", "{checked}");
+    assert_eq!(checked["results"][0].get("running"), None, "{checked}");
+    let printed = person.ok(&["vendor-apps", "remove", "codex", "--json"]);
+    let result: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(result["still_running"], serde_json::json!([]));
+    assert_eq!(result["kept"][0]["path"], ".codex/skills");
     assert!(Path::new(&format!("/proc/{}", server.pid)).exists());
 }
 

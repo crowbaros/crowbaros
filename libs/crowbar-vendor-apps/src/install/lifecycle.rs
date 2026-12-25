@@ -497,7 +497,7 @@ pub(crate) fn remove_app(
     let real_folder = leftovers::resolved(&folder);
     cx.home.remove_app(name).map_err(ActionError::io)?;
     out.out_line(&format!("Removed {}.", cx.home.show(&folder)));
-    let (still_running, kept, work) = say_what_is_left(cx, name, &record, [folder.clone(), real_folder], out);
+    let left = say_what_is_left(cx, name, &record, [folder.clone(), real_folder], out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: folder.display().to_string(),
@@ -505,15 +505,25 @@ pub(crate) fn remove_app(
         removed_creates,
         removed_desktop_files,
         root_acts_ran,
-        still_running,
-        kept,
-        work,
+        still_running: left.still_running,
+        kept: left.kept,
+        holds: left.holds,
+        work: left.work,
     })
 }
 
+/// What removing an app left in the home and running.
+struct Left {
+    still_running: Vec<VendorAppProcess>,
+    kept: Vec<VendorAppKept>,
+    holds: Option<String>,
+    work: Vec<String>,
+}
+
 /// Where the app's own programs may run from: its folders, and each path it
-/// keeps that passes the recipe's check, as named and as it resolves. Also
-/// gives those kept paths, each once.
+/// keeps that passes the recipe's check, with the links above it resolved. A
+/// link in the path's own place is not followed: what it points at is not the
+/// app's. Also gives those kept paths, each once.
 fn own_folders<'k>(cx: &Context, app_folders: [PathBuf; 2], keeps: &'k [String]) -> (Vec<PathBuf>, Vec<&'k String>) {
     let mut named: Vec<&String> = Vec::new();
     for path in keeps {
@@ -523,16 +533,14 @@ fn own_folders<'k>(cx: &Context, app_folders: [PathBuf; 2], keeps: &'k [String])
     }
     let mut folders = app_folders.to_vec();
     for kept_path in &named {
-        let path = cx.home.root().join(kept_path);
-        folders.push(leftovers::resolved(&path));
-        folders.push(path);
+        folders.push(leftovers::resolved_above(&cx.home.root().join(kept_path)));
     }
     (folders, named)
 }
 
 /// Says which of the app's own processes still run, from its folder or
-/// from what it keeps, and what it keeps, with each one's size and how to
-/// stop or delete it. Where the person's own work can be is named apart, with
+/// from what it keeps, and what it keeps, with each one's size, what they can
+/// hold, and how to stop or delete them. Where the person's own work can be is named apart, with
 /// no such command. Nothing is stopped or deleted.
 fn say_what_is_left(
     cx: &Context,
@@ -540,7 +548,7 @@ fn say_what_is_left(
     record: &Record,
     app_folders: [PathBuf; 2],
     out: &mut Output<'_>,
-) -> (Vec<VendorAppProcess>, Vec<VendorAppKept>, Vec<String>) {
+) -> Left {
     let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
     let (folders, named) = own_folders(cx, app_folders, keeps);
     for path in keeps {
@@ -559,6 +567,8 @@ fn say_what_is_left(
             })
         })
         .collect();
+    let holds = record.removal.as_ref().and_then(|removal| removal.holds.clone());
+    let holds = holds.filter(|_| !kept.is_empty());
     let still_running = leftovers::running_from(&folders);
     if !still_running.is_empty() {
         out.out_line(&format!("{name}'s own processes still run:"));
@@ -578,6 +588,9 @@ fn say_what_is_left(
             delete.push_str(" ~/");
             delete.push_str(&leftovers::quoted(&k.path));
         }
+        if let Some(holds) = &holds {
+            out.out_line(&format!("They can hold {}.", leftovers::printable(holds)));
+        }
         out.out_line(&format!("To delete them: rm -r{delete}"));
     }
     let work: Vec<String> = record.removal.as_ref().map_or_default(|removal| {
@@ -592,5 +605,10 @@ fn say_what_is_left(
             "Your own work can be in ~/{path}. It stays, and is not the app's to delete."
         ));
     }
-    (still_running, kept, work)
+    Left {
+        still_running,
+        kept,
+        holds,
+        work,
+    }
 }

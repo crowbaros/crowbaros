@@ -216,6 +216,9 @@ pub struct VendorAppRemoveResult {
     pub still_running: Vec<VendorAppProcess>,
     /// What the app keeps of its own in the home, and left there.
     pub kept: Vec<VendorAppKept>,
+    /// What the paths in `kept` can hold, as the app's recipe says it, such
+    /// as text the person never saved to a file.
+    pub holds: Option<String>,
     /// Where the person's own work can be, of the folders left that hold
     /// anything. It is not the app's to delete.
     pub work: Vec<String>,

@@ -502,7 +502,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove a vendor app, keeping its settings. Removal may require acts as root.".to_string(),
-            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. If the app recorded root removal commands, they run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
+            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. If the app recorded root removal commands, they run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those. Tell the person what holds says before they delete kept paths. Folders in work can hold the person's own work: never delete them as the app's.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -548,6 +548,10 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                             "additionalProperties": false
                         }
                     },
+                    "holds": {
+                        "type": ["string", "null"],
+                        "description": "What the kept paths can hold, such as text never saved to a file."
+                    },
                     "work": {
                         "type": "array",
                         "description": "Folders left in the home where the person's own work can be, such as git worktrees.",
@@ -563,6 +567,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "root_acts_ran",
                     "still_running",
                     "kept",
+                    "holds",
                     "work"
                 ],
                 "additionalProperties": false

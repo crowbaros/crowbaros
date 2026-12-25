@@ -65,10 +65,13 @@ fn every_shipped_app_has_what_the_catalog_shows_of_it() {
 #[test]
 fn what_an_app_keeps_never_takes_in_a_folder_where_the_person_s_work_is_known_to_be() {
     let known: BTreeMap<&str, &[&str]> = BTreeMap::from([
-        ("antigravity-cli", &[".gemini/antigravity-cli/scratch"][..]),
+        (
+            "antigravity-cli",
+            &[".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/scratch"][..],
+        ),
         ("claude-code", &[".claude/worktrees"]),
         ("codex", &[".codex/worktrees", ".codex/generated_images"]),
-        ("cursor", &[".cursor/worktrees"]),
+        ("cursor", &[".cursor/worktrees", ".cursor/projects"]),
         ("t3-code", &[".t3/worktrees", ".t3/scratch", ".t3/projects"]),
     ]);
     for app in shipped() {
