@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const LONG: Duration = Duration::from_secs(30);
@@ -170,6 +170,20 @@ fn is_supervised(source: &Path) -> fs::File {
     fs::OpenOptions::new().read(true).write(true).open(ok).unwrap()
 }
 
+fn supervisor_ends(ok: fs::File, source: &Path) {
+    drop(ok);
+    let mut open = fs::OpenOptions::new();
+    open.write(true).custom_flags(libc::O_NONBLOCK);
+    let until = Instant::now() + LONG;
+    while open.open(source.join("supervise/ok")).is_ok() {
+        assert!(
+            Instant::now() < until,
+            "a program that another test started keeps it open"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn never() -> Result<Value, (RootErrorCode, String)> {
     panic!("sv does not run")
 }
@@ -200,7 +214,7 @@ fn a_service_that_does_not_come_up_stays_on_and_the_answer_says_that_it_starts_w
         why.contains("starts with the machine") && why.contains("did not take it up"),
         "{why}"
     );
-    drop(is_supervised(&source));
+    supervisor_ends(is_supervised(&source), &source);
     let (_, why) = machine.services.turn_on("tor", never).unwrap_err();
     assert!(
         why.contains("did not take it up"),
@@ -280,7 +294,7 @@ fn a_service_is_turned_off_once_it_stopped_and_one_that_does_not_stop_stays_on()
     assert_eq!(machine.target("tor"), None);
     assert!(source.join("run").exists());
 
-    drop(supervisor);
+    supervisor_ends(supervisor, &source);
     symlink(&source, machine.link("tor")).unwrap();
     fs::remove_file(source.join("run")).unwrap();
     assert_eq!(machine.services.turn_off("tor", never, || Ok(json!(2))), Ok(json!(2)));
