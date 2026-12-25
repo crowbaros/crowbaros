@@ -323,6 +323,10 @@ the same folder as their settings. Name such a folder in `remove.work`, and in
 Removing the app then says that the work stays. A recipe where a path of
 `keeps` is, holds, or is in a path of `work` is refused.
 
+While the app has a recipe that can be read, that recipe says what `keeps`,
+`work` and `holds` are, also for an app installed before it changed. The
+install's record says so for an app whose recipe is gone.
+
 | Recipe | `remove.work` | What is there |
 | --- | --- | --- |
 | `antigravity-cli` | `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity-cli/scratch` | The plans, notes and pictures made in each conversation, and what older versions made when started outside a folder the person trusts |

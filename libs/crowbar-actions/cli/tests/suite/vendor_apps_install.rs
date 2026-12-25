@@ -884,6 +884,32 @@ fn a_server_is_found_after_its_folder_under_a_linked_config_is_deleted() {
 }
 
 #[test]
+fn an_app_installed_before_its_recipe_named_the_person_s_work_offers_none_of_it_for_deletion() {
+    let person = Person::new();
+    let recipe = person.recipe().replace(
+        "keeps = [\".codex/packages\"]",
+        "keeps = [\".codex/packages\"]\nwork = [\".codex/worktrees\"]",
+    );
+    assert!(recipe.contains("worktrees"));
+    person.write_recipe(&person.person_recipes(), &recipe);
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let record_path = person.app().join(".crowbar-install.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    record["removal"] = serde_json::json!({ "keeps": [".codex"] });
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    for folder in [".codex/packages/standalone", ".codex/worktrees/site"] {
+        std::fs::create_dir_all(person.home().join(folder)).unwrap();
+        std::fs::write(person.home().join(folder).join("file"), "text").unwrap();
+    }
+    let shown = person.ok(&["vendor-apps", "show", "codex"]);
+    assert!(shown.contains("your-work: ~/.codex/worktrees"), "{shown}");
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(out.contains("To delete them: rm -r ~/.codex/packages\n"), "{out}");
+    assert!(out.contains("Your own work can be in ~/.codex/worktrees"), "{out}");
+}
+
+#[test]
 fn a_record_that_keeps_more_than_the_app_s_own_is_not_followed_on_remove() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
@@ -894,6 +920,7 @@ fn a_record_that_keeps_more_than_the_app_s_own_is_not_followed_on_remove() {
     record["removal"]["keeps"] = serde_json::json!([".ssh"]);
     std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
     std::fs::create_dir_all(person.home().join(".ssh")).unwrap();
+    std::fs::remove_file(person.person_recipes().join("codex.toml")).unwrap();
     let out = person.ok(&["vendor-apps", "remove", "codex"]);
     assert!(
         out.contains("record is not followed here, and the path is left"),

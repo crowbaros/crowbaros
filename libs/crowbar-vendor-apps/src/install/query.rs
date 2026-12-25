@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Context, check_home, missing_recipe_error, record_version, refuse_systems_root};
+use super::{Context, check_home, missing_recipe_error, record_version, refuse_systems_root, removal_now};
 use crate::digest::Algorithm;
 use crate::output::Output;
 use crate::store::Record;
@@ -113,10 +113,7 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
             let Entry { description, app, .. } = f.entry.clone();
             let recipe = f.entry.download();
             let recorded = record.as_ref().and_then(|r| r.removal.as_ref());
-            let removal = match (recorded, recipe.remove.as_ref()) {
-                (Some(then), Some(now)) if then.keeps == now.keeps => Some(now),
-                (then, now) => then.or(now),
-            };
+            let removal = removal_now(recorded, recipe.remove.as_ref());
             let (root_packages, root_install, root_remove) = match &recipe.root {
                 Some(r) => (r.packages.clone(), r.install.clone(), r.remove.clone()),
                 None => Default::default(),
@@ -141,8 +138,8 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
                 recipe_path: Some(f.path.display().to_string()),
                 recipe_error: None,
                 entry: launcher_entry(name, Some(recipe), record.as_ref()),
-                keeps: removal.map_or_default(|r| r.keeps.clone()),
-                work: removal.map_or_default(|r| r.work.clone()),
+                keeps: removal.as_ref().map_or_default(|r| r.keeps.clone()),
+                work: removal.as_ref().map_or_default(|r| r.work.clone()),
                 holds: removal.and_then(|r| r.holds.clone()),
                 origin: Some(recipe.origin_summary()),
                 toml: Some(f.toml),

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use super::apply::{Preflight, classify_install_error, preflight_install, put_in_place};
 use super::{
-    Context, check_home, refuse_systems_root, reported_version, run_before_removal, run_root_acts, unmet_root_acts,
+    Context, check_home, refuse_systems_root, removal_now, reported_version, run_before_removal, run_root_acts,
+    unmet_root_acts,
 };
 use crate::origin::Release;
 use crate::output::Output;
@@ -116,11 +117,8 @@ pub(crate) fn check_apps(
                         reported,
                         ..
                     } = *newer;
-                    let keeps = record
-                        .removal
-                        .as_ref()
-                        .or(found.entry.download().remove.as_ref())
-                        .map_or(&[][..], |removal| &removal.keeps[..]);
+                    let removal = removal_now(record.removal.as_ref(), found.entry.download().remove.as_ref());
+                    let keeps = removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]);
                     let folder = cx.home.app(name);
                     let real = leftovers::resolved(&folder);
                     let (folders, _) = own_folders(cx, [folder, real], keeps);
@@ -456,14 +454,9 @@ pub(crate) fn remove_app(
             "{name} was reinstalled while waiting to remove it, so the newer install is left in place"
         )));
     }
-    if record.removal.is_none() {
-        record.removal = cx
-            .places
-            .find(name)
-            .ok()
-            .flatten()
-            .and_then(|found| found.entry.download().remove.clone());
-    }
+    let found = cx.places.find(name).ok().flatten();
+    let recipe = found.as_ref().and_then(|found| found.entry.download().remove.as_ref());
+    record.removal = removal_now(record.removal.as_ref(), recipe);
     run_before_removal(cx, name, &record, out);
     let mut removed_links = Vec::new();
     for link in record.links.keys() {

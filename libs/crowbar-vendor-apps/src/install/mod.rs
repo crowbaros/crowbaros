@@ -18,7 +18,7 @@ use crate::{desktop_entry, is_systems_root, machine, version, void};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
 use crowbar_actions::software::XBPS_INSTALL_NAME;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, Places, Recipe, Start};
+use crowbar_actions::vendor_apps::recipe::{Format, Found, Places, Recipe, Removal, Start};
 
 pub(crate) use apply::install_app;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
@@ -127,6 +127,19 @@ fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -
             Some(cx.home.bin().join(program))
         }
         None => None,
+    }
+}
+
+/// What removing an installed app does: the step before it as the record has
+/// it, to match what is installed, and what the app keeps as the recipe says
+/// today, which may know better where the person's own work can be.
+pub(super) fn removal_now(recorded: Option<&Removal>, recipe: Option<&Removal>) -> Option<Removal> {
+    match (recorded, recipe) {
+        (Some(recorded), Some(recipe)) => Some(Removal {
+            before: recorded.before.clone(),
+            ..recipe.clone()
+        }),
+        (recorded, recipe) => recorded.or(recipe).cloned(),
     }
 }
 
