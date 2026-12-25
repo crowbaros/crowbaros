@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The row that stays in view above the page: its two tabs and Undo.
+//! The row that stays in view above the page: its tabs or its name, and Undo.
 
 use super::{
     state::AppearanceState,
@@ -49,10 +49,9 @@ impl Tab {
 pub(super) struct Tabs {
     pub(super) current: Tab,
     focus: [FocusHandle; 2],
-    undo: FocusHandle,
 }
 
-pub(super) fn stays_in_view(window: &Window) -> bool {
+pub(in crate::pages) fn stays_in_view(window: &Window) -> bool {
     Layout::height(window) >= ROOM_FOR_FIXED_ROW
 }
 
@@ -81,7 +80,6 @@ impl Tabs {
         Self {
             current: Tab::Themes,
             focus: [tab_focus(cx), cx.focus_handle()],
-            undo: tab_focus(cx),
         }
     }
 
@@ -132,69 +130,82 @@ impl Tabs {
                     .when(selected, |d| d.bg(rgb(signal(p)))),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.pages.appearance.open_tab(tab, window, cx);
+                this.pages.wallpapers.appearance.open_tab(tab, window, cx);
             }))
     }
 
-    pub(super) fn row(&self, state: &AppearanceState, tools: &Tools<'_, '_>) -> Div {
-        let Tools { palette: p, window, cx } = *tools;
-        let reopen = state
-            .apps_to_reopen()
-            .filter(|_| tools.width() >= p.text_size().grow(560.));
-        let compact = compact(p, window);
+    pub(super) fn list(&self, tools: &Tools<'_, '_>) -> Stateful<Div> {
+        let compact = compact(tools.palette, tools.window);
         div()
-            .flex_none()
+            .id("appearance-tabs")
+            .role(Role::TabList)
+            .aria_label("Appearance")
+            .ml(px(-4.))
+            .h_full()
             .flex()
-            .items_center()
-            .h(px(height(p, window)))
-            .border_b_1()
-            .border_color(gpui::rgba((p.text << 8) | 0x1c))
-            .child(
-                div()
-                    .id("appearance-tabs")
-                    .role(Role::TabList)
-                    .aria_label("Appearance")
-                    .ml(px(-4.))
-                    .h_full()
-                    .flex()
-                    .gap(px(if compact { 10. } else { 18. }))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.modifiers.modified() {
-                            return;
-                        }
-                        let tab = match event.keystroke.key.as_str() {
-                            "left" => Tab::Themes,
-                            "right" => Tab::Style,
-                            _ => return,
-                        };
-                        cx.stop_propagation();
-                        this.pages.appearance.open_tab(tab, window, cx);
-                    }))
-                    .children(Tab::ALL.map(|tab| self.tab(tab, compact, tools))),
-            )
-            .child(div().flex_1())
-            .when_some(reopen, |row, apps| {
-                let text = format!("Reopen {apps} to see the change.");
-                row.child(tools.status("reopen-apps", text, p.muted).mr_2())
-            })
-            .when(state.offers_undo(), |row| {
-                row.child(
-                    tools
-                        .fixed_link(
-                            "undo-appearance",
-                            &self.undo,
-                            ButtonLabel::leading(Icon::Undo, "Undo"),
-                            true,
-                            |this, window, cx| this.undo(&crate::Undo, window, cx),
-                        )
-                        .map(fresh_click)
-                        .map(|b| crate::scroll::target(b, self.undo.is_focused(window) && !stays_in_view(window)))
-                        .mr(px(-8.))
-                        .bg(gpui::transparent_black())
-                        .aria_label("Undo the last change")
-                        .aria_description("Undo again to bring the change back. Ctrl Z")
-                        .aria_keyshortcuts("Control+Z"),
-                )
-            })
+            .gap(px(if compact { 10. } else { 18. }))
+            .on_key_down(tools.cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let tab = match event.keystroke.key.as_str() {
+                    "left" => Tab::Themes,
+                    "right" => Tab::Style,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.pages.wallpapers.appearance.open_tab(tab, window, cx);
+            }))
+            .children(Tab::ALL.map(|tab| self.tab(tab, compact, tools)))
     }
+}
+
+pub(in crate::pages) fn page_name(name: &'static str, tools: &Tools<'_, '_>) -> Stateful<Div> {
+    let p = tools.palette;
+    div()
+        .id("page-name")
+        .role(Role::Heading)
+        .aria_label(name)
+        .text_size(p.interface.px(if compact(p, tools.window) { 13. } else { 14. }))
+        .font_weight(FontWeight::BOLD)
+        .child(name)
+}
+
+pub(super) fn bar(state: &AppearanceState, undo: &FocusHandle, start: impl IntoElement, tools: &Tools<'_, '_>) -> Div {
+    let Tools { palette: p, window, .. } = *tools;
+    let reopen = state
+        .apps_to_reopen()
+        .filter(|_| tools.width() >= p.text_size().grow(560.));
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .h(px(height(p, window)))
+        .border_b_1()
+        .border_color(gpui::rgba((p.text << 8) | 0x1c))
+        .child(start)
+        .child(div().flex_1())
+        .when_some(reopen, |row, apps| {
+            let text = format!("Reopen {apps} to see the change.");
+            row.child(tools.status("reopen-apps", text, p.muted).mr_2())
+        })
+        .when(state.offers_undo(), |row| {
+            row.child(
+                tools
+                    .fixed_link(
+                        "undo-appearance",
+                        undo,
+                        ButtonLabel::leading(Icon::Undo, "Undo"),
+                        true,
+                        |this, window, cx| this.undo(&crate::Undo, window, cx),
+                    )
+                    .map(fresh_click)
+                    .map(|b| crate::scroll::target(b, undo.is_focused(window) && !stays_in_view(window)))
+                    .mr(px(-8.))
+                    .bg(gpui::transparent_black())
+                    .aria_label("Undo the last change")
+                    .aria_description("Undo again to bring the change back. Ctrl Z")
+                    .aria_keyshortcuts("Control+Z"),
+            )
+        })
 }

@@ -419,16 +419,18 @@ fn selection_follows_the_app_when_the_catalog_refreshes(cx: &mut gpui::TestAppCo
 fn paging_and_resizing_keep_the_keyboard_choice_visible(cx: &mut gpui::TestAppContext) {
     let (_, handle, mut win) = opened(cx);
     win.simulate_input("App");
-    win.simulate_keystrokes("pagedown");
-    assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 8);
-    win.simulate_keystrokes("pagedown");
     let (last, name) = handle
         .read_with(cx, |v, _| {
             let last = v.matches.len() - 1;
-            assert_eq!(v.selected, last);
             (last, v.items[v.matches[last].index].title.clone())
         })
         .unwrap();
+    assert!(last > 8);
+    for page in 1..=last.div_ceil(8) {
+        win.simulate_keystrokes("pagedown");
+        let selected = handle.read_with(cx, |v, _| v.selected).unwrap();
+        assert_eq!(selected, (page * 8).min(last));
+    }
     win.simulate_resize(gpui::size(gpui::px(384.), gpui::px(244.)));
     win.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut win);

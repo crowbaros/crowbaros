@@ -1,0 +1,61 @@
+{
+  "op": "ask",
+  "id": "rh-4242-5",
+  "caller": "person",
+  "act": {
+    "title": "Update everything",
+    "acts": [
+      {
+        "title": "Take a snapshot",
+        "sentence": "A read-only snapshot of the system files. Your home is not in it. If it cannot be made, nothing is updated.",
+        "rows": [
+          {
+            "label": "Label",
+            "value": "update-20261225-150500",
+            "machine": true
+          },
+          {
+            "label": "Then removes",
+            "value": "update-20261209-184800",
+            "machine": true
+          }
+        ]
+      },
+      {
+        "title": "Update all software",
+        "rows": [
+          {
+            "label": "Command",
+            "value": "/usr/bin/xbps-install -Suy xbps",
+            "machine": true
+          },
+          {
+            "label": "Then",
+            "value": "/usr/bin/xbps-install -Suy",
+            "machine": true
+          }
+        ]
+      },
+      {
+        "title": "Install software",
+        "rows": [
+          {
+            "label": "For",
+            "value": "spotify",
+            "machine": true
+          },
+          {
+            "label": "Packages",
+            "value": "nss",
+            "machine": true
+          },
+          {
+            "label": "Command",
+            "value": "/usr/bin/xbps-install -y -- nss",
+            "machine": true
+          }
+        ]
+      }
+    ]
+  }
+}

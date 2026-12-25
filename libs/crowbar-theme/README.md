@@ -16,8 +16,8 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **Offline validation** ([`src/validation/`](src/validation/)): Check a local v1 or v2 theme, its palette and referenced files through [`crowbar theme validate`](../crowbar-actions/README.md#theme-validation).
 - **Preferences** ([`src/preferences.rs`](src/preferences.rs)): `AppearancePreferences` holds the style, fonts, text size, icons, cursor and motion that hold whichever theme is applied. `PreferenceEdits` names only the ones a change touches.
 - **Appearance identity** (`ThemeStore::load_identity`) pairs the applied theme's ID and background with the built-in wallpaper or the revision and origin of the displayed pixels. The [shared cases](tests/fixtures/saved-appearance/README.md) cover two dark IDs, personal and bundled images, a retained image from a different theme and unmarked pixels.
-- **Wallpaper** ([`src/wallpaper.rs`](src/wallpaper.rs)) defines bounded RGBA files. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. An unmarked `CBWPRG01` image has unknown origin. Viewer can restore the built-in selection through the appearance actions.
-- **[Wallpaper recipes](#wallpaper-recipes)** keep generated designs editable with a seed, bounded controls and six sRGB colors.
+- **Wallpaper** ([`src/wallpaper.rs`](src/wallpaper.rs)) defines bounded RGBA files. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. A picture over 4096 pixels on an edge or 4,194,304 in all is saved smaller, and the upper half of each dimension then holds its own size (`Info::own_size`), which **Center** uses. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. An unmarked `CBWPRG01` image has unknown origin. Viewer can restore the built-in selection through the appearance actions.
+- **[How a wallpaper is shown](#wallpapers)** ([`src/wallpaper/setup.rs`](src/wallpaper/setup.rs)): the fit, dim and tint of every wallpaper, solid colors and gradients of the theme, and the ID of any picture a person can choose.
 - **[Procedural wallpaper](#procedural-wallpaper)** draws bundled artwork at the physical display size with the optional `procedural` feature.
 - **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk_css` (`gtk-3.0/colors.css`, `gtk-4.0/colors.css`), `fontconfig::render` (`fontconfig/conf.d/60-crowbaros-fonts.conf`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
 
@@ -25,7 +25,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 
 The shell's [Quick Theme Switcher](../../apps/shell/README.md#quick-theme-switcher)
 previews each design with its remembered wallpaper, initially the first
-of five. A pinned picture stays across designs. Enter saves the displayed
+of five. A pinned wallpaper stays across designs. Enter saves the displayed
 choice.
 
 | Default entry | First wallpaper | Other entry | First wallpaper |
@@ -171,7 +171,7 @@ person with a single link. Paths cannot traverse symbolic links.
 
 | File in `appearance/` | Purpose |
 | --- | --- |
-| `active.json` | The whole record: schema version 4, the revision, the desktop, the desktop before it, and the last background and most recent themes |
+| `active.json` | The whole record: schema version 5, the revision, the desktop, the desktop before it, and the last background and most recent themes |
 | `wallpaper-<sha256>.rgba` | Header and pixels of a picture the record names |
 | `foot.sha256`, `ghostty.sha256` | [Receipts](#application-settings) of the terminal palettes |
 | `active.unreadable.json` | The last record that a [recovery](#recovery) replaced because it could not be read |
@@ -267,12 +267,40 @@ default is Outline with Accent folders and each app's own icon.
 [Cursor](src/cursor.rs) keeps family and size. The default is Outline at 24
 logical pixels.
 
+### Wallpapers
+
+The record's `wallpaper` holds a `Setup` beside the pixels. Its fields default,
+so a record without them reads as an ordinary wallpaper.
+
+| Field | Meaning |
+| --- | --- |
+| `adjustments` | `fit`, `dim` and `tint`, which hold for every wallpaper |
+| `keep` | The wallpaper is pinned: it stays when the theme changes |
+| `plain` | A solid color or a gradient in place of a picture |
+| `source` | Where a picture of another theme or of the person came from |
+
+`Fit::place` gives the rectangle of a picture on a display. `Setup::veil`
+gives the tint and the dimming as one translucent layer, so a display draws both
+in one pass whatever the picture. The veil is computed from the applied theme's
+colors. A plain wallpaper has them already, so it is dimmed but never tinted.
+
+A `PlainWallpaper` is drawn at the size of the display and stores no pixels. It
+takes the colors of whichever theme is applied. While `keep` is on, it holds the
+two colors it had. `Ground::pixels` renders one with ordered dither for programs
+that need an image, and no step in it is wider than the dither.
+
+A [`Source`](src/wallpaper/setup.rs) reads and writes the IDs of
+[`wallpaper list`](../crowbar-actions/README.md#wallpapers). A picture of another
+theme stays until another theme is applied, unless `keep` is on. A kept picture
+has no `source` again once the theme that lists it is applied: it is that theme's
+own background, so it no longer stays when `keep` goes off.
+
 ### Pictures across themes
 
-A personal picture or an image with an unverified origin stays pinned over the
-theme's own background. The record keeps the background's filename beneath the
-pinned pixels, so following the theme again can restore it. Saving a pin requires
-no reference to the original photo's path.
+A personal picture from another program or an image with an unverified origin
+starts pinned over the theme's own background. The record keeps the background's
+filename beneath the pinned pixels, so following the theme again can restore it.
+Saving a pin requires no reference to the original photo's path.
 
 The record also holds the last background chosen for each of up to 128 themes by
 ID. A returning theme must still list that name. A remembered filename keeps no
@@ -419,8 +447,7 @@ bundle is independent of the person's saved appearance.
   can name up to 16 variants, 16 wallpapers and 16 previews. References use
   plain filenames of at most 255 bytes. The
   [image limits](../../apps/theme-studio/README.md#pictures-and-contrast) apply
-  to raster images. A [wallpaper recipe](#wallpaper-recipes) has its own
-  1 KiB limit. Previews must be raster images.
+  to them.
   The validator refuses links, special files, missing or corrupt images
   and repeated file destinations within a group. V1 retains `backgrounds/`
   and the built-in wallpaper mapping. Its optional `credits` string
@@ -477,27 +504,6 @@ and directory contents against the review. The
 [export action](../crowbar-actions/README.md#export-a-theme) owns
 confirmation and publication. It can also prepare a release from a theme in
 the library or a v1 source with explicit author and license details.
-
-## Wallpaper recipes
-
-Use [`artwork::Recipe`](src/artwork.rs) with a resolved palette and
-[settings](../../docs/appearance/theme-spec.md#wallpaper-recipes) to capture
-a design. `encode` and `decode` work without a renderer. Both bundle
-versions allow the same recipe as a wallpaper. The v2 mapping and
-attribution rules also apply to recipes.
-
-Enable `procedural` to call `recipe.render(width, height, &cancelled)`
-on a worker. The [painters](src/procedural/artwork.rs) sample a centered
-16:9 cover crop and return opaque sRGB RGBA8. Choose 1 to 4,096 pixels
-per edge and at most 4,194,304 pixels altogether. One frame takes up to
-16 MiB for pixels plus a table of up to 4,096 columns. The renderer
-checks cancellation before allocating, while preparing columns and on
-each row. Invalid sizes, failed allocation and cancellation return `None`.
-The caller owns the finished image.
-
-The [fixtures](tests/artwork.rs) pin all seven version 1 results at
-160 × 90 with Nord and seed 104729. Preserve the drawing rules for
-existing recipes. Give incompatible drawing rules a new recipe version.
 
 ## Procedural wallpaper
 

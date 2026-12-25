@@ -23,6 +23,21 @@ fn dimensions((width, height): (u32, u32)) -> Result<(u32, u32), String> {
 }
 
 impl Photo<'_> {
+    fn own_size(&self) -> (u32, u32) {
+        let (size, turns) = match self {
+            Self::Image(image, _, turns) => (
+                image
+                    .original
+                    .as_ref()
+                    .map_or((image.width, image.height), large_image::Original::dimensions),
+                *turns,
+            ),
+            Self::Winner(raster) => (raster.dimensions(), 0),
+            Self::Frame(pixels) => (pixels.dimensions(), 0),
+        };
+        if turns % 2 == 0 { size } else { (size.1, size.0) }
+    }
+
     fn normalized(self, cancelled: &Arc<AtomicBool>) -> Result<image::RgbaImage, String> {
         let original = |source: &large_image::Original| {
             let size = source.dimensions();
@@ -69,8 +84,9 @@ fn change_in(
 ) -> Result<(), String> {
     let expected = appearance::load_wallpaper_for_edit(paths, shown).map_err(|e| e.message)?;
     if let Some(photo) = photo {
+        let own = photo.own_size();
         let pixels = photo.normalized(cancelled)?;
-        appearance::set_personal_wallpaper(paths, &expected, pixels.width(), pixels.height(), pixels.as_raw())
+        appearance::set_personal_wallpaper(paths, &expected, own, pixels.width(), pixels.height(), pixels.as_raw())
             .map_err(|e| e.to_string())
     } else {
         appearance::follow_theme_wallpaper(paths, &expected)
@@ -306,6 +322,21 @@ mod tests {
         );
         assert!(output.width().max(output.height()) <= MAX_EDGE);
         assert!(u64::from(output.width()) * u64::from(output.height()) <= MAX_PIXELS);
+    }
+    #[test]
+    fn a_reduced_photo_remembers_its_own_size_as_it_is_turned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = paths(tmp.path());
+        let mut wide = example();
+        (wide.width, wide.height) = (5000, 2);
+        wide.rgba = [9, 80, 120, 255].repeat(10_000);
+        for (turns, own) in [(0, (5000, 2)), (1, (2, 5000)), (2, (5000, 2)), (3, (2, 5000))] {
+            save_in(&paths, &wide, turns).unwrap();
+            let saved = paths.theme_store().saved_appearance().unwrap().unwrap();
+            let info = saved.wallpaper_info().unwrap();
+            assert_eq!(info.own_size(), own, "{turns}");
+            assert!(info.width.max(info.height) < 5000);
+        }
     }
     #[test]
     fn failure_preserves_existing_wallpaper() {

@@ -88,7 +88,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             let arguments = if id == ActionId::ThemeCreate {
                 "<name> [--from <theme-id> | --counterpart <theme-id> | --image <path>\n        | --import omarchy <folder-or-colors.toml>\n        | --import omarchy https://github.com/OWNER/REPO[/tree/REF]\n        | --import base16 <scheme.yaml> | --import base24 <scheme.yaml>\n        | --import ghostty <theme-file>]\n       [--color <role>=#rrggbb]..."
             } else {
-                "<id> --expected-version <version> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>\n        | --generate gradient|geometry|contours|landscape|grain|waves|patterns --seed <0..4294967295>\n          [--composition left|center|right] [--contrast low|medium|high]\n          [--complexity low|medium|high] [--replace <index> [--recolor]]]\n       [(--color <role>=#rrggbb)... | --relink <role> | --correct]"
+                "<id> --expected-version <version> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>]\n       [(--color <role>=#rrggbb)... | --relink <role> | --correct]"
             };
             format!(
                 "Usage: crowbar theme {} {arguments}\n       [--appearance dark|light] [--study natural|muted|vivid|monochrome]\n       [--accent '#rrggbb'] [--json]\n       crowbar theme {} --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",
@@ -129,7 +129,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::WallpaperSet => format!(
-            "Usage: crowbar wallpaper set <background> [--json]\n       crowbar wallpaper set --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar wallpaper set <background|id|@solid|@gradient> [--json]\n       crowbar wallpaper set --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperPin => format!(
@@ -138,6 +138,22 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::WallpaperFollow => format!(
             "Usage: crowbar wallpaper follow [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WallpaperList => format!(
+            "Usage: crowbar wallpaper list [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WallpaperAdd => format!(
+            "Usage: crowbar wallpaper add <image> [--generated] [--json]\n       crowbar wallpaper add --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WallpaperRemove => format!(
+            "Usage: crowbar wallpaper remove <id> [--json]\n       crowbar wallpaper remove --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WallpaperAdjust => format!(
+            "Usage: crowbar wallpaper adjust [--fit fill|fit|center] [--dim <0-80>] [--tint on|off] [--keep on|off] [--json]\n       crowbar wallpaper adjust --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperNext => format!(
@@ -400,6 +416,18 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::SoftwareRemove => format!(
             "Usage: crowbar software remove <pkg>... [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareCheck => format!(
+            "Usage: crowbar software check [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareUpdateEverything => format!(
+            "Usage: crowbar software update-everything [--without-snapshot] [--background] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SoftwareProgress => format!(
+            "Usage: crowbar software progress [--wait <seconds>] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::SoftwareUpdate => format!(

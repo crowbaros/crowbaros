@@ -252,6 +252,8 @@ fn a_library_theme_exports_its_one_tone_and_none_of_its_pictures() {
     let run = |action, args| dispatch::run_json("theme", action, args, &paths).unwrap().1;
     let image = root.path().join("private-beach.png");
     fs::write(&image, ONE_BLUE_PIXEL_PNG).unwrap();
+    let other = root.path().join("private-cove.png");
+    fs::write(&other, crate::appearance::tests::ONE_ORANGE_PIXEL_PNG).unwrap();
     let created = run(
         "create",
         json!({"name":"Old private name","image":image,"appearance":"light"}),
@@ -259,7 +261,7 @@ fn a_library_theme_exports_its_one_tone_and_none_of_its_pictures() {
     let edited = run(
         "edit",
         json!({"id":created["id"],"expected_version":created["version"],"name":"Surf",
-            "color":{"action":"set","role":"keyword","value":"#3456cd"},"generate":{"generator":"waves","seed":7}}),
+            "color":{"action":"set","role":"keyword","value":"#3456cd"},"add":other}),
     );
     let target = root.path().join("Surf");
     let mut args = json!({"source":{"theme":created["id"],"expected_version":edited["version"],"author":"Blue Studio","license":"CC-BY-4.0"},"destination":target});

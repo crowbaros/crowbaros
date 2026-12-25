@@ -3,7 +3,9 @@
 
 mod apply;
 mod lifecycle;
+mod planned;
 mod query;
+mod side_by_side;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,11 +19,13 @@ use crate::store::{AppImageVersion, Home, Record};
 use crate::{desktop_entry, is_systems_root, machine, version, void};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
-use crowbar_actions::software::XBPS_INSTALL_NAME;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, Places, Recipe, Removal, Start};
+use crowbar_actions::software::{XBPS_INSTALL_NAME, installed_versions};
+use crowbar_actions::vendor_apps;
+use crowbar_actions::vendor_apps::recipe::{App, Format, Found, Places, Recipe, Removal, Start};
 
 pub(crate) use apply::install_app;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
+pub(crate) use planned::plan_updates;
 pub(crate) use query::{list_apps, save_recipe, show_app};
 
 pub(crate) struct Context {
@@ -222,11 +226,18 @@ pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out:
     ));
 }
 
-pub(super) fn unmet_root_acts(recipe: &Recipe, tag: &str, out: &mut Output<'_>) -> Result<Vec<RootAct>, ActionError> {
+pub(super) fn label(cx: &Context, name: &str) -> String {
+    match cx.places.find(name) {
+        Ok(Some(found)) => vendor_apps::label(&found.entry.app.name, name, !found.mine),
+        _ => vendor_apps::label(&App::named_for(name).name, name, false),
+    }
+}
+
+pub(super) fn unmet_packages(recipe: &Recipe, out: &mut Output<'_>) -> Vec<String> {
     let named = recipe.root.as_ref().map_or(&[][..], |root| &root.packages[..]);
     let mut installed = Vec::new();
     if !named.is_empty() {
-        match void::installed() {
+        match installed_versions() {
             Ok(there) => installed.extend(named.iter().filter(|name| there.contains_key(*name))),
             Err(e) => out.out_line(&format!(
                 "Which Void packages are installed is not known, so all the recipe names are asked for: {e}"
@@ -237,8 +248,13 @@ pub(super) fn unmet_root_acts(recipe: &Recipe, tag: &str, out: &mut Output<'_>) 
         let names: Vec<&str> = installed.iter().map(|name| name.as_str()).collect();
         out.out_line(&format!("Void packages already installed: {}.", names.join(", ")));
     }
+    named.iter().filter(|name| !installed.contains(name)).cloned().collect()
+}
+
+pub(super) fn unmet_root_acts(recipe: &Recipe, tag: &str, out: &mut Output<'_>) -> Result<Vec<RootAct>, ActionError> {
+    let unmet = unmet_packages(recipe, out);
     recipe
-        .install_root_acts(tag, |name| installed.iter().any(|there| *there == name))
+        .install_root_acts(tag, |name| !unmet.iter().any(|package| package == name))
         .map_err(ActionError::invalid_input)
 }
 

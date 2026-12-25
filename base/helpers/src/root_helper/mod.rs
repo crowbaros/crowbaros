@@ -17,13 +17,15 @@
 //! `snapshots create`, `snapshots restore`, `services start`, `services stop`,
 //! `services restart`, `diagnostics core`, `time-zone set`, an explicit root command of
 //! `argv` and a working directory, and ordered lists of them, and `system-copy
-//! apply` and `system-copy undo`, each by itself), the helper
+//! apply`, `system-copy undo` and `software update-everything`, each by
+//! itself), the helper
 //! builds the exact act in the words its ask shows, sends it to
 //! Fulcrum's root-only ask socket marked as the person's or as a thread's,
 //! carries it out only on Fulcrum's matching `yes` (exact ID, and every word
 //! of the act byte for byte), and streams any output
 //! directly back to the caller. A list stops at the first act that fails,
-//! and says which.
+//! and says which. An update goes on past a part that fails, and its answer
+//! says how each part went.
 //!
 //! A thread's ask draws over the Agent's surface and waits for the person: if
 //! Fulcrum is not there yet, or goes away while the ask waits, the helper
@@ -51,14 +53,17 @@ mod acts;
 mod exec;
 mod files;
 mod fulcrum;
+mod plan;
 mod quote;
 mod session;
 #[cfg(test)]
 mod tests;
+mod update;
 mod yolo;
 mod yolo_link;
 
 use crate::boot_kernel;
+use crate::restart;
 use crate::root_password;
 use crate::snapshots;
 use crate::sys;
@@ -70,11 +75,12 @@ use crowbar_ipc::cgroup::{
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
     AskAct, CORES_DIR, CallerIdentity, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream,
-    RootErrorCode, SERVICE_DIR, SnapshotInventory, core_program, is_valid_service_name,
+    RestartReason, RootErrorCode, SERVICE_DIR, SnapshotInventory, core_program, is_valid_service_name,
 };
 use crowbar_ipc::time_zone;
 use files::Files;
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
+use serde::Serialize;
 use serde_json::Value;
 use std::io;
 use std::ops::Deref;
@@ -98,6 +104,17 @@ const MAX_FULCRUM_FRAME: usize = 256 * 1024;
 /// YOLO mode's record: the sudoers rule the root helper writes.
 const DEFAULT_YOLO_RULE: &str = "/etc/sudoers.d/90-crowbaros-yolo";
 const YOLO_LINK_RETRY: Duration = Duration::from_secs(1);
+
+type Failure = (RootErrorCode, String);
+
+fn result_value(result: &impl Serialize) -> Result<Value, Failure> {
+    serde_json::to_value(result).map_err(|e| {
+        (
+            RootErrorCode::Internal,
+            format!("The act's result could not be written: {e}"),
+        )
+    })
+}
 
 /// Parsed CLI configuration for `crowbar-root-helper`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +261,15 @@ trait Backend: Send + Sync {
     /// The files `system-copy apply` and `system-copy undo` change, and the
     /// records of both.
     fn files(&self) -> &Files;
+    fn update_snapshots(&self) -> Result<Vec<String>, Failure>;
+    fn snapshot_for_update(
+        &self,
+        label: &str,
+        then_removes: &[String],
+        made: &mut dyn FnMut(&str),
+    ) -> Result<snapshots::Pruned, Failure>;
+    fn restart_reasons(&self) -> Vec<RestartReason>;
+    fn unix_now(&self) -> u64;
     /// Records an audit event.
     fn record(&self, event: AuditEvent);
     /// How many threads' acts as root are under way, waiting on their asks
@@ -353,7 +379,7 @@ impl Backend for SystemBackend {
         match act {
             ResolvedAct::Snapshots(change) => {
                 snapshots::change(change.change(), change.label())?;
-                exec::result_value(&change.result())
+                result_value(&change.result())
             }
             ResolvedAct::Core(core) => exec::copy_core(core, Path::new(CORES_DIR), &|command| {
                 sys::run_as_alone(command, &self.person)
@@ -377,6 +403,27 @@ impl Backend for SystemBackend {
 
     fn files(&self) -> &Files {
         &self.files
+    }
+
+    fn update_snapshots(&self) -> Result<Vec<String>, Failure> {
+        snapshots::of_updates()
+    }
+
+    fn snapshot_for_update(
+        &self,
+        label: &str,
+        then_removes: &[String],
+        made: &mut dyn FnMut(&str),
+    ) -> Result<snapshots::Pruned, Failure> {
+        snapshots::make_for_update(label, then_removes, made)
+    }
+
+    fn restart_reasons(&self) -> Vec<RestartReason> {
+        restart::reasons(Path::new("/"))
+    }
+
+    fn unix_now(&self) -> u64 {
+        yolo::unix_now()
     }
 
     fn record(&self, event: AuditEvent) {

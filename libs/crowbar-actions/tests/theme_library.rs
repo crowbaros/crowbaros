@@ -16,6 +16,7 @@ use crowbar_theme::{
     color::Rgb,
     editing::{Link, Role, look_alike},
     extract::Study,
+    wallpaper::{Dim, Fit, Plain, SetupEdits, Source},
 };
 use proptest::prelude::*;
 use std::{
@@ -330,7 +331,7 @@ fn applying_shows_the_picture_put_first_and_keeps_a_pinned_one() {
         Some("evening.bmp")
     );
     let (revision, _) = appearance::load_for_edit(&home.paths).unwrap();
-    appearance::set_personal_wallpaper(&home.paths, &revision, 1, 1, &[7; 4]).unwrap();
+    appearance::set_personal_wallpaper(&home.paths, &revision, (1, 1), 1, 1, &[7; 4]).unwrap();
     theme.select(1).unwrap();
     let (theme, applied) = save_and_apply(&home.paths, &theme, None).unwrap();
     let shown = applied.unwrap().appearance;
@@ -525,6 +526,65 @@ fn a_copy_of_a_long_name_keeps_its_own_id_and_can_be_saved_as_suggested() {
 }
 
 #[test]
+fn a_theme_made_from_another_takes_its_wallpaper_and_leaves_a_plain_one_until_one_is_chosen() {
+    let home = Home::new();
+    let mut theme = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+        home.add(
+            &mut theme,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    home.save(&theme);
+    apply(&home, "bay");
+    let choose = |wallpaper| {
+        let change = AppearanceChange {
+            wallpaper: Some(wallpaper),
+            ..Default::default()
+        };
+        appearance::apply(&home.paths, &change).unwrap();
+        home.store().display_appearance().unwrap()
+    };
+    assert_eq!(home.store().get_theme("bay").unwrap().backgrounds, ["b.bmp", "a.bmp"]);
+    let picture = choose(WallpaperChange::Background("a.bmp".into()));
+    let opened = home.open("bay");
+    let plain = choose(WallpaperChange::Plain(Plain::Gradient));
+    for make in [WorkingTheme::duplicate, WorkingTheme::counterpart] {
+        let mut made = make(&opened);
+        assert_eq!(made.wallpaper(), Some("a.bmp"));
+        let saved = home.save(&made);
+        assert_eq!(saved.pictures()[0].name(), "a.bmp");
+        made.follow_wallpaper(&plain);
+        assert!(made.wallpaper().is_none() && made.leaves_wallpaper(&plain));
+        made.follow_wallpaper(&picture);
+        assert_eq!(made.selected(), Some(0));
+        made.follow_wallpaper(&plain);
+        assert_eq!(made.selected(), None);
+        made.select(1).unwrap();
+        for desktop in [&plain, &picture, &plain] {
+            made.follow_wallpaper(desktop);
+            assert_eq!(made.selected(), Some(1));
+        }
+        let mut made = make(&opened);
+        made.select(0).unwrap();
+        made.follow_wallpaper(&plain);
+        made.select(1).unwrap();
+        made.follow_wallpaper(&plain);
+        assert_eq!(made.selected(), Some(1), "it was chosen over the plain one");
+    }
+    choose(WallpaperChange::Background("a.bmp".into()));
+    let mut copy = opened.duplicate();
+    copy.name = "Bay".into();
+    delete_theme(&home.paths, "bay", &opened.version().unwrap()).unwrap();
+    let mut saved = home.save(&copy);
+    assert_ne!(saved.wallpaper(), Some("a.bmp"), "the desktop used that name");
+    let plain = choose(WallpaperChange::Plain(Plain::Solid));
+    saved.follow_wallpaper(&plain);
+    assert_eq!(saved.selected(), None);
+}
+
+#[test]
 fn a_counterpart_is_a_new_readable_theme_in_the_opposite_tone() {
     let home = Home::new();
     let file = home.picture("Harbor.bmp", [12, 104, 238], [34, 88, 145]);
@@ -607,6 +667,30 @@ fn a_new_picture_never_passes_for_the_one_the_desktop_shows() {
     appearance::undo(&home.paths, None).unwrap();
     assert_eq!(appearance::get(&home.paths).unwrap().theme_id, "cove");
     assert!(changed());
+}
+
+#[test]
+fn a_new_picture_never_takes_the_name_of_one_the_desktop_shows_with_another_theme() {
+    let home = Home::new();
+    let file = home.picture("a.bmp", [230, 150, 48], [99, 40, 0]);
+    let mut cove = named("Cove");
+    home.add(&mut cove, &file, PictureUse::Add);
+    let mut cove = home.save(&cove);
+    let choose = |wallpaper| AppearanceChange {
+        theme: Some("nord".into()),
+        wallpaper: Some(wallpaper),
+        ..Default::default()
+    };
+    let shown = WallpaperChange::Picture("cove/a.bmp".parse().unwrap());
+    for wallpaper in [shown, WallpaperChange::Plain(Plain::Solid)] {
+        appearance::apply(&home.paths, &choose(wallpaper)).unwrap();
+        cove.remove(0).unwrap();
+        home.save(&cove);
+        cove = home.open("cove");
+        home.add(&mut cove, &file, PictureUse::Add);
+        assert_eq!(cove.pictures()[0].name(), "a-2.bmp");
+        cove = home.save(&cove);
+    }
 }
 
 #[test]
@@ -841,6 +925,11 @@ enum Act {
     Pin,
     Release,
     Other,
+    Away,
+    Plain(Plain),
+    FromReef,
+    Setup(SetupEdits),
+    Follow,
     Apply,
 }
 
@@ -857,13 +946,23 @@ fn acts() -> impl Strategy<Value = Vec<Act>> {
         1 => Just(Act::Pin),
         1 => Just(Act::Release),
         1 => Just(Act::Other),
+        1 => Just(Act::Away),
+        1 => proptest::sample::select(Plain::ALL.to_vec()).prop_map(Act::Plain),
+        1 => Just(Act::FromReef),
+        1 => (any::<bool>(), any::<bool>()).prop_map(|(keep, tint)| Act::Setup(SetupEdits {
+            keep: Some(keep),
+            tint: Some(tint),
+            fit: tint.then_some(Fit::Center),
+            dim: Dim::new(if tint { 0 } else { 40 }),
+        })),
+        2 => Just(Act::Follow),
         2 => Just(Act::Apply),
     ];
     proptest::collection::vec(act, 1..12)
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
+    #![proptest_config(ProptestConfig::with_cases(64))]
 
     #[test]
     fn a_theme_counts_as_applied_exactly_when_applying_it_would_change_nothing(acts in acts()) {
@@ -873,8 +972,12 @@ proptest! {
             home.add(&mut theme, &home.picture(name, [color; 3], [color, 0, 0]), PictureUse::Add);
         }
         theme = home.save(&theme);
-        let mut steps = Vec::new();
+        let mut reef = named("Reef");
+        home.add(&mut reef, &home.picture("reef.bmp", [200, 90, 10], [3, 9, 80]), PictureUse::Add);
+        home.save(&reef);
+        let mut steps: Vec<WorkingTheme> = Vec::new();
         let mut added = 0;
+        let mut followed = 0;
         let choose = |wallpaper| {
             appearance::apply(&home.paths, &AppearanceChange { wallpaper: Some(wallpaper), ..Default::default() })
         };
@@ -882,6 +985,17 @@ proptest! {
             let store = home.store();
             let desktop = store.display_appearance().unwrap();
             OnDesktop::read(&home.paths, &desktop, &store.library()).is_some_and(|shown| shown.shows(theme))
+        };
+        let setup = |setup| {
+            appearance::apply(&home.paths, &AppearanceChange { setup, ..Default::default() }).unwrap();
+        };
+        let keep = |on| setup(SetupEdits { keep: Some(on), ..Default::default() });
+        let shown_by_id = || appearance::load_for_edit(&home.paths).unwrap().0.wallpaper_source();
+        let is_listed = |source: &Source| match source {
+            Source::Theme { id, file } => {
+                home.store().get_theme(id).is_some_and(|theme| theme.backgrounds.contains(file))
+            }
+            _ => true,
         };
         let seen = || {
             let store = home.store();
@@ -906,7 +1020,10 @@ proptest! {
                 }
                 Act::Color(rgb) => theme.change_color(set(Role::Danger, rgb)).unwrap(),
                 Act::Save => theme = home.save(&theme),
-                Act::Reopen => theme = home.open("bay"),
+                Act::Reopen => {
+                    theme = home.open("bay");
+                    followed = home.store().display_appearance().unwrap().revision();
+                }
                 Act::Undo => {
                     if let Some(step) = steps.pop() {
                         theme = theme.returned_to(&step);
@@ -921,7 +1038,7 @@ proptest! {
                 }
                 Act::Pin => {
                     let (revision, _) = appearance::load_for_edit(&home.paths).unwrap();
-                    appearance::set_personal_wallpaper(&home.paths, &revision, 1, 1, &[7; 4]).unwrap();
+                    appearance::set_personal_wallpaper(&home.paths, &revision, (1, 1), 1, 1, &[7; 4]).unwrap();
                 }
                 Act::Release => {
                     let _ = choose(WallpaperChange::Follow);
@@ -929,20 +1046,60 @@ proptest! {
                 Act::Other => {
                     apply(&home, "nord");
                 }
+                Act::Away => {
+                    keep(true);
+                    apply(&home, "nord");
+                    apply(&home, "bay");
+                    keep(false);
+                }
+                Act::Plain(kind) => {
+                    choose(WallpaperChange::Plain(kind)).unwrap();
+                }
+                Act::FromReef => {
+                    choose(WallpaperChange::Picture("reef/reef.bmp".parse().unwrap())).unwrap();
+                }
+                Act::Setup(edits) => setup(edits),
+                Act::Follow => {
+                    let desktop = home.store().display_appearance().unwrap();
+                    steps.iter_mut().chain([&mut theme]).for_each(|theme| theme.follow_wallpaper(&desktop));
+                    followed = desktop.revision();
+                    continue;
+                }
                 Act::Apply => {
-                    let (says, was) = (applied(&theme), seen());
+                    let (says, was, was_shown) = (applied(&theme), seen(), shown_by_id());
                     let chosen = theme.wallpaper().map(str::to_owned);
                     let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
                     result.unwrap();
                     prop_assert_eq!(says, was == seen(), "{:?}", chosen);
                     prop_assert!(applied(&saved));
                     let desktop = home.store().display_appearance().unwrap();
-                    prop_assert!(desktop.wallpaper_pinned() || desktop.background() == chosen.as_deref());
+                    let (shown, before) = (desktop.wallpaper(), was.0.wallpaper());
+                    prop_assert_eq!(shown.adjustments, before.adjustments);
+                    let left_alone = chosen.is_none() && !theme.pictures().is_empty();
+                    if before.keep || (left_alone && followed == was.0.revision()) {
+                        prop_assert_eq!((&shown.plain, shown.keep), (&before.plain, before.keep));
+                        if was_shown.as_ref().is_some_and(is_listed) {
+                            prop_assert_eq!(shown_by_id(), was_shown);
+                        }
+                        prop_assert_eq!(desktop.wallpaper_info(), was.0.wallpaper_info());
+                    } else if chosen.is_some() {
+                        prop_assert_eq!((&shown.plain, &shown.source, shown.keep), (&None, &None, false));
+                        prop_assert_eq!(desktop.background(), chosen.as_deref());
+                    }
                     theme = saved;
                 }
             }
             if !before.same_as(&theme) {
                 steps.push(before);
+            }
+            let desktop = home.store().display_appearance().unwrap();
+            if desktop.theme_id() == "bay"
+                && let Some(source) = shown_by_id().filter(is_listed)
+                && let Source::Theme { id, file } = &source
+                && id == "bay"
+            {
+                let opened = home.open("bay");
+                prop_assert_eq!(opened.wallpaper(), Some(file.as_str()));
             }
         }
     }
@@ -962,7 +1119,7 @@ fn a_theme_that_lost_the_wallpaper_remembered_under_a_pinned_picture_is_not_appl
     home.save(&theme);
     apply(&home, "bay");
     let (revision, _) = appearance::load_for_edit(&home.paths).unwrap();
-    appearance::set_personal_wallpaper(&home.paths, &revision, 1, 1, &[7; 4]).unwrap();
+    appearance::set_personal_wallpaper(&home.paths, &revision, (1, 1), 1, 1, &[7; 4]).unwrap();
     let applied = |theme: &WorkingTheme| {
         let store = home.store();
         let desktop = store.display_appearance().unwrap();
@@ -1005,4 +1162,37 @@ fn a_wallpaper_gives_its_colors_and_stays_where_it_is() {
     assert_ne!(theme.colors(), before);
     assert_eq!(theme.selected(), Some(1));
     assert_eq!(theme.pictures().len(), 2);
+}
+
+#[test]
+fn applying_a_theme_under_a_pinned_wallpaper_leaves_nothing_to_save() {
+    let home = Home::new();
+    let mut theme = named("Bay");
+    for (name, color) in [("a.bmp", 40), ("b.bmp", 120)] {
+        home.add(
+            &mut theme,
+            &home.picture(name, [color; 3], [color, 0, 0]),
+            PictureUse::Add,
+        );
+    }
+    let mut theme = home.save(&theme);
+    apply(&home, "bay");
+    let change = |change: AppearanceChange| appearance::apply(&home.paths, &change).unwrap();
+    change(AppearanceChange {
+        wallpaper: Some(WallpaperChange::Background("a.bmp".into())),
+        ..Default::default()
+    });
+    theme.select(1).unwrap();
+    theme = home.save(&theme);
+    change(AppearanceChange {
+        setup: SetupEdits {
+            keep: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    theme.select(1).unwrap();
+    let (saved, result) = save_and_apply(&home.paths, &theme, None).unwrap();
+    result.unwrap();
+    assert!(saved.unchanged());
 }

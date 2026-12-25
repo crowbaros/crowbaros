@@ -1,4 +1,4 @@
-use super::{ActionDescriptor, ActionId, background_schema, theme_id_schema};
+use super::{ActionDescriptor, ActionId, theme_id_schema};
 use crate::appearance::Wallpaper;
 use crate::input::{
     MAX_LAYOUT_LEN, POINTER_SPEED_MAX, POINTER_SPEED_MIN, REPEAT_DELAY_MAX, REPEAT_DELAY_MIN, REPEAT_RATE_MAX,
@@ -84,14 +84,16 @@ pub(super) fn appearance_output_schema() -> Value {
             "theme_changed": { "type": "boolean", "description": "The theme was edited or updated since it was applied. Apply it again to see the changes." },
             "accent": { "type": "string", "pattern": "^#[0-9a-f]{6}$", "description": "The accent on screen." },
             "contrast_adjusted": { "type": "boolean", "description": "True when readability fixes change the colors on screen. The theme keeps its own." },
-            "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "The applied theme's background, even while a pinned picture covers it." },
+            "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "The applied theme's background, even while a pinned wallpaper covers it." },
             "background_revision": pixels,
             "selected_background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "The background on screen, or null if it shows another picture." },
             "wallpaper": { "type": "string", "enum": Wallpaper::ALL, "description": "The built-in picture that is drawn when wallpaper_origin is built-in." },
-            "wallpaper_origin": { "type": "string", "enum": ["built-in", "bundled", "personal", "ambiguous"] },
+            "wallpaper_origin": { "type": "string", "enum": ["built-in", "plain", "bundled", "personal", "ambiguous"], "description": "Plain is a solid color or a gradient from the theme." },
             "wallpaper_revision": pixels,
-            "wallpaper_pinned": { "type": "boolean", "description": "Personal or unidentified pictures stay across theme changes." },
+            "wallpaper_pinned": { "type": "boolean", "description": "The wallpaper stays when the theme changes." },
             "custom_wallpaper": { "type": "boolean", "description": "Separate saved wallpaper pixels." },
+            "wallpaper_choice": { "type": ["string", "null"], "description": "What wallpaper set takes to show this wallpaper again. Null for a pinned picture without a file." },
+            "wallpaper_adjustments": super::wallpaper::adjustments(),
             "visuals": visuals_schema(),
             "typography": super::typography::choices(),
             "text_size": super::typography::text_size("Body text size in pixels. Other text keeps its proportion to it. Independent of display scale."),
@@ -103,7 +105,7 @@ pub(super) fn appearance_output_schema() -> Value {
             "changed_by_agent": { "type": "boolean", "description": "An Agent thread made the last change." },
             "automation_paused": { "type": "boolean", "description": "Recovery paused automatic changes." }
         },
-        "required": ["revision", "theme_id", "theme_name", "appearance", "theme_changed", "accent", "contrast_adjusted", "background", "background_revision", "selected_background", "wallpaper", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "custom_wallpaper", "visuals", "typography", "text_size", "icons", "cursor", "reduced_motion", "apps", "can_undo", "changed_by_agent", "automation_paused"],
+        "required": ["revision", "theme_id", "theme_name", "appearance", "theme_changed", "accent", "contrast_adjusted", "background", "background_revision", "selected_background", "wallpaper", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "custom_wallpaper", "wallpaper_choice", "wallpaper_adjustments", "visuals", "typography", "text_size", "icons", "cursor", "reduced_motion", "apps", "can_undo", "changed_by_agent", "automation_paused"],
         "additionalProperties": false
     })
 }
@@ -309,7 +311,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "type": "object",
                 "properties": {
                     "theme": theme_id_schema(),
-                    "wallpaper": background_schema(),
+                    "wallpaper": super::wallpaper::choice(),
                     "visuals": {
                         "type":"object", "additionalProperties":false, "minProperties":1,
                         "properties":visual_properties(),

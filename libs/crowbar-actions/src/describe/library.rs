@@ -4,7 +4,6 @@ use super::{ActionDescriptor, ActionId, settings, theme, theme_id_schema};
 use crate::appearance::library::PICTURE_LIMIT;
 use crowbar_theme::{
     Appearance,
-    artwork::{Composition, Generator, Level},
     editing::{ColorPlan, Role},
     extract::Study,
 };
@@ -23,38 +22,6 @@ fn expected_version() -> Value {
 
 fn accent() -> Value {
     json!({"type":"string","pattern":"^#[0-9a-fA-F]{6}$"})
-}
-
-fn wallpaper_settings() -> Value {
-    json!({
-        "generator":{"type":"string","enum":Generator::ALL},
-        "seed":{"type":"integer","minimum":0,"maximum":u32::MAX},
-        "composition":{"type":"string","enum":Composition::ALL},
-        "contrast":{"type":"string","enum":Level::ALL},
-        "complexity":{"type":"string","enum":Level::ALL}
-    })
-}
-
-fn generate() -> Value {
-    let mut properties = wallpaper_settings();
-    properties["replace"] = json!({"type":"integer","minimum":0,"maximum":PICTURE_LIMIT-1});
-    properties["recolor"] = json!({"type":"boolean"});
-    json!({"oneOf":[
-        {"type":"object","required":["generator","seed"],"additionalProperties":false,"properties":wallpaper_settings()},
-        {"type":"object","required":["generator","seed","replace"],"additionalProperties":false,"properties":properties}
-    ]})
-}
-
-fn recipes() -> Value {
-    json!({"type":"object","description":"Recipes of generated wallpapers by background filename. The other backgrounds are pictures.",
-    "additionalProperties":{
-        "type":"object","required":["version","settings","colors"],"additionalProperties":false,"properties":{
-            "version":{"const":1},
-            "settings":{"type":"object","additionalProperties":false,
-                "required":["generator","seed","composition","contrast","complexity"],"properties":wallpaper_settings()},
-            "colors":{"type":"object","required":["canvas","text","accent","blue","magenta","gold"],
-                "maxProperties":6,"additionalProperties":accent()}
-    }}})
 }
 
 fn role() -> Value {
@@ -167,7 +134,6 @@ pub(super) fn show(id: ActionId) -> ActionDescriptor {
         ("credits", json!({"type":["string","null"]})),
         ("roles", roles()),
         ("contrast", contrast()),
-        ("recipes", recipes()),
     ] {
         schema["properties"][field] = value;
         if let Some(required) = schema["required"].as_array_mut() {
@@ -205,10 +171,10 @@ pub(super) fn edit(id: ActionId) -> ActionDescriptor {
     action(
         id,
         "Edit any theme in place at a known version.",
-        "Edit a personal, shipped or installed theme. The ID stays, and theme reset brings back a shipped or installed one. Ask before changing a theme the person did not name, or create a copy with from. Keep omitted choices. One picture operation per edit. Image replaces the first wallpaper and samples it for a new accent. Add keeps the palette. Generate adds a local wallpaper after color edits. New studies start on the right with medium contrast and complexity. Replace updates a generated wallpaper, preserving omitted settings and its colors unless recolor is true. Select puts a wallpaper first. Select, remove and replace use zero-based indices into backgrounds. A study or accent, even the one it has, or the other appearance derives a new palette and replaces every role that follows no other, such as canvas, text and danger. A custom color stays under a new study or accent. The other appearance drops it. Colors in the same edit apply last. Pass colors to set any number of roles together, or color for one operation: set a role, relink a custom one to its source, or correct the failing pairs. Contrast in the answer lists the pairs below target. The desktop stays unchanged, even for the applied theme, until theme apply. Each edit returns a new version.",
+        "Edit a personal, shipped or installed theme. The ID stays, and theme reset brings back a shipped or installed one. Ask before changing a theme the person did not name, or create a copy with from. Keep omitted choices. One picture operation per edit. Image replaces the first wallpaper and samples it for a new accent. Add keeps the palette. Select puts a wallpaper first. Select and remove use zero-based indices into backgrounds. A study or accent, even the one it has, or the other appearance derives a new palette and replaces every role that follows no other, such as canvas, text and danger. A custom color stays under a new study or accent. The other appearance drops it. Colors in the same edit apply last. Pass colors to set any number of roles together, or color for one operation: set a role, relink a custom one to its source, or correct the failing pairs. Contrast in the answer lists the pairs below target. The desktop stays unchanged, even for the applied theme, until theme apply. Each edit returns a new version.",
         json!({"type":"object","additionalProperties":false,"required":["id","expected_version"],
             "properties":{"id":theme_id_schema(),"expected_version":expected_version(),"name":name(),"appearance":appearance(),"study":study(),"accent":accent(),
-            "image":image(),"add":image(),"select":index,"remove":index,"generate":generate(),"color":color_edit(),"colors":role_colors()}}),
+            "image":image(),"add":image(),"select":index,"remove":index,"color":color_edit(),"colors":role_colors()}}),
         receipt(),
     )
 }

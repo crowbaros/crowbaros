@@ -140,7 +140,11 @@ fn named_choices_round_trip_between_the_command_and_the_library() {
     for (thing, act, expected) in [
         ("theme", "list", "[--offset"),
         ("theme", "apply", "<id> [<background>]"),
-        ("wallpaper", "set", "<background>"),
+        ("wallpaper", "set", "<background|id|@solid|@gradient>"),
+        ("wallpaper", "list", "--json"),
+        ("wallpaper", "add", "<image> [--generated]"),
+        ("wallpaper", "remove", "<id>"),
+        ("wallpaper", "adjust", "[--fit fill|fit|center]"),
         ("wallpaper", "next", "--json"),
         ("wallpaper", "pin", "<image>"),
         ("wallpaper", "follow", "--json"),

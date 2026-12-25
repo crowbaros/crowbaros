@@ -201,8 +201,8 @@ async fn stop(cx: &mut TestAppContext, close: bool) {
 #[gpui::test]
 fn a_missing_choice_of_model_says_where_to_make_it(cx: &mut TestAppContext) {
     for (state, reason) in [
-        ("ambiguous", "Choose a default in Lever Settings"),
-        ("unavailable", "Add one in Lever Settings"),
+        ("ambiguous", "Choose one in Lever Settings"),
+        ("unavailable", "Set it up in Lever Settings"),
         ("off", "Turn it on in Lever Settings"),
     ] {
         let lever = Lever::new();
@@ -253,9 +253,12 @@ async fn a_failure_keeps_the_words_and_a_changed_destination_receives_nothing(cx
         .await;
         cx.run_until_parked();
         if changed {
-            says(cx, "This artwork offer could not be confirmed.");
+            says(cx, "The image generator is not the one you were shown.");
         } else {
-            says(cx, "Image generation failed. Nothing was saved.");
+            says(
+                cx,
+                "No picture came back. Check the network and your description, then try again.",
+            );
             let field = tree(cx)
                 .assert_visible(Role::TextInput, "Describe the wallpaper")
                 .clone();

@@ -1,0 +1,25 @@
+description = "Firefox-based browser with side tabs"
+format = "appimage"
+updates_itself = false
+
+[app]
+name = "Zen"
+group = "browsers"
+maker = "Zen"
+notes = ["Screen sharing in calls doesn't work on CrowbarOS yet."]
+words = ["web", "internet", "mozilla"]
+homepage = "https://zen-browser.app/"
+
+[origin]
+github = "zen-browser/desktop"
+
+[assets]
+x86_64 = "zen-x86_64.AppImage"
+aarch64 = "zen-aarch64.AppImage"
+
+[checksum]
+source = "github-digest"
+
+[remove]
+keeps = [".config/zen", ".zen", ".cache/zen"]
+holds = "bookmarks, history and saved passwords on this machine"

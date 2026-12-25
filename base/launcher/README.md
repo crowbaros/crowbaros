@@ -373,7 +373,7 @@ design, base revision, optional picture digest and whether the change
 affects only the saved design's wallpaper. A disconnected request cannot
 reserve a new preview. The launcher checks the selection before showing
 it and again when applying it. A theme edited since then requires a fresh
-preview. Browsing preserves a pinned picture.
+preview. Browsing preserves a pinned wallpaper.
 
 The [session](src/trials/mod.rs) starts locked. The shell sends
 `{"locked":false}` on its open `watch_appearance` connection when
@@ -485,10 +485,10 @@ background paths. The launcher sets `active_in_catalog` when the library lists
 a theme with that ID, whether or not it was edited since it was applied. A
 `set_background` request names the applied theme and a file. The action keeps
 the colors the theme was applied with and rechecks the desktop before saving
-the picture. A stale button cannot replace a pinned photo. While pinned,
+the picture. A stale button cannot replace a pinned wallpaper. While pinned,
 `cycle_background` also refuses to replace it. `follow_theme_wallpaper`
-requires `id`, `appearance_revision` and `wallpaper_revision` from the
-displayed snapshot. A stale request fails. The direct `apply_theme` request and the
+requires `id` and `appearance_revision` from the displayed snapshot, and
+`wallpaper_revision` unless the kept wallpaper has no pixels. A stale request fails. The direct `apply_theme` request and the
 trial's `apply` command can select another design.
 
 The optional `shipped_backgrounds`
@@ -502,6 +502,9 @@ when recorded. It is null for built-in artwork. The shell uses
 Viewer, Files, Settings and the command mark personal pictures. Catalog
 artwork is marked as bundled. An unmarked picture has no `origin` in
 either reply and stays pinned until released.
+The reply also carries the [adjustments](../../libs/crowbar-theme/README.md#wallpapers)
+of the desktop, whether the wallpaper is kept and the colors of a solid or
+gradient one.
 These requests retain the shell-only peer check. The launcher
 opens the fixed configuration directory without following symlinks, requires
 a regular file owned by the person with one link, and validates dimensions

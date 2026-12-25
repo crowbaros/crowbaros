@@ -1,5 +1,6 @@
-use super::super::acts::{PowerAct, ResolvedAct, ResolvedPlan, ServiceAct, SnapshotAct, SoftwareAct};
+use super::super::acts::{PowerAct, ResolvedAct, ServiceAct, SnapshotAct, SoftwareAct};
 use super::super::fulcrum::AskOutcome;
+use super::super::plan::ResolvedPlan;
 use super::super::session::serve_connection;
 use super::{
     FakeBackend, PERSON_UID, TempSocket, answer_yes_as_fulcrum, exchange_pair, exchange_stream, install_request,

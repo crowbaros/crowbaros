@@ -278,7 +278,7 @@ fn a_font_is_searched_and_chosen_from_the_keyboard_while_the_list_stays_open(cx:
     cx.update(crate::bind_settings_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
     let across = |cx: &mut VisualTestContext| {
-        let bounds = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+        let bounds = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.bounds());
         (bounds.left(), bounds.size.width)
     };
     resize(cx, 1280., 940.);

@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearancePage, Hint, Tools, picture_name,
+    AppearancePage, Hint, Tools,
     strip::{FRAME, GAP},
 };
 use crate::{
     layout::{self, Layout},
-    pages::appearance::{WallpaperSection, open_wallpapers, tools::content_width},
+    pages::{WallpaperSection, appearance::tools::content_width},
 };
-use crowbar_actions::appearance::thumbnails::ThumbnailSize;
 use crowbar_theme::typography::TextSize;
-use crowbar_ui::desktop_scene_over;
 use gpui::{Div, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 const LABEL: f32 = 26.;
@@ -150,7 +148,7 @@ impl AppearancePage {
                             "Apply edits",
                             true,
                             |this, _, cx| {
-                                this.pages.appearance.apply_edits(cx);
+                                this.pages.wallpapers.appearance.apply_edits(cx);
                             },
                         )
                         .map(|b| layout::small(p, b)),
@@ -167,7 +165,7 @@ impl AppearancePage {
         let tone = state
             .theme()
             .map_or_else(|| state.record().appearance(), |theme| theme.appearance);
-        let picture = picture_name(state);
+        let picture = state.wallpaper_name();
         let detail = format!("{} · {picture}", tone.label());
         let favorite = state.theme().is_some_and(|theme| state.favorite(theme));
         let beside = if header.shape == Shape::Beside {
@@ -228,7 +226,6 @@ impl AppearancePage {
                 .bg(gpui::transparent_black())
                 .text_color(rgb(p.muted))
         };
-        let to_page = WallpaperSection::page().is_some();
         div()
             .flex()
             .flex_wrap()
@@ -242,46 +239,24 @@ impl AppearancePage {
                     .font_weight(p.interface.emphasis())
                     .child("Wallpapers"),
             )
-            .when(!to_page, |row| {
-                row.child(quiet(self.wallpaper.choose(&self.state, tools)))
-            })
-            .when(to_page, |row| {
-                row.child(quiet(tools.link(
-                    "generate-wallpaper",
-                    generate,
-                    "Generate wallpaper",
-                    true,
-                    |this, window, cx| open_wallpapers(this, WallpaperSection::Generate, window, cx),
-                )))
-                .child(quiet(tools.link(
-                    "all-wallpapers",
-                    all,
-                    "All wallpapers",
-                    true,
-                    |this, window, cx| open_wallpapers(this, WallpaperSection::All, window, cx),
-                )))
-            })
+            .child(quiet(tools.link(
+                "generate-wallpaper",
+                generate,
+                "Generate wallpaper",
+                true,
+                |this, window, cx| this.open_wallpapers(WallpaperSection::Generate, window, cx),
+            )))
+            .child(quiet(tools.link(
+                "all-wallpapers",
+                all,
+                "All wallpapers",
+                true,
+                |this, window, cx| this.open_wallpapers(WallpaperSection::All, window, cx),
+            )))
             .children(
                 self.more_wallpapers(room, tools)
                     .map(|link| quiet(link).ml_auto().mr(px(-5.))),
             )
-    }
-
-    fn preview(&self, width: f32, tools: &Tools<'_, '_>) -> Stateful<Div> {
-        let Tools { palette: p, window, .. } = *tools;
-        let state = &self.state;
-        let size = ThumbnailSize::for_width((width * window.scale_factor()) as u32);
-        let pictures = &self.themes.pictures;
-        let own = state.picture_file().and_then(|file| pictures.image(file, size));
-        let image = own.or_else(|| {
-            let entry = state.entry_on_show()?;
-            pictures.image(entry.picture(state.selected_background()?)?, size)
-        });
-        let style = p.surface_style(state.preferences().visuals);
-        desktop_scene_over(image, p, width, style)
-            .id("desktop-preview")
-            .role(Role::Image)
-            .aria_label(format!("Desktop preview: {} · {}", state.title(), picture_name(state)))
     }
 
     fn opening(&self, tools: &Tools<'_, '_>) -> Stateful<Div> {
@@ -311,7 +286,7 @@ impl AppearancePage {
             .gap(px(LABEL_GAP))
             .child(self.strip_heading(header.room, tools))
             .child(self.wallpapers(header.tile, header.room, tools));
-        let preview = self.preview(header.preview, tools);
+        let preview = self.desktop_sample(header.preview, tools);
         match header.shape {
             Shape::Columns => div()
                 .flex()

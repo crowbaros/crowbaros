@@ -5,6 +5,20 @@ Search Void's repositories with `crowbar software search <query>` or
 `crowbar software remove <pkg>` for changes. These actions go through
 the root helper. Fulcrum presents any required ask on the desktop.
 
+To bring the machine up to date, use `crowbar software update-everything`. It
+updates Void packages and vendor apps after a snapshot, behind one ask.
+`crowbar software check` lists what waits and installs nothing. When only
+vendor apps have updates and none needs a Void package, there is no ask and no
+snapshot, and the apps are updated at once. Otherwise the update answers once
+the person says yes. It then goes on by itself, so follow it with
+`crowbar software progress --wait 150` while its state is `looking`, `asking`
+or `running`. On `finished`, tell the person what failed, which apps to open
+again and whether to restart, naming each app by its `label`. `interrupted` means that it stopped partway: say
+so, and name the snapshot in `job.update.snapshot`, if there is one, as the
+way back. `cancelled` means that nothing was changed. If no snapshot can be
+made, nothing is updated: say why and let the person decide. Never pass
+`--without-snapshot` unless they chose that.
+
 For software outside Void's repositories, check `crowbar vendor-apps list`.
 Each app has a `title`, the name to use with the person, and a `name`, which
 the commands take.
@@ -38,12 +52,17 @@ When you write a recipe:
 
 ## Browsers and sign-ins
 
-`chromium` and `google-chrome` started in a thread use that thread's own
-profiles, never the person's. A Google Chrome installed before CrowbarOS did
-this uses the person's until it is next updated or installed again: check
-that `readlink ~/.local/bin/google-chrome` ends in `crowbar-start`. To use
-another profile, pass `--user-data-dir=FOLDER` as one argument. A site that needs a sign-in can be signed in
-to by the person in the thread's window, and it lasts as long as the thread.
+In a thread, use `chromium` or `google-chrome`. Started there, they and
+`brave-browser` and `microsoft-edge` use that thread's own profiles, never the
+person's. Any other browser, such as Zen, opens the person's own profile with
+their sign-ins, so start one only when the person asks for that browser.
+`xdg-open` opens a link in the person's default browser, which can be such a
+one: give the link to `chromium` instead. A Google Chrome installed before
+CrowbarOS did this uses the person's until it is next updated or installed
+again: check that `readlink ~/.local/bin/google-chrome` ends in
+`crowbar-start`. To use another profile, pass `--user-data-dir=FOLDER` as one
+argument. A site that needs a sign-in can be signed in to by the person in the
+thread's window, and it lasts as long as the thread.
 For sign-ins that threads share, the person chooses Sign in for the Agent on
 Google Chrome in the launcher, then closes every window it opened. A thread
 gets the saved sign-ins when it first opens Google Chrome, and none saved

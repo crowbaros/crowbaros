@@ -3,7 +3,7 @@
 #![cfg(test)]
 
 use crowbar_actions::vendor_apps::catalog::{CatalogApp, Machine, read};
-use crowbar_actions::vendor_apps::recipe::Places;
+use crowbar_actions::vendor_apps::recipe::{Format, Places};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,7 @@ fn shipped() -> Vec<CatalogApp> {
     };
     let (apps, warnings) = read(&places, &machine);
     assert_eq!(warnings, [""; 0]);
-    assert!(apps.len() >= 11);
+    assert!(apps.len() >= 18);
     apps
 }
 
@@ -69,10 +69,32 @@ fn what_an_app_keeps_never_takes_in_a_folder_where_the_person_s_work_is_known_to
             "antigravity-cli",
             &[".gemini/antigravity-cli/brain", ".gemini/antigravity-cli/scratch"][..],
         ),
+        (
+            "chatgpt",
+            &[
+                ".codex/worktrees",
+                ".codex/generated_images",
+                ".codex/visualizations",
+                ".codex-workspaces",
+                ".config/Codex/artifact-sessions",
+            ],
+        ),
         ("claude-code", &[".claude/worktrees"]),
+        (
+            "claude-desktop",
+            &[
+                ".config/Claude/scratch-workspaces",
+                ".config/Claude/local-agent-mode-sessions",
+                ".config/Claude/cowork-user-files",
+                ".config/Claude/cowork-managed",
+                ".config/Claude/saved-changes",
+                ".config/Claude/glacier",
+            ],
+        ),
         ("codex", &[".codex/worktrees", ".codex/generated_images"]),
         ("cursor", &[".cursor/worktrees", ".cursor/projects"]),
         ("t3-code", &[".t3/worktrees", ".t3/scratch", ".t3/projects"]),
+        ("vscode", &[".copilot/chats"]),
     ]);
     for app in shipped() {
         let removal = app.found.entry.download().remove.clone().unwrap_or_default();
@@ -88,6 +110,44 @@ fn what_an_app_keeps_never_takes_in_a_folder_where_the_person_s_work_is_known_to
             }
         }
     }
+}
+
+#[test]
+fn an_app_that_shares_a_folder_with_another_says_so_before_how_to_delete_what_it_keeps() {
+    let said: BTreeMap<String, String> = shipped()
+        .into_iter()
+        .filter_map(|app| {
+            let holds = app.found.entry.download().remove.as_ref()?.holds.clone()?;
+            Some((app.found.name.clone(), holds))
+        })
+        .collect();
+    for (app, says) in [
+        ("chatgpt", "sign-in and chats in ~/.codex"),
+        ("codex", "ChatGPT app uses them too"),
+        ("claude-desktop", "not what is in ~/.claude,"),
+        ("claude-code", "Claude Desktop uses them too"),
+        ("vscode", "not what is in ~/.copilot,"),
+    ] {
+        assert!(said[app].contains(says), "{app}: {}", said[app]);
+    }
+}
+
+#[test]
+fn a_program_that_looks_for_its_makers_launcher_entry_finds_it_under_the_recipe_s_name() {
+    let mut under_another_name = Vec::new();
+    let mut unnamed_in_the_recipe = Vec::new();
+    for app in shipped() {
+        let name = app.found.name;
+        let recipe = app.found.entry.download();
+        let entry = recipe.desktop.as_ref().and_then(|desktop| desktop.entry.as_ref());
+        match entry.map(|entry| Path::new(entry).file_stem().unwrap()) {
+            Some(entry) if entry != name.as_str() => under_another_name.push(name),
+            None if recipe.format == Format::Appimage => unnamed_in_the_recipe.push(name),
+            _ => {}
+        }
+    }
+    assert_eq!(under_another_name, ["claude-desktop", "t3-code", "vscode", "zed"]);
+    assert_eq!(unnamed_in_the_recipe, ["ghostty", "obsidian", "zen"]);
 }
 
 #[test]

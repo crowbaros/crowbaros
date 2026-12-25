@@ -411,13 +411,13 @@ impl LauncherClient {
         &self,
         id: &str,
         appearance_revision: u64,
-        wallpaper_revision: &str,
+        wallpaper_revision: Option<&str>,
     ) -> Result<ThemeApplied> {
         let saved = self.theme_applied(
             &Request::FollowThemeWallpaper {
                 id: id.to_owned(),
                 appearance_revision,
-                wallpaper_revision: wallpaper_revision.to_owned(),
+                wallpaper_revision: wallpaper_revision.map(str::to_owned),
             },
             Some(id),
         )?;
@@ -1135,7 +1135,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(got.original, Some(expected_original));
-        assert_eq!(got.image.as_bytes(0).unwrap(), &[3, 2, 1, 255]);
+        assert_eq!(got.image.as_bytes(0).unwrap()[..4], [3, 2, 1, 255]);
         assert_eq!(peer.join().unwrap(), ["appearance", "wallpaper_pixels"]);
     }
 
@@ -1845,6 +1845,7 @@ mod tests {
             width: 2,
             height: 1,
             origin: crowbar_theme::wallpaper::Origin::Ambiguous,
+            reduced_from: None,
         };
         assert_eq!(told(client.appearance().map(|s| s.wallpaper)), Ok(Some(whole)));
         assert_eq!(told(client.appearance().map(|s| s.wallpaper)), Ok(None));
@@ -1867,6 +1868,7 @@ mod tests {
                 width: 2,
                 height: 1,
                 origin: crowbar_theme::wallpaper::Origin::Ambiguous,
+                reduced_from: None,
             }))
         );
 

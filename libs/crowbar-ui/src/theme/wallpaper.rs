@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_theme::wallpaper::{Origin, Status};
+use crowbar_theme::wallpaper::{Origin, Plain, Status};
 use gpui::{App, Context, Global};
 
 struct UserWallpaper(Option<Status>);
@@ -40,10 +40,13 @@ pub fn wallpaper_label(status: Option<Status>) -> &'static str {
     let Some(status) = status else {
         return "Wallpaper unavailable";
     };
-    match status.origin {
-        None => "Built-in wallpaper",
-        Some(Origin::Bundled) => "Theme wallpaper",
-        Some(Origin::Personal) => "Personal picture · Pinned",
-        Some(Origin::Ambiguous) => "Unverified picture · Pinned",
-    }
+    let (follows, pinned) = match (status.plain, status.origin) {
+        (Some(Plain::Solid), _) => ("Solid color", "Solid color · Pinned"),
+        (Some(Plain::Gradient), _) => ("Gradient", "Gradient · Pinned"),
+        (None, None) => ("Built-in wallpaper", "Built-in wallpaper · Pinned"),
+        (None, Some(Origin::Bundled)) => ("Theme wallpaper", "Theme wallpaper · Pinned"),
+        (None, Some(Origin::Personal)) => ("Personal picture", "Personal picture · Pinned"),
+        (None, Some(Origin::Ambiguous)) => ("Unverified picture", "Unverified picture · Pinned"),
+    };
+    if status.pinned() { pinned } else { follows }
 }

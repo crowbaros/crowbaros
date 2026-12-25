@@ -15,6 +15,7 @@ version = ["google-chrome", "--version"]
 name = "Google Chrome"
 group = "browsers"
 maker = "Google"
+notes = ["In a call you can share a browser tab. Sharing a window or the whole screen doesn't work on CrowbarOS yet."]
 words = ["web", "internet", "browser"]
 homepage = "https://www.google.com/chrome/"
 

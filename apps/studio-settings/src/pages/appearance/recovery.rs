@@ -81,7 +81,7 @@ impl Controls {
                             action("reset-appearance", &self.reset, "Reset appearance", true, idle),
                             window,
                             cx,
-                            |this, _, cx| this.pages.appearance.reset(cx),
+                            |this, _, cx| this.pages.wallpapers.appearance.reset(cx),
                         ))
                     })
                     .child(page_action_button(

@@ -7,48 +7,64 @@ mod queue;
 #[cfg(test)]
 mod tests;
 
-pub(super) use look::{Picture, origin};
+pub(in crate::pages) use crowbar_ui::wallpaper_title as title;
+pub(in crate::pages) use look::origin;
 
 use crowbar_actions::{
     ActionError,
-    appearance::{AppearanceChange, AppearancePaths, AppearancePreferences, AppearanceRevision, SaveResult},
+    appearance::{
+        AppearanceChange, AppearancePaths, AppearancePreferences, AppearanceRevision, SaveResult, WallpaperFile,
+    },
 };
 use crowbar_theme::{
     Theme, ThemeColors,
+    preferences::Wallpaper,
     store::{LibraryTheme, SavedAppearance},
-    wallpaper::Status,
+    wallpaper::{Plain, Source, Status},
 };
 use queue::{Queue, Reason};
 use std::{collections::BTreeSet, path::PathBuf, sync::LazyLock};
 
-const PICTURE_REFUSED: &str = "The wallpaper was not applied. Choose it again once your saved appearance can be read.";
+const WALLPAPER_REFUSED: &str = "Your choice was not applied. Make it again once your saved appearance can be read.";
 
 static NOTHING_SAVED: LazyLock<SavedAppearance> = LazyLock::new(SavedAppearance::default);
 
-pub(super) struct Entry {
-    pub(super) listed: LibraryTheme,
-    pub(super) pictures: Vec<Option<PictureFile>>,
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::pages) enum Choice {
+    Plain(Plain),
+    Picture(Source),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::pages) struct Listed {
+    pub(in crate::pages) file: WallpaperFile,
+    pub(in crate::pages) picture: PictureFile,
+}
+
+pub(in crate::pages) struct Entry {
+    pub(in crate::pages) listed: LibraryTheme,
+    pub(in crate::pages) pictures: Vec<Option<PictureFile>>,
 }
 
 impl Entry {
-    pub(super) fn theme(&self) -> &Theme {
+    pub(in crate::pages) fn theme(&self) -> &Theme {
         &self.listed.theme
     }
 
-    pub(super) fn picture(&self, name: &str) -> Option<&PictureFile> {
+    pub(in crate::pages) fn picture(&self, name: &str) -> Option<&PictureFile> {
         let index = self.theme().backgrounds.iter().position(|listed| listed == name)?;
         self.pictures.get(index)?.as_ref()
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PictureFile {
-    pub(super) path: PathBuf,
-    pub(super) stamp: Option<(u64, i64, i64, u64)>,
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::pages) struct PictureFile {
+    pub(in crate::pages) path: PathBuf,
+    pub(in crate::pages) stamp: Option<(u64, i64, i64, u64)>,
 }
 
 impl PictureFile {
-    pub(super) fn read(path: PathBuf) -> Self {
+    pub(in crate::pages) fn read(path: PathBuf) -> Self {
         use std::os::unix::fs::MetadataExt;
         let stamp = std::fs::metadata(&path)
             .ok()
@@ -57,22 +73,25 @@ impl PictureFile {
     }
 }
 
-pub(super) struct Desktop {
-    pub(super) revision: AppearanceRevision,
-    pub(super) picture: PictureFile,
-    pub(super) undone: Option<Box<Desktop>>,
+pub(in crate::pages) struct Desktop {
+    pub(in crate::pages) revision: AppearanceRevision,
+    pub(in crate::pages) picture: Option<PictureFile>,
+    builtins: [PictureFile; Wallpaper::ALL.len()],
+    pub(in crate::pages) undone: Option<Box<Desktop>>,
 }
 
 impl Desktop {
     fn of(paths: &AppearancePaths, revision: AppearanceRevision) -> Self {
+        let store = paths.theme_store();
         Self {
-            picture: PictureFile::read(revision.wallpaper_file(paths)),
+            picture: revision.wallpaper_file(paths).map(PictureFile::read),
+            builtins: Wallpaper::ALL.map(|builtin| PictureFile::read(store.wallpaper_path(builtin))),
             revision,
             undone: None,
         }
     }
 
-    pub(super) fn read(paths: &AppearancePaths, revision: AppearanceRevision) -> Self {
+    pub(in crate::pages) fn read(paths: &AppearancePaths, revision: AppearanceRevision) -> Self {
         let undone = revision.undone(paths).map(|before| Box::new(Self::of(paths, before)));
         Self {
             undone,
@@ -81,13 +100,14 @@ impl Desktop {
     }
 }
 
-pub(super) struct Loaded {
-    pub(super) latest: Result<Desktop, ActionError>,
-    pub(super) library: Vec<Entry>,
-    pub(super) favorites: Vec<String>,
+pub(in crate::pages) struct Loaded {
+    pub(in crate::pages) latest: Result<Desktop, ActionError>,
+    pub(in crate::pages) library: Vec<Entry>,
+    pub(in crate::pages) favorites: Vec<String>,
+    pub(in crate::pages) wallpapers: Option<Vec<Listed>>,
 }
 
-pub(super) struct Written {
+pub(in crate::pages) struct Written {
     desktop: Desktop,
     changed: bool,
     apps: Vec<&'static str>,
@@ -95,7 +115,7 @@ pub(super) struct Written {
 }
 
 impl Written {
-    pub(super) fn read(paths: &AppearancePaths, saved: SaveResult) -> Self {
+    pub(in crate::pages) fn read(paths: &AppearancePaths, saved: SaveResult) -> Self {
         Self {
             desktop: Desktop::read(paths, saved.revision),
             changed: saved.changed,
@@ -103,21 +123,17 @@ impl Written {
             warning: saved.theme_sync_warning,
         }
     }
-
-    pub(super) fn picture(&self) -> &PictureFile {
-        &self.desktop.picture
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Step {
+pub(in crate::pages) enum Step {
     Apply(Box<AppearanceChange>, Status),
     Undo(u64),
     Reset,
 }
 
 impl Step {
-    pub(super) fn event(&self) -> &'static str {
+    pub(in crate::pages) fn event(&self) -> &'static str {
         match self {
             Self::Undo(_) => "undone",
             Self::Apply(..) | Self::Reset => "saved",
@@ -145,17 +161,17 @@ struct Reopen {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Unreadable {
-    pub(super) message: String,
-    pub(super) resets: bool,
+pub(in crate::pages) struct Unreadable {
+    pub(in crate::pages) message: String,
+    pub(in crate::pages) resets: bool,
 }
 
 pub(crate) struct AppearanceState {
     latest: Option<Desktop>,
     queue: Queue,
-    opened: u64,
     library: Vec<Entry>,
     favorites: Vec<String>,
+    wallpapers: Option<Vec<Listed>>,
     loading: bool,
     unreadable: Option<Unreadable>,
     reopen: Option<Reopen>,
@@ -164,13 +180,13 @@ pub(crate) struct AppearanceState {
 }
 
 impl AppearanceState {
-    pub(super) fn new() -> Self {
+    pub(in crate::pages) fn new() -> Self {
         Self {
             latest: None,
             queue: Queue::default(),
-            opened: 0,
             library: Vec::new(),
             favorites: Vec::new(),
+            wallpapers: None,
             loading: true,
             unreadable: None,
             reopen: None,
@@ -179,11 +195,11 @@ impl AppearanceState {
         }
     }
 
-    pub(super) fn latest(&self) -> Option<&AppearanceRevision> {
+    pub(in crate::pages) fn latest(&self) -> Option<&AppearanceRevision> {
         self.latest.as_ref().map(|desktop| &desktop.revision)
     }
 
-    pub(super) fn saved(&self) -> &SavedAppearance {
+    pub(in crate::pages) fn saved(&self) -> &SavedAppearance {
         self.latest().map_or(&NOTHING_SAVED, AppearanceRevision::choice)
     }
 
@@ -191,27 +207,46 @@ impl AppearanceState {
         self.library.iter().find(|entry| entry.theme().id == id)
     }
 
-    pub(super) fn library(&self) -> &[Entry] {
+    pub(in crate::pages) fn wallpapers(&self) -> Option<&[Listed]> {
+        self.wallpapers.as_deref()
+    }
+
+    pub(in crate::pages) fn listed(&self, source: &Source) -> Option<&Listed> {
+        self.wallpapers()?
+            .iter()
+            .find(|listed| listed.file.places.contains(source))
+    }
+
+    pub(in crate::pages) fn forget_wallpaper(&mut self, source: &Source) {
+        if let Some(wallpapers) = &mut self.wallpapers {
+            for listed in wallpapers.iter_mut() {
+                listed.file.places.retain(|place| place != source);
+            }
+            wallpapers.retain(|listed| !listed.file.places.is_empty());
+        }
+    }
+
+    pub(in crate::pages) fn library(&self) -> &[Entry] {
         &self.library
     }
 
-    pub(super) fn favorite(&self, theme: &Theme) -> bool {
+    pub(in crate::pages) fn favorite(&self, theme: &Theme) -> bool {
         self.favorites.contains(&theme.id)
     }
 
-    pub(super) fn ready(&self) -> bool {
+    pub(in crate::pages) fn ready(&self) -> bool {
         !self.loading
     }
 
-    pub(super) fn unreadable(&self) -> Option<&Unreadable> {
+    pub(in crate::pages) fn unreadable(&self) -> Option<&Unreadable> {
         self.unreadable.as_ref()
     }
 
-    pub(super) fn editable(&self) -> bool {
+    pub(in crate::pages) fn editable(&self) -> bool {
         !self.loading && self.unreadable.is_none()
     }
 
-    pub(super) fn apps_to_reopen(&self) -> Option<String> {
+    pub(in crate::pages) fn apps_to_reopen(&self) -> Option<String> {
         let apps = self.reopen.as_ref()?.apps.iter().copied().collect::<Vec<_>>();
         let (last, others) = apps.split_last()?;
         Some(match others {
@@ -241,7 +276,7 @@ impl AppearanceState {
             .take_if(|reopen| reopen.apps.is_empty() || shown.as_ref() == Some(&reopen.started_with));
     }
 
-    pub(super) fn log(&self, event: &str) {
+    pub(in crate::pages) fn log(&self, event: &str) {
         log::info!(
             "STUDIO event={event} theme={} reduced_motion={} wallpaper={}",
             self.saved().theme_id(),

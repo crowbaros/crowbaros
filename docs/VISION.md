@@ -59,7 +59,8 @@ turn without opening the details.
 The person can try a theme on the desktop, keep it or go back. They can
 create, edit and share a theme in Theme Studio, and every theme, including
 the ones CrowbarOS ships, is edited the same way. Fonts, style, icons and
-cursors hold across themes, and so does a picture of their own. One text size,
+cursors hold across themes, and so does a wallpaper the person keeps. Any
+wallpaper goes with any theme, and the Agent can make a new one. One text size,
 separate from display scale and from the theme, sets how large type is on
 every surface, and Quick Settings changes it in a step. Studio Settings
 and the shell offer the same choices where the person uses them.
@@ -85,6 +86,18 @@ The [Appearance plan](appearance/README.md) describes the work in stages.
 | The Agent | Running from boot, one gesture away: Lever, the service that drives the harnesses, Lever Settings, where the person sets them up, a read-only `crowbaros` OS skill linked into each harness, and one harness, OpenCode, so the Agent works before the person installs another |
 
 Nothing else is installed.
+
+**The machine is brought up to date with one click.** Packages has one button,
+**Update everything**, for Void's packages and the vendor apps together. It
+takes a snapshot of the system first, asks once, and goes on when the window
+is closed. The last 3 of an update's snapshots are kept, and the person can go
+back to any of them. The person's own snapshots are never touched. Without a
+snapshot nothing changes, unless the person chooses to go on without one. When
+only vendor apps have updates and none needs a package of Void's, nothing of
+the system changes, so there is no ask and no snapshot, which would not hold
+the person's home anyway. A part that fails is named and the rest is still
+updated. When a restart is needed, the result offers one, once. The Agent runs
+the same update behind the same ask.
 
 ## Applications and the Command Launcher
 

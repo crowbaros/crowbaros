@@ -251,7 +251,7 @@ impl UpdateReport {
             }
         }
         if saved.wallpaper_pinned() {
-            self.changes.push("Your pinned picture stays on the desktop.".into());
+            self.changes.push("Your pinned wallpaper stays on the desktop.".into());
         }
         selection.previous_backgrounds = departing;
     }

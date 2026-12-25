@@ -231,10 +231,10 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
 
 - **As delivered**:
   - The strip holds as many wallpapers as fit and **Show all** opens the
-    rest. A picture of the person's own comes first in it, and choosing one
-    of the theme's releases it.
-  - **Generate wallpaper** and **All wallpapers** appear once the Wallpapers
-    page of Phase 4 exists. Until then **Choose image…** stands in their place.
+    rest. A wallpaper that is not the theme's own comes first in it, and
+    choosing one of the theme's returns the desktop to the theme.
+  - **Generate wallpaper** opens the prompt on the Wallpapers page and **All
+    wallpapers** its gallery. A picture of the person's own is added there.
   - A damaged saved appearance is reset from the page itself.
   - Ten quick choices write the first and the last. The window never shows an
     older one over a newer one.
@@ -283,6 +283,22 @@ and removals, **Phases 2, 3, 4, 5, and 7** can proceed in parallel.
     explicit Provider/Model disclosure and cancellation.
   - Instant apply with single-step Undo and a single simple *"Keep across theme
     changes"* toggle.
+
+- **As delivered**:
+  - The page opens with `--page wallpapers` or
+    `crowbar-studio-settings://wallpapers`.
+  - Own images are copies in `Pictures/Wallpapers` in the person's home, and
+    generated ones are in `Generated` inside it. A picture that several themes
+    share is listed once.
+  - Appearance and Wallpapers share one queue of changes, one Undo and the
+    small pictures, so a choice on one page is right on the other at once.
+  - Fit, Dim and Tint hold for every wallpaper. The keep toggle also covers
+    solid colors and gradients, which otherwise follow the theme.
+  - A picture of another theme stays until the next theme is applied.
+  - The terminal and the Agent have the same choices through
+    [`wallpaper list`, `set`, `adjust`, `add` and `remove`](../../libs/crowbar-actions/README.md#wallpapers).
+  - Packages can no longer hold a wallpaper recipe. The 35 shipped originals
+    still draw at each display's own size.
 
 #### Phase 5 · Theme Studio unified library and full-width workspace
 - **Outcome**: Theme Studio opens directly into a calm, full-width,

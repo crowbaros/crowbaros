@@ -129,6 +129,7 @@ fn publish(lock: &mut AppearanceLock, step: &Step, copy: u8) -> io::Result<bool>
         theme: theme.as_ref(),
         wallpaper,
         preferences,
+        ..DesktopChange::default()
     })
 }
 

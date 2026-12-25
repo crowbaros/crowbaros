@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+use crowbar_theme::{
+    ActiveTheme,
+    wallpaper::{Fit, Ground},
+};
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, Layer},
     prelude::*,
@@ -10,7 +14,7 @@ use crate::{
     lock,
     model::{
         Model,
-        motion::{FADE, InterruptFade, Outgoing, Picture},
+        motion::{Drawn, FADE, InterruptFade, Look, Outgoing, Picture},
     },
     theme,
     ui::{asset, layer},
@@ -89,8 +93,13 @@ pub(crate) fn transition(
     rapid: bool,
     cx: &mut Context<Model>,
 ) {
+    let ground = m.themes.as_ref().and_then(|catalog| catalog.active.ground());
+    let next_ground = saved.catalog.active.ground();
     let switched = m.wallpaper_info != saved.wallpaper
-        || (picture.is_none() && m.builtin_wallpaper() != saved.catalog.active.builtin_wallpaper);
+        || ground != next_ground
+        || (picture.is_none()
+            && next_ground.is_none()
+            && m.builtin_wallpaper() != saved.catalog.active.builtin_wallpaper);
     let choice = switched
         || saved.trial_sequence != m.trial_sequence
         || m.themes
@@ -117,9 +126,13 @@ pub(crate) fn transition(
     if !m.motion.settled(start) || !switched || immediate || m.wallpaper.as_ref().is_some_and(|old| !old.opaque) {
         return;
     }
-    let old = match &m.wallpaper {
-        Some(old) => Picture::Supplied(old.image.clone()),
-        None => {
+    let Some(look) = m.themes.as_ref().map(|catalog| Look::of(&catalog.active)) else {
+        return;
+    };
+    let old = match (&m.wallpaper, ground) {
+        (Some(old), _) => Picture::Supplied(old.image.clone(), old.info.own_size()),
+        (None, Some(ground)) => Picture::Plain(ground),
+        (None, None) => {
             let Some(image) = builtin(m.builtin_wallpaper(), cx) else {
                 return;
             };
@@ -130,10 +143,13 @@ pub(crate) fn transition(
         .filter_map(|(handle, layer)| {
             let size = layer.physical_size;
             let image = m.native.image(size);
-            (layer.shown == Some(image.as_ref().unwrap_or_else(|| old.image()).id)).then_some((handle, size))
+            let drawn = image.map_or_else(|| old.drawn(), |image| Drawn::Image(image.id));
+            (layer.shown == Some(drawn)).then_some((handle, size))
         })
         .collect();
-    if layers.is_empty() || (picture.is_none() && builtin(saved.catalog.active.builtin_wallpaper, cx).is_none()) {
+    if layers.is_empty()
+        || (picture.is_none() && next_ground.is_none() && builtin(saved.catalog.active.builtin_wallpaper, cx).is_none())
+    {
         return;
     }
     let timer = cx.background_executor().timer(FADE);
@@ -147,6 +163,7 @@ pub(crate) fn transition(
         layers,
         start,
         picture: old,
+        look,
         native: m.native.sync(None, []),
         _release: release,
     });
@@ -243,19 +260,44 @@ struct Background {
     display_id: DisplayId,
     physical_size: Size<DevicePixels>,
     exact: bool,
-    shown: Option<ImageId>,
+    shown: Option<Drawn>,
     restored: Option<Arc<RenderImage>>,
     frame_pending: bool,
 }
 
-fn artwork(picture: &Picture, exact: Option<Arc<RenderImage>>, window: &Window) -> Div {
-    let layer = div().absolute().inset_0();
+fn artwork(
+    picture: &Picture,
+    look: Look,
+    exact: Option<Arc<RenderImage>>,
+    screen: Size<DevicePixels>,
+    window: &Window,
+) -> Div {
+    let layer = div().absolute().inset_0().bg(rgb(look.canvas));
+    drawing(layer, picture, look.fit, exact, screen, window).children(look.veil.map(crowbar_ui::veil_layer))
+}
+
+fn drawing(
+    layer: Div,
+    picture: &Picture,
+    fit: Fit,
+    exact: Option<Arc<RenderImage>>,
+    screen: Size<DevicePixels>,
+    window: &Window,
+) -> Div {
     if let Some(image) = exact {
         return layer.child(img(image).size_full().object_fit(ObjectFit::Fill));
     }
-    let image = img(picture.image().clone());
     let vp = window.viewport_size();
-    if matches!(picture, Picture::Builtin(theme::Wallpaper::Nightwatch, _))
+    let (image, size) = match picture {
+        Picture::Plain(ground) => return layer.bg(crowbar_ui::ground_fill(*ground)),
+        Picture::Supplied(image, size) => (image.clone(), *size),
+        Picture::Builtin(_, image) => {
+            let size = image.size(0);
+            (image.clone(), (size.width.0 as u32, size.height.0 as u32))
+        }
+    };
+    if fit == Fit::Fill
+        && matches!(picture, Picture::Builtin(theme::Wallpaper::Nightwatch, _))
         && let Some((width, height)) = lock::nightwatch_size(vp.width.into(), vp.height.into())
     {
         return layer
@@ -271,7 +313,7 @@ fn artwork(picture: &Picture, exact: Option<Arc<RenderImage>>, window: &Window) 
                 )
             })
             .child(
-                image
+                img(image)
                     .absolute()
                     .top_0()
                     .right_0()
@@ -280,7 +322,9 @@ fn artwork(picture: &Picture, exact: Option<Arc<RenderImage>>, window: &Window) 
                     .object_fit(ObjectFit::Fill),
             );
     }
-    layer.child(image.size_full().object_fit(ObjectFit::Cover))
+    let screen = (screen.width.0 as f32, screen.height.0 as f32);
+    let area = (f32::from(vp.width), f32::from(vp.height));
+    layer.child(crowbar_ui::placed_picture(image, size, fit, screen, area))
 }
 
 impl Background {
@@ -295,12 +339,16 @@ impl Background {
 
 fn picture_for_layer(
     wallpaper: theme::Wallpaper,
-    supplied: Option<Arc<RenderImage>>,
+    ground: Option<Ground>,
+    supplied: Option<&RenderedWallpaper>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Picture> {
-    if let Some(image) = supplied {
-        return Some(Picture::Supplied(image));
+    if let Some(picture) = supplied {
+        return Some(Picture::Supplied(picture.image.clone(), picture.info.own_size()));
+    }
+    if let Some(ground) = ground {
+        return Some(Picture::Plain(ground));
     }
     let image = window
         .use_asset::<ImgResourceLoader>(&asset(wallpaper.asset_name()).into(), cx)?
@@ -313,28 +361,31 @@ impl Render for Background {
         let shown = self.shown.take();
         let m = self.model.read(cx);
         let desktop = div().relative().size_full().overflow_hidden().bg(rgb(lock::LOCK_VOID));
-        let mut picture = picture_for_layer(
-            m.builtin_wallpaper(),
-            m.wallpaper.as_ref().map(|current| current.image.clone()),
-            window,
-            cx,
-        );
+        let active = m.themes.as_ref().map(|catalog| &catalog.active);
+        let fallback = ActiveTheme::fallback;
+        let mut look = active.map_or_else(|| Look::of(&fallback()), Look::of);
+        let ground = active.and_then(ActiveTheme::ground);
+        let (builtin, supplied) = (m.builtin_wallpaper(), m.wallpaper.clone());
+        let mut picture = picture_for_layer(builtin, ground, supplied.as_ref(), window, cx);
         let m = self.model.read(cx);
         let mut native = self.exact.then(|| m.native.image(self.physical_size)).flatten();
         let retired = m.retired_preview(cx);
         let mut restored = None;
         if retired {
-            native = native.filter(|frame| shown == Some(frame.id));
-            if native.is_none() && picture.as_ref().is_none_or(|p| shown != Some(p.image().id)) {
+            native = native.filter(|frame| shown == Some(Drawn::Image(frame.id)));
+            if native.is_none() && picture.as_ref().is_none_or(|p| shown != Some(p.drawn())) {
                 let crate::theme_catalog::Update { saved, image } = m.committed_appearance(cx);
+                let active = &saved.catalog.active;
+                look = Look::of(active);
+                picture = picture_for_layer(active.builtin_wallpaper, active.ground(), image.as_ref(), window, cx);
                 restored = image.map(|image| image.image);
-                picture = picture_for_layer(saved.catalog.active.builtin_wallpaper, restored.clone(), window, cx);
             }
         }
         self.retain_restored(restored, window);
         let Some(picture) = picture else { return desktop };
-        self.shown = Some(native.as_ref().unwrap_or_else(|| picture.image()).id);
-        let desktop = desktop.child(artwork(&picture, native, window));
+        let drawn = |native: &Arc<RenderImage>| Drawn::Image(native.id);
+        self.shown = Some(native.as_ref().map_or_else(|| picture.drawn(), drawn));
+        let desktop = desktop.child(artwork(&picture, look, native, self.physical_size, window));
         if retired {
             return desktop;
         }
@@ -359,7 +410,7 @@ impl Render for Background {
                 .iter()
                 .find(|frame| frame.size(0) == self.physical_size)
                 .cloned();
-            let outgoing = artwork(&previous.picture, native, window);
+            let outgoing = artwork(&previous.picture, previous.look, native, self.physical_size, window);
             if !self.frame_pending {
                 self.frame_pending = true;
                 cx.on_next_frame(window, |layer, _, cx| {

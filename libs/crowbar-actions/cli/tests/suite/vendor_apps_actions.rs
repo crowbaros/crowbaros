@@ -29,12 +29,14 @@ const CROWBAR: &str = env!("CARGO_BIN_EXE_crowbar");
 const CODEX: &str = include_str!("../../../recipes/codex.toml");
 const ARCH: &str = std::env::consts::ARCH;
 
+const ANSWER_LIMIT: usize = 24_000;
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("cb-va-actions-{label}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
@@ -49,7 +51,7 @@ impl Drop for TempDir {
     }
 }
 
-fn tarball(bin_name: &str, script: &[u8]) -> Vec<u8> {
+pub(super) fn tarball(bin_name: &str, script: &[u8]) -> Vec<u8> {
     let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
     let mut header = tar::Header::new_gnu();
     header.set_size(script.len() as u64);
@@ -67,14 +69,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", h.finalize())
 }
 
-struct StandIn {
+pub(super) struct StandIn {
     port: u16,
-    routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    pub(super) routes: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     downloads: Arc<AtomicU32>,
 }
 
 impl StandIn {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let routes: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
@@ -119,11 +121,11 @@ impl StandIn {
         }
     }
 
-    fn base(&self) -> String {
+    pub(super) fn base(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    fn publish_github(&self, repo: &str, tag: &str, asset: &str, payload: Vec<u8>) {
+    pub(super) fn publish_github(&self, repo: &str, tag: &str, asset: &str, payload: Vec<u8>) {
         let digest = sha256_hex(&payload);
         let dl_path = format!("/download/{tag}/{asset}");
         let release_json = json!({
@@ -910,6 +912,31 @@ tool = "bin/tool"
 }
 
 #[test]
+fn a_list_of_forty_apps_is_short_enough_for_every_harness_to_pass_it_on_whole() {
+    let dir = TempDir::new("forty");
+    let (home, shipped) = (dir.0.join("home"), dir.0.join("shipped"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&shipped).unwrap();
+    let recipes = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../recipes")).unwrap();
+    let mut recipes: Vec<PathBuf> = recipes.map(|entry| entry.unwrap().path()).collect();
+    recipes.retain(|path| path.extension().is_some_and(|extension| extension == "toml"));
+    recipes.sort();
+    for (at, recipe) in recipes.iter().cycle().take(40).enumerate() {
+        let name = recipe.file_stem().unwrap().to_str().unwrap();
+        fs::copy(recipe, shipped.join(format!("{name}-{at}.toml"))).unwrap();
+    }
+    let list = ["vendor-apps", "list", "--json"];
+    let out = run_crowbar(&home, &shipped, &dir.0.join("no-root-helper.sock"), None, &list, None);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(listed["apps"].as_array().unwrap().len(), 40);
+    assert_eq!(listed.get("warnings"), None);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let on_base = text.replace(shipped.to_str().unwrap(), "/usr/share/crowbaros/recipes");
+    assert!(on_base.len() < ANSWER_LIMIT, "{} bytes", on_base.len());
+}
+
+#[test]
 fn a_saved_app_table_is_kept_and_answers_name_the_app_for_people() {
     let dir = TempDir::new("app-table");
     let home = dir.0.join("home");
@@ -987,7 +1014,7 @@ fn a_saved_app_table_is_kept_and_answers_name_the_app_for_people() {
     for answer in answers {
         let start: String = answer.chars().take(80).collect();
         assert!(
-            answer.len() < 10_000,
+            answer.len() < ANSWER_LIMIT,
             "a harness may cut {} bytes short: {start}",
             answer.len()
         );

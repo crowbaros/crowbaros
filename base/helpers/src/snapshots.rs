@@ -1,15 +1,20 @@
 //! The only writable targets are named children of Base's private Btrfs store.
-use crowbar_ipc::root_helper::{STORAGE_TOP, Snapshot, SnapshotInventory};
+use crowbar_ipc::root_helper::{
+    MAX_SNAPSHOTS, RootErrorCode, STORAGE_TOP, Snapshot, SnapshotInventory, UPDATE_LABEL_REFUSED,
+    UPDATE_SNAPSHOTS_KEPT, is_update_snapshot_label,
+};
 use std::collections::HashMap;
 use std::error::Error;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 const STORE: &str = ".crowbar-store";
-const LIMIT: usize = 128;
+const LIMIT: usize = MAX_SNAPSHOTS;
+const WAIT_FOR_ANOTHER: Duration = Duration::from_secs(5);
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn label(s: &str) -> bool {
@@ -178,10 +183,7 @@ fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<SnapshotInve
 /// Uses a shared flock so concurrent readers (such as Studio Settings and a
 /// thread calling `crowbar snapshots list`) do not conflict with one another,
 /// while still conflicting with exclusive `create`/`rollback` operations.
-pub(crate) fn list_inventory()
--> std::result::Result<SnapshotInventory, (crowbar_ipc::root_helper::RootErrorCode, String)> {
-    use crowbar_ipc::root_helper::RootErrorCode;
-
+pub(crate) fn list_inventory() -> std::result::Result<SnapshotInventory, ChangeError> {
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
     let lock = File::open(&store).map_err(|e| (RootErrorCode::IoError, e.to_string()))?;
     lock.try_lock_shared().map_err(|_| {
@@ -284,47 +286,160 @@ pub(crate) enum Change {
     Restore,
 }
 
-type ChangeError = (crowbar_ipc::root_helper::RootErrorCode, String);
+type ChangeError = (RootErrorCode, String);
+
+fn io(e: impl Into<Box<dyn Error>>) -> ChangeError {
+    (RootErrorCode::IoError, e.into().to_string())
+}
+
+fn conflict(message: &str) -> ChangeError {
+    (RootErrorCode::Conflict, message.to_string())
+}
+
+fn refuse_while_a_rollback_waits(store: &Path, running: &str) -> std::result::Result<(), ChangeError> {
+    let boot = selected(store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
+    if boot.is_some_and(|selected| selected != running) {
+        return Err(conflict("A rollback is already staged for the next boot"));
+    }
+    Ok(())
+}
+
+fn refuse_when_full(store: &Path) -> std::result::Result<(), ChangeError> {
+    if fs::read_dir(store.join("snapshots")).map_err(io)?.count() >= LIMIT {
+        return Err(conflict("Snapshot limit reached"));
+    }
+    Ok(())
+}
+
+fn hold(
+    store: &Path,
+    take: fn(&File) -> std::result::Result<(), TryLockError>,
+    patience: Duration,
+) -> std::result::Result<File, ChangeError> {
+    let lock = File::open(store).map_err(io)?;
+    let give_up_at = Instant::now() + patience;
+    while take(&lock).is_err() {
+        if Instant::now() >= give_up_at {
+            return Err(conflict("Another snapshot operation is in progress"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(lock)
+}
+
+fn make(store: &Path, name: &str) -> std::result::Result<(), ChangeError> {
+    let p = store.join("snapshots").join(name);
+    if p.try_exists().map_err(io)? {
+        return Err(conflict("That snapshot label already exists"));
+    }
+    refuse_when_full(store)?;
+    let dest = path(&p).map_err(io)?;
+    command("/usr/bin/btrfs", &["subvolume", "snapshot", "-r", "/", dest]).map_err(io)?;
+    command("/usr/bin/btrfs", &["filesystem", "sync", path(store).map_err(io)?]).map_err(io)?;
+    Ok(())
+}
 
 /// Makes the change, already confirmed, holding the store's exclusive lock.
 /// The root helper calls this on Fulcrum's yes; the command line calls it
 /// once the person types `yes` at the terminal.
 pub(crate) fn change(op: Change, name: &str) -> std::result::Result<(), ChangeError> {
-    use crowbar_ipc::root_helper::RootErrorCode;
-    let io = |e: Box<dyn Error>| (RootErrorCode::IoError, e.to_string());
-    let conflict = |m: &str| (RootErrorCode::Conflict, m.to_string());
     if !label(name) {
         return Err((RootErrorCode::InvalidInput, "Invalid snapshot label".into()));
     }
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
-    let lock = File::open(&store).map_err(|e| io(e.into()))?;
-    lock.try_lock()
-        .map_err(|_| conflict("Another snapshot operation is in progress"))?;
-    let boot = selected(&store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
-    if boot.as_deref().is_some_and(|s| s != running) {
-        return Err(conflict("A rollback is already staged for the next boot"));
-    }
-    let p = store.join("snapshots").join(name);
+    let _lock = hold(&store, File::try_lock, Duration::ZERO)?;
+    refuse_while_a_rollback_waits(&store, &running)?;
     match op {
         Change::Restore => {
-            if !p.try_exists().map_err(|e| io(e.into()))? {
+            let p = store.join("snapshots").join(name);
+            if !p.try_exists().map_err(io)? {
                 return Err((RootErrorCode::InvalidInput, "No snapshot has that label".into()));
             }
             stage(&store, &p, name).map_err(io)
         }
-        Change::Create => {
-            if p.try_exists().map_err(|e| io(e.into()))? {
-                return Err(conflict("That snapshot label already exists"));
-            }
-            if fs::read_dir(store.join("snapshots")).map_err(|e| io(e.into()))?.count() >= LIMIT {
-                return Err(conflict("Snapshot limit reached"));
-            }
-            let dest = path(&p).map_err(io)?;
-            command("/usr/bin/btrfs", &["subvolume", "snapshot", "-r", "/", dest]).map_err(io)?;
-            command("/usr/bin/btrfs", &["filesystem", "sync", path(&store).map_err(io)?]).map_err(io)?;
-            Ok(())
+        Change::Create => make(&store, name),
+    }
+}
+
+pub(crate) fn of_updates() -> std::result::Result<Vec<String>, ChangeError> {
+    let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
+    let _lock = hold(&store, File::try_lock_shared, WAIT_FOR_ANOTHER)?;
+    refuse_while_a_rollback_waits(&store, &running)?;
+    refuse_when_full(&store)?;
+    let mut found = Vec::new();
+    for entry in fs::read_dir(store.join("snapshots")).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let Some(name) = entry
+            .file_name()
+            .to_str()
+            .filter(|name| is_update_snapshot_label(name))
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let shown = path(&entry.path())
+            .and_then(|p| command("/usr/bin/btrfs", &["subvolume", "show", p]))
+            .map_err(io)?;
+        found.push((metadata(&shown).map_err(io)?.0, name));
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, name)| name).collect())
+}
+
+pub(crate) fn surplus(oldest_first: &[String]) -> Vec<String> {
+    let of_updates: Vec<_> = oldest_first
+        .iter()
+        .filter(|label| is_update_snapshot_label(label))
+        .collect();
+    let goes = (of_updates.len() + 1).saturating_sub(UPDATE_SNAPSHOTS_KEPT);
+    of_updates.into_iter().take(goes).cloned().collect()
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pruned {
+    pub(crate) removed: Vec<String>,
+    pub(crate) problems: Vec<String>,
+}
+
+fn prune(made: &str, then_removes: &[String], remove: &mut dyn FnMut(&str) -> Result<()>) -> Pruned {
+    let mut pruned = Pruned::default();
+    for name in then_removes {
+        let outcome = if is_update_snapshot_label(name) && name != made {
+            remove(name)
+        } else {
+            Err("it is not an older update's".into())
+        };
+        match outcome {
+            Ok(()) => pruned.removed.push(name.clone()),
+            Err(e) => pruned
+                .problems
+                .push(format!("The snapshot {name} was not removed: {e}")),
         }
     }
+    pruned
+}
+
+pub(crate) fn make_for_update(
+    name: &str,
+    then_removes: &[String],
+    made: &mut dyn FnMut(&str),
+) -> std::result::Result<Pruned, ChangeError> {
+    if !is_update_snapshot_label(name) {
+        return Err((
+            RootErrorCode::Internal,
+            "An update's snapshot needs an update's label".into(),
+        ));
+    }
+    let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
+    let _lock = hold(&store, File::try_lock, WAIT_FOR_ANOTHER)?;
+    refuse_while_a_rollback_waits(&store, &running)?;
+    make(&store, name)?;
+    made(name);
+    Ok(prune(name, then_removes, &mut |old| {
+        let p = store.join("snapshots").join(old);
+        readonly(&p)?;
+        command("/usr/bin/btrfs", &["subvolume", "delete", "--", path(&p)?]).map(drop)
+    }))
 }
 
 fn run(args: &[String]) -> Result<()> {
@@ -334,6 +449,7 @@ fn run(args: &[String]) -> Result<()> {
             println!("{}", serde_json::to_string(&inventory)?);
             return Ok(());
         }
+        [op, name] if op == "create" && is_update_snapshot_label(name) => return Err(UPDATE_LABEL_REFUSED.into()),
         [op, name] if op == "create" && label(name) => (Change::Create, name.as_str()),
         [op, name] if op == "rollback" && label(name) => (Change::Restore, name.as_str()),
         _ => return Err("Expected list, create LABEL or rollback LABEL with a valid snapshot name".into()),
@@ -349,6 +465,75 @@ pub(crate) fn main(args: &[String]) -> std::result::Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_ipc::root_helper::update_snapshot_label;
+    use proptest::prelude::*;
+
+    fn store_after_an_update(store: &[String], made: &str) -> Vec<String> {
+        let mut left = store.to_vec();
+        left.push(made.to_string());
+        let pruned = prune(made, &surplus(store), &mut |old| {
+            left.retain(|name| name != old);
+            Ok(())
+        });
+        assert_eq!(pruned.problems, Vec::<String>::new());
+        left
+    }
+
+    #[test]
+    fn a_fourth_update_leaves_three_and_every_one_the_person_made() {
+        let mut store: Vec<String> = vec!["before-work".into(), "update-2".into()];
+        for day in 0..4 {
+            store = store_after_an_update(&store, &update_snapshot_label(1_798_211_100 + day * 86_400));
+        }
+        assert_eq!(
+            store,
+            [
+                "before-work",
+                "update-2",
+                "update-20261226-150500",
+                "update-20261227-150500",
+                "update-20261228-150500"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_snapshot_that_cannot_be_removed_is_said_and_the_next_still_goes() {
+        let [old, older, made] = [0, 1, 2].map(|day| update_snapshot_label(day * 86_400));
+        let pruned = prune(
+            &made,
+            &[old.clone(), older.clone(), made.clone(), "mine".into()],
+            &mut |name| {
+                if name == old { Err("busy".into()) } else { Ok(()) }
+            },
+        );
+        assert_eq!(pruned.removed, [older]);
+        assert_eq!(pruned.problems.len(), 3, "{:?}", pruned.problems);
+        assert!(pruned.problems[0].contains("busy"));
+    }
+
+    proptest! {
+        #[test]
+        fn an_update_removes_only_updates_oldest_snapshots(
+            persons in prop::collection::vec("[a-z][a-z0-9-]{0,12}", 0..6),
+            moments in prop::collection::hash_set(0..4_000_000_000_u64, 1..9),
+            mixed in any::<prop::sample::Index>(),
+        ) {
+            let mut updates: Vec<String> = moments.into_iter().map(update_snapshot_label).collect();
+            let made = updates.pop().unwrap();
+            let mut store = updates.clone();
+            for name in &persons {
+                store.insert(mixed.index(store.len() + 1), name.clone());
+            }
+            let left = store_after_an_update(&store, &made);
+            let kept: Vec<_> = left.iter().filter(|name| is_update_snapshot_label(name)).cloned().collect();
+            let mut newest: Vec<_> = updates.iter().rev().take(UPDATE_SNAPSHOTS_KEPT - 1).rev().cloned().collect();
+            newest.push(made);
+            prop_assert_eq!(kept, newest);
+            prop_assert!(persons.iter().all(|name| left.contains(name)));
+        }
+    }
+
     #[test]
     fn confines_names_and_boot_paths() {
         for bad in [

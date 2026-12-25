@@ -1,0 +1,58 @@
+description = "OpenAI's assistant"
+format = "deb"
+updates_itself = false
+version = ["chatgpt", "--version"]
+
+[app]
+name = "ChatGPT"
+group = "develop"
+maker = "OpenAI"
+notes = ["OpenAI calls its Linux app a preview. It can't use your other apps for you yet."]
+words = ["ai", "chat", "codex", "programming"]
+homepage = "https://chatgpt.com/download"
+
+[origin]
+apt = "https://persistent.oaistatic.com/codex-app-prod/linux/deb"
+suite = "stable"
+component = "main"
+package = "chatgpt"
+
+[assets]
+x86_64 = "amd64"
+aarch64 = "arm64"
+
+[checksum]
+source = "apt"
+
+[links]
+chatgpt = "usr/lib/chatgpt/codex-launcher"
+
+[desktop]
+entry = "chatgpt.desktop"
+
+[remove]
+keeps = [
+    ".config/Codex/Default",
+    ".config/Codex/Local State",
+    ".config/Codex/statsig-state.json",
+    ".config/Codex/storage-cache",
+    ".config/Codex/language-servers",
+    ".config/Codex/component_crx_cache",
+    ".config/Codex/extensions_crx_cache",
+    ".config/Codex/WidevineCdm",
+    ".config/Codex/Crash Reports",
+    ".config/Codex/sentry",
+    ".cache/Codex",
+    ".cache/codex-runtimes",
+]
+work = [
+    ".codex/worktrees",
+    ".codex/generated_images",
+    ".codex/visualizations",
+    ".codex-workspaces",
+    ".config/Codex/artifact-sessions",
+]
+holds = "the window's own data and downloaded tools, but not the sign-in and chats in ~/.codex, which Codex uses too"
+
+[signature]
+pgp = "dists/stable/InRelease"

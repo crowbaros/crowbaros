@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod recipe;
 
 use crate::error::ActionError;
+use crate::job::OnProgress;
 use crowbar_ipc::root_helper::OutputStream;
 use recipe::{EntryInput, Group, RootCommand};
 use serde::{Deserialize, Serialize};
@@ -286,6 +287,8 @@ pub enum VendorAppCheckStatus {
 #[serde(deny_unknown_fields)]
 pub struct VendorAppCheckItem {
     pub name: String,
+    /// How it is named to people, as [`label`] has it.
+    pub label: String,
     pub status: VendorAppCheckStatus,
     /// The latest release's tag, where it was looked up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -299,6 +302,21 @@ pub struct VendorAppCheckItem {
     /// which an update would replace the program of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<VendorAppProcess>,
+    /// For an app with a release available, the bytes to download, where the
+    /// release says them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download: Option<u64>,
+}
+
+/// How an app is named to people: by its title, with its recipe's file name
+/// beside it unless CrowbarOS ships the recipe, since a recipe can give any
+/// title.
+pub fn label(title: &str, name: &str, is_shipped: bool) -> String {
+    if is_shipped {
+        title.to_string()
+    } else {
+        format!("{title} ({name})")
+    }
 }
 
 /// Result returned by `vendor-apps check`.
@@ -364,4 +382,54 @@ pub trait VendorAppsPort {
     /// Looks up the latest release of installed vendor apps, or the named
     /// ones, as `update` would, and installs nothing.
     fn check(&self, names: &[String]) -> Result<VendorAppCheckResult, ActionError>;
+
+    /// Looks up every installed app's latest release and readies the update
+    /// of each that has a newer one, changing nothing.
+    fn plan_updates(&self, on: OnProgress<'_>) -> Result<Box<dyn PlannedUpdates + '_>, ActionError>;
+}
+
+/// An installed app whose newer release can be put in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedApp {
+    pub name: String,
+    /// How it is named to people, as [`label`] has it.
+    pub label: String,
+    /// The version the installed app reports.
+    pub from: Option<String>,
+    pub release: String,
+    /// The bytes to download, where the release says them.
+    pub download: Option<u64>,
+    /// The Void packages the release needs that are not installed.
+    pub packages: Vec<String>,
+}
+
+/// An app's newer release in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PutInPlace {
+    pub item: VendorAppUpdateItem,
+    /// Its own processes that still run the version before.
+    pub still_running: Vec<VendorAppProcess>,
+}
+
+/// The updates [`VendorAppsPort::plan_updates`] readied. Their caller has
+/// each app's Void packages installed, then has it fetched and put in place.
+pub trait PlannedUpdates: Sync {
+    fn apps(&self) -> &[PlannedApp];
+
+    /// Whether any vendor said what its latest release is, newer than the
+    /// installed one or not.
+    fn reached_a_vendor(&self) -> bool;
+
+    /// The apps whose vendor was out of reach, or whose newer release cannot
+    /// be put in place by an update of everything.
+    fn missed(&self) -> &[VendorAppCheckItem];
+
+    /// Downloads the release of the app at `app` in [`Self::apps`] and checks
+    /// it against its published checksum. Nothing is put in place. Once
+    /// `given_up` is true it soon ends with an error, even while the vendor
+    /// says nothing.
+    fn fetch(&self, app: usize, on: OnProgress<'_>, given_up: &(dyn Fn() -> bool + Sync)) -> Result<(), ActionError>;
+
+    /// Puts the release [`Self::fetch`] downloaded in place.
+    fn put(&self, app: usize, on: OnProgress<'_>) -> Result<PutInPlace, ActionError>;
 }

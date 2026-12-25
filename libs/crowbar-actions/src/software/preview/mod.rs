@@ -2,7 +2,7 @@
 //! The preview of a package transaction: the dry runs XBPS is asked for, and
 //! the reader of the rows they print.
 //!
-//! Nothing here runs a process or reads a file. [`DryRun::command`] gives
+//! Only [`pending_updates`] runs a process or reads a file. [`DryRun::command`] gives
 //! the program and its arguments to the caller that runs it, and
 //! [`summarize_dry_run`] reads what the program printed. The sizes of what
 //! is installed come from XBPS's package database at [`PACKAGE_DATABASE`],
@@ -15,8 +15,11 @@
 //! package database says what the system's own will say once that first
 //! update is made. [`join_update_dry_runs`] puts the two together.
 
+mod pending;
 #[cfg(test)]
 mod tests;
+
+pub use pending::{PendingPackage, pending_updates};
 
 use super::DEFAULT_XBPS_QUERY;
 use super::xbps::split_package_identifier;
@@ -38,15 +41,15 @@ pub const PACKAGE_DATABASE: &str = "/var/db/xbps/pkgdb-0.38.plist";
 
 /// The package XBPS comes in. While it has an update, XBPS changes nothing
 /// else ([`holds_updates_back`]).
-pub const XBPS_PACKAGE: &str = "xbps";
+const XBPS_PACKAGE: &str = "xbps";
 
 /// The folders XBPS reads its settings, its repositories, and the
 /// repositories' keys from, under the root it works on.
-pub const XBPS_SETTINGS_FOLDERS: [&str; 3] = ["/etc/xbps.d", "/usr/share/xbps.d", "/var/db/xbps/keys"];
+const XBPS_SETTINGS_FOLDERS: [&str; 3] = ["/etc/xbps.d", "/usr/share/xbps.d", "/var/db/xbps/keys"];
 
 /// The lists in a package's entry, in a repository and in the package
 /// database alike, that XBPS resolves a transaction by.
-pub const PACKAGE_LISTS: [&str; 7] = [
+const PACKAGE_LISTS: [&str; 7] = [
     "conflicts",
     "provides",
     "replaces",
@@ -131,28 +134,28 @@ impl<'a> DryRun<'a> {
 /// the system's own disk. [`fetch_indexes`](Self::fetch_indexes) runs first:
 /// the other two read what it fetched.
 #[derive(Clone, Copy, Debug)]
-pub struct UpdateRoot<'a>(pub &'a str);
+struct UpdateRoot<'a>(&'a str);
 
 impl<'a> UpdateRoot<'a> {
     /// Fetches the repository indexes into the root.
-    pub fn fetch_indexes(self) -> (&'static str, Vec<&'a str>) {
+    fn fetch_indexes(self) -> (&'static str, Vec<&'a str>) {
         (XBPS_INSTALL, vec!["-S", "-r", self.0])
     }
 
     /// Shows the package `id` as its repository has it, for
     /// [`parse_package_lists`].
-    pub fn show(self, id: &'a str) -> (&'static str, Vec<&'a str>) {
+    fn show(self, id: &'a str) -> (&'static str, Vec<&'a str>) {
         (DEFAULT_XBPS_QUERY, vec!["-r", self.0, "-R", "-S", "--", id])
     }
 
     /// The dry run of updating every package in the root's database.
-    pub fn updates(self) -> (&'static str, Vec<&'a str>) {
+    fn updates(self) -> (&'static str, Vec<&'a str>) {
         (XBPS_INSTALL, vec!["-u", "-n", "-r", self.0])
     }
 }
 
 /// The [`PACKAGE_LISTS`] in what [`UpdateRoot::show`] printed.
-pub fn parse_package_lists(shown: &str) -> BTreeMap<&'static str, Vec<&str>> {
+fn parse_package_lists(shown: &str) -> BTreeMap<&'static str, Vec<&str>> {
     let mut lists = BTreeMap::<_, Vec<_>>::new();
     let mut within = None;
     for line in shown.lines() {
@@ -182,7 +185,7 @@ fn row_package_and_action(row: &str) -> Option<(&str, &str)> {
 
 /// Each package a dry run's rows change, by name, with the identifier it has
 /// afterwards, or `None` once it is removed.
-pub fn changed_packages(rows: &str) -> BTreeMap<&str, Option<&str>> {
+fn changed_packages(rows: &str) -> BTreeMap<&str, Option<&str>> {
     rows.lines()
         .filter_map(row_change)
         .filter_map(|(name, id, action)| match action {
@@ -199,7 +202,7 @@ pub fn changed_packages(rows: &str) -> BTreeMap<&str, Option<&str>> {
 ///
 /// It is an error when [`XBPS_PACKAGE`] is on hold, since XBPS then refuses
 /// every other update until the person releases it.
-pub fn holds_updates_back(updates: &str) -> Result<bool, ActionError> {
+fn holds_updates_back(updates: &str) -> Result<bool, ActionError> {
     match updates
         .lines()
         .filter_map(row_package_and_action)
@@ -212,6 +215,12 @@ pub fn holds_updates_back(updates: &str) -> Result<bool, ActionError> {
     }
 }
 
+pub(super) fn holds_the_rest_back(pending: &[PendingPackage]) -> bool {
+    pending
+        .iter()
+        .any(|package| package.name == XBPS_PACKAGE && package.to.is_some())
+}
+
 /// The rows of a whole update: those of `xbps_first`, the update of
 /// [`XBPS_PACKAGE`], then those of `rest`, the dry run once that is made.
 ///
@@ -219,7 +228,7 @@ pub fn holds_updates_back(updates: &str) -> Result<bool, ActionError> {
 /// it. One the first removes and the rest installs is an update. One the
 /// first installs and the rest removes has no row, since the update leaves it
 /// as absent as it was.
-pub fn join_update_dry_runs(xbps_first: &str, rest: &str) -> String {
+fn join_update_dry_runs(xbps_first: &str, rest: &str) -> String {
     let actions = |text| -> HashMap<_, _> { str::lines(text).filter_map(row_package_and_action).collect() };
     let (first_actions, rest_actions) = (actions(xbps_first), actions(rest));
     let first_stays = |row: &&str| {

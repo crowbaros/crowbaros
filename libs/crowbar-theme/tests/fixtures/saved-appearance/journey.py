@@ -62,11 +62,12 @@ def picture(path, red, green, blue):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    header = struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0)
-    rows = (b"\0" + bytes([red, green, blue]) * 3) * 2
+    width, height = 32, 18
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = (b"\0" + bytes([red, green, blue]) * width) * height
     png = chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + png)
-    return hashlib.sha256(bytes([blue, green, red, 255]) * 6).hexdigest()
+    return hashlib.sha256(bytes([blue, green, red, 255]) * width * height).hexdigest()
 
 
 def inventory(root):

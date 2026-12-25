@@ -5,6 +5,7 @@ use crate::error::ActionError;
 use crowbar_theme::{
     ActiveTheme, Theme, ThemeStore,
     store::{AppearanceLock, SavedAppearance},
+    wallpaper::Source,
 };
 use sha2::{Digest, Sha256};
 use std::{io, path::PathBuf};
@@ -48,6 +49,13 @@ pub(super) fn check_revision(current: &SavedAppearance, expected: Option<u64>) -
     Ok(())
 }
 
+pub(super) fn same_wallpaper(a: &SavedAppearance, b: &SavedAppearance) -> bool {
+    let (shown, other) = (a.wallpaper(), b.wallpaper());
+    a.wallpaper_info() == b.wallpaper_info()
+        && a.builtin_wallpaper() == b.builtin_wallpaper()
+        && (shown.keep, &shown.plain, &shown.source) == (other.keep, &other.plain, &other.source)
+}
+
 /// Whether both show the same theme and wallpaper, with no reset between them.
 pub(super) fn same_look(a: &SavedAppearance, b: &SavedAppearance) -> bool {
     a.last_reset() == b.last_reset()
@@ -56,8 +64,7 @@ pub(super) fn same_look(a: &SavedAppearance, b: &SavedAppearance) -> bool {
         && a.appearance() == b.appearance()
         && a.colors() == b.colors()
         && a.background() == b.background()
-        && a.builtin_wallpaper() == b.builtin_wallpaper()
-        && a.wallpaper_info() == b.wallpaper_info()
+        && same_wallpaper(a, b)
 }
 
 /// The saved desktop an edit starts from, and which of the theme's pictures it shows.
@@ -82,12 +89,26 @@ impl AppearanceRevision {
         self.builtin_wallpaper
     }
 
-    /// The file to show for the saved desktop: its own pixels, or the built-in artwork.
-    pub fn wallpaper_file(&self, paths: &AppearancePaths) -> PathBuf {
+    /// The file to show for the saved desktop: its own pixels, or the built-in artwork. A solid
+    /// color or a gradient has none.
+    pub fn wallpaper_file(&self, paths: &AppearancePaths) -> Option<PathBuf> {
+        if self.choice.wallpaper().plain.is_some() {
+            return None;
+        }
         let store = paths.theme_store();
-        self.choice
-            .wallpaper_file(&store)
-            .unwrap_or_else(|| store.wallpaper_path(self.choice.builtin_wallpaper()))
+        let saved = self.choice.wallpaper_file(&store);
+        Some(saved.unwrap_or_else(|| store.wallpaper_path(self.choice.builtin_wallpaper())))
+    }
+
+    /// Where the picture on show came from, unless its pixels are all there is.
+    pub fn wallpaper_source(&self) -> Option<Source> {
+        let choice = &self.choice;
+        choice.wallpaper().source.clone().or_else(|| {
+            Some(Source::Theme {
+                id: choice.theme_id().to_owned(),
+                file: self.selected_background()?.to_owned(),
+            })
+        })
     }
 
     /// The desktop an [`undo`](super::undo) of the last change saves.
@@ -99,7 +120,7 @@ impl AppearanceRevision {
         let shipped = choice.shipped_backgrounds(store);
         let identity = choice.active_without_path().identity(choice.wallpaper_info(), &shipped);
         let selected_background = identity.selected_background().map(str::to_owned);
-        let builtin_wallpaper = choice.wallpaper_info().is_none()
+        let builtin_wallpaper = (choice.wallpaper_info().is_none() && choice.wallpaper().plain.is_none())
             || (selected_background.as_deref() == Some(choice.builtin_wallpaper().background_filename())
                 && shipped.iter().any(|name| Some(name) == selected_background.as_ref()));
         Self {

@@ -6,7 +6,7 @@ mod tests;
 
 use super::{OriginalArtwork, RenderedWallpaper};
 use crate::theme::ThemeCatalog;
-use crowbar_theme::{procedural, wallpaper::Origin};
+use crowbar_theme::{procedural, wallpaper::Fit};
 use gpui::{DevicePixels, RenderImage, Size, size};
 use std::{
     path::PathBuf,
@@ -28,10 +28,8 @@ pub(crate) fn selected<'a>(
     let wallpaper = wallpaper?;
     let art = wallpaper.original.as_ref()?;
     (catalog.original_family.as_ref() == Some(&art.family)
-        && wallpaper.info.origin == Origin::Bundled
-        && active.background_revision.as_ref() == Some(&wallpaper.info.revision)
-        && active.theme_id == art.theme_id
-        && active.background.as_ref() == Some(&art.file)
+        && active.wallpaper.adjustments.fit == Fit::Fill
+        && active.artwork(&wallpaper.info) == Some((art.theme_id.as_str(), art.file.as_str()))
         && procedural::supports(&art.family, &art.file))
     .then_some(art)
 }

@@ -1,3 +1,4 @@
+use super::updates::vendor_check_item_schema;
 use super::{ActionDescriptor, ActionId, empty_input_schema};
 use crate::vendor_apps::recipe::Group;
 use serde_json::{Value, json};
@@ -282,7 +283,7 @@ fn vendor_app_save_input_schema() -> Value {
                         "description": "Launcher entry and icon settings for appimage, deb, or tarball.",
                         "properties": {
                             "entry": { "type": "string", "description": "The app's desktop entry: a filename at an AppImage's top or in a deb's usr/share/applications (e.g. 't3code.desktop'), or for a deb or tarball a path in the app's folder (e.g. 'usr/share/spotify/spotify.desktop'). Required for a tarball." },
-                            "app_id": { "type": "string", "description": "Wayland application ID of the app's windows, when its desktop entry's StartupWMClass does not already name it." },
+                            "app_id": { "type": "string", "description": "Wayland application ID of the app's windows, when its desktop entry's StartupWMClass is missing or names another." },
                             "icon_file": { "type": "string", "description": "Square PNG filename beside an AppImage recipe to supply its launcher icon." },
                             "terminal": { "type": "string", "description": "Display name for a DwarFS terminal AppImage without self-updates. Use instead of entry." },
                             "icons": { "type": "string", "description": "For deb or tarball: relative icon path pattern containing {size}." }
@@ -577,7 +578,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Update vendor apps that do not update themselves. Recipes may require acts as root.".to_string(),
-            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask first: Void packages already installed are left out, and with nothing left there is no ask.".to_string(),
+            description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those still needed run behind one Fulcrum ask first: Void packages already installed are left out, and with nothing left there is no ask. To bring the whole machine up to date use 'software update-everything'.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -641,34 +642,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "properties": {
                     "results": {
                         "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" },
-                                "status": {
-                                    "type": "string",
-                                    "enum": ["available", "up_to_date", "updates_itself", "unreachable", "failed"]
-                                },
-                                "release": { "type": "string" },
-                                "version": { "type": "string" },
-                                "message": { "type": "string" },
-                                "running": {
-                                    "type": "array",
-                                    "description": "For an app with a release available, its own processes running now.",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "pid": { "type": "integer", "minimum": 1 },
-                                            "command": { "type": "string" }
-                                        },
-                                        "required": ["pid", "command"],
-                                        "additionalProperties": false
-                                    }
-                                }
-                            },
-                            "required": ["name", "status"],
-                            "additionalProperties": false
-                        }
+                        "items": vendor_check_item_schema()
                     }
                 },
                 "required": ["results"],

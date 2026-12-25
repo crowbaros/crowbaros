@@ -36,6 +36,7 @@ mod ask;
 mod exchange;
 mod system_copy;
 mod unseen;
+mod update;
 
 pub use act_words::{ActRow, ActWords, AskAct, BatchWords, batch_title};
 pub use actions::{
@@ -51,6 +52,11 @@ pub use system_copy::{
     applied_attributes, applied_mode, applied_owner, applied_path, applied_text, is_valid_applied_record,
 };
 pub use unseen::{misleads, unseen};
+pub use update::{
+    AppPackages, AppPackagesPart, MAX_UPDATE_APPS, RestartReason, UPDATE_LABEL_REFUSED, UPDATE_SNAPSHOTS_KEPT,
+    UpdateAnswer, UpdatePart, UpdateRequest, UpdateStep, UpdateStepState, is_update_snapshot_label, is_valid_app_name,
+    update_snapshot_label, update_snapshot_time,
+};
 
 use crate::frames;
 use crate::secret::Secret;
@@ -122,6 +128,9 @@ pub fn is_valid_xbps_package_name(name: &str) -> bool {
         && name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
+
+/// Most system snapshots Base keeps at once.
+pub const MAX_SNAPSHOTS: usize = 128;
 
 /// Validates a system snapshot label: 1 to 48 ASCII letters, digits, hyphens,
 /// or underscores, starting with a letter or digit, so a label can never name
@@ -372,6 +381,21 @@ pub enum RootReply {
     Output {
         stream: OutputStream,
         text: String,
+    },
+    /// Where an update is: sent for `software update-everything` alone, as
+    /// each of its parts begins and ends.
+    Step {
+        step: UpdateStep,
+        state: UpdateStepState,
+        /// The app whose packages [`UpdateStep::App`] is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+        /// The label of the snapshot that was made.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        /// Why the part failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
     Ok {
         result: Value,
@@ -703,6 +727,20 @@ mod tests {
                 caller: CallerIdentity::Thread {
                     thread_id: "t-0123456789ab".into(),
                 },
+            },
+            RootReply::Step {
+                step: UpdateStep::Snapshot,
+                state: UpdateStepState::Done,
+                app: None,
+                label: Some("update-20261225-150500".into()),
+                message: None,
+            },
+            RootReply::Step {
+                step: UpdateStep::App,
+                state: UpdateStepState::Failed,
+                app: Some("spotify".into()),
+                label: None,
+                message: Some("No such package.".into()),
             },
             RootReply::Ok {
                 result: json!({"snapshots": [], "pending": null}),
@@ -1048,6 +1086,39 @@ mod tests {
         let persons_act = AskAct::One(install("tree"));
         let threads_act = AskAct::One(install("ripgrep"));
         let persons_batch = AskAct::batch(vec![install("tree"), restart]);
+        let persons_update = AskAct::Batch(BatchWords {
+            title: "Update everything".into(),
+            acts: vec![
+                ActWords {
+                    title: "Take a snapshot".into(),
+                    sentence: Some(
+                        "A read-only snapshot of the system files. Your home is not in it. If it cannot be made, nothing is updated."
+                            .into(),
+                    ),
+                    rows: vec![
+                        ActRow::machine("Label", "update-20261225-150500"),
+                        ActRow::machine("Then removes", "update-20261209-184800"),
+                    ],
+                },
+                ActWords {
+                    title: "Update all software".into(),
+                    sentence: None,
+                    rows: vec![
+                        ActRow::machine("Command", "/usr/bin/xbps-install -Suy xbps"),
+                        ActRow::machine("Then", "/usr/bin/xbps-install -Suy"),
+                    ],
+                },
+                ActWords {
+                    title: "Install software".into(),
+                    sentence: None,
+                    rows: vec![
+                        ActRow::machine("For", "spotify"),
+                        ActRow::machine("Packages", "nss"),
+                        ActRow::machine("Command", "/usr/bin/xbps-install -y -- nss"),
+                    ],
+                },
+            ],
+        });
         const YOLO_UNTIL: u64 = 1_765_310_400;
         let thread = CallerIdentity::Thread {
             thread_id: "t-0123456789ab".into(),
@@ -1080,6 +1151,10 @@ mod tests {
             (
                 ask_contract!("ask.batch.request"),
                 FulcrumAskRequest::ask_for("rh-4242-3".into(), &CallerIdentity::Person, persons_batch),
+            ),
+            (
+                ask_contract!("ask.update.request"),
+                FulcrumAskRequest::ask_for("rh-4242-5".into(), &CallerIdentity::Person, persons_update),
             ),
             (
                 ask_contract!("cancel.request"),

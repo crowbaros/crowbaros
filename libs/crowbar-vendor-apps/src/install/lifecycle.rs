@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::apply::{Preflight, classify_install_error, preflight_install, put_in_place};
+use super::apply::{Preflight, Readied, classify_install_error, preflight_install, put_in_place};
+use super::side_by_side::side_by_side;
 use super::{
-    Context, check_home, refuse_systems_root, removal_now, reported_version, run_before_removal, run_root_acts,
+    Context, check_home, label, refuse_systems_root, removal_now, reported_version, run_before_removal, run_root_acts,
     unmet_root_acts,
 };
-use crate::origin::Release;
+use crate::origin::{Asset, Release};
 use crate::output::Output;
 use crate::store::Record;
 use crate::{checksum, journal, launcher, leftovers, origin, version};
@@ -87,52 +88,53 @@ pub(crate) fn check_apps(
         let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
         chosen(cx.home.installed().map_err(ActionError::io)?, names)?
     };
-    let results = installed
-        .iter()
-        .map(|(name, record)| {
-            let item = |status, release, version, message| VendorAppCheckItem {
-                name: name.clone(),
-                status,
+    let results = side_by_side(installed.iter().collect(), |(name, record)| {
+        let item = |status, release, version, message| VendorAppCheckItem {
+            name: name.clone(),
+            label: label(cx, name),
+            status,
+            release,
+            version,
+            message,
+            running: Vec::new(),
+            download: None,
+        };
+        match look_up(cx, name, record) {
+            Ok(Lookup::UpdatesItself { version }) => item(
+                VendorAppCheckStatus::UpdatesItself,
+                None,
+                version,
+                Some(format!("{name} updates itself, so it is left to.")),
+            ),
+            Ok(Lookup::UpToDate {
                 release,
                 version,
                 message,
-                running: Vec::new(),
-            };
-            match look_up(cx, name, record) {
-                Ok(Lookup::UpdatesItself { version }) => item(
-                    VendorAppCheckStatus::UpdatesItself,
+            }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
+            Ok(Lookup::Newer(newer)) => VendorAppCheckItem {
+                running: running_now(cx, &newer.found, record),
+                download: newer.asset_size(),
+                ..item(
+                    VendorAppCheckStatus::Available,
+                    Some(newer.release.tag),
+                    newer.reported.ok(),
                     None,
-                    version,
-                    Some(format!("{name} updates itself, so it is left to.")),
-                ),
-                Ok(Lookup::UpToDate {
-                    release,
-                    version,
-                    message,
-                }) => item(VendorAppCheckStatus::UpToDate, Some(release), version, Some(message)),
-                Ok(Lookup::Newer(newer)) => {
-                    let Newer {
-                        found,
-                        release,
-                        reported,
-                        ..
-                    } = *newer;
-                    let removal = removal_now(record.removal.as_ref(), found.entry.download().remove.as_ref());
-                    let keeps = removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]);
-                    let folder = cx.home.app(name);
-                    let real = leftovers::resolved(&folder);
-                    let (folders, _) = own_folders(cx, [folder, real], keeps);
-                    VendorAppCheckItem {
-                        running: leftovers::running_from(&folders),
-                        ..item(VendorAppCheckStatus::Available, Some(release.tag), reported.ok(), None)
-                    }
-                }
-                Err(Missed::Unreached(err)) => item(VendorAppCheckStatus::Unreachable, None, None, Some(err.message)),
-                Err(Missed::Unusable(err)) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
-            }
-        })
-        .collect();
+                )
+            },
+            Err(Missed::Unreached(err)) => item(VendorAppCheckStatus::Unreachable, None, None, Some(err.message)),
+            Err(Missed::Unusable(err)) => item(VendorAppCheckStatus::Failed, None, None, Some(err.message)),
+        }
+    });
     Ok(VendorAppCheckResult { results })
+}
+
+pub(super) fn running_now(cx: &Context, found: &Found, record: &Record) -> Vec<VendorAppProcess> {
+    let removal = removal_now(record.removal.as_ref(), found.entry.download().remove.as_ref());
+    let keeps = removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]);
+    let folder = cx.home.app(&found.name);
+    let real = leftovers::resolved(&folder);
+    let (folders, _) = own_folders(cx, [folder, real], keeps);
+    leftovers::running_from(&folders)
 }
 
 /// The installed apps' records, or the named ones', each of which must be installed.
@@ -152,7 +154,7 @@ fn chosen(mut installed: BTreeMap<String, Record>, names: &[String]) -> Result<B
 }
 
 /// Why looking up an installed app's latest release found nothing to compare.
-enum Missed {
+pub(super) enum Missed {
     /// The vendor could not be reached for its release.
     Unreached(ActionError),
     /// The release, or what the app needs to use it, could not be had.
@@ -174,7 +176,7 @@ impl From<Missed> for ActionError {
 }
 
 /// What looking up an installed app's latest release found.
-enum Lookup {
+pub(super) enum Lookup {
     UpdatesItself {
         version: Option<String>,
     },
@@ -187,16 +189,27 @@ enum Lookup {
 }
 
 /// An installed app whose latest release is not the one installed.
-struct Newer {
-    found: Found,
-    machine: String,
-    release: Release,
-    reported: Result<String, String>,
+pub(super) struct Newer {
+    pub(super) found: Found,
+    pub(super) machine: String,
+    pub(super) release: Release,
+    pub(super) reported: Result<String, String>,
+}
+
+impl Newer {
+    pub(super) fn asset(&self) -> Result<&Asset, String> {
+        self.release
+            .asset(&self.found.entry.download().asset_of(&self.machine, &self.release.tag)?)
+    }
+
+    pub(super) fn asset_size(&self) -> Option<u64> {
+        self.asset().ok()?.size
+    }
 }
 
 /// Looks up an installed app's latest release and compares it with the one
 /// installed. Only the release's metadata and published checksums are read.
-fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> {
+pub(super) fn look_up(cx: &Context, name: &str, record: &Record) -> Result<Lookup, Missed> {
     let Some(found) = cx.places.find(name).map_err(ActionError::invalid_input)? else {
         return Err(ActionError::invalid_input("its recipe is gone, so it cannot be updated").into());
     };
@@ -338,8 +351,8 @@ fn update_one(
         .download()
         .remove_root_commands(&release.tag)
         .map_err(ActionError::invalid_input)?;
-    let (preflighted, root_acts_ran) = if root_acts.is_empty() {
-        (None, 0)
+    let (readied, root_acts_ran) = if root_acts.is_empty() {
+        (Readied::default(), 0)
     } else {
         match preflight_install(cx, &found, &release, &machine, Some(record), out)? {
             Preflight::Skipped(msg) => {
@@ -355,10 +368,27 @@ fn update_one(
             }
             Preflight::Proceed(expected) => {
                 let ran = run_root_acts(root_helper_socket, "root", &root_acts, out)?;
-                (Some(expected), ran)
+                let readied = Readied {
+                    expected: Some(expected),
+                    fetched: None,
+                };
+                (readied, ran)
             }
         }
     };
+    put_if_unchanged(cx, &found, &release, record, root_acts_ran, readied, out)
+}
+
+pub(super) fn put_if_unchanged(
+    cx: &Context,
+    found: &Found,
+    release: &Release,
+    record: &Record,
+    root_acts_ran: usize,
+    readied: Readied<'_>,
+    out: &mut Output<'_>,
+) -> Result<VendorAppUpdateItem, ActionError> {
+    let name = &found.name;
     let lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     // Re-verify installed record under lock because lookup/preflight ran unlocked.
     let root_note = if root_acts_ran > 0 {
@@ -373,9 +403,9 @@ fn update_one(
                 format!("{name} was removed while its update was looked up, so it is not installed again.{root_note}");
             out.out_line(&msg);
             return Ok(VendorAppUpdateItem {
-                name: name.to_string(),
+                name: name.clone(),
                 status: "skipped".to_string(),
-                release: Some(release.tag),
+                release: Some(release.tag.clone()),
                 version: None,
                 message: Some(msg),
                 root_acts_ran,
@@ -387,17 +417,16 @@ fn update_one(
             );
             out.out_line(&msg);
             return Ok(VendorAppUpdateItem {
-                name: name.to_string(),
+                name: name.clone(),
                 status: "skipped".to_string(),
-                release: Some(release.tag),
+                release: Some(release.tag.clone()),
                 version: None,
                 message: Some(msg),
                 root_acts_ran,
             });
         }
     }
-    let res =
-        put_in_place(cx, &found, &release, &lock, root_acts_ran, preflighted, out).map_err(classify_install_error)?;
+    let res = put_in_place(cx, found, release, &lock, root_acts_ran, readied, out).map_err(classify_install_error)?;
     Ok(VendorAppUpdateItem {
         name: res.name,
         status: "updated".to_string(),

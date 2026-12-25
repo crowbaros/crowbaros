@@ -2,10 +2,10 @@
 
 use super::{files, invalid};
 use crate::{
-    Theme,
+    Theme, ThemeColors,
     preferences::Wallpaper,
     validate_filename,
-    wallpaper::{self, Info, Origin},
+    wallpaper::{self, Info, Origin, Plain, PlainWallpaper, Setup, Source},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,6 +23,8 @@ pub(super) struct SavedWallpaper {
     pub(super) background: Option<Background>,
     pub(super) builtin: Wallpaper,
     pub(super) picture: Option<Picture>,
+    #[serde(default)]
+    pub(super) setup: Setup,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +51,7 @@ impl SavedWallpaper {
             background: None,
             builtin: Wallpaper::default(),
             picture: None,
+            setup: Setup::default(),
         };
         wallpaper.choose(theme.backgrounds.first().map(String::as_str));
         wallpaper.show_builtin(&theme.backgrounds);
@@ -67,6 +70,43 @@ impl SavedWallpaper {
                 .as_deref(),
         );
         self.picture = None;
+        self.setup.clear();
+    }
+
+    pub(super) fn show_plain(&mut self, kind: Plain) {
+        self.picture = None;
+        self.setup.clear();
+        self.setup.plain = Some(PlainWallpaper { kind, kept: None });
+    }
+
+    pub(super) fn settle(&mut self, colors: &ThemeColors) {
+        if let Some(plain) = &mut self.setup.plain {
+            plain.kept = self.setup.keep.then(|| plain.ground(colors));
+        }
+    }
+
+    pub(super) fn leave_theme(&mut self, id: &str, shown: Option<&str>) {
+        if self.setup.source.is_none() && self.setup.plain.is_none() {
+            self.setup.source = shown.map(|file| Source::Theme {
+                id: id.to_owned(),
+                file: file.to_owned(),
+            });
+        }
+    }
+
+    pub(super) fn join_theme(&mut self, theme: &Theme) {
+        let Some(Source::Theme { id, file }) = &self.setup.source else {
+            return;
+        };
+        if *id != theme.id || !theme.backgrounds.contains(file) {
+            return;
+        }
+        let name = file.clone();
+        self.choose(Some(&name));
+        self.setup.clear();
+        if let (Some(chosen), Some(picture)) = (&mut self.background, &self.picture) {
+            chosen.revision = Some(picture.info.revision.clone());
+        }
     }
 
     pub(super) fn show_background<'a>(
@@ -91,20 +131,30 @@ impl SavedWallpaper {
             && chosen.revision.as_ref() == Some(&picture.info.revision)
             && picture.shows(dir, &info, rgba)
         {
+            self.setup.clear();
             return Ok(None);
         }
         self.choose(Some(name));
+        self.setup.clear();
         if let Some(chosen) = &mut self.background {
             chosen.revision = Some(info.revision.clone());
         }
         Ok(Some((info, pixels)))
     }
 
-    pub(super) fn show_personal<'a>(&mut self, dir: &Path, pixels: &'a [u8]) -> io::Result<Option<NewPixels<'a>>> {
+    pub(super) fn show_picture<'a>(
+        &mut self,
+        dir: &Path,
+        source: Option<&Source>,
+        pixels: &'a [u8],
+    ) -> io::Result<Option<NewPixels<'a>>> {
         let (info, rgba) = wallpaper::decode(pixels).map_err(invalid)?;
-        if !info.origin.pinned() {
-            return Err(invalid("A personal picture cannot be marked as bundled."));
+        let from_theme = matches!(source, Some(Source::Theme { .. }));
+        if (info.origin == Origin::Bundled) != from_theme {
+            return Err(invalid("Only a theme's picture can be marked as bundled."));
         }
+        self.setup.clear();
+        self.setup.source = source.cloned();
         let shown = self
             .picture
             .as_ref()
@@ -197,7 +247,8 @@ impl Picture {
     }
 
     fn shows(&self, dir: &Path, info: &Info, rgba: &[u8]) -> bool {
-        (self.info.width, self.info.height, self.info.origin) == (info.width, info.height, info.origin)
+        let shape = |info: &Info| (info.width, info.height, info.own_size(), info.origin);
+        shape(&self.info) == shape(info)
             && files::read(&self.path(dir), wallpaper::MAX_FILE_BYTES as u64)
                 .is_ok_and(|saved| saved.is_some_and(|bytes| bytes.get(wallpaper::HEADER_LEN..) == Some(rgba)))
     }

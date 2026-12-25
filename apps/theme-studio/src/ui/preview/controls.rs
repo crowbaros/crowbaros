@@ -4,7 +4,6 @@ use super::Stage;
 use crowbar_theme::typography::TextSize;
 use crowbar_ui::{ButtonVariant, Icon, UiPalette, button, toggle_pill};
 use gpui::{prelude::*, *};
-use std::sync::Arc;
 
 const DESIGNED: f32 = 1300.;
 
@@ -292,7 +291,7 @@ fn scaled(stage: &Stage, width: f32) -> UiPalette {
     stage.p.with_text_size(size.unwrap_or(stage.p.text_size()))
 }
 
-pub(super) fn view(stage: &Stage, image: Option<Arc<RenderImage>>, width: f32, w: &Window) -> Div {
+pub(super) fn view(stage: &Stage, width: f32, w: &Window) -> Div {
     let stage = &Stage {
         p: scaled(stage, width),
         ..stage.clone()
@@ -336,7 +335,7 @@ pub(super) fn view(stage: &Stage, image: Option<Arc<RenderImage>>, width: f32, w
                 .children(stack),
         );
     }
-    super::ground(stage, image).child(
+    super::ground(stage).child(
         div()
             .id("sample-controls")
             .size_full()

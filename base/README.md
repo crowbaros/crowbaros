@@ -619,7 +619,15 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   separate process whichever starts first. The person can sign in there, and
   that sign-in lasts as long as the thread.
   An installed Chrome gets this when it next updates or is installed again.
-- A thread may name another profile for either browser with
+- Brave and Microsoft Edge are vendor apps whose `[start]` names
+  [`/usr/local/lib/crowbaros/start/chromium-based`](desktop/chromium-based-start).
+  A thread's starts as a thread's Chromium does, with a profile of its own in a
+  folder named after the browser's program, such as
+  `~/.local/state/crowbaros/threads/<thread>/brave-browser`. The person's starts
+  with the arguments given and nothing more. Edge does not read
+  `BREAKPAD_DUMP_LOCATION`, so a thread's Edge writes its crash reports to
+  `~/.config/microsoft-edge/Crash Reports`, beside the person's.
+- A thread may name another profile for any of these browsers with
   `--user-data-dir=FOLDER`. The start scripts refuse any other spelling, a
   folder the browser could not write, and the person's own or the Agent's
   saved one, by that name or through a link. They also refuse a thread's own

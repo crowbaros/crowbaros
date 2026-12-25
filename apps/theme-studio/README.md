@@ -64,12 +64,20 @@ A new theme has **Discard** in its place.
 ### Wallpapers
 
 A theme holds up to 16 pictures. The selected one shows in the preview and
-on the desktop when you apply the theme, unless you pinned a picture of your
-own. A theme opens with the one selected that the desktop has with it, or
-its first. Choose another and **Save** puts it first in the theme.
+on the desktop when you apply the theme, unless you pinned a wallpaper. A
+theme opens with the one selected that the desktop has with it, or its first.
+Choose another and **Save** puts it first in the theme.
 
-- **Add** offers a picture from this computer (Ctrl+Shift+O), the wallpapers
-  of all your other themes (Ctrl+Shift+W) or one
+Any wallpaper goes with any theme, so your desktop may have one that is not in
+the theme: a solid color, a gradient, a picture of another theme or your own.
+If it would stay when you apply the theme, no wallpaper here is selected. The
+preview shows yours and a line below the pictures names it. Choose one of the
+theme's to show it instead. A copy or a counterpart starts with the wallpaper
+of its original selected. It too leaves a solid color or a gradient alone until
+you choose a picture in it.
+
+- **Add** offers a picture from this computer (Ctrl+Shift+O), every other
+  wallpaper on this computer, your own images included (Ctrl+Shift+W), or one
   [made by the Agent](#agent-artwork) (Ctrl+Shift+I). You can also drop
   pictures on the window. None of these changes your colors. If one of
   several pictures cannot be used, a message names it and none are added.
@@ -128,7 +136,8 @@ that one. It cannot see other windows.
 ## Preview
 
 The preview draws your theme with your own fonts, text size, icons and
-desktop style. **Desktop** shows windows over the wallpaper, **Code and
+desktop style. It fits, dims and tints the wallpaper as you set in
+[Wallpapers](../studio-settings/README.md#wallpapers). **Desktop** shows windows over the wallpaper, **Code and
 terminal** the syntax and terminal colors, and **Controls and Agent**
 buttons, switches, states and a thread.
 
@@ -143,7 +152,7 @@ buttons, switches, states and a thread.
 - **Preview on desktop** shows the theme on your whole desktop while you
   work. It ends when you switch it off, save another desktop, lock the screen
   or leave it for two minutes. The switch goes off by itself when the desktop
-  shows no preview. A pinned picture stays in place.
+  shows no preview. A pinned wallpaper stays in place.
 
 ## Save and apply
 
@@ -154,12 +163,12 @@ shipped or installed theme keeps your version beside the original.
 
 **Apply** (Ctrl+Shift+A) saves your edits and shows the theme in one desktop
 change. It reads **Applied** while applying would change nothing: the theme is
-saved, and the desktop has these colors and the selected wallpaper, or a
-picture you pinned. A wallpaper you chose waits for **Apply**, saved or not,
+saved, and the desktop has these colors and the selected wallpaper, or one
+that stays. A wallpaper you chose waits for **Apply**, saved or not,
 also if the theme changes somewhere else meanwhile. If you choose one in
 [Studio Settings](../studio-settings/README.md) instead, Theme Studio leaves
 it on the desktop and selects it. Undo and Revert of other edits keep it.
-Your fonts, icons, cursor and a pinned picture stay. To go back, use Undo in
+Your fonts, icons, cursor and a pinned wallpaper stay. To go back, use Undo in
 [Studio Settings](../studio-settings/README.md) or run
 `crowbar appearance undo`. If the desktop refuses, the theme is still saved
 and the message says why.
@@ -288,7 +297,9 @@ Under **Add**, the picture joins the open theme and its colors stay. Under
 **New theme**, it starts a theme with its own colors. Nothing is saved until
 you choose **Save**. You can also
 [ask the Agent](../../libs/crowbar-actions/README.md#agent-artwork) for a
-picture. It saves the result as a new theme in the list.
+picture. It saves the result as a new theme in the list. For a wallpaper
+without a new theme, use
+[Wallpapers in Studio Settings](../studio-settings/README.md#wallpapers).
 
 ## Export a theme
 

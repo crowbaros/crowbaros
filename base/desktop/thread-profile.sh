@@ -18,8 +18,8 @@ check_profile() {
   for part in "$1" "$1/Default"; do
     part=$(readlink -m -- "$part") || refuse_profile "$1"
     for config in "$HOME/.config" "${XDG_CONFIG_HOME:-$HOME/.config}" "${CHROME_CONFIG_HOME:-$HOME/.config}"; do
-      for persons in "$config/google-chrome" "$config/chromium" "$HOME/.local/state/crowbaros/agent-browser" \
-        "${CHROME_USER_DATA_DIR:-$config/google-chrome}"; do
+      for persons in "$config/google-chrome" "$config/chromium" "$config/BraveSoftware" "$config/microsoft-edge" \
+        "$HOME/.local/state/crowbaros/agent-browser" "${CHROME_USER_DATA_DIR:-$config/google-chrome}"; do
         persons=$(readlink -m -- "$persons")
         case "$part/" in
           "$persons"/*) refuse_profile "$1 is the person's" ;;

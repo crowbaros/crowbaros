@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crowbar_ipc::root_helper::{MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
+use crowbar_ipc::root_helper::{MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_app_name, is_valid_xbps_package_name};
 
 use super::app::check_line;
 use super::model::{ARCHITECTURES, Checksum, Field, Format, MUSL, Recipe, RootSteps, Start, check_root_command};
@@ -30,12 +30,7 @@ const MAX_APP_ID_BYTES: usize = 255;
 
 /// An app's name: what its recipe file, its folder, and its record are called.
 pub fn check_name(name: &str) -> Result<(), String> {
-    let mut chars = name.chars();
-    let first_ok = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-    if first_ok && name.len() <= 64 && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
-    {
+    if is_valid_app_name(name) {
         Ok(())
     } else {
         Err(format!(

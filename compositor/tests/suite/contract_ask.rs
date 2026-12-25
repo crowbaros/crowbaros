@@ -96,6 +96,15 @@ fn fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel() {
     contract.assert_reply("cancel", &helper.recv());
     wait_for_no_ask(&compositor);
 
+    let update = contract.request("ask.update");
+    helper.send(&update);
+    let shown_update = wait_for_ask(&compositor);
+    assert_eq!(shown_update.act.as_deref().map(Json::read), Some(act(&update)));
+    assert_eq!(shown_update.title, "Update everything");
+    helper.send(&format!(r#"{{"op":"cancel","id":"{}"}}"#, field(&update, "id")));
+    contract.assert_reply("cancel", &helper.recv());
+    wait_for_no_ask(&compositor);
+
     let longest = contract.request("ask.files");
     helper.send(&longest);
     let shown_files = wait_for_ask(&compositor);

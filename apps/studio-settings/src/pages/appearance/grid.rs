@@ -3,10 +3,10 @@
 use crowbar_theme::typography::TextSize;
 use std::ops::Range;
 
-pub(super) const FRAME: f32 = 6.;
-pub(super) const GAP: f32 = 4.;
+pub(in crate::pages) const FRAME: f32 = 6.;
+pub(in crate::pages) const GAP: f32 = 4.;
 const ROW_GAP: f32 = 10.;
-const LABEL: f32 = 21.;
+pub(in crate::pages) const LABEL: f32 = 21.;
 const LABEL_GAP: f32 = 4.;
 const LEAST: f32 = 152.;
 const GREATEST_LEAST: f32 = 264.;
@@ -14,17 +14,17 @@ const INLINE: f32 = 46.;
 const INLINE_PADDING: f32 = 4.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Grid {
-    pub(super) count: usize,
-    pub(super) columns: usize,
-    pub(super) width: f32,
-    pub(super) height: f32,
-    pub(super) scene: f32,
-    pub(super) inline: bool,
+pub(in crate::pages) struct Grid {
+    pub(in crate::pages) count: usize,
+    pub(in crate::pages) columns: usize,
+    pub(in crate::pages) width: f32,
+    pub(in crate::pages) height: f32,
+    pub(in crate::pages) scene: f32,
+    pub(in crate::pages) inline: bool,
 }
 
 impl Grid {
-    pub(super) fn fit(width: f32, inline: Option<f32>, text: TextSize, count: usize) -> Self {
+    pub(in crate::pages) fn fit(width: f32, inline: Option<f32>, label: f32, text: TextSize, count: usize) -> Self {
         let room = width + FRAME;
         let least = (width * 0.085 + 96.).clamp(LEAST, GREATEST_LEAST);
         let least = match inline {
@@ -40,7 +40,7 @@ impl Grid {
             }
             None => {
                 let scene = card - 2. * FRAME;
-                let label = LABEL_GAP + text.grow(LABEL);
+                let label = LABEL_GAP + text.grow(label);
                 (scene * 9. / 16. + label + 2. * FRAME, scene)
             }
         };
@@ -58,17 +58,17 @@ impl Grid {
         self.height + if self.inline { GAP } else { ROW_GAP }
     }
 
-    pub(super) fn total_height(&self) -> f32 {
+    pub(in crate::pages) fn total_height(&self) -> f32 {
         let rows = self.count.div_ceil(self.columns);
         (rows as f32 * self.pitch() - (self.pitch() - self.height)).max(0.)
     }
 
-    pub(super) fn origin(&self, index: usize) -> (f32, f32) {
+    pub(in crate::pages) fn origin(&self, index: usize) -> (f32, f32) {
         let (row, column) = (index / self.columns, index % self.columns);
         (column as f32 * (self.width + GAP), row as f32 * self.pitch())
     }
 
-    pub(super) fn between(&self, top: f32, bottom: f32, spare_rows: usize) -> Range<usize> {
+    pub(in crate::pages) fn between(&self, top: f32, bottom: f32, spare_rows: usize) -> Range<usize> {
         let first = (top.max(0.) / self.pitch()) as usize;
         let last = (bottom.max(0.) / self.pitch()).ceil() as usize;
         let start = first.saturating_sub(spare_rows) * self.columns;
@@ -76,7 +76,7 @@ impl Grid {
         start.min(self.count)..end.min(self.count)
     }
 
-    pub(super) fn step(&self, from: usize, key: &str, page: f32) -> Option<usize> {
+    pub(in crate::pages) fn step(&self, from: usize, key: &str, page: f32) -> Option<usize> {
         let last = self.count.checked_sub(1)?;
         let rows = ((page / self.pitch()) as usize).max(1) * self.columns;
         let down = |by: usize| {
@@ -116,13 +116,13 @@ mod tests {
         let text = proptest::sample::select(TextSize::STOPS.to_vec());
         let inline = proptest::option::of(10_f32..80.);
         (120_f32..5200., inline, text, 0_usize..400)
-            .prop_map(|(width, inline, text, count)| Grid::fit(width, inline, text, count))
+            .prop_map(|(width, inline, text, count)| Grid::fit(width, inline, LABEL, text, count))
     }
 
     proptest! {
         #[test]
         fn cards_fill_the_width_and_never_overlap(width in 120_f32..5200., count in 1_usize..400) {
-            let grid = Grid::fit(width, None, TextSize::default(), count);
+            let grid = Grid::fit(width, None, LABEL, TextSize::default(), count);
             let (x, _) = grid.origin(grid.columns - 1);
             prop_assert!((x + grid.width - (width + FRAME)).abs() < 0.5);
             prop_assert!(grid.columns == 1 || grid.scene >= LEAST - 0.5);

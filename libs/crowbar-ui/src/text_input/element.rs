@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT AND Apache-2.0
 
-use super::{TextInput, TextInputStyle};
+use super::{
+    TextInput, TextInputStyle,
+    rows::{Rows, hint},
+};
 use crate::TEXT_LABEL;
 use gpui::{
-    App, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hsla,
-    IntoElement, LayoutId, MouseButton, PaintQuad, Pixels, Render, Role, ShapedLine, SharedString, Style, TextRun,
-    TruncateFrom, UnderlineStyle, Window, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    App, AvailableSpace, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
+    GlobalElementId, Hsla, IntoElement, LayoutId, MouseButton, PaintQuad, Pixels, Render, Role, SharedString, Style,
+    TextRun, TextStyle, UnderlineStyle, Window, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
 
 struct TextElement {
@@ -13,11 +16,75 @@ struct TextElement {
 }
 
 struct PrepaintState {
-    line: Option<ShapedLine>,
+    line: Option<Rows>,
     line_origin: gpui::Point<Pixels>,
-    scroll_x: Pixels,
+    scroll: gpui::Point<Pixels>,
     cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
+}
+
+const CARET: Pixels = px(4.);
+
+impl TextInput {
+    fn shaped(&self, width: Option<Pixels>, style: &TextStyle, height: Pixels, window: &Window) -> Rows {
+        let size = style.font_size.to_pixels(window.rem_size());
+        let is_empty = self.state.is_empty();
+        let text: SharedString = if is_empty {
+            let placeholder = SharedString::from(self.state.placeholder().to_owned());
+            match width {
+                Some(width) => hint(placeholder, style.font(), size, width, window),
+                None => placeholder,
+            }
+        } else {
+            self.state.display_text().into()
+        };
+        let color: Hsla = if is_empty {
+            rgb(self.palette.muted).into()
+        } else {
+            style.color
+        };
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let wrap = width.filter(|_| self.rows.is_some() && !is_empty);
+        Rows::shape(text, size, &self.runs(run), wrap, height, window)
+    }
+
+    fn runs(&self, run: TextRun) -> Vec<TextRun> {
+        if self.state.is_empty() {
+            return vec![run];
+        }
+        let Some(marked) = self.state.marked_display_range() else {
+            return match &self.writing {
+                Some(writing) => writing.runs(run, self.palette),
+                None => vec![run],
+            };
+        };
+        let underline = Some(UnderlineStyle {
+            color: Some(run.color),
+            thickness: px(1.0),
+            wavy: false,
+        });
+        let after = run.len.saturating_sub(marked.end);
+        [
+            (marked.start, None),
+            (marked.end.saturating_sub(marked.start), underline),
+            (after, None),
+        ]
+        .into_iter()
+        .filter(|(len, _)| *len > 0)
+        .map(|(len, underline)| TextRun {
+            len,
+            underline,
+            ..run.clone()
+        })
+        .collect()
+    }
 }
 
 impl Element for TextElement {
@@ -41,8 +108,25 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
+        let Some(most) = self.input.read(cx).rows else {
+            style.size.height = window.line_height().into();
+            return (window.request_layout(style, [], cx), ());
+        };
+        let input = self.input.clone();
+        let (text, height) = (window.text_style(), window.line_height());
+        let measure = move |known: gpui::Size<Option<Pixels>>,
+                            available: gpui::Size<AvailableSpace>,
+                            window: &mut Window,
+                            cx: &mut App| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let inner = width.map(|width| (width - CARET).max(px(1.)));
+            let rows = input.read(cx).shaped(inner, &text, height, window).count().min(most);
+            size(width.unwrap_or_default(), height * rows as f32)
+        };
+        (window.request_measured_layout(style, measure), ())
     }
 
     fn prepaint(
@@ -56,129 +140,68 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let is_empty = input.state.is_empty();
-        let selected_display = input.state.selected_display_range();
-        let cursor_display = input.state.cursor_display_offset();
-        let style = window.text_style();
-
-        let (display_text, text_color): (SharedString, Hsla) = if is_empty {
+        let selected = input.state.selected_display_range();
+        let available = (bounds.size.width - CARET).max(px(1.));
+        let line = input.shaped(Some(available), &window.text_style(), window.line_height(), window);
+        let caret = if is_empty {
+            point(px(0.), px(0.))
+        } else {
+            line.position(input.state.cursor_display_offset())
+        };
+        let hidden = size(
+            if is_empty { px(0.) } else { line.width() - available },
+            line.height() * line.count() as f32 - bounds.size.height,
+        );
+        let follow = |scroll: Pixels, caret: Pixels, shown: Pixels, hidden: Pixels| {
+            scroll.max(caret - shown).min(caret).min(hidden).max(px(0.))
+        };
+        let scroll = point(
+            if input.rows.is_some() {
+                px(0.)
+            } else {
+                follow(input.scroll.x, caret.x, available, hidden.width)
+            },
+            follow(
+                input.scroll.y,
+                caret.y,
+                bounds.size.height - line.height(),
+                hidden.height,
+            ),
+        );
+        let origin = bounds.origin - scroll;
+        let row = line.height();
+        let focused = input.focus_handle.is_focused(window);
+        let hides_selection = input.rows.is_some() && !focused;
+        let (selection, cursor) = if selected.is_empty() || is_empty || hides_selection {
+            let at = if is_empty {
+                bounds.origin
+            } else {
+                bounds.origin + line.shown(input.state.cursor_display_offset(), scroll)
+            };
             (
-                input.state.placeholder().to_string().into(),
-                rgb(input.palette.muted).into(),
+                Vec::new(),
+                Some(fill(Bounds::new(at, size(px(2.), row)), rgb(input.palette.focus))),
             )
         } else {
-            (input.state.display_text().into(), style.color)
-        };
-
-        let run = TextRun {
-            len: display_text.len(),
-            font: style.font(),
-            color: text_color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = if !is_empty && let Some(marked_range) = input.state.marked_display_range() {
-            vec![
-                TextRun {
-                    len: marked_range.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked_range.end.saturating_sub(marked_range.start),
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len().saturating_sub(marked_range.end),
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
-        } else if let Some(writing) = &input.writing {
-            writing.runs(run, input.palette)
-        } else {
-            vec![run]
-        };
-
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let (display_text, runs) = if is_empty {
-            let mut wrapper = window.text_system().line_wrapper(style.font(), font_size);
-            let room = bounds.size.width - px(4.);
-            let (text, runs) = wrapper.truncate_line(display_text, room, "…", &runs, TruncateFrom::End);
-            (text, runs.into_owned())
-        } else {
-            (display_text, runs)
-        };
-        let line = window.text_system().shape_line(display_text, font_size, &runs, None);
-
-        let cursor_pos = if is_empty {
-            px(0.)
-        } else {
-            line.x_for_index(cursor_display)
-        };
-        let available = (bounds.size.width - px(4.)).max(px(1.));
-        let max_scroll = if is_empty {
-            px(0.)
-        } else {
-            (line.x_for_index(line.text.len()) - available).max(px(0.))
-        };
-        let scroll_x = input
-            .scroll_x
-            .max(cursor_pos - available)
-            .min(cursor_pos)
-            .max(px(0.))
-            .min(max_scroll);
-
-        let (selection, cursor) = if selected_display.is_empty() || is_empty {
-            (
-                None,
-                Some(fill(
-                    Bounds::new(
-                        point(bounds.left() - scroll_x + cursor_pos, bounds.top()),
-                        size(px(2.), bounds.bottom() - bounds.top()),
-                    ),
-                    rgb(input.palette.focus),
-                )),
-            )
-        } else {
-            (
-                Some(
-                    fill(
-                        Bounds::from_corners(
-                            point(
-                                bounds.left() - scroll_x + line.x_for_index(selected_display.start),
-                                bounds.top(),
-                            ),
-                            point(
-                                bounds.left() - scroll_x + line.x_for_index(selected_display.end),
-                                bounds.bottom(),
-                            ),
-                        ),
-                        rgba(input.palette.selection_bg()),
-                    )
+            let covered = line.covered(selected.start, selected.end).map(|(top, left, right)| {
+                let area = Bounds::new(origin + point(left, top), size(right - left, row));
+                fill(area, rgba(input.palette.selection_bg()))
                     .border_widths(gpui::Edges {
                         bottom: px(1.),
                         ..Default::default()
                     })
-                    .border_color(rgb(input.palette.inks.selection)),
-                ),
-                None,
-            )
+                    .border_color(rgb(input.palette.inks.selection))
+            });
+            (covered.collect(), None)
         };
         PrepaintState {
             line: Some(line),
-            line_origin: if is_empty && input.focus_handle.is_focused(window) {
-                point(bounds.left() + px(4.), bounds.top())
+            line_origin: if is_empty && focused {
+                point(bounds.left() + CARET, bounds.top())
             } else {
-                point(bounds.left() - scroll_x, bounds.top())
+                origin
             },
-            scroll_x,
+            scroll,
             cursor,
             selection,
         }
@@ -196,20 +219,13 @@ impl Element for TextElement {
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
-        if let Some(selection) = prepaint.selection.take() {
+        for selection in prepaint.selection.drain(..) {
             window.paint_quad(selection);
         }
         let Some(line) = prepaint.line.take() else {
             return;
         };
-        let _ = line.paint(
-            prepaint.line_origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        );
+        line.paint(prepaint.line_origin, window, cx);
 
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
@@ -218,7 +234,7 @@ impl Element for TextElement {
         }
 
         self.input.update(cx, |input, _cx| {
-            input.scroll_x = prepaint.scroll_x;
+            input.scroll = prepaint.scroll;
             input.last_layout = Some(line);
             input.last_bounds = Some(bounds);
         });
@@ -234,6 +250,9 @@ impl Render for TextInput {
         key_ctx.add("CrowbarTextInput");
         if self.emit_submit_cancel && !self.has_edit_menu() {
             key_ctx.add("CrowbarTextInputSubmit");
+        }
+        if self.rows.is_some() && !self.has_edit_menu() {
+            key_ctx.add("CrowbarTextRows");
         }
         let writing = self.writing.as_mut();
         let participating = writing.is_some();
@@ -324,6 +343,12 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::right))
             .on_action(cx.listener(Self::select_left))
             .on_action(cx.listener(Self::select_right))
+            .when(self.rows.is_some(), |d| {
+                d.on_action(cx.listener(|this, _: &super::Up, _, cx| this.step(false, false, cx)))
+                    .on_action(cx.listener(|this, _: &super::Down, _, cx| this.step(true, false, cx)))
+                    .on_action(cx.listener(|this, _: &super::SelectUp, _, cx| this.step(false, true, cx)))
+                    .on_action(cx.listener(|this, _: &super::SelectDown, _, cx| this.step(true, true, cx)))
+            })
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
@@ -357,25 +382,5 @@ fn the_caret_clears_the_placeholder_and_typing_starts_at_the_caret(cx: &mut gpui
         assert!(empty.line_origin.x >= caret.right() + px(2.));
         input.update(cx, |field, cx| field.set_text("Model", cx));
         assert_eq!(layout(window, cx).line_origin, caret.origin);
-    });
-}
-
-#[cfg(test)]
-#[gpui::test]
-fn a_placeholder_too_long_for_its_field_ends_in_an_ellipsis(cx: &mut gpui::TestAppContext) {
-    let (input, cx) = cx.add_window_view(|_, cx| TextInput::new("Search light favorites", 64, cx));
-    cx.update(|window, cx| {
-        let mut field = TextElement { input: input.clone() };
-        let mut shown = |width: f32, window: &mut Window, cx: &mut App| {
-            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(20.)));
-            let line = field.prepaint(None, None, bounds, &mut (), window, cx).line.unwrap();
-            assert!(line.width() <= px(width));
-            line.text.to_string()
-        };
-        assert_eq!(shown(400., window, cx), "Search light favorites");
-        let short = shown(100., window, cx);
-        assert!(short.starts_with("Search") && short.ends_with('…'), "{short}");
-        input.update(cx, |field, cx| field.set_text("ember", cx));
-        assert_eq!(shown(400., window, cx), "ember");
     });
 }

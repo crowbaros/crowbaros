@@ -4,8 +4,10 @@
 
 use crate::error::ActionError;
 use crate::root_helper;
-use crowbar_ipc::root_helper::{RootAct, RootAction, is_valid_snapshot_label};
-pub use crowbar_ipc::root_helper::{STORAGE_TOP, Snapshot, SnapshotChange, SnapshotInventory};
+use crowbar_ipc::root_helper::{
+    RootAct, RootAction, UPDATE_LABEL_REFUSED, is_update_snapshot_label, is_valid_snapshot_label,
+};
+pub use crowbar_ipc::root_helper::{STORAGE_TOP, Snapshot, SnapshotChange, SnapshotInventory, update_snapshot_time};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -30,9 +32,16 @@ pub fn list() -> Result<SnapshotInventory, ActionError> {
 /// Lists read-only system snapshots through the root helper listening at
 /// `socket`.
 pub fn list_at(socket: &Path) -> Result<SnapshotInventory, ActionError> {
-    let value = root_helper::run_query(socket, RootAct::snapshots_list())?;
-    serde_json::from_value(value)
-        .map_err(|e| ActionError::corrupt_state(format!("Unreadable snapshot inventory from root helper: {e}")))
+    list_answer_at(socket)?
+}
+
+pub(crate) fn list_answer_at(socket: &Path) -> root_helper::Answered<SnapshotInventory> {
+    match root_helper::query_answer(socket, RootAct::snapshots_list())? {
+        Ok(value) => serde_json::from_value(value)
+            .map(Ok)
+            .map_err(|e| ActionError::corrupt_state(format!("Unreadable snapshot inventory from root helper: {e}"))),
+        Err(refused) => Ok(Err(refused)),
+    }
 }
 
 /// Makes a read-only snapshot of the system files named `label` through
@@ -49,6 +58,9 @@ pub fn restore(label: &str) -> Result<SnapshotChange, ActionError> {
 
 /// Same as [`create`] targeting an explicit root helper socket path.
 pub fn create_at(socket: &Path, label: &str) -> Result<SnapshotChange, ActionError> {
+    if is_update_snapshot_label(label) {
+        return Err(ActionError::invalid_input(UPDATE_LABEL_REFUSED));
+    }
     change_at(socket, RootAction::SnapshotsCreate, RootAct::snapshots_create, label)
 }
 

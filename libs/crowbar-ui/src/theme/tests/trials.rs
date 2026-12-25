@@ -227,7 +227,8 @@ fn wallpaper_changes_reach_the_same_subscription_under_a_trial() {
         wallpaper(),
         Some(Status {
             revision: 1,
-            origin: None
+            origin: None,
+            ..Status::default()
         })
     );
     for (i, origin) in [Some(Origin::Personal), Some(Origin::Ambiguous), None]
@@ -249,7 +250,9 @@ fn wallpaper_changes_reach_the_same_subscription_under_a_trial() {
             saved,
             Status {
                 revision: i as u64 + 2,
-                origin
+                origin,
+                keep: origin.is_some(),
+                ..Status::default()
             }
         );
         assert_eq!(saved.pinned(), origin.is_some());
@@ -276,6 +279,7 @@ fn open_views_agree_on_the_saved_source_without_redrawing_the_palette(cx: &mut g
     let initial_source = Some(Status {
         revision: 0,
         origin: None,
+        ..Status::default()
     });
     send.force_send(initial_source).unwrap();
     cx.update(|cx| initial.install(changes, cx));
@@ -293,6 +297,8 @@ fn open_views_agree_on_the_saved_source_without_redrawing_the_palette(cx: &mut g
         send.force_send(Some(Status {
             revision: revision as u64 + 1,
             origin: source,
+            keep: source != Some(Origin::Bundled),
+            ..Status::default()
         }))
         .unwrap();
         cx.run_until_parked();

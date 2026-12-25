@@ -10,7 +10,7 @@
 //! type back. Each answer declares its fields in the order they go on the
 //! wire.
 
-use super::{RootAct, RootRequest, SystemCopyEdit};
+use super::{RootAct, RootRequest, SystemCopyEdit, UpdateRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -100,6 +100,7 @@ pub enum RootAction {
     SoftwareInstall,
     SoftwareRemove,
     SoftwareUpdate,
+    SoftwareUpdateEverything,
     Power(PowerAct),
     SnapshotsList,
     SnapshotsCreate,
@@ -114,10 +115,11 @@ pub enum RootAction {
 
 impl RootAction {
     /// Every action the root helper knows.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::SoftwareInstall,
         Self::SoftwareRemove,
         Self::SoftwareUpdate,
+        Self::SoftwareUpdateEverything,
         Self::Power(PowerAct::Restart),
         Self::Power(PowerAct::Off),
         Self::Power(PowerAct::Sleep),
@@ -137,7 +139,9 @@ impl RootAction {
     /// The first word of the action's name: what it acts on.
     pub const fn thing(self) -> &'static str {
         match self {
-            Self::SoftwareInstall | Self::SoftwareRemove | Self::SoftwareUpdate => "software",
+            Self::SoftwareInstall | Self::SoftwareRemove | Self::SoftwareUpdate | Self::SoftwareUpdateEverything => {
+                "software"
+            }
             Self::Power(_) => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
             Self::Service(_) => "services",
@@ -153,6 +157,7 @@ impl RootAction {
             Self::SoftwareInstall => "install",
             Self::SoftwareRemove => "remove",
             Self::SoftwareUpdate => "update",
+            Self::SoftwareUpdateEverything => "update-everything",
             Self::Power(act) => act.name(),
             Self::SnapshotsList => "list",
             Self::SnapshotsCreate => "create",
@@ -208,6 +213,16 @@ impl RootAct {
     /// `software update`, which takes no arguments.
     pub fn software_update() -> Self {
         RootAction::SoftwareUpdate.with(Map::new())
+    }
+
+    /// `software update-everything` of what `request` names, asked for by
+    /// itself and never in a batch.
+    pub fn software_update_everything(request: &UpdateRequest) -> Self {
+        Self::Action {
+            thing: RootAction::SoftwareUpdateEverything.thing().to_string(),
+            act: RootAction::SoftwareUpdateEverything.act().to_string(),
+            args: serde_json::json!(request),
+        }
     }
 
     /// `power restart`, `power off`, or `power sleep`, which take no arguments.
@@ -365,7 +380,7 @@ pub struct SoftwareUpdateResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::root_helper::{RootRequest, SystemCopyFile};
+    use crate::root_helper::{AppPackages, RootRequest, SystemCopyFile};
 
     fn request(act: RootAct) -> String {
         serde_json::to_string(&RootRequest::Act { act, thread_id: None }).unwrap()
@@ -449,6 +464,25 @@ mod tests {
     }
 
     #[test]
+    fn a_request_to_update_everything_names_its_parts_and_carries_no_act() {
+        let act = RootAct::software_update_everything(&UpdateRequest {
+            snapshot: true,
+            system: true,
+            apps: vec![AppPackages {
+                name: "spotify".into(),
+                packages: vec!["nss".into()],
+            }],
+        });
+        assert_eq!(
+            serde_json::to_value(act).unwrap(),
+            serde_json::json!({
+                "kind": "action", "thing": "software", "act": "update-everything",
+                "args": {"snapshot": true, "system": true, "apps": [{"name": "spotify", "packages": ["nss"]}]}
+            })
+        );
+    }
+
+    #[test]
     fn a_request_to_apply_carries_both_sides_of_each_file() {
         let file = |text: &str| SystemCopyFile {
             mode: "0644".into(),
@@ -480,6 +514,7 @@ mod tests {
                 "software install",
                 "software remove",
                 "software update",
+                "software update-everything",
                 "power restart",
                 "power off",
                 "power sleep",

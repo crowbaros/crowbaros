@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MIT
+//! What an update of every package would change, asked of XBPS as the person.
+//!
+//! While XBPS itself has an update, the rest is asked for in a folder of its
+//! own whose package database is the system's with the changed packages'
+//! entries replaced. XBPS writes that database one key or value to a line, so
+//! the entries are cut out as text and no XML is read here.
+
+#[cfg(test)]
+mod tests;
+
+use super::{
+    DryRun, PACKAGE_DATABASE, PACKAGE_LISTS, UpdateRoot, XBPS_SETTINGS_FOLDERS, changed_packages, holds_updates_back,
+    join_update_dry_runs, parse_package_lists, split_preview_package_identifier,
+};
+use crate::error::ActionError;
+use crate::software::xbps::installed_versions;
+use crate::software::{DEFAULT_XBPS_QUERY, XBPS_INSTALL, has_xbps_stderr_error};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+const PREVIEW_ROOT_PARENT: &str = "/var/tmp";
+const PREVIEW_ROOT_PREFIX: &str = "crowbaros-software-";
+const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// One package an update changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingPackage {
+    pub name: String,
+    /// `update`, `install`, `remove`, `reinstall`, or `downgrade`.
+    pub action: String,
+    /// The version that is installed now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The version it has afterwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// The bytes to fetch.
+    pub download: u64,
+    /// The bytes it takes once installed.
+    pub size: u64,
+}
+
+/// Asks XBPS what updating every package would change. Nothing is changed,
+/// and no root is needed.
+pub fn pending_updates() -> Result<Vec<PendingPackage>, ActionError> {
+    let rows = update_rows(Path::new(PACKAGE_DATABASE), Path::new(PREVIEW_ROOT_PARENT), output)?;
+    pending_from(&rows, &installed_versions()?)
+}
+
+fn xbps_install() -> Command {
+    #[cfg(feature = "test-support")]
+    if let Some(stand_in) = std::env::var_os("CROWBAR_TEST_XBPS_INSTALL") {
+        return Command::new(stand_in);
+    }
+    Command::new(XBPS_INSTALL)
+}
+
+fn output((program, args): (&str, Vec<&str>)) -> Result<String, ActionError> {
+    let mut command = match program {
+        XBPS_INSTALL => xbps_install(),
+        _ => Command::new(DEFAULT_XBPS_QUERY),
+    };
+    let out = command
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| ActionError::unavailable(format!("{program}: {e}")))?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() || has_xbps_stderr_error(&said) {
+        return Err(ActionError::unavailable(format!(
+            "{program} ({}): {}",
+            out.status,
+            said.trim()
+        )));
+    }
+    String::from_utf8(out.stdout).map_err(|_| ActionError::corrupt_state(format!("{program} returned invalid text.")))
+}
+
+fn pending_from(rows: &str, installed: &HashMap<String, String>) -> Result<Vec<PendingPackage>, ActionError> {
+    let unreadable = |row: &str| ActionError::corrupt_state(format!("Unexpected XBPS transaction row: {row}"));
+    let mut pending = Vec::new();
+    for row in rows
+        .lines()
+        .filter(|row| !row.trim().is_empty() && !row.starts_with("[*] Updating repository "))
+    {
+        let columns: Vec<_> = row.split_whitespace().collect();
+        let [id, action, _arch, repository, size, archive] = columns.as_slice() else {
+            return Err(unreadable(row));
+        };
+        let (name, version) = split_preview_package_identifier(id)?;
+        let number = |text: &str| text.parse::<u64>().map_err(|_| unreadable(row));
+        let (size, archive) = (number(size)?, number(archive)?);
+        let removed = match *action {
+            "hold" | "configure" => continue,
+            "remove" => true,
+            "install" | "update" | "reinstall" | "downgrade" => false,
+            _ => return Err(unreadable(row)),
+        };
+        let fetched = !removed && repository.contains("://");
+        pending.push(PendingPackage {
+            name: name.to_string(),
+            action: action.to_string(),
+            from: installed.get(name).cloned(),
+            to: (!removed).then(|| version.to_string()),
+            download: if fetched { archive } else { 0 },
+            size: if removed { 0 } else { size },
+        });
+    }
+    Ok(pending)
+}
+
+fn update_rows(
+    database: &Path,
+    root_parent: &Path,
+    run: impl Fn((&str, Vec<&str>)) -> Result<String, ActionError>,
+) -> Result<String, ActionError> {
+    let first = run(DryRun::Updates.command(false)?)?;
+    if !holds_updates_back(&first)? {
+        return Ok(first);
+    }
+    let db =
+        fs::read_to_string(database).map_err(|e| ActionError::io(format!("Reading {}: {e}", database.display())))?;
+    let rest = updates_after(&first, &db, root_parent, run)?;
+    Ok(join_update_dry_runs(&first, &rest))
+}
+
+fn updates_after(
+    first: &str,
+    db: &str,
+    root_parent: &Path,
+    run: impl Fn((&str, Vec<&str>)) -> Result<String, ActionError>,
+) -> Result<String, ActionError> {
+    let failed = |e| ActionError::io(format!("Preparing the look in {}: {e}", root_parent.display()));
+    let folder = empty_root(root_parent).map_err(failed)?;
+    let path = folder.path().to_string_lossy();
+    let root = UpdateRoot(&path);
+    run(root.fetch_indexes())?;
+    let changes = changed_packages(first)
+        .into_iter()
+        .map(|(name, id)| {
+            let package = id
+                .map(|id| run(root.show(id)).map(|shown| changed_lines(id, &shown)))
+                .transpose()?;
+            Ok((name, package))
+        })
+        .collect::<Result<_, ActionError>>()?;
+    fs::write(in_root(folder.path(), PACKAGE_DATABASE), database_after(db, changes)?).map_err(failed)?;
+    run(root.updates())
+}
+
+fn changed_lines(id: &str, shown: &str) -> String {
+    let escaped = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut lines = format!(
+        "\t\t<key>pkgver</key>\n\t\t<string>{}</string>\n\t\t<key>state</key>\n\t\t<string>installed</string>\n",
+        escaped(id)
+    );
+    for (list, items) in parse_package_lists(shown) {
+        lines.push_str("\t\t<key>");
+        lines.push_str(list);
+        lines.push_str("</key>\n\t\t<array>\n");
+        for item in items {
+            lines.push_str("\t\t\t<string>");
+            lines.push_str(&escaped(item));
+            lines.push_str("</string>\n");
+        }
+        lines.push_str("\t\t</array>\n");
+    }
+    lines
+}
+
+fn key_of<'a>(line: &'a str, indent: &str) -> Option<&'a str> {
+    line.strip_prefix(indent)?
+        .strip_prefix("<key>")?
+        .strip_suffix("</key>\n")
+}
+
+fn entry(name: &str, lines: &str) -> String {
+    format!("\t<key>{name}</key>\n\t<dict>\n{lines}\t</dict>\n")
+}
+
+fn database_after(db: &str, mut changes: BTreeMap<&str, Option<String>>) -> Result<String, ActionError> {
+    let unreadable = || ActionError::corrupt_state("XBPS's package database is not written as expected.");
+    let mut after = String::with_capacity(db.len());
+    let mut lines = db.split_inclusive('\n');
+    let mut ended = false;
+    while let Some(line) = lines.next() {
+        if line == "</dict>\n" {
+            for (name, change) in std::mem::take(&mut changes) {
+                if let Some(changed) = change {
+                    after.push_str(&entry(name, &changed));
+                }
+            }
+            ended = true;
+        }
+        let Some((name, change)) = key_of(line, "\t").and_then(|name| changes.remove_entry(name)) else {
+            after.push_str(line);
+            continue;
+        };
+        if lines.next() != Some("\t<dict>\n") {
+            return Err(unreadable());
+        }
+        let mut kept = String::new();
+        let mut keeps = true;
+        loop {
+            let line = lines.next().ok_or_else(unreadable)?;
+            if line == "\t</dict>\n" {
+                break;
+            }
+            if let Some(key) = key_of(line, "\t\t") {
+                keeps = !["pkgver", "state"].contains(&key) && !PACKAGE_LISTS.contains(&key);
+            }
+            if keeps {
+                kept.push_str(line);
+            }
+        }
+        if let Some(changed) = change {
+            after.push_str(&entry(name, &(kept + &changed)));
+        }
+    }
+    if ended { Ok(after) } else { Err(unreadable()) }
+}
+
+fn remove_abandoned_roots(parent: &Path) {
+    let abandoned = |entry: &fs::DirEntry| {
+        entry.file_name().to_string_lossy().starts_with(PREVIEW_ROOT_PREFIX)
+            && entry
+                .metadata()
+                .and_then(|about| about.modified())
+                .is_ok_and(|changed| changed.elapsed().is_ok_and(|age| age > ABANDONED_AFTER))
+    };
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten().filter(abandoned) {
+        let _ = fs::remove_dir_all(entry.path());
+    }
+}
+
+fn in_root(root: &Path, path: &str) -> PathBuf {
+    root.join(path.trim_start_matches('/'))
+}
+
+fn empty_root(parent: &Path) -> io::Result<tempfile::TempDir> {
+    remove_abandoned_roots(parent);
+    let root = tempfile::Builder::new()
+        .prefix(PREVIEW_ROOT_PREFIX)
+        .tempdir_in(parent)?;
+    for folder in XBPS_SETTINGS_FOLDERS {
+        let link = in_root(root.path(), folder);
+        link.parent().map_or(Ok(()), fs::create_dir_all)?;
+        symlink(folder, link)?;
+    }
+    Ok(root)
+}

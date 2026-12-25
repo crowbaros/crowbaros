@@ -585,7 +585,7 @@ fn the_switcher_cannot_preview_a_replacement_for_a_pinned_picture() {
     let _watch = d.watch();
     let paths = d.paths();
     let (base, _) = appearance::load_for_edit(&paths).unwrap();
-    appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[37; 4]).unwrap();
+    appearance::set_personal_wallpaper(&paths, &base, (1, 1), 1, 1, &[37; 4]).unwrap();
     let pinned = d.snapshot();
     let mut stale = d.shell(Request::ThemeTrial { command: preview(true) });
     assert_eq!(next(&mut stale)["ok"], false);
@@ -754,7 +754,7 @@ fn a_personal_photo_survives_preview_apply_and_an_explicit_wallpaper_can_be_canc
     let _watch = d.watch();
     let (paths, worker) = d.endpoint(4);
     let (start, _) = appearance::load_for_edit(&paths).unwrap();
-    appearance::set_personal_wallpaper(&paths, &start, 1, 1, &[77, 31, 8, 255]).unwrap();
+    appearance::set_personal_wallpaper(&paths, &start, (1, 1), 1, 1, &[77, 31, 8, 255]).unwrap();
     let photo = d.snapshot()["wallpaper"].clone();
     assert!(!photo.is_null());
     let trial = appearance::preview_theme(&paths, &selection(None)).unwrap();
@@ -857,7 +857,7 @@ fn a_stale_follow_cannot_release_a_pin_once_the_edited_theme_is_applied() {
     let d = Desktop::new();
     let paths = d.paths();
     let (base, _) = appearance::load_for_edit(&paths).unwrap();
-    appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[13, 45, 67, 255]).unwrap();
+    appearance::set_personal_wallpaper(&paths, &base, (1, 1), 1, 1, &[13, 45, 67, 255]).unwrap();
     let shown = d.snapshot();
     let mut theme = crowbar_theme::builtin::nullkeel_dark();
     theme.colors.accent = 0xff8800;
@@ -906,7 +906,7 @@ fn a_stale_switcher_cannot_replace_a_new_pin_or_release_another_picture() {
     };
     let pin = |red| {
         let (expected, _) = appearance::load_for_edit(&paths).unwrap();
-        appearance::set_personal_wallpaper(&paths, &expected, 1, 1, &[red, 21, 73, 255]).unwrap();
+        appearance::set_personal_wallpaper(&paths, &expected, (1, 1), 1, 1, &[red, 21, 73, 255]).unwrap();
         appearance::get(&paths).unwrap()
     };
     d.apply("harbor", Some("west.png"));

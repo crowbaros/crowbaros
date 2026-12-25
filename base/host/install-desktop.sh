@@ -192,6 +192,7 @@ install_assets() {
   install -D -m 644 "$DESKTOP/thread-profile.sh" "$R/usr/local/lib/crowbaros/thread-profile.sh"
   install_bin 755 "$DESKTOP/chromium-wrapper" "$R/usr/local/bin/chromium"
   install_bin 755 "$DESKTOP/google-chrome-start" "$R/usr/local/lib/crowbaros/start/google-chrome"
+  install_bin 755 "$DESKTOP/chromium-based-start" "$R/usr/local/lib/crowbaros/start/chromium-based"
   install -D -m 644 "$DESKTOP/agent-sign-in.html" "$R/usr/share/crowbaros/agent-browser/sign-in.html"
   install_bin 755 "$DESKTOP/crowbar-quote-native-host" "$R/usr/local/lib/crowbaros/crowbar-quote-native-host"
   python3 "$REPO_ROOT/base/host/pack-crx3.py" --source "$DESKTOP/chromium-quote" --root "$ROOT_ARG"

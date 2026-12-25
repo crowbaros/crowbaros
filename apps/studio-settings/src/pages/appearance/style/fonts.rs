@@ -23,8 +23,9 @@ use crowbar_ui::{
     file_size,
 };
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, Role, ScrollStrategy, Stateful,
-    Subscription, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, relative, rgb, rgba, uniform_list,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, Role, ScrollStrategy,
+    Stateful, Subscription, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, relative, rgb, rgba,
+    uniform_list,
 };
 use std::ops::Range;
 
@@ -118,10 +119,12 @@ impl Picker {
         });
         let events = cx.subscribe(&search, move |this: &mut Settings, _, event, cx| {
             if matches!(event, TextInputEvent::Changed) {
-                let current = role.of(this.pages.appearance.state.preferences().typography);
+                let current = role.of(this.pages.wallpapers.appearance.state.preferences().typography);
                 let style = controls(this);
                 style.shelf.move_on();
-                style.pickers[at(role)].filter(&style.shelf, Some(current), cx);
+                let picker = &mut style.pickers[at(role)];
+                picker.settled = false;
+                picker.filter(&style.shelf, Some(current), cx);
                 cx.notify();
             }
         });
@@ -174,7 +177,6 @@ impl Picker {
     }
 
     fn filter(&mut self, shelf: &Shelf, current: Option<FontName>, cx: &mut Context<Settings>) {
-        self.settled = false;
         let query = self.search.read(cx).text().trim().to_lowercase();
         let kind = match self.role {
             FontRole::Interface => Kind::InterfaceFont,
@@ -209,6 +211,7 @@ impl Picker {
 
     pub(super) fn open(&mut self, shelf: &Shelf, current: FontName, window: &mut Window, cx: &mut Context<Settings>) {
         self.open = true;
+        self.settled = false;
         self.search.update(cx, TextInput::clear);
         self.filter(shelf, Some(current), cx);
         window.focus(&self.search.focus_handle(cx), cx);
@@ -238,6 +241,10 @@ impl Picker {
             self.search.update(cx, TextInput::clear);
             cx.notify();
         }
+    }
+
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.open && !self.settled && self.search.focus_handle(cx).is_focused(window)
     }
 
     fn inside(&self, window: &Window, cx: &Context<Settings>) -> bool {
@@ -383,7 +390,7 @@ impl Picker {
             )
             .child(layout::disclosure(p, self.open));
         let trigger = activate(trigger, page.editable, cx, move |this, window, cx| {
-            let current = role.of(this.pages.appearance.state.preferences().typography);
+            let current = role.of(this.pages.wallpapers.appearance.state.preferences().typography);
             let style = controls(this);
             let was_open = style.pickers[at(role)].open;
             if !style.close_choices(window, cx) || !was_open {

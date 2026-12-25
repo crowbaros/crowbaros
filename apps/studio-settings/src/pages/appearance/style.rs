@@ -20,10 +20,10 @@ use crate::{
 };
 use crowbar_actions::{appearance::AppearancePreferences, fulcrum::FulcrumBridge};
 use crowbar_theme::{icons::AppIcons, typography::Typography};
-use crowbar_ui::{FontBook, FontRole, Icon};
+use crowbar_ui::{FontBook, FontRole, Icon, SampleWallpaper};
 #[cfg(test)]
 pub(crate) use fonts::ROWS_DRAWN;
-use gpui::{Context, Div, ExternalPaths, FocusHandle, RenderImage, ScrollHandle, Window, div, prelude::*, px, rgb};
+use gpui::{App, Context, Div, ExternalPaths, FocusHandle, ScrollHandle, Window, div, prelude::*, px, rgb};
 use packs::{End, Notice, Shelf};
 #[cfg(test)]
 pub(crate) use packs::{Given, Library};
@@ -64,10 +64,11 @@ struct Page<'a> {
 const ROOM_FOR_STICKY: f32 = 460.;
 const COVER: f32 = 24.;
 const TALLEST: f32 = 720.;
+pub(super) const PICTURE_WIDTH: f32 = TALLEST * 16. / 9.;
 const STATUS_LINE: f32 = 17.;
 
 fn controls(this: &mut Settings) -> &mut Controls {
-    &mut this.pages.appearance.style
+    &mut this.pages.wallpapers.appearance.style
 }
 
 fn beside(p: Palette, window: &Window) -> bool {
@@ -185,6 +186,10 @@ impl Controls {
             || self.icons.keep_focus(&self.shelf, self.apps, window, cx)
     }
 
+    pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.pickers.iter().any(|picker| picker.typing(window, cx))
+    }
+
     pub(super) fn follow(&mut self, preferences: &AppearancePreferences, cx: &mut Context<Settings>) {
         let (fonts, apps) = (preferences.typography, preferences.icons.apps);
         if std::mem::replace(&mut self.apps, apps) != apps {
@@ -211,7 +216,7 @@ impl Controls {
     pub(super) fn page(
         &self,
         state: &AppearanceState,
-        wallpaper: Option<Arc<RenderImage>>,
+        wallpaper: SampleWallpaper,
         scroll: &ScrollHandle,
         tools: &Tools<'_, '_>,
     ) -> Div {

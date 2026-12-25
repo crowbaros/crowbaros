@@ -102,7 +102,7 @@ impl ThemeSwitcher {
     }
 
     fn pin_note(&self) -> Option<&'static str> {
-        self.browser.pin.as_ref().map(|_| "Picture pinned")
+        self.browser.pin.as_ref().map(|_| "Wallpaper pinned")
     }
 
     fn small_status(&self, layout: &Layout, ready: bool, contrast: ContrastMode, cx: &App) -> String {
@@ -122,7 +122,7 @@ impl ThemeSwitcher {
             return "Loading preview…".into();
         }
         if self.browser.wallpapers && self.can_follow() {
-            return "Unpins your picture".into();
+            return "Unpins the wallpaper".into();
         }
         if let Some(live) = self.displayed(cx)
             && !ready

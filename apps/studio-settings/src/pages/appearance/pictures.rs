@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
+//! The small pictures both pages draw, made on workers and released when nothing shows them.
 
-use crate::{Settings, pages::appearance::state::PictureFile};
+use super::state::PictureFile;
+use crate::Settings;
 use crowbar_actions::appearance::{
     AppearancePaths,
     thumbnails::{ThumbnailQueue, ThumbnailRequest, ThumbnailSize},
+    wallpaper_size,
 };
-use gpui::{Context, Img, RenderImage, Window, img, prelude::*};
+use gpui::{Context, Img, RenderImage, Task, Window, img, prelude::*};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -22,10 +25,28 @@ struct Loaded {
     arrived: Option<Instant>,
 }
 
-pub(super) struct Pictures {
+struct Measured {
+    size: Option<(u32, u32)>,
+    _reading: Task<()>,
+}
+
+pub(in crate::pages) struct Shown {
+    pub(in crate::pages) image: Arc<RenderImage>,
+    pub(in crate::pages) opacity: f32,
+}
+
+impl Shown {
+    pub(in crate::pages) fn pixels(&self) -> (u32, u32) {
+        let size = self.image.size(0);
+        (size.width.0 as u32, size.height.0 as u32)
+    }
+}
+
+pub(in crate::pages) struct Pictures {
     queue: Option<ThumbnailQueue<Tile>>,
     loaded: HashMap<ThumbnailRequest, Loaded>,
     wanted: Vec<(PictureFile, ThumbnailSize)>,
+    measured: HashMap<PictureFile, Measured>,
     motion: bool,
 }
 
@@ -37,16 +58,16 @@ fn request(file: &PictureFile, size: ThumbnailSize) -> ThumbnailRequest {
 }
 
 impl Pictures {
-    pub(super) fn new(paths: Option<&AppearancePaths>, cx: &mut Context<Settings>) -> Self {
+    pub(in crate::pages) fn new(paths: Option<&AppearancePaths>, cx: &mut Context<Settings>) -> Self {
         let queue = paths.map(|paths| {
             let (queue, mut arrivals) = paths.thumbnails().queue(|picture| {
                 let picture = picture.ok()?;
-                crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba)
+                crowbar_ui::render_wallpaper(picture.width, picture.height, picture.rgba)
             });
             cx.spawn(async move |this, cx| {
                 while let Some((request, image)) = arrivals.next().await {
                     let updated = this.update(cx, |this, cx| {
-                        this.pages.appearance.themes.pictures.arrive(request, image, cx);
+                        this.pages.wallpapers.appearance.pictures.arrive(request, image, cx);
                     });
                     if updated.is_err() {
                         break;
@@ -60,6 +81,7 @@ impl Pictures {
             queue,
             loaded: HashMap::new(),
             wanted: Vec::new(),
+            measured: HashMap::new(),
             motion: false,
         }
     }
@@ -83,18 +105,42 @@ impl Pictures {
         cx.notify();
     }
 
-    pub(super) fn keep(&mut self, shown: &PictureFile, next: &PictureFile) {
-        for size in [ThumbnailSize::Standard, ThumbnailSize::Dense] {
-            let next = request(next, size);
-            if !self.loaded.contains_key(&next)
-                && let Some(picture) = self.loaded.remove(&request(shown, size))
-            {
-                self.loaded.insert(next, picture);
+    pub(in crate::pages) fn measure(&mut self, files: Vec<PictureFile>, cx: &Context<Settings>) {
+        if self.queue.is_none() {
+            return;
+        }
+        self.measured.retain(|file, _| files.contains(file));
+        for file in files {
+            if self.measured.contains_key(&file) {
+                continue;
             }
+            let path = file.path.clone();
+            let read = cx.background_executor().spawn(async move { wallpaper_size(&path) });
+            let asked = file.clone();
+            let _reading = cx.spawn(async move |this, cx| {
+                let size = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    let measured = &mut this.pages.wallpapers.appearance.pictures.measured;
+                    if let Some(measured) = measured.get_mut(&asked) {
+                        measured.size = size;
+                        cx.notify();
+                    }
+                });
+            });
+            self.measured.insert(file, Measured { size: None, _reading });
         }
     }
 
-    pub(super) fn show(&mut self, wanted: Vec<(PictureFile, ThumbnailSize)>, motion: bool, window: &mut Window) {
+    pub(in crate::pages) fn own_size(&self, file: &PictureFile) -> Option<(u32, u32)> {
+        self.measured.get(file)?.size
+    }
+
+    pub(in crate::pages) fn show(
+        &mut self,
+        wanted: Vec<(PictureFile, ThumbnailSize)>,
+        motion: bool,
+        window: &mut Window,
+    ) {
         self.motion = motion;
         if motion && self.loaded.values().any(|picture| picture.opacity() < 1.) {
             window.request_animation_frame();
@@ -134,7 +180,12 @@ impl Pictures {
         self.loaded.get(&request(file, size))
     }
 
-    pub(super) fn image(&self, file: &PictureFile, size: ThumbnailSize) -> Option<Img> {
+    pub(in crate::pages) fn image(&self, file: &PictureFile, size: ThumbnailSize) -> Option<Img> {
+        self.shown(file, size)
+            .map(|shown| img(shown.image).opacity(shown.opacity))
+    }
+
+    pub(in crate::pages) fn shown(&self, file: &PictureFile, size: ThumbnailSize) -> Option<Shown> {
         let other = match size {
             ThumbnailSize::Standard => ThumbnailSize::Dense,
             ThumbnailSize::Dense => ThumbnailSize::Standard,
@@ -144,16 +195,10 @@ impl Pictures {
         let settled = |picture: &&Loaded| !self.motion || picture.opacity() >= 1.;
         let shown = exact.filter(settled).or(standin).or(exact)?;
         let opacity = if self.motion { shown.opacity() } else { 1. };
-        shown.image.clone().map(|image| img(image).opacity(opacity))
+        shown.image.clone().map(|image| Shown { image, opacity })
     }
 
-    pub(super) fn render_image(&self, file: &PictureFile) -> Tile {
-        [ThumbnailSize::Dense, ThumbnailSize::Standard]
-            .into_iter()
-            .find_map(|size| self.loaded(file, size)?.image.clone())
-    }
-
-    pub(super) fn missing(&self, file: &PictureFile, size: ThumbnailSize) -> bool {
+    pub(in crate::pages) fn missing(&self, file: &PictureFile, size: ThumbnailSize) -> bool {
         self.loaded(file, size).is_some_and(|picture| picture.image.is_none())
     }
 }
@@ -170,47 +215,54 @@ impl Loaded {
 mod tests {
     use super::*;
     use crate::tree_tests::tests::fake_backends;
-    use crowbar_actions::appearance::{self, PersonalPicture};
+    use crowbar_actions::appearance::{self, WallpaperAddArgs};
     use gpui::TestAppContext;
 
     #[gpui::test]
-    async fn a_picture_of_ones_own_stays_on_show_while_it_is_saved(cx: &mut TestAppContext) {
+    async fn a_chosen_picture_stays_on_show_while_it_is_saved(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
         let (paths, mut backends) = fake_backends(&dir);
         backends.draw_pictures = true;
         let paths = paths.with_cache_dir(dir.path().join("cache"));
-        let picture = dir.path().join("own.png");
-        image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 40, 75, 255]))
-            .save(&picture)
+        let path = dir.path().join("own.png");
+        image::RgbaImage::from_pixel(32, 18, image::Rgba([1, 40, 75, 255]))
+            .save(&path)
             .unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
-        cx.condition(&view, |this, _| this.pages.appearance.desktop_picture().is_some())
-            .await;
+        let args = WallpaperAddArgs { path, generated: false };
+        let own = appearance::add_wallpaper(&paths, &args).unwrap();
+        let page = crate::pages::PageId::Wallpapers;
+        let (view, cx) =
+            cx.add_window_view(|window, cx| Settings::new_at_page(paths.clone(), backends, page, window, cx));
+        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+        cx.condition(&view, |this, _| {
+            this.pages.wallpapers.appearance.state.listed(&own).is_some()
+        })
+        .await;
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
-                let state = &mut this.pages.appearance.state;
-                let read = PersonalPicture::read(&picture).unwrap();
-                let opening = state.open_picture();
-                state.picture_opened(opening, Ok((read, PictureFile::read(picture.clone()))));
+                let page = &mut this.pages.wallpapers.appearance;
+                assert!(
+                    page.state
+                        .choose_wallpaper(&super::super::state::Choice::Picture(own.clone()))
+                );
                 cx.notify();
             });
         });
-        let own = |this: &Settings| {
-            let shown = this.pages.appearance.desktop_picture();
+        let shows = |this: &Settings| {
+            let shown = this.pages.wallpapers.appearance.settled_picture();
             shown.is_some_and(|image| image.as_bytes(0).unwrap().starts_with(&[75, 40, 1, 255]))
         };
-        cx.condition(&view, move |this, _| own(this)).await;
-        cx.update(|_, cx| view.update(cx, |this, cx| this.pages.appearance.send(cx)));
+        cx.condition(&view, move |this, _| shows(this)).await;
+        cx.update(|_, cx| view.update(cx, |this, cx| this.pages.wallpapers.appearance.send(cx)));
         let mut flashed = false;
         cx.condition(&view, |this, _| {
-            flashed |= !own(this);
-            !this.pages.appearance.state.sending()
+            flashed |= !shows(this);
+            !this.pages.wallpapers.appearance.state.sending()
         })
         .await;
-        assert!(!flashed);
-        assert!(appearance::get(&paths).unwrap().wallpaper_pinned);
         cx.run_until_parked();
-        cx.read(|cx| assert!(own(view.read(cx))));
+        cx.read(|cx| assert!(shows(view.read(cx)) && !flashed));
+        assert_eq!(appearance::get(&paths).unwrap().wallpaper_choice, Some(own.to_string()));
     }
 }

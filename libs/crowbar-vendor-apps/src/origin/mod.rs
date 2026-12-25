@@ -32,6 +32,7 @@ pub(crate) struct Asset {
     /// The origin's own checksum of the file, as `sha256:<hex>`, or as
     /// `sha512:<hex>` from a release manifest, if it gives one.
     pub(crate) digest: Option<String>,
+    pub(crate) size: Option<u64>,
 }
 
 impl Release {
