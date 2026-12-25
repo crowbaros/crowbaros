@@ -1,8 +1,11 @@
+import hashlib
 import json
 import os
+import re
 import subprocess
 import threading
 import time
+import tomllib
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -65,6 +68,9 @@ FEATURES = {"multi_agent": True, "multi_agent_v2": False, "hooks": True, "apps":
             "computer_use": True, "image_generation": True, "shell_snapshot": True, "async_compaction": False,
             "shell_tool": True, "brand_new": True}
 configured = {}
+opened = {}
+cwd = None
+hooks = []
 for arg in sys.argv:
     if arg.startswith("features.") and arg[9:].split("=")[0] in read_lines(home / "features-unknown"):
         sys.exit("Error: unknown configuration field")
@@ -84,6 +90,58 @@ def features():
 def repository(cwd):
     folders = [Path(cwd), *Path(cwd).parents]
     return next((str(at) for at in folders if (at / ".git" / "HEAD").exists() or (at / ".git").is_file()), None)
+
+
+def main_checkout(root):
+    if root and (Path(root) / ".git").is_file():
+        return str(Path((Path(root) / ".git").read_text().split(":")[1].strip()).parents[2])
+    return root
+
+
+def listed_trust(cwd):
+    root = repository(cwd)
+    for folder in (cwd, root, main_checkout(root)):
+        for level in ("trusted", "untrusted"):
+            if folder in read_lines(home / level):
+                return level
+    return None
+
+
+def reviewed_hooks():
+    reviewed = home / "reviewed-hooks"
+    return json.loads(reviewed.read_text()) if reviewed.exists() else {}
+
+
+def project_hooks(folder, level, reviewed):
+    root = main_checkout(repository(folder)) or folder
+    file = Path(root) / ".codex/hooks.json"
+    if level != "trusted" or not (Path(folder) / ".codex").is_dir() or not file.exists():
+        return []
+    key = f"{file}:pre_tool_use:0:0"
+    state = reviewed.get(key, {})
+    current = "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest()
+    status = {None: "untrusted", current: "trusted"}.get(state.get("trusted_hash"), "modified")
+    return [{"key": key, "source": "project", "sourcePath": str(file), "currentHash": current,
+             "trustStatus": status, "enabled": state.get("enabled", True)}]
+
+
+def settings_updated(**changed):
+    place = {"cwd": cwd, "runtimeWorkspaceRoots": [cwd]}
+    emit("thread/settings/updated", threadSettings={
+        "approvalPolicy": opened["approvalPolicy"], "approvalsReviewer": opened["approvalsReviewer"],
+        "sandboxPolicy": opened["sandbox"], "environments": [{"environmentId": "local", **place}], **place, **changed})
+
+
+def run_commands(commands):
+    rules = Path(cwd) / ".codex/rules/default.rules"
+    followed = rules.read_text() if trust == "trusted" and rules.exists() else ""
+    guarded = any(hook["trustStatus"] == "trusted" and hook["enabled"] for hook in hooks)
+    for command in commands:
+        if guarded and "guarded" in command:
+            continue
+        decision = re.search(rf'\["{command.split()[0]}"\], decision="(\w+)"', followed)
+        if decision[1] == "allow" if decision else ".git/" not in command:
+            subprocess.run(command.split(), cwd=cwd, check=True)
 
 
 def emit(method, **params):
@@ -381,13 +439,24 @@ for line in sys.stdin:
             continue
         result = {"rateLimits": {"primary": {"usedPercent": 25, "resetsAt": 3600}}}
     elif method == "thread/settings/update":
-        assert params["threadId"] == sid
-        assert "sandboxPolicy" not in params and "approvalPolicy" not in params
-        if mode := params.get("collaborationMode"):
+        assert params["threadId"] == sid and "approvalPolicy" not in params
+        if policy := params.get("sandboxPolicy"):
+            assert opened["sandbox"]["type"] == "readOnly" and policy["type"] != "readOnly"
+            opened["sandbox"] = policy
+            settings_updated()
+        elif mode := params.get("collaborationMode"):
             assert mode["mode"] in ("plan", "default")
             planning.write_text(mode["mode"])
         else:
             assert params["serviceTier"] in (None, "priority")
+            settings_updated(serviceTier=params["serviceTier"] or "default")
+    elif method == "hooks/list":
+        if "threadId" in params:
+            assert params == {"threadId": sid}
+            result = {"data": [{"cwd": cwd, "hooks": hooks}]}
+        else:
+            [folder] = params["cwds"]
+            result = {"data": [{"cwd": folder, "hooks": project_hooks(folder, listed_trust(folder), reviewed_hooks())}]}
     elif method == "thread/compact/start":
         assert params["threadId"] == sid
         turn += 1
@@ -420,7 +489,21 @@ for line in sys.stdin:
         full = full and not tightened
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only" if tightened else None,
                              "approval_policy": "never" if full else "on-request",
-                             "projects": {folder: {"trust_level": "trusted"} for folder in read_lines(home / "trusted")}}}
+                             "projects": {folder: {"trust_level": level} for level in ("trusted", "untrusted")
+                                          for folder in read_lines(home / level)}}}
+        level = listed_trust(params["cwd"])
+        state = reviewed_hooks()
+        project_settings = Path(params["cwd"]) / ".codex/config.toml"
+        if level == "trusted" and project_settings.exists():
+            for key, said in tomllib.loads(project_settings.read_text()).get("hooks", {}).get("state", {}).items():
+                state[key] = {**state.get(key, {}), **said}
+        if state:
+            result["config"]["hooks"] = {"state": state}
+        if params.get("includeLayers"):
+            result["layers"] = [{"name": {"type": "user"}, "disabledReason": None}]
+            if (Path(params["cwd"]) / ".codex").is_dir():
+                result["layers"].insert(0, {"name": {"type": "project"},
+                                            "disabledReason": None if level == "trusted" else "Not trusted"})
         if (home / "reviews-itself").exists():
             result["config"]["approvals_reviewer"] = "auto_review"
         if (home / "own-instructions").exists():
@@ -662,9 +745,12 @@ for line in sys.stdin:
                 send(id=i, error={"code": -32600, "message": "thread already has an active writer"})
                 continue
         root = repository(cwd)
-        if method == "thread/start" and root and params["sandbox"] != "read-only" and root not in read_lines(home / "trusted"):
+        trust = configured.get("projects", {}).get(cwd, {}).get("trust_level") or listed_trust(cwd)
+        if method == "thread/start" and root and params["sandbox"] != "read-only" and not trust:
+            trust = "trusted"
             with (home / "trusted").open("a") as output:
                 print(root, file=output)
+        hooks = project_hooks(cwd, trust, {**reviewed_hooks(), **configured.get("hooks", {}).get("state", {})})
         result = {"thread": {"id": sid, "cwd": cwd}, "cwd": cwd, "runtimeWorkspaceRoots": [cwd],
                   "activePermissionProfile": None, "model": "fixture", "reasoningEffort": "high",
                   "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": params["approvalsReviewer"],
@@ -733,6 +819,7 @@ for line in sys.stdin:
             result["thread"]["cwd"] = "/elsewhere"
         if (home / "other-reviewer").exists():
             result["approvalsReviewer"] = "auto_review"
+        opened = result
     elif method == "thread/inject_items":
         assert params["threadId"] == sid
         if (home / "refuse-instructions").exists():
@@ -745,6 +832,8 @@ for line in sys.stdin:
         assert params["cwd"] == cwd and params["runtimeWorkspaceRoots"] == [cwd]
         policy = params["sandboxPolicy"]["type"]
         assert policy in ("readOnly", "workspaceWrite", "dangerFullAccess")
+        opened.update({"sandbox": params["sandboxPolicy"], "approvalPolicy": params["approvalPolicy"],
+                       "approvalsReviewer": params["approvalsReviewer"]})
         if owner:
             (home / "access").write_text(policy + "/" + params["approvalPolicy"])
             if is_limited:
@@ -802,6 +891,9 @@ for line in sys.stdin:
             ask_parent()
         elif delegate and bridge and "Count the examples." in text:
             count_examples()
+        elif text.startswith("Run ["):
+            run_commands(json.loads(text.removeprefix("Run ")))
+            done("ran")
         elif text.startswith("Follow plan "):
             follow(json.loads((home / f"plan-{text.removeprefix('Follow plan ')}").read_text()))
         elif text == "Use the review tools":
@@ -848,6 +940,8 @@ for line in sys.stdin:
             emit("account/rateLimits/updated", rateLimits={"primary":{"usedPercent": 35, "resetsAt": 3600}})
         elif text == "Which speed?":
             done(str(params.get("serviceTier", "as configured")))
+        elif text == "Which guidance?":
+            done("guided" if (Path(cwd) / "AGENTS.md").exists() and trust != "untrusted" else "unguided")
         elif text == "Use $check":
             assert params["input"][-1] == {"type": "skill", "name": "check", "path": "/fixture/SKILL.md"}
             assert params["serviceTier"] == "priority" and params["collaborationMode"]["mode"] == "plan"

@@ -566,6 +566,21 @@ impl Store {
         Ok(Some((id.to_owned(), exact_root)))
     }
 
+    pub(crate) fn delegates_copy(&self, cwd: &str) -> Result<Option<(String, String)>, ProjectError> {
+        let Ok(Some((id, _))) = self.copy_id_in_path(cwd) else {
+            return Ok(None);
+        };
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(details,'$.working.path'),json_extract(details,'$.source.path')
+                 FROM project_copies WHERE id=?1 AND json_array_length(details,'$.from')>0",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     fn copy_by_id(&self, id: &str) -> Result<Box<ProjectCopy>, ProjectError> {
         let project: String = self
             .conn

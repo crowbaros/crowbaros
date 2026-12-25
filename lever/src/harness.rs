@@ -1260,6 +1260,11 @@ pub trait Harness {
 
     fn prepare_access(&mut self, _mode: &str, _launch: Option<LaunchSession>) {}
 
+    /// Names a delegate's copy of `source`, before a session or a catalog
+    /// probe there. A harness that trusts folders one by one treats `copy` as
+    /// it treats `source`.
+    fn prepare_copy(&mut self, _copy: &str, _source: &str) {}
+
     fn prepare_fork(&mut self, _history: Option<NativeFork>) {}
 
     fn prepare_instructions(&mut self, _given: GivenInstructions) -> Result<(), String> {

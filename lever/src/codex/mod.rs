@@ -1,4 +1,5 @@
 mod access;
+mod copies;
 mod discovery;
 mod events;
 mod extras;
@@ -18,6 +19,7 @@ use crate::mcp::{self, McpServerSpec};
 use access::Access;
 #[cfg(test)]
 pub(crate) use access::opened_mode;
+use copies::InCopy;
 use crowbar_protocol::lever::{CODEX_HOME_ENV, StartFailure};
 pub(crate) use discovery::discoverer;
 use extras::{Ability, Control, Extras, SettingsChange};
@@ -148,6 +150,7 @@ struct Protocol {
     mode: String,
     requested: String,
     access: Option<Access>,
+    copies: copies::Copies,
     work: Option<Work>,
     probes: VecDeque<Work>,
     turn: Option<u64>,
@@ -307,6 +310,7 @@ enum Pending {
     Config,
     Features(Box<Access>),
     Requirements(Box<Access>),
+    Hooks(Box<Access>),
     Scope,
     ForkScope,
     ForkTurns,
@@ -317,6 +321,7 @@ enum Pending {
     History,
     Turn(u64),
     Instructions(Box<Value>),
+    InCopy(Box<Value>),
     Compact(u64),
     Settings(u64, extras::SettingsChange),
     Steer(u64, String),
@@ -474,6 +479,7 @@ impl Protocol {
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
                     | Pending::Instructions(_)
+                    | Pending::InCopy(_)
                     | Pending::LimitedFeatures(_)
                     | Pending::LimitedTools(_)
             )
@@ -490,6 +496,7 @@ impl Protocol {
                     | Pending::Config
                     | Pending::Features(_)
                     | Pending::Requirements(_)
+                    | Pending::Hooks(_)
                     | Pending::Scope
                     | Pending::History
                     | Pending::Open
@@ -497,6 +504,7 @@ impl Protocol {
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
                     | Pending::Instructions(_)
+                    | Pending::InCopy(_)
                     | Pending::LimitedFeatures(_)
                     | Pending::LimitedTools(_)
             )
@@ -832,6 +840,9 @@ impl Harness for Codex {
         };
         self.protocol.launch = launch;
         self.protocol.checked_prompt = None;
+    }
+    fn prepare_copy(&mut self, copy: &str, source: &str) {
+        self.protocol.copies.add(copy, source);
     }
     fn prepare_prompt_access(&mut self, check: PromptCheck) -> std::task::Poll<()> {
         self.protocol.checked_prompt = None;
