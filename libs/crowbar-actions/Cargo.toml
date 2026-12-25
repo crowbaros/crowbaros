@@ -20,7 +20,7 @@ crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
 crowbar-protocol = { path = "../crowbar-protocol" }
 crowbar-spelling = { path = "../crowbar-spelling" }
-crowbar-theme = { path = "../crowbar-theme", features = ["procedural", "validation"] }
+crowbar-theme = { path = "../crowbar-theme", features = ["validation"] }
 fulcrum-wire = { path = "../../compositor/wire" }
 image = { workspace = true, features = ["png"] }
 jiff = { workspace = true }

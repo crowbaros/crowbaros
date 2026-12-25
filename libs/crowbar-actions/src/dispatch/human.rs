@@ -11,7 +11,7 @@ use crate::appearance::library::{
 use crate::bluetooth::BluetoothSnapshot;
 use crate::displays::{DisplayConfigured, DisplayDecided, DisplayList};
 
-use crate::appearance::{AppReport, Appearance, ThemeEntry, ThemeList, TrialCanceled, TrialInfo};
+use crate::appearance::{AppReport, Appearance, ThemeEntry, ThemeList, TrialCanceled, TrialInfo, WallpaperList};
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
@@ -151,18 +151,6 @@ fn details(theme: &ThemeDetails) -> String {
     }
     for (index, name) in theme.entry.backgrounds.iter().enumerate() {
         let _ = write!(text, "\n{index}  {}", name.escape_debug());
-        if let Some(recipe) = theme.recipes.get(name) {
-            let settings = recipe.settings;
-            let _ = write!(
-                text,
-                "  {} · seed {} · {} · {} contrast · {} complexity",
-                settings.generator.label(),
-                settings.seed,
-                settings.composition.label(),
-                settings.contrast.label(),
-                settings.complexity.label()
-            );
-        }
     }
     for (role, color) in &theme.roles {
         let after = color.correction.map_or_else(String::new, |value| format!(" → {value}"));
@@ -176,6 +164,23 @@ fn details(theme: &ThemeDetails) -> String {
     }
     text.push_str(&contrast(&theme.contrast));
     text
+}
+
+fn wallpaper_list(list: &WallpaperList) -> String {
+    let mut lines = Vec::new();
+    for entry in &list.wallpapers {
+        let mark = if list.shown.as_ref() == Some(&entry.wallpaper) {
+            "* "
+        } else {
+            "  "
+        };
+        let mut line = format!("{mark}{}", entry.wallpaper.escape_debug());
+        if !entry.themes.is_empty() {
+            let _ = write!(line, "  {}", entry.themes.join(", ").escape_debug());
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
 }
 
 fn preview(info: &TrialInfo) -> String {
@@ -220,6 +225,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         | ActionId::WallpaperSet
         | ActionId::WallpaperPin
         | ActionId::WallpaperFollow
+        | ActionId::WallpaperAdjust
         | ActionId::WallpaperNext => {
             if let Ok(app) = serde_json::from_value::<Appearance>(output.clone()) {
                 let mut lines = vec![
@@ -241,6 +247,13 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                         output["wallpaper_origin"].as_str().unwrap_or_default()
                     ),
                     format!("wallpaper-pinned: {}", app.wallpaper_pinned),
+                    format!(
+                        "wallpaper-choice: {}",
+                        app.wallpaper_choice.as_deref().unwrap_or("none").escape_debug()
+                    ),
+                    format!("wallpaper-fit: {}", app.wallpaper_adjustments.fit.label()),
+                    format!("wallpaper-dim: {}%", app.wallpaper_adjustments.dim.percent()),
+                    format!("wallpaper-tint: {}", app.wallpaper_adjustments.tint),
                     format!("interface-font: {}", app.typography.interface),
                     format!("monospace-font: {}", app.typography.monospace),
                     format!("text-size: {}", app.text_size),
@@ -293,6 +306,16 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::WallpaperList => serde_json::from_value::<WallpaperList>(output.clone())
+            .map_or_else(|_| output.to_string(), |list| wallpaper_list(&list)),
+        ActionId::WallpaperAdd => {
+            let id = output["wallpaper"].as_str().unwrap_or_default().escape_debug();
+            format!("Added {id}. Desktop unchanged.\nShow it with crowbar wallpaper set \"{id}\".")
+        }
+        ActionId::WallpaperRemove => format!(
+            "Moved {} to the Trash.",
+            output["wallpaper"].as_str().unwrap_or_default().escape_debug()
+        ),
         ActionId::ThemePreview => serde_json::from_value::<TrialInfo>(output.clone())
             .map_or_else(|_| output.to_string(), |info| preview(&info)),
         ActionId::ThemeCancel => serde_json::from_value::<TrialCanceled>(output.clone()).map_or_else(

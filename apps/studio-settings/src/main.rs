@@ -41,7 +41,7 @@ use gpui::{
 use layout::Layout;
 use pages::appearance::Section;
 use pages::common::{PageAction, page_action_button, tab_focus};
-use pages::{Backends, PageId, Pages, SettingsPage};
+use pages::{Backends, PageId, Pages, SettingsPage, WallpaperSection};
 
 actions!(
     studio,
@@ -59,7 +59,7 @@ actions!(
         EditTypography,
         EditIcons,
         EditCursor,
-        PickWallpaper,
+        AddWallpapers,
         OpenStudio
     ]
 );
@@ -75,6 +75,8 @@ pub(crate) struct Settings {
     _input_watch: Option<WatchHandle>,
     _power_watch: Option<WatchHandle>,
     _idle_art_watch: Option<WatchHandle>,
+    restored_focus: bool,
+    desktop_page: PageId,
     pub(crate) page: PageId,
     pub(crate) pages: Pages,
 }
@@ -108,12 +110,7 @@ impl Settings {
             }
         })
         .detach();
-        cx.on_focus_lost(window, |this, window, cx| {
-            if this.page == PageId::Appearance {
-                this.pages.appearance.restore_focus(window, cx);
-            }
-        })
-        .detach();
+        cx.on_focus_lost(window, Self::restore_focus).detach();
         let (tx, rx) = async_channel::bounded(1);
         let watch_settings = backends.watch_settings;
         let watched = paths.clone();
@@ -129,14 +126,14 @@ impl Settings {
                     Ok(handle) => this.appearance_watch = handle,
                     Err(err) => log::warn!("STUDIO event=appearance-watch-failed {err}"),
                 }
-                this.pages.appearance.read_store(cx);
+                this.pages.wallpapers.appearance.read_store(cx);
             });
             if opened.is_err() {
                 return;
             }
             while rx.recv().await.is_ok() {
                 if this
-                    .update(cx, |this, cx| this.pages.appearance.read_store(cx))
+                    .update(cx, |this, cx| this.pages.wallpapers.appearance.read_store(cx))
                     .is_err()
                 {
                     break;
@@ -170,11 +167,17 @@ impl Settings {
             _input_watch: input_watch_handle,
             _power_watch: power_watch_handle,
             _idle_art_watch: idle_art_watch_handle,
+            restored_focus: false,
+            desktop_page: if initial_page == PageId::Wallpapers {
+                initial_page
+            } else {
+                PageId::Appearance
+            },
             page: initial_page,
             pages,
         };
         if initial_page == PageId::Appearance {
-            window.focus(settings.pages.appearance.initial_focus(), cx);
+            window.focus(settings.pages.wallpapers.appearance.initial_focus(), cx);
         } else {
             window.focus(settings.page_focus(window), cx);
             settings.pages.active_mut(initial_page).on_enter(cx);
@@ -325,6 +328,26 @@ impl Settings {
         }
     }
 
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lost = window.focused(cx);
+        self.pages.active_mut(self.page).restore_focus(window, cx);
+        self.restored_focus = window.focused(cx) != lost;
+    }
+
+    fn confirm_restored_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.restored_focus) {
+            cx.defer_in(window, |this, window, cx| {
+                if !this.root.contains_focused(window, cx) {
+                    this.restore_focus(window, cx);
+                }
+            });
+        }
+    }
+
+    fn shows_desktop_page(&self) -> bool {
+        matches!(self.page, PageId::Appearance | PageId::Wallpapers)
+    }
+
     fn select_page(&mut self, next: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != next {
             self.pages.active_mut(self.page).on_leave(cx);
@@ -332,11 +355,20 @@ impl Settings {
             self.navigation.reveal = false;
         }
         self.page = next;
+        if self.shows_desktop_page() {
+            self.desktop_page = next;
+        }
         self.navigation.panel = None;
         self.fit_display(window, cx);
         window.focus(self.page_focus(window), cx);
         self.pages.active_mut(next).on_enter(cx);
         cx.notify();
+    }
+
+    pub(crate) fn open_wallpapers(&mut self, section: WallpaperSection, window: &mut Window, cx: &mut Context<Self>) {
+        log::info!("STUDIO event=open-wallpapers section={section:?}");
+        self.select_page(PageId::Wallpapers, window, cx);
+        self.pages.wallpapers.open(section, window, cx);
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
@@ -373,7 +405,7 @@ impl Settings {
         self.pages.windows.dismiss_guide(cx);
         if self.pages.displays.revert_pending_mode_sync() {
             cx.notify();
-            return !self.pages.appearance.close_after_saving();
+            return !self.pages.wallpapers.close_once_idle(cx);
         }
         self.page = PageId::Displays;
         self.pages.displays.focus_revert(window, cx);
@@ -430,35 +462,56 @@ impl Settings {
                 cx.notify();
             }))
             .when(self.navigation.panel.is_none() && layout != Layout::SingleRow, |d| {
-                d.on_action(cx.listener(Self::undo))
-                    .on_action(cx.listener(Self::reload))
-                    .when(self.page == PageId::Appearance, |d| {
-                        d.on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
-                            this.pages.appearance.focus_search(window, cx);
-                        }))
-                        .on_action(cx.listener(|this, _: &EditStyle, window, cx| {
-                            this.pages.appearance.open_section(Section::Desktop, window, cx);
-                            this.navigation.reveal = true;
-                        }))
-                        .on_action(cx.listener(|this, _: &EditTypography, window, cx| {
-                            this.pages.appearance.open_section(Section::Typography, window, cx);
-                            this.navigation.reveal = true;
-                        }))
-                        .on_action(cx.listener(|this, _: &EditIcons, window, cx| {
-                            this.pages.appearance.open_section(Section::Icons, window, cx);
-                            this.navigation.reveal = true;
-                        }))
-                        .on_action(cx.listener(|this, _: &EditCursor, window, cx| {
-                            this.pages.appearance.open_section(Section::Cursor, window, cx);
-                            this.navigation.reveal = true;
-                        }))
-                        .on_action(cx.listener(|this, _: &PickWallpaper, _, cx| {
-                            this.pages.appearance.pick_wallpaper(cx);
-                        }))
-                        .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
-                            this.pages.appearance.open_studio(cx);
-                        }))
-                    })
+                d.on_action(cx.listener(|this, undo: &Undo, window, cx| {
+                    if !this.pages.wallpapers.typing(window, cx) {
+                        this.undo(undo, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(Self::reload))
+                .when(self.page == PageId::Appearance, |d| {
+                    d.on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
+                        this.pages.wallpapers.appearance.focus_search(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &EditStyle, window, cx| {
+                        this.pages
+                            .wallpapers
+                            .appearance
+                            .open_section(Section::Desktop, window, cx);
+                        this.navigation.reveal = true;
+                    }))
+                    .on_action(cx.listener(|this, _: &EditTypography, window, cx| {
+                        this.pages
+                            .wallpapers
+                            .appearance
+                            .open_section(Section::Typography, window, cx);
+                        this.navigation.reveal = true;
+                    }))
+                    .on_action(cx.listener(|this, _: &EditIcons, window, cx| {
+                        this.pages
+                            .wallpapers
+                            .appearance
+                            .open_section(Section::Icons, window, cx);
+                        this.navigation.reveal = true;
+                    }))
+                    .on_action(cx.listener(|this, _: &EditCursor, window, cx| {
+                        this.pages
+                            .wallpapers
+                            .appearance
+                            .open_section(Section::Cursor, window, cx);
+                        this.navigation.reveal = true;
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
+                        this.pages.wallpapers.appearance.open_studio(cx);
+                    }))
+                })
+                .when(self.page == PageId::Wallpapers, |d| {
+                    d.on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
+                        this.pages.wallpapers.focus_search(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &AddWallpapers, _, cx| {
+                        this.pages.wallpapers.choose_files(cx);
+                    }))
+                })
             })
             .on_action(cx.listener(Self::quit))
             .on_action(cx.listener(|this, _: &Next, w, cx| {
@@ -514,14 +567,15 @@ impl Settings {
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.confirm_restored_focus(window, cx);
         let layout = Layout::fit(window);
-        let hidden = self.page != PageId::Appearance || self.navigation.panel == Some(Panel::Pages);
-        if self.pages.appearance.state.calls_back() && hidden {
-            self.select_page(PageId::Appearance, window, cx);
+        let hidden = !self.shows_desktop_page() || self.navigation.panel == Some(Panel::Pages);
+        if self.pages.wallpapers.appearance.state.calls_back() && hidden {
+            self.select_page(self.desktop_page, window, cx);
         }
         self.prepare_frame(layout, window, cx);
         let compact = layout != Layout::Sidebar;
-        let p = self.pages.appearance.palette(&FontBook::current(cx));
+        let p = self.pages.wallpapers.appearance.palette(&FontBook::current(cx));
         let frame = self.window_frame(layout, p, window, cx);
         if layout == Layout::SingleRow {
             if self.page == PageId::Displays
@@ -550,7 +604,10 @@ impl Render for Settings {
         let can_refresh = active.can_refresh();
         let active_error = self.page_error(layout);
         let status = active.footer_status();
-        let show_footer = active.has_footer() || (compact && active_error.is_some());
+        let own_footer = active
+            .footer(p, window, cx)
+            .filter(|_| !compact || active_error.is_none());
+        let show_footer = active.has_footer() || own_footer.is_some() || (compact && active_error.is_some());
         let inset = layout.inset(window);
         let vertical_inset = if self.page == PageId::Displays && Layout::single_line_controls(window) {
             2.
@@ -633,8 +690,8 @@ impl Render for Settings {
         } else {
             status_footer(status, p)
         };
-        let footer = line
-            .id("settings-footer")
+        let footer = own_footer.unwrap_or_else(|| line.id("settings-footer"));
+        let footer = footer
             .when_some(footer_text, |d, text| d.role(Role::Status).aria_label(text))
             .when(active.has_footer(), |d| {
                 d.child(
@@ -739,11 +796,11 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
             "--print-settings" => return Ok(CliAction::PrintSettings),
             "--page" => {
                 let val = iter.next().ok_or(
-                    "--page requires appearance, displays, network, sound, bluetooth, input, power, date-time, default-apps, about, or storage",
+                    "--page requires appearance, wallpapers, displays, network, sound, bluetooth, input, power, date-time, default-apps, about, or storage",
                 )?;
                 page = Some(PageId::from_arg(val).ok_or_else(|| {
                     format!(
-                        "unknown page '{val}' (expected appearance, displays, network, sound, bluetooth, input, power, date-time, default-apps, about, or storage)"
+                        "unknown page '{val}' (expected appearance, wallpapers, displays, network, sound, bluetooth, input, power, date-time, default-apps, about, or storage)"
                     )
                 })?);
                 pick_time_zone = asks_for_time_zone_picker(val);
@@ -776,7 +833,7 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-o", EditIcons, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-p", EditCursor, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
-        KeyBinding::new("ctrl-shift-w", PickWallpaper, Some("StudioSettings")),
+        KeyBinding::new("ctrl-o", AddWallpapers, Some("StudioSettings")),
         KeyBinding::new("ctrl-z", Undo, Some("StudioSettings")),
         KeyBinding::new("ctrl-q", Quit, Some("StudioSettings")),
         KeyBinding::new("escape", Cancel, Some("StudioSettings")),
@@ -844,7 +901,7 @@ fn main() -> std::process::ExitCode {
         }
         Ok(CliAction::PrintHelp) => {
             println!(
-                "crowbaros-studio-settings [--version|--print-settings|--page appearance|displays|network|sound|bluetooth|input|power|date-time|default-apps|about|storage] [crowbar-studio-settings://PAGE]"
+                "crowbaros-studio-settings [--version|--print-settings|--page appearance|wallpapers|displays|network|sound|bluetooth|input|power|date-time|default-apps|about|storage] [crowbar-studio-settings://PAGE]"
             );
             return std::process::ExitCode::SUCCESS;
         }

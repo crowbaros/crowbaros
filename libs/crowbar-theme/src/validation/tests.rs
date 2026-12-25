@@ -447,60 +447,6 @@ fn wallpaper_ids_must_be_declared_and_a_default_belongs_to_the_replacement_list(
 }
 
 #[test]
-fn local_wallpaper_recipes_are_checked_without_rendering_and_flatten_like_other_credited_art() {
-    use crate::artwork::{MAX_RECIPE_BYTES, Recipe, Settings};
-
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    let mut theme = harbor();
-    let entry = json!({"file":"ridge.cbart","author":"Example","license":"CC0-1.0"});
-    theme["wallpapers"] = json!({"scene":entry});
-    theme["variants"]["dark"]["wallpapers"] = json!(["scene"]);
-    write(root, &theme);
-    fs::create_dir(root.join("wallpapers")).unwrap();
-    let art = root.join("wallpapers/ridge.cbart");
-    let bytes = Recipe::new(Settings::default(), &builtin::nord().colors)
-        .encode()
-        .unwrap();
-    fs::write(&art, &bytes).unwrap();
-    let family = resolve_bundle(root, &LocalCatalog::new()).unwrap();
-    let flattened = family.flatten(&["scene"]).unwrap();
-    assert_eq!(flattened.manifest["wallpapers"]["scene"]["file"], "scene.cbart");
-    assert_eq!(flattened.wallpapers["scene.cbart"], bytes);
-    assert!(family.flatten(&[]).unwrap().wallpapers.is_empty());
-
-    fs::create_dir(root.join("previews")).unwrap();
-    fs::write(root.join("previews/ridge.cbart"), &bytes).unwrap();
-    theme["previews"] = json!({"scene":entry});
-    write(root, &theme);
-    rejected(validate_bundle(root, None), "previews.scene.file");
-    theme.as_object_mut().unwrap().remove("previews");
-    write(root, &theme);
-    let field = "wallpapers.scene.file";
-    for bad in [b"{}".as_slice(), b"not a recipe", b"{\"shader\":\"untrusted\"}"] {
-        fs::write(&art, bad).unwrap();
-        rejected(validate_bundle(root, None), field);
-    }
-    let mut padded = bytes;
-    padded.resize(MAX_RECIPE_BYTES as usize + 1, b' ');
-    fs::write(&art, padded).unwrap();
-    let error = validate_bundle(root, None).unwrap_err();
-    assert_eq!(error.path(), field);
-    assert!(matches!(
-        error,
-        ValidationError::Read {
-            source: ReadError::TooLarge {
-                max_bytes: MAX_RECIPE_BYTES
-            },
-            ..
-        }
-    ));
-    fs::remove_file(&art).unwrap();
-    symlink(root.join("previews/ridge.cbart"), &art).unwrap();
-    rejected(validate_bundle(root, None), field);
-}
-
-#[test]
 fn image_references_refuse_paths_links_special_files_and_undecodable_data() {
     let mut theme = harbor();
     let field = "wallpapers.picture.file";
@@ -513,6 +459,7 @@ fn image_references_refuse_paths_links_special_files_and_undecodable_data() {
         "https://example.org/one.png",
         "data:one.png",
         "one.svg",
+        "one.cbart",
         "one.sh",
         "one\n.png",
         "x\0.png",

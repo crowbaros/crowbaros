@@ -2,6 +2,7 @@
 
 mod live;
 mod trials;
+mod wallpapers;
 
 use super::{
     library::{open_theme, save_theme},
@@ -84,7 +85,7 @@ impl Fixture {
     }
 
     fn pin(&self, pixel: [u8; 4]) {
-        set_personal_wallpaper(&self.paths, &self.revision(), 1, 1, &pixel).unwrap();
+        set_personal_wallpaper(&self.paths, &self.revision(), (1, 1), 1, 1, &pixel).unwrap();
     }
 
     fn pixels(&self) -> Option<Vec<u8>> {
@@ -160,6 +161,8 @@ fn every_reader_returns_the_defaults_without_creating_files() {
         "background": "signal-feather.png", "background_revision": null, "selected_background": "signal-feather.png",
         "wallpaper": "signal-feather", "wallpaper_origin": "built-in", "wallpaper_revision": null,
         "wallpaper_pinned": false, "custom_wallpaper": false,
+        "wallpaper_choice": "nullkeel-dark/signal-feather.png",
+        "wallpaper_adjustments": {"fit": "fill", "dim": 0, "tint": false},
         "visuals": {
             "style": "crowbar", "density": "comfortable", "corners": "inherit", "frame_border": "inherit",
             "bar_and_dock": "inherit"
@@ -372,7 +375,7 @@ fn pin_and_follow_return_to_the_themes_own_picture_without_exposing_the_source()
     let saved = fs::read_to_string(fx.paths.theme_store().active_path()).unwrap();
     assert!(!saved.contains("family-portrait"));
     let error = fx.run("wallpaper", "follow", json!({})).unwrap_err();
-    assert_eq!(error.message, "No personal picture is pinned.");
+    assert_eq!(error.message, "The desktop shows the theme's own wallpaper already.");
 }
 
 #[test]
@@ -444,13 +447,13 @@ fn viewers_cannot_pin_or_release_over_a_picture_the_person_has_not_seen() {
     apply(&fx.paths, &themed("fixture", "second.png")).unwrap();
     let initial = fx.revision();
     apply(&fx.paths, &motion(false)).unwrap();
-    set_personal_wallpaper(&fx.paths, &initial, 1, 1, &[33; 4]).unwrap();
+    set_personal_wallpaper(&fx.paths, &initial, (1, 1), 1, 1, &[33; 4]).unwrap();
     let first = fx.revision();
     assert!(!first.choice().preferences().reduced_motion);
-    set_personal_wallpaper(&fx.paths, &first, 1, 1, &[44; 4]).unwrap();
+    set_personal_wallpaper(&fx.paths, &first, (1, 1), 1, 1, &[44; 4]).unwrap();
     let second = fx.revision();
     for error in [
-        set_personal_wallpaper(&fx.paths, &first, 1, 1, &[55; 4]).unwrap_err(),
+        set_personal_wallpaper(&fx.paths, &first, (1, 1), 1, 1, &[55; 4]).unwrap_err(),
         follow_theme_wallpaper(&fx.paths, &first).map(drop).unwrap_err(),
         load_wallpaper_for_edit(&fx.paths, first.choice().wallpaper_status())
             .map(drop)
@@ -460,7 +463,7 @@ fn viewers_cannot_pin_or_release_over_a_picture_the_person_has_not_seen() {
         assert_eq!(fx.revision(), second);
     }
     reset(&fx.paths).unwrap();
-    let error = set_personal_wallpaper(&fx.paths, &initial, 1, 1, &[55; 4]).unwrap_err();
+    let error = set_personal_wallpaper(&fx.paths, &initial, (1, 1), 1, 1, &[55; 4]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Conflict);
 }
 
@@ -876,7 +879,7 @@ fn a_held_lock_delays_a_change_briefly_and_then_refuses_it() {
             scope.spawn(|| apply(paths, &theme("fixture")).map(drop).unwrap_err()),
             scope.spawn(|| apply(paths, &motion(false)).map(drop).unwrap_err()),
             scope.spawn(|| undo(paths, None).map(drop).unwrap_err()),
-            scope.spawn(|| set_personal_wallpaper(paths, &expected, 1, 1, &[0; 4]).unwrap_err()),
+            scope.spawn(|| set_personal_wallpaper(paths, &expected, (1, 1), 1, 1, &[0; 4]).unwrap_err()),
         ];
         for writer in writers {
             assert_eq!(writer.join().unwrap().kind, ErrorKind::Conflict);
@@ -896,16 +899,16 @@ fn a_theme_prepared_before_other_changes_keeps_them_and_a_new_pinned_picture() {
     let fx = Fixture::new();
     fx.save_own_themes();
     let store = fx.paths.theme_store();
-    let staged = selection::Selection::stage(&fx.paths, Some("fixture"), None).unwrap();
+    let staged = selection::Selection::stage(&fx.paths, Some("fixture"), None, false).unwrap();
     apply(&fx.paths, &motion(false)).unwrap();
     let lock = revision::lock(&fx.paths).unwrap();
     assert!(staged.is_current(&store, &lock));
     let saved = staged
-        .publish(&fx.paths, lock, &PreferenceEdits::default())
+        .publish(&fx.paths, lock, &PreferenceEdits::default(), Default::default())
         .unwrap()
         .appearance;
     assert!(!saved.reduced_motion);
-    let staged = selection::Selection::stage(&fx.paths, Some("plain"), None).unwrap();
+    let staged = selection::Selection::stage(&fx.paths, Some("plain"), None, false).unwrap();
     fx.pin([5; 4]);
     assert!(!staged.is_current(&store, &revision::lock(&fx.paths).unwrap()));
     let saved = apply(&fx.paths, &theme("plain")).unwrap().appearance;
@@ -920,11 +923,11 @@ fn a_theme_or_picture_replaced_while_it_is_prepared_is_not_saved() {
     let store = fx.paths.theme_store();
     let folder = store.user_themes_dir().join("fixture");
     let current = |staged: &selection::Selection| staged.is_current(&store, &revision::lock(&fx.paths).unwrap());
-    let staged = selection::Selection::stage(&fx.paths, Some("fixture"), None).unwrap();
+    let staged = selection::Selection::stage(&fx.paths, Some("fixture"), None, false).unwrap();
     assert!(current(&staged));
     fs::write(folder.join("backgrounds/first.png"), ONE_ORANGE_PIXEL_PNG).unwrap();
     assert!(!current(&staged));
-    let staged = selection::Selection::stage(&fx.paths, Some("fixture"), None).unwrap();
+    let staged = selection::Selection::stage(&fx.paths, Some("fixture"), None, false).unwrap();
     let mut manifest: Value = serde_json::from_slice(&fs::read(folder.join("theme.json")).unwrap()).unwrap();
     manifest["name"] = "A different design".into();
     fs::write(folder.join("theme.json"), manifest.to_string()).unwrap();
@@ -1133,6 +1136,7 @@ fn every_saved_selection_reports_its_theme_and_displayed_pixels() {
         let saved = fx.run("appearance", "get", json!({})).unwrap();
         let (origin, pixels) = match &case.expected.wallpaper {
             WallpaperSource::BuiltIn { .. } => ("built-in", None),
+            WallpaperSource::Plain(_) => ("plain", None),
             WallpaperSource::Pixels(info) => (
                 match info.origin {
                     WallpaperOrigin::Personal => "personal",

@@ -3,10 +3,13 @@
 pub(crate) mod preview;
 
 use self::preview::{Live, Pending};
-use crate::{launcher_client::switcher::PictureKey, model::Model};
+use crate::{launcher_client::switcher::PictureKey, model::Model, theme::Wallpaper};
 use crowbar_actions::appearance::catalog_fingerprint;
 use crowbar_protocol::launcher::{ThemeGuide, ThemeHint};
-use crowbar_theme::{ActiveTheme, Appearance, Theme, wallpaper::Info};
+use crowbar_theme::{
+    ActiveTheme, Appearance, Theme,
+    wallpaper::{Info, Status},
+};
 use gpui::{App, Entity, Task};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,6 +36,18 @@ impl Choice {
     }
 }
 
+pub(crate) struct Pin {
+    pub info: Option<Info>,
+    pub status: Status,
+    pub builtin: Wallpaper,
+}
+
+impl Pin {
+    pub(crate) fn builtin(&self) -> Option<Wallpaper> {
+        (self.info.is_none() && self.status.plain.is_none()).then_some(self.builtin)
+    }
+}
+
 pub(crate) struct Browser {
     pub model: Entity<Model>,
     pub pending: Option<Pending>,
@@ -51,7 +66,7 @@ pub(crate) struct Browser {
     pub active: Option<usize>,
     pub edited: bool,
     pub saved_picture: Option<String>,
-    pub pin: Option<Info>,
+    pub pin: Option<Pin>,
     pub filter: Filter,
     pub tone: Option<Appearance>,
     pub query: String,
@@ -95,15 +110,27 @@ impl Browser {
                 .map(str::to_owned)
         });
         let active = Self::saved_index(model);
-        let pin = model
-            .wallpaper_info
-            .as_ref()
-            .filter(|info| info.origin.pinned())
-            .cloned();
+        let info = model.wallpaper_info.clone();
+        let pin = catalog
+            .map(|c| (&c.active.wallpaper, c.active.builtin_wallpaper))
+            .filter(|(shown, _)| shown.keep)
+            .map(|(shown, builtin)| Pin {
+                builtin,
+                status: Status {
+                    revision: model.appearance_revision,
+                    origin: info.as_ref().map(|info| info.origin),
+                    plain: shown.plain.map(|plain| plain.kind),
+                    keep: true,
+                },
+                info,
+            });
         let edited = catalog.zip(active).is_some_and(|(c, index)| {
             let edition = ActiveTheme::from_theme(&themes[index], None);
             let listed = &themes[index].backgrounds;
-            let shows_its_picture = pin.is_some()
+            let shown = &c.active.wallpaper;
+            let shows_its_picture = shown.keep
+                || shown.plain.is_some()
+                || shown.source.is_some()
                 || c.active
                     .background
                     .as_ref()

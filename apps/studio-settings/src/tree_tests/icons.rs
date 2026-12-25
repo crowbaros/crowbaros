@@ -129,16 +129,17 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
     large_text(&paths, 20, Some(Treatment::Duotone));
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     let line = cx.read(|cx| {
-        let page = &view.read(cx).pages.appearance;
+        let page = &view.read(cx).pages.wallpapers.appearance;
         page.palette(&FontBook::current(cx)).interface.px(24.)
     });
     for width in [704., 209.] {
-        resize(cx, width, 640.);
+        resize(cx, width, 760.);
         keypress(cx, "ctrl-l");
         let scale = cx.update(|window, _| f64::from(window.scale_factor()));
         let report = assert_window_tree(cx);
         for (name, symbol) in [
             ("Appearance", "Button icon: palette"),
+            ("Wallpapers", "Button icon: image"),
             ("Displays", "Button icon: display"),
             ("Windows", "Button icon: columns"),
             ("Network", "Button icon: wifi"),

@@ -1396,13 +1396,15 @@ The reader applies the same conversion and image checks to local themes
 and public Omarchy themes from GitHub. It returns the palette, verified
 pictures and a report for review. [Color plans](../libs/crowbar-theme/src/editing/)
 resolve role links, opposite tones and corrections in `crowbar-theme`.
-[Generated wallpapers](appearance/theme-spec.md#wallpaper-recipes) keep
-a versioned recipe with the settings and source colors. The appearance
-actions prepare static pixels for a trial or Apply. The shell uses the
-usual bounded wallpaper transfer. [Agent artwork](appearance/architecture.md#agent-artwork)
+[Wallpapers](appearance/architecture.md#wallpapers) of every theme and the
+person's own go with any theme. `crowbar-actions` lists, adds and removes
+them for Settings, the terminal and the Agent. `crowbar-theme` says how one
+is placed, dimmed and tinted, and the shell draws that on the GPU.
+[Agent artwork](appearance/architecture.md#agent-artwork)
 checks Lever's image generation capability without reading thread history.
-Theme Studio and the terminal can request a wallpaper directly from the
-displayed destination. The Agent uses its thread's generator and returns
+Settings, Theme Studio and the terminal can request a wallpaper directly from
+the displayed destination. Settings files it with the person's wallpapers.
+The Agent uses its thread's generator and returns
 one result, which becomes a new theme in the library.
 
 [Portable export](appearance/architecture.md#portable-export) uses

@@ -1288,6 +1288,8 @@ fn wallpaper_requires_a_verified_single_image_outside_a_picker_or_trash() {
     let pinned = crowbar_theme::wallpaper::Status {
         revision: 5,
         origin: Some(crowbar_theme::wallpaper::Origin::Personal),
+        keep: true,
+        ..Default::default()
     };
     assert!(ctrl.wallpaper_job(Some(pinned), true, false).is_none());
     assert!(ctrl.wallpaper_job(Some(pinned), true, true).is_none());

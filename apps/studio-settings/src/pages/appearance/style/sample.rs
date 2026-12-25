@@ -10,13 +10,12 @@ use crowbar_theme::{
     mix,
     style::{StyleField, SurfaceStyle},
 };
-use crowbar_ui::{CursorShape, Icon};
-use gpui::{BoxShadow, Div, ObjectFit, RenderImage, Role, Stateful, div, img, prelude::*, px, relative, rgb, rgba};
-use std::sync::Arc;
+use crowbar_ui::{CursorShape, Icon, SampleWallpaper};
+use gpui::{BoxShadow, Div, Role, Stateful, div, img, prelude::*, px, relative, rgb, rgba};
 
 pub(super) struct Sample<'a> {
     pub(super) state: &'a AppearanceState,
-    pub(super) wallpaper: Option<Arc<RenderImage>>,
+    pub(super) wallpaper: SampleWallpaper,
     pub(super) apps: &'a [AppIcon],
     pub(super) p: Palette,
     pub(super) size: (f32, f32),
@@ -235,16 +234,7 @@ impl Sample<'_> {
             .bg(rgb(p.canvas))
             .font(p.interface.font())
             .text_color(rgb(p.text))
-            .when_some(self.wallpaper.clone(), |d, picture| {
-                d.child(
-                    img(picture)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .rounded(px(10.))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
+            .child(self.wallpaper.clone().piece(self.size, 10.))
             .when_some(plan.files, |d, (frame, rows)| {
                 let content = self.files(metrics, frame, rows);
                 d.child(self.window(style, frame, false, Icon::Folder, "Documents", content))

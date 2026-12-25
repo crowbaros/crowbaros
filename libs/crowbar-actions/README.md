@@ -40,8 +40,12 @@ conventions:
      - [`theme preview` and `theme cancel`](#desktop-previews)
        (`mutates: true`, `needs_root: false`) start and end a desktop trial.
      - `theme apply`, `wallpaper set` and `wallpaper next`
-       (`mutates: true`, `needs_root: false`) apply a theme or choose one of
-       its backgrounds.
+       (`mutates: true`, `needs_root: false`) apply a theme or choose a
+       wallpaper.
+     - [`wallpaper list`](#wallpapers) (`mutates: false`,
+       `needs_root: false`), `wallpaper add`, `wallpaper remove` and
+       `wallpaper adjust` (`mutates: true`, `needs_root: false`) name every
+       wallpaper, keep the person's own and say how the desktop shows them.
      - [`wallpaper pin` and `wallpaper follow`](#personal-pictures)
        (`mutates: true`, `needs_root: false`) pin a local image across
        themes or return to the theme's own wallpaper.
@@ -306,6 +310,7 @@ conventions:
      `theme_validate`,
      `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
+     `wallpaper_list`, `wallpaper_add`, `wallpaper_remove`, `wallpaper_adjust`,
      `apps_list`, `apps_start`, `git_clone`, `sound_get`, `sound_set`,
      `bluetooth_get`, `bluetooth_set`, `bluetooth_scan`, `bluetooth_pair`,
      `bluetooth_connect`, `bluetooth_disconnect`, `bluetooth_remove`,
@@ -2123,8 +2128,8 @@ show Nullkeel Dark.
 
 `appearance get` reads the record. `appearance set`, `appearance undo`,
 `appearance reset`, `theme apply`, `wallpaper set`, `wallpaper next`,
-`wallpaper pin` and `wallpaper follow` return the revision each saved, or
-the current one if the desktop already matched. They add `applications`,
+`wallpaper adjust`, `wallpaper pin` and `wallpaper follow` return the
+revision each saved, or the current one if the desktop already matched. They add `applications`,
 the [result for each app](#retrying-application-settings), and `warnings`
 if an app's files could not be updated.
 
@@ -2138,9 +2143,11 @@ if an app's files could not be updated.
 | `background`, `background_revision` | Filename chosen in the theme and the pixel revision saved with it. Either can be null. |
 | `selected_background` | Filename on screen, or null when another picture covers it. |
 | `wallpaper` | Built-in picture that is drawn when `wallpaper_origin` is `built-in`. |
-| `wallpaper_origin`, `wallpaper_revision` | [Pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md) and revision. The origin is `built-in` with a null revision, or `bundled`, `personal` or `ambiguous` with a pixel revision. |
+| `wallpaper_origin`, `wallpaper_revision` | [Pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md) and revision. The origin is `built-in` with a null revision, or `bundled`, `personal` or `ambiguous` with a pixel revision. `plain` is a [solid color or gradient](#wallpapers), which has no pixels. |
 | `custom_wallpaper` | Whether separate pixels are saved, including bundled artwork. |
-| `wallpaper_pinned` | True for personal pictures and pictures of unverified origin. |
+| `wallpaper_pinned` | The wallpaper stays when the theme changes. |
+| `wallpaper_choice` | What `wallpaper set` takes to show this wallpaper again, unless its picture or theme was removed since. Null for pixels without a file. |
+| `wallpaper_adjustments` | [`fit`, `dim` and `tint`](#wallpapers). |
 | `visuals` | [Style, density and overrides](#desktop-style-and-density). |
 | `typography`, `text_size` | [Fonts](#typography) and the [size of body text](#text-size) in pixels. |
 | `icons`, `cursor` | [Icon treatment, folder color and app icons](#icons), and [cursor family and size](#cursors). |
@@ -2164,8 +2171,9 @@ crowbar appearance set --input '{"theme":"nord","visuals":{"style":"sharp"},"tex
 ```
 
 `--theme` takes an ID from [`theme list`](#themes-and-backgrounds) and
-`--wallpaper` a background of that theme, or of the applied one. A pinned
-picture stays unless you name a wallpaper. Every other setting holds for
+`--wallpaper` what [`wallpaper set`](#wallpapers) takes, where a filename
+is a background of that theme, or of the applied one. A pinned
+wallpaper stays unless you name another. Every other setting holds for
 every theme. Colors belong to a theme. To change an accent,
 [edit the theme](#make-and-edit-themes) and apply it. For high contrast,
 apply `high-contrast-dark` or `high-contrast-light`.
@@ -2422,20 +2430,74 @@ Agent sends `{"id":"nord"}` or `{"id":"nord","remove":true}`. The reply
 contains `id` and `favorite`. The desktop stays as it is.
 
 `theme apply ID` puts a theme on the desktop as it is now. It keeps a
-pinned picture. Otherwise it recalls the last background chosen for that
+pinned wallpaper and a solid or gradient one. Otherwise it recalls the last background chosen for that
 theme or uses the first one. A theme without pictures falls back to
 built-in artwork. The desktop holds a copy, so later edits of the theme
 show only when you apply it again.
 
 `wallpaper set BACKGROUND` chooses a background of the applied theme.
 `wallpaper next` wraps from the last one to the first and refuses to
-replace a pin. Paths and names outside the theme are refused. Use JSON
-for a filename that starts with a hyphen.
+replace a pinned wallpaper. Paths and names outside the theme are refused.
+Use JSON for a filename that starts with a hyphen.
+
+### Wallpapers
+
+Any wallpaper goes with any theme. Studio Settings’ [Wallpapers page](../../apps/studio-settings/README.md#wallpapers)
+and these commands share one [list](src/appearance/wallpapers.rs).
+
+```sh
+crowbar wallpaper list
+crowbar wallpaper set nord/long-night.webp
+crowbar wallpaper set @gradient
+crowbar wallpaper add ./coast.jpg
+crowbar wallpaper adjust --fit fit --dim 20 --tint on --keep on
+crowbar wallpaper remove @added/coast.jpg
+```
+
+`wallpaper list` returns the wallpaper `shown`, null if it is not in the
+list, and all `wallpapers`, each with its ID as `wallpaper` and the `themes`
+that have it. Two themes with
+the same file give one entry. An ID has one of these forms.
+
+| ID | Wallpaper |
+| --- | --- |
+| `@solid`, `@gradient` | One or two colors of the theme, drawn for each display |
+| `THEME/FILE` | A background of any theme in the library |
+| `@added/FILE` | A picture in the person's `Pictures/Wallpapers` folder |
+| `@generated/FILE` | A picture in `Generated` inside that folder |
+
+`wallpaper set` with an ID shows that wallpaper and leaves the theme alone.
+It stays until another theme is applied. A solid color or gradient holds
+across themes and takes the colors of each.
+
+`wallpaper adjust` changes any of four choices, one or more at a time.
+They hold for every wallpaper and one [Undo](#undo) takes them back.
+
+| Choice | Values |
+| --- | --- |
+| `fit` | `fill` (default) covers the display and crops the rest. `fit` shows the whole picture and `center` shows it at its own size, both on the theme's canvas. A picture of more than about four megapixels is saved smaller, so `center` draws it at its own size but softer. |
+| `dim` | How much darker, 0 (default) to 80 percent |
+| `tint` | `on` draws a picture toward the theme's colors. It has no effect on a solid color or gradient. |
+| `keep` | `on` keeps this wallpaper when the theme changes. A solid color or gradient keeps the colors it has now. |
+
+`wallpaper add PATH` copies a picture to `Pictures/Wallpapers` and answers
+with its ID. The original stays as it is, a picture that is already there is
+not copied twice and the desktop does not change. A new picture never takes
+the ID of one that the desktop or Undo still shows, even after that one was
+removed. A long filename is cut so that it and its number fit. `--generated` files it with the pictures a Model made. `wallpaper remove` moves an `@added` or
+`@generated` picture to the Trash and refuses every other ID. The desktop
+goes on showing a removed picture until another is chosen.
+
+Every PNG, JPEG, WebP, GIF, BMP and TIFF file the person puts in the folder by
+hand is listed too, whatever their number. Hidden files, links and names with
+`..` or a backslash are not, and no command takes them. Adding a link copies
+the picture it points to. The folder itself may be a link to another disk.
 
 ### Personal pictures
 
-Pin a local image across theme changes. The store keeps bounded pixels
-and the background to return to. The original file can move or disappear.
+Viewer, Files and `wallpaper pin` put a picture on the desktop without
+adding it to the folder. The store keeps bounded pixels and the background
+to return to. The original file can move or disappear.
 
 ```sh
 crowbar wallpaper pin ./portrait.png
@@ -2446,25 +2508,26 @@ crowbar wallpaper follow
 The JSON input for `wallpaper pin` takes an absolute path, for example
 `{"path":"/tmp/portrait.png"}`. The terminal also accepts a relative
 filename. The source path stays out of replies and the saved record.
+The picture is kept across themes, as with `wallpaper adjust --keep on`.
 `wallpaper follow` takes `{}` and restores the applied theme's own
-picture. A missing or damaged picture leaves the pin intact. An
+picture, also after a color, a gradient or a picture of another theme. A missing or damaged picture leaves the pinned one intact. An
 unverified picture has the same protection as a personal photo.
 
 Naming a background with `wallpaper set BACKGROUND`,
 `theme apply ID BACKGROUND` or `appearance set --wallpaper` also releases
-a pin. Choosing a theme alone and opening a preview without a background
-keep it.
+a pinned wallpaper. Choosing a theme alone and opening a preview without a
+background keep it.
 
 ### Small pictures
 
 [`appearance::thumbnails`](src/appearance/thumbnails.rs) gives a gallery a
-small picture of any wallpaper file: one a theme lists, a personal image, a
-wallpaper recipe or the saved desktop's pixels. It knows nothing of GPUI.
+small picture of any wallpaper file: one a theme lists, a personal image or
+the saved desktop's pixels. It knows nothing of GPUI.
 
 ```rust
 let (queue, mut arrivals) = paths.thumbnails().queue(|picture| {
     let picture = picture.ok()?;
-    crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba)
+    crowbar_ui::render_wallpaper(picture.width, picture.height, picture.rgba)
 });
 queue.show(missing_on_screen.chain(missing_just_below));
 while let Some((request, image)) = arrivals.next().await { /* keep it and redraw */ }
@@ -2540,7 +2603,6 @@ crowbar theme create "Sea Glass Night" --counterpart sea-glass
 - `theme edit ID` accepts `--name` and at most one picture operation.
   `--image PATH` replaces the first wallpaper and samples it for a new
   accent. `--add PATH` keeps the palette and puts the new wallpaper first.
-  [`--generate`](#generate-a-wallpaper) draws one from the theme's colors.
   `--select INDEX` puts a wallpaper first and `--remove INDEX` drops one.
   Indices count from zero. A theme holds up to 16 pictures. Use absolute
   paths in JSON input. Terminal arguments also accept relative paths.
@@ -2569,10 +2631,8 @@ newer one. Read it again with `theme show` before choosing.
 ### Read a theme
 
 `theme show ID --json` returns the theme's entry from `theme list` with
-its `author`, `credits` (or null), `roles`, `contrast` and `recipes`. It
-reads a deleted theme too and opens no pictures. `recipes` maps each
-[generated wallpaper](#generate-a-wallpaper) to its settings and colors
-by filename. The other backgrounds are pictures.
+its `author`, `credits` (or null), `roles` and `contrast`. It
+reads a deleted theme too and opens no pictures.
 
 ### Inspect and edit the palette
 
@@ -2590,7 +2650,7 @@ crowbar theme edit lagoon --expected-version "$version" --correct
 ```
 
 An edit accepts one color operation. It applies after any image, tone,
-study and accent change and before a generated wallpaper.
+study and accent change.
 `--color ROLE=#rrggbb` sets an exact color. Use the role keys of the
 report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
 Repeat it for up to all 36 roles, in any order. They are saved together
@@ -2638,32 +2698,6 @@ pairs and `remaining` those that `correct` would leave, which is none.
 A saved theme holds only its colors. One that equals its source, such as
 an `ansi1` with the same color as `danger`, reads as linked when the theme
 is opened again.
-
-### Generate a wallpaper
-
-```sh
-crowbar theme edit headland --expected-version "$version" --generate waves --seed 104729 \
-  --composition left --contrast low --complexity high
-crowbar theme edit headland --expected-version "$version" --accent '#ffbb44' \
-  --generate waves --seed 104729 --replace 0 --recolor
-```
-
-Supply a style and an integer seed from 0 through 4294967295.
-Choose `gradient`, `geometry`, `contours`, `landscape`, `grain`, `waves` or
-`patterns`. Composition takes `left`, `center` or `right` (default).
-Contrast and complexity take `low`, `medium` (default) or `high`.
-
-Generation counts as one picture operation. A new wallpaper takes its
-colors after the other changes in the same command and becomes the first
-one. `--replace INDEX` updates a generated wallpaper in place, keeping
-omitted settings and captured colors. Add `--recolor` to take the current
-colors. An exact duplicate of another recipe in the theme is refused.
-
-The JSON edit takes a `generate` object with `generator`, `seed` and
-optional `composition`, `contrast`, `complexity` and `replace` fields.
-With `replace`, `recolor` is an optional boolean. The theme keeps a
-[recipe](../../docs/appearance/theme-spec.md#wallpaper-recipes) in place
-of a picture.
 
 ### Import local colors
 
@@ -2741,8 +2775,8 @@ choices. Add `--json` for the following statuses. The check takes no arguments o
 
 | `status` | Next step |
 | --- | --- |
-| `off` | Enable image generation in Lever Settings or [generate a wallpaper locally](#generate-a-wallpaper). |
-| `unavailable` | Check the connection and configuration in Lever Settings or generate one locally. |
+| `off` | Enable image generation in Lever Settings, or show a [gradient](#wallpapers). |
+| `unavailable` | Check the connection and configuration in Lever Settings. |
 | `ambiguous` | **Automatic** found several choices. Pick a default in Lever Settings. |
 | `offered` | Inspect `target` and use the returned `offer` for the chosen destination. |
 
@@ -2786,9 +2820,10 @@ paths and backend details are not kept.
 Look at the theme before applying it. To drop it, delete it with its ID
 and version. Imported artwork stays out of portable exports.
 
-Theme Studio and other pages get the picture alone from
-[`generate_picture`](src/appearance/library/artwork.rs), which saves
-nothing.
+Theme Studio and the [Wallpapers page](../../apps/studio-settings/README.md#generate-a-wallpaper)
+get the picture alone from [`generate_picture`](src/appearance/library/artwork.rs),
+which saves nothing. `keep_generated` then files it with the person's
+wallpapers under a name taken from the prompt.
 
 ### Reset, delete and restore
 
@@ -2827,7 +2862,7 @@ checked writers and never commit the overlay.
 
 In an unlocked CrowbarOS session, try a theme for up to 30 seconds.
 The shell, window frames and participating native apps follow the trial
-with the saved fonts, style, icons, cursor and text size. A pinned photo
+with the saved fonts, style, icons, cursor and text size. A pinned wallpaper
 stays in place unless you name a background. Foot, Ghostty, GTK and the
 desktop portal keep their saved settings. A preview saves nothing.
 
@@ -2911,15 +2946,17 @@ last and the names its pictures got, so an editor can undo past a save.
 palette as `--study`, `--appearance`, `--accent` and `--image` do.
 
 `open_theme` selects the wallpaper the desktop has with the theme, or its
-first, and `follow_wallpaper` keeps an open one in step. `save_and_apply`
+first, and `follow_wallpaper` keeps an open one in step. If the desktop has
+another wallpaper that applying the theme leaves alone, such as a gradient,
+none is selected and `leaves_wallpaper` is true until the person selects one. `save_and_apply`
 shows the selected one, and a save puts it first if it is another one than
 the desktop has. So a wallpaper the person picked in Settings stays, and does
 not reorder the theme. An editor calls `follow_wallpaper` on the earlier
 copies it keeps too, so that undoing another edit does not bring back a
-wallpaper the desktop merely had before. A pinned picture always stays.
+wallpaper the desktop merely had before. A pinned wallpaper always stays.
 `OnDesktop::shows` is the one test of whether a theme is applied: true exactly
 when `save_and_apply` would change nothing, down to the pixels of the
-wallpaper and the one remembered under a pinned picture. [The store](../crowbar-theme/README.md#the-theme-library)
+wallpaper and the one remembered under a pinned one. [The store](../crowbar-theme/README.md#the-theme-library)
 describes the files.
 
 A save stages and verifies any new pixels and the complete record before

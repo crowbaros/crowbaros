@@ -1,8 +1,9 @@
 # Studio Settings
 
 Studio Settings is a native Rust and GPUI app. The
-[Appearance page](#appearance) shows every theme in your library and applies
-the one you choose at once. **Undo** takes the last change back.
+[Appearance page](#appearance) shows every theme in your library and the
+[Wallpapers page](#wallpapers) every wallpaper. Both apply what you choose at
+once. **Undo** takes the last change back.
 
 ## Build and run on Void
 
@@ -116,27 +117,38 @@ applies the first match, and with an empty search returns to the theme in use.
 If the filter hides every match, **Look in all themes** widens it. Escape or
 **Clear search** starts over.
 
-**Choose image…** uses a picture of your own. It stays when you change the
-theme and appears first among the wallpapers. Settings keeps a private copy,
-so you can move the original. The button says **Opening…** until the picture is
-read. Click any of the theme's wallpapers to go back, or to give up a picture
-that is still being opened.
+**Generate wallpaper** opens the prompt on [Wallpapers](#wallpapers) and
+**All wallpapers** opens its gallery, where you add pictures of your own.
+A wallpaper from there, or one set in Viewer or Files, comes first among the
+theme's. Click any of the theme's own to go back to them. That also turns
+[**Keep across theme changes**](#fit-dim-tint-and-keep) off.
+
+While a wallpaper is kept, or the desktop shows a solid color or a gradient,
+every card shows its theme over that wallpaper, since that is what choosing
+the theme gives you.
 
 If you deleted the theme that is on your desktop, it stays there until you
 choose another. **Customize** waits until you do.
 
 ### Undo
 
-**Undo** beside the tabs, or **Ctrl+Z**, reverses the last change to the theme,
-the wallpaper or a setting in **Style & Text**, whichever app made it. A second
-Undo brings the change back. It appears once there is something to undo. If the
-desktop changed a moment before, Undo stops and shows the newer one.
+**Undo** at the top of Appearance and of [Wallpapers](#wallpapers), or
+**Ctrl+Z**, reverses the last change to the theme, the wallpaper or a setting
+in **Style & Text**, whichever page or app made it. A second Undo brings the
+change back. It appears once there is something to undo. If the desktop changed
+a moment before, Undo stops and shows the newer one. In a text field, Ctrl+Z
+leaves the desktop alone.
 [`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo) does
 the same.
 
 If a choice cannot be applied, the window returns to what the desktop shows
-and the message says why. If you have moved to another page and close the
-window, Settings returns to Appearance once so you can read it.
+and the message says why, on both pages, until your next choice. If you have
+moved to another page and close the window, Settings returns once so you can
+read it.
+
+Closing the window first saves the choices you made and finishes copying the
+images you added. A picture the Agent is still making is stopped. If something
+could not be saved or copied, the window stays open and says so.
 
 Some open programs keep the old look until you reopen them. The line beside
 **Undo** names them and goes when you return to the look they started with.
@@ -144,7 +156,7 @@ Some open programs keep the old look until you reopen them. The line beside
 ### If the saved appearance cannot be read
 
 A damaged file, or one from a newer version, leaves the desktop on a readable
-theme. Appearance then offers **Reset appearance**, which starts again from
+theme. Appearance and Wallpapers then offer **Reset appearance**, which starts again from
 Nullkeel Dark and keeps the unreadable file. **Try again** reads it once more.
 
 ### Contrast
@@ -270,6 +282,92 @@ the same choices.
 [wallpaper fade](../shell/README.md#wallpaper-transitions) and lets pictures in
 the gallery appear without one. [Desktop recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 keeps this choice.
+
+## Wallpapers
+
+**Wallpapers**, below Appearance, shows every wallpaper of every theme, the
+ones the Agent made for you and your own images. Choose one and it is on the
+desktop at once. [**Undo**](#undo) takes the last change back, here and on
+Appearance alike.
+
+![The Wallpapers page with the wallpaper on the desktop, its controls, the prompt and the gallery](docs/assets/wallpapers.webp)
+
+A wallpaper of another theme does not change the theme. It stays until you
+apply another theme, unless **Keep across theme changes** is on. A picture
+that several themes share is listed once, with their names below it.
+
+**Solid** and **Gradient** come first. They draw the colors of the theme at
+the size of each display and change with it.
+
+Choose **All**, **Current theme**, **Generated** or **My images**, or search
+by the name of a wallpaper or a theme. The arrow keys move through the
+gallery and Enter chooses. In the search field, Enter applies the first match,
+and with an empty search returns to the wallpaper in use. If the filter hides
+every match, **Look in all wallpapers** widens it. Each card shows the colors
+of its theme until its picture is ready.
+
+### Fit, dim, tint and keep
+
+These choices hold for every wallpaper on every display and take effect as
+you change them.
+
+| Choice | Effect |
+| --- | --- |
+| **Fill** | Covers the display and crops the rest |
+| **Fit** | Shows the whole picture on the theme's canvas color |
+| **Center** | Shows the picture at its own size, on the canvas color where it is smaller than the display |
+| **Dim** | Darkens the wallpaper by up to 80%. Drag, or step with the arrow keys. |
+| **Tint to theme** | Draws the wallpaper toward the theme's colors |
+| **Keep across theme changes** | Leaves this wallpaper in place when you apply another theme. A solid color or gradient keeps the colors it has now. |
+
+The sample places the wallpaper by the width of the display the window is on.
+It is always drawn 16:9, so on a display of another shape **Fill** and **Fit**
+show other edges there.
+
+A solid color or gradient has nothing to fit and is never tinted, so both
+controls are off for it. In small windows, **Adjust** shows these choices.
+
+### Your own images
+
+Drop images on the page or choose **Add images…** (Ctrl+O). Settings copies
+them to `Pictures/Wallpapers` in your home and leaves the originals as they
+are. Choose the new card to use it. Images you put in that folder yourself
+appear too, however many there are. **F5** reads it again.
+
+To remove one, focus its card and press Delete, or use the button on the
+card. Settings asks first and moves the copy to the Trash. The desktop goes
+on showing it until you choose another.
+
+### Generate a wallpaper
+
+Describe a wallpaper, for example “A misty coast at dawn,” and choose
+**Generate** or press Enter. As soon as you use the field, the line below it
+names the Model and the Provider or Harness that receives your words. What
+leaves this computer is:
+
+- your description
+- with **Match current theme colors** on, one sentence with six colors of the theme
+- the reference picture, if you add one
+- the shape asked for, 16:9
+
+Nothing else is sent. Opening the page asks Lever on this computer which
+Model would make the picture and sends no prompt.
+
+The gallery stays usable while the picture is made. **Cancel** or Escape
+stops the request. The finished picture is saved in
+`Pictures/Wallpapers/Generated`, named from your description. If you are
+still at the prompt, the gallery shows it. If you went on to something else,
+the footer says that it is ready and **Show it** takes you there. The desktop
+changes only when you choose it. Your words stay in the field, selected, so
+that you can refine them or type new ones.
+
+If no Model can make pictures, the page says so and links to **Lever
+Settings**. Everything else on the page works without one.
+
+### Make a theme from a wallpaper
+
+**Create theme from wallpaper** opens the picture in
+[Theme Studio](../theme-studio/README.md), which takes colors from it.
 
 ## System pages
 
@@ -692,37 +790,40 @@ you requested the restore. Older images that share a subvolume with
 | Tab / Shift+Tab | Move visible focus without choosing a card |
 | Ctrl+L | Focus the sidebar or open and close the compact page list |
 | F11 | Enter or leave full screen |
-| F5 | Refresh a [system page](#system-pages), or read the saved appearance again |
-| Ctrl+F | Search the theme gallery |
+| F5 | Refresh a [system page](#system-pages), or read the saved appearance and the wallpapers again |
+| Ctrl+F | Search the themes or the wallpapers |
+| Ctrl+O | Add images on [Wallpapers](#wallpapers) |
+| Delete on one of your wallpapers | Ask to move it to the Trash |
 | Ctrl+Shift+I | Edit [desktop style and density](#desktop-style-and-density) |
 | Ctrl+Shift+T | Edit [typography](#typography) |
 | Ctrl+Shift+O | Edit [icons](#icons) |
 | Ctrl+Shift+P | Edit the [cursor](#cursors) |
 | Ctrl+Shift+E | Customize the theme in Theme Studio |
-| Ctrl+Shift+W | Choose a picture of your own as the wallpaper |
 | Enter / Space | Activate the focused control |
 | Arrow keys, Home / End in [Style & Text](#style--text) | Move among the options of a choice, or the fonts of an open list, without choosing |
 | Delete on a font | Take away a font you installed or added |
 | Arrow keys on a [volume bar](#sound) | Change the level by five percentage points |
 | Home / End on a volume bar | Set the level to 0% or 100% |
 | Up / Down in an [Input or Power](#input-and-power) list | Browse choices without applying them |
-| Left / Right on the tabs, **All**, **Dark** or **Light** | Open the previous or next one |
-| Arrow keys, Home, End, Page Up and Page Down in the gallery | Move the focus. Enter or Space applies the theme |
-| Up from the first row of themes, Down from the last row of wallpapers | Move between the wallpapers and the gallery |
-| Ctrl+Z | [Undo](#undo) on Appearance |
+| Left / Right on the tabs or on the chips above a gallery | Open the previous or next one |
+| Arrow keys, Home, End, Page Up and Page Down in a gallery | Move the focus. Enter or Space applies the theme or the wallpaper |
+| Up from the first row of themes, Down from the last row of wallpapers | Move between the wallpapers and the gallery on Appearance |
+| Ctrl+Z | [Undo](#undo) on Appearance and Wallpapers |
 | Ctrl+Q | Close, once a change on its way is saved |
-| Escape | Clear the theme search, close a choice list or cancel a prompt |
+| Escape | Clear a search, stop a request to the Agent, close a choice list or cancel a prompt |
 | Drag title bar | Move the window |
 | Double-click title bar | Maximize or restore the window |
 
-Appearance, Input, Power and Default Apps read, change and watch for external updates
+Appearance, Wallpapers, Input, Power and Default Apps read, change and watch for external updates
 through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
 (`appearance::apply` and `undo` with
 `AppearanceWatcher::spawn_with_catalog`, `input get`/`set` +
 `InputWatcher`, `power get`/`set` + `PowerWatcher` and
 `default-apps get`/`set` + `DefaultAppsWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
-polling or restart. `src/fulcrum.rs`
+polling or restart. `src/pages/wallpapers.rs` holds the Appearance page and changes the desktop
+through its queue in `src/pages/appearance/state/`, so both pages show one
+desktop, one Undo and one set of small pictures. `src/fulcrum.rs`
 provides the `FulcrumControl` port for the Displays page, which calls the
 functions the [`displays` actions](../../libs/crowbar-actions/README.md#displays)
 share, `src/displays.rs` holds the page's layout
@@ -755,9 +856,9 @@ Opening Settings leaves the saved desktop untouched.
 
 `src/pages/appearance.rs` hosts the page: it loads, applies and undoes.
 `tabs.rs` draws the two tabs and Undo, `themes/` the active theme, its
-wallpapers and the gallery, `style/` the desktop-wide choices, `wallpaper.rs`
-the picture chooser and `recovery.rs` the reset. `state/` holds the saved
-desktop and the choices on their way to it.
+wallpapers and the gallery, `style/` the desktop-wide choices and
+`recovery.rs` the reset. `state/` holds the saved desktop and the choices on
+their way to it, for Appearance and Wallpapers alike.
 
 The window shows a choice before it is written. `state/queue.rs` holds what is
 on its way, in this order: the one write in progress, at most one Undo of it
@@ -771,8 +872,11 @@ these rules:
 
 - What the window shows after the last act is what the desktop becomes. Undo
   shows the desktop it returns to before it is written.
-- A wallpaper is applied to the theme it was chosen under or not at all. If
-  another program changed the desktop first, the window says so.
+- A wallpaper is applied to the theme it was chosen under or not at all.
+- If another program changed the desktop first, a wallpaper or **Keep across
+  theme changes** is given up and the window says so, also when a theme was
+  chosen with it. A theme alone, **Fit**, **Dim**, **Tint to theme** and the
+  settings in **Style & Text** merge with that change.
 - One Undo takes back one change. If it is refused, a second one behind it is
   dropped too.
 - A refused choice goes back and later choices still count. The reason stays
@@ -780,9 +884,9 @@ these rules:
 - Installing, adding or removing a font or an icon pack is no such choice. It
   waits for no write and holds none up, and Undo leaves it alone. A font or a
   pack that is chosen stays chosen when it is removed.
-- Closing the window waits for every choice, and for a picture that is still
-  being opened. A refusal keeps it open, and a reason that was never on show
-  brings Appearance forward first.
+- Closing the window waits for every choice, and for images that are still
+  copied or moved to the Trash. A refusal keeps it open, and a reason that was
+  never on show brings the page forward first.
 
 Every notification makes Settings read the store again in the background, after
 a write in progress has finished. That way a delayed notification or a store
@@ -793,17 +897,22 @@ The gallery draws the rows in view and one more on each side.
 the shared cache, the rows in view first. Until one arrives, its card shows the
 sample windows on the theme's own colors.
 
+`src/pages/wallpapers.rs` hosts the Wallpapers page and sends its changes
+through the queue of Appearance. `library.rs` lists and filters the
+wallpapers, `gallery.rs` draws the rows in view, `header.rs` draws the sample
+and its controls and `create.rs` talks to Lever.
+
 Fulcrum has no window animations.
 `--print-settings` prints the saved appearance as `crowbar appearance get --json`
 does.
 
 Every control across
-all eleven pages is exposed in GPUI's AccessKit tree with a role, accessible name,
+all pages is exposed in GPUI's AccessKit tree with a role, accessible name,
 state, and bounds (with passphrases keeping their text out of the tree even when revealed),
 and verified by `crowbar_ui::assert_window_tree` (`src/tree_tests.rs`, #542).
 IME, third-party themes, and the production Settings API require separate
 qualification.
-An unverified picture stays pinned until you explicitly release it.
+An unverified picture stays pinned until you choose another wallpaper.
 
 Owned source is MIT ([`LICENSE`](LICENSE)). The app draws with the Manrope
 and IBM Plex Mono faces `crowbar-ui` embeds, which keep their OFL notices in

@@ -4,22 +4,19 @@ use super::{ConnectedTrial, TrialWatch, connect, invalid_reply, request, unavail
 use crate::{
     ActionError,
     appearance::{
-        AppearancePaths, PersonalPicture, WallpaperOrigin,
-        library::{Picture, WallpaperStudy, WorkingTheme},
+        AppearancePaths, PersonalPicture,
+        library::{Picture, WorkingTheme},
         pictures, revision,
-        selection::Background,
+        selection::{Background, stays},
     },
 };
 use crowbar_ipc::line::{read_bounded_line, write_json_line};
 use crowbar_protocol::launcher::{EditPreview, EditReady, MAX_REPLY_BYTES, Reply, TrialCommand, TrialInfo};
-use crowbar_theme::{
-    ActiveTheme, Appearance, Theme, ThemeColors, accessibility::display_colors, artwork::Recipe, wallpaper,
-};
+use crowbar_theme::{ActiveTheme, Appearance, Theme, ThemeColors, accessibility::display_colors, wallpaper};
 use std::{
     io::Write,
     net::Shutdown,
     os::unix::net::UnixStream,
-    path::Path,
     sync::{Arc, Mutex, PoisonError, Weak},
 };
 
@@ -39,7 +36,6 @@ enum PictureSource {
     Personal(PersonalPicture),
     Listed(Box<Theme>, String, Option<[u8; 32]>),
     Working(ReviewedPicture),
-    Study(Recipe),
 }
 
 impl PictureSource {
@@ -54,7 +50,14 @@ impl PictureSource {
 #[derive(Clone, PartialEq)]
 enum Palette {
     Settings(Box<EditPreview<ActiveTheme>>),
-    Design(Appearance, Box<ThemeColors>),
+    Design(Box<Design>),
+}
+
+#[derive(Clone, PartialEq)]
+struct Design {
+    id: Option<String>,
+    tone: Appearance,
+    colors: ThemeColors,
 }
 
 /// A visual change in Settings or Theme Studio. Preparing it never takes the appearance writer.
@@ -94,44 +97,42 @@ impl LiveEdit {
         self
     }
 
-    /// A theme open in Theme Studio, with its selected picture or the study being tried. A pinned picture stays.
-    pub fn design(theme: &WorkingTheme, study: Option<&WallpaperStudy>) -> Self {
-        let picture = match (study, theme.selected()) {
-            (Some(study), _) => PictureSource::Study(study.recipe()),
-            (None, Some(index)) => PictureSource::Working(ReviewedPicture(theme.pictures()[index].clone())),
-            _ => PictureSource::Builtin,
-        };
+    /// A theme open in Theme Studio, with the wallpaper that applying it would show.
+    pub fn design(theme: &WorkingTheme) -> Self {
+        let picture = theme.selected().map_or(PictureSource::Builtin, |index| {
+            PictureSource::Working(ReviewedPicture(theme.pictures()[index].clone()))
+        });
         Self {
-            palette: Palette::Design(theme.appearance(), Box::new(theme.colors())),
+            palette: Palette::Design(Box::new(Design {
+                id: theme.id().map(str::to_owned),
+                tone: theme.appearance(),
+                colors: theme.colors(),
+            })),
             picture,
         }
     }
 
-    fn prepare(
-        self,
-        paths: &AppearancePaths,
-        cache: &mut Option<Cached>,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Prepared, ActionError> {
+    fn prepare(self, paths: &AppearancePaths, cache: &mut Option<Cached>) -> Result<Prepared, ActionError> {
+        let saved = paths
+            .theme_store()
+            .display_appearance()
+            .map_err(revision::store_error)?;
         let mut picture = self.picture;
         let mut edit = match self.palette {
             Palette::Settings(edit) => *edit,
-            Palette::Design(tone, colors) => {
-                let saved = paths
-                    .theme_store()
-                    .display_appearance()
-                    .map_err(revision::store_error)?;
-                if saved.wallpaper_pinned() {
+            Palette::Design(design) => {
+                let chosen = picture != PictureSource::Builtin;
+                if saved.wallpaper_pinned() || !chosen && stays(&saved, design.id.as_deref()) {
                     picture = PictureSource::Keep;
                 }
-                let display = display_colors(tone, &colors);
-                let own = matches!(picture, PictureSource::Working(_) | PictureSource::Study(_));
+                let display = display_colors(design.tone, &design.colors);
+                let own = matches!(picture, PictureSource::Working(_));
                 EditPreview {
                     base_revision: saved.revision(),
                     active: ActiveTheme {
                         theme_id: "theme-preview".into(),
                         theme_name: "Theme preview".into(),
-                        appearance: tone,
+                        appearance: design.tone,
                         colors: display.colors,
                         contrast: display.contrast,
                         background: own.then(|| "wallpaper".into()),
@@ -145,12 +146,18 @@ impl LiveEdit {
             }
         };
         edit.keep_wallpaper = picture == PictureSource::Keep;
+        edit.active.wallpaper.clear();
+        if edit.keep_wallpaper {
+            let shown = saved.wallpaper();
+            edit.active.wallpaper.plain = shown.plain;
+            edit.active.wallpaper.source.clone_from(&shown.source);
+        }
         let pixels = match picture {
             PictureSource::Keep | PictureSource::Builtin => None,
             PictureSource::Personal(photo) => Some(photo.0),
             _ => {
                 if cache.as_ref().is_none_or(|cached| !cached.source.satisfies(&picture)) {
-                    *cache = Some(Cached::load(paths, picture, cancelled)?);
+                    *cache = Some(Cached::load(paths, picture)?);
                 }
                 cache.as_ref().map(|cached| cached.pixels.clone())
             }
@@ -172,11 +179,7 @@ struct Cached {
 }
 
 impl Cached {
-    fn load(
-        paths: &AppearancePaths,
-        mut source: PictureSource,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Self, ActionError> {
+    fn load(paths: &AppearancePaths, mut source: PictureSource) -> Result<Self, ActionError> {
         let pixels = match &mut source {
             PictureSource::Listed(theme, name, digest) => {
                 let store = paths.theme_store();
@@ -190,13 +193,7 @@ impl Cached {
                 *digest = Some(background.digest);
                 background.pixels
             }
-            PictureSource::Working(ReviewedPicture(picture)) => {
-                pictures::bundled_pixels(Path::new(picture.name()), picture.verified_bytes()?)?
-            }
-            PictureSource::Study(recipe) => {
-                let rgba = recipe.render(1280, 720, cancelled).ok_or_else(unavailable)?;
-                pictures::encode(WallpaperOrigin::Bundled, 1280, 720, &rgba)?
-            }
+            PictureSource::Working(ReviewedPicture(picture)) => pictures::bundled_pixels(picture.verified_bytes()?)?,
             _ => return Err(invalid_reply()),
         };
         Ok(Self {
@@ -316,7 +313,7 @@ impl Worker {
         edit: LiveEdit,
         cache: &mut Option<Cached>,
     ) -> Result<ConnectedTrial, ActionError> {
-        let prepared = edit.prepare(paths, cache, &|| self.lock().generation != generation)?;
+        let prepared = edit.prepare(paths, cache)?;
         let socket = connect(paths)?.ok_or_else(unavailable)?;
         {
             let mut state = self.lock();
@@ -420,6 +417,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_theme_on_the_desktop_shows_the_wallpaper_that_applying_it_would() {
+        use crate::appearance::{
+            AppearanceChange, WallpaperChange, apply,
+            library::{open_theme, save_and_apply},
+            tests::{ONE_BLUE_PIXEL_PNG, ONE_ORANGE_PIXEL_PNG},
+        };
+        for (shown, keep) in [("@gradient", false), ("@solid", true), ("cove/cove.png", false)] {
+            for (id, choose) in [("sky", false), ("sky", true), ("cove", false), ("reef", false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
+                let active = ActiveTheme::fallback();
+                for (name, bytes) in [
+                    ("Sky", &ONE_BLUE_PIXEL_PNG[..]),
+                    ("Cove", &ONE_ORANGE_PIXEL_PNG[..]),
+                    ("Reef", &[&ONE_BLUE_PIXEL_PNG[..], b"reef"].concat()),
+                ] {
+                    let picture = dir.path().join(format!("{}.png", name.to_lowercase()));
+                    std::fs::write(&picture, bytes).unwrap();
+                    let store = paths.theme_store();
+                    store
+                        .save_custom_theme(name, active.colors.clone(), active.appearance, &[picture])
+                        .unwrap();
+                }
+                let change = AppearanceChange {
+                    theme: Some("reef".into()),
+                    wallpaper: Some(WallpaperChange::from(shown.to_owned())),
+                    setup: wallpaper::SetupEdits {
+                        keep: Some(keep),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                apply(&paths, &change).unwrap();
+                let mut theme = open_theme(&paths, id).unwrap();
+                if choose {
+                    theme.select(0).unwrap();
+                }
+                let Prepared { edit: tried, pixels } = LiveEdit::design(&theme).prepare(&paths, &mut None).unwrap();
+                let store = paths.theme_store();
+                let kept = store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap();
+                let (_, applied) = save_and_apply(&paths, &theme, None).unwrap();
+                let shown_after = applied.unwrap().revision.choice().clone();
+                let applied = shown_after.active_without_path();
+                let case = format!("{id} over {shown}, chosen {choose}");
+                assert_eq!(tried.active.ground(), applied.ground(), "{case}");
+                let drawn = |bytes: Option<Vec<u8>>| bytes.map(|bytes| wallpaper::decode(&bytes).unwrap().1.to_vec());
+                let tried_pixels = if tried.keep_wallpaper {
+                    kept
+                } else {
+                    pixels.map(|pixels| pixels.to_vec())
+                };
+                assert_eq!(
+                    drawn(tried_pixels),
+                    drawn(shown_after.wallpaper_bytes(&store).unwrap()),
+                    "{case}"
+                );
+                assert_eq!(
+                    tried.keep_wallpaper,
+                    keep || !choose && (applied.wallpaper.plain.is_some() || id == "reef"),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_thumbnail_confirmation_cannot_extend_or_restart_a_desktop_preview() {
         use crate::appearance::{preview_background, preview_fixture, tests::ONE_BLUE_PIXEL_PNG};
         use std::{os::unix::net::UnixListener, sync::mpsc, time::Duration};
@@ -462,21 +525,5 @@ mod tests {
                 assert!(!preview.showing());
             }
         }
-    }
-
-    #[test]
-    fn a_superseded_study_stops_before_filling_the_wallpaper_cache() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
-        let theme = WorkingTheme::blank();
-        let recipe = Recipe::new(Default::default(), &theme.colors());
-        let study = WallpaperStudy::render(recipe, &|| false).unwrap();
-        let edit = LiveEdit::design(&theme, Some(&study));
-        let mut preview = LivePreview::new(|| {});
-        let generation = preview.worker.lock().generation;
-        preview.cancel();
-        let mut cache = None;
-        assert!(preview.worker.send(&paths, generation, edit, &mut cache).is_err());
-        assert!(cache.is_none());
     }
 }

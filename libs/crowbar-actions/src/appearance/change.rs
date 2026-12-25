@@ -10,6 +10,7 @@ use crate::ActionError;
 use crowbar_theme::{
     preferences::PreferenceEdits,
     store::{DesktopChange, WallpaperEdit},
+    wallpaper::SetupEdits,
 };
 
 const ATTEMPTS: usize = 3;
@@ -18,17 +19,20 @@ const ATTEMPTS: usize = 3;
 /// different settings merge.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppearanceChange {
-    /// The ID of a theme in the library. A pinned picture stays unless `wallpaper` says otherwise.
+    /// The ID of a theme in the library. A wallpaper that is kept, or that `setup` keeps, stays
+    /// unless `wallpaper` says otherwise.
     pub theme: Option<String>,
     pub wallpaper: Option<WallpaperChange>,
     pub preferences: PreferenceEdits,
+    /// How the wallpaper is shown and whether it stays from now on, after `theme` and `wallpaper`.
+    pub setup: SetupEdits,
     /// Refuse the change if the saved revision is another one.
     pub expected_revision: Option<u64>,
 }
 
 impl AppearanceChange {
     pub fn is_empty(&self) -> bool {
-        self.theme.is_none() && self.wallpaper.is_none() && self.preferences.is_empty()
+        self.theme.is_none() && self.wallpaper.is_none() && self.preferences.is_empty() && self.setup.is_empty()
     }
 }
 
@@ -36,7 +40,7 @@ impl From<AppearanceSetArgs> for AppearanceChange {
     fn from(args: AppearanceSetArgs) -> Self {
         Self {
             theme: args.theme,
-            wallpaper: args.wallpaper.map(WallpaperChange::Background),
+            wallpaper: args.wallpaper.map(WallpaperChange::from),
             preferences: PreferenceEdits {
                 visuals: args.visuals,
                 typography: args.typography,
@@ -45,6 +49,7 @@ impl From<AppearanceSetArgs> for AppearanceChange {
                 text_size: args.text_size,
                 reduced_motion: args.reduced_motion,
             },
+            setup: SetupEdits::default(),
             expected_revision: args.expected_revision,
         }
     }
@@ -62,15 +67,20 @@ pub(super) fn apply_as(
 ) -> Result<SaveResult, ActionError> {
     if change.is_empty() {
         return Err(ActionError::invalid_input(
-            "Choose a theme, wallpaper, style, font, icon, cursor, text size or reduced motion setting.",
+            "Choose a theme, wallpaper, wallpaper adjustment, style, font, icon, cursor, text size or reduced motion setting.",
         ));
     }
     let store = paths.theme_store();
     for _ in 0..ATTEMPTS {
-        let selection = Selection::stage(paths, change.theme.as_deref(), change.wallpaper.as_ref())?;
+        let selection = Selection::stage(
+            paths,
+            change.theme.as_deref(),
+            change.wallpaper.as_ref(),
+            change.setup.keep == Some(true),
+        )?;
         let lock = revision::lock_at(paths, change.expected_revision)?.with_agent_source(from_agent);
         if selection.is_current(&store, &lock) {
-            return selection.publish(paths, lock, &change.preferences);
+            return selection.publish(paths, lock, &change.preferences, change.setup);
         }
     }
     Err(ActionError::conflict("The desktop is still changing. Try again."))
@@ -94,18 +104,19 @@ pub fn cycle_background_result(paths: &AppearancePaths) -> Result<SaveResult, Ac
     )
 }
 
-/// Pin normalized RGBA pixels, provided the wallpaper is still the one the person saw.
+/// Pin normalized RGBA pixels of a picture of the size `own`, provided the wallpaper is still the one the person saw.
 pub fn set_personal_wallpaper(
     paths: &AppearancePaths,
     expected: &AppearanceRevision,
+    own: (u32, u32),
     width: u32,
     height: u32,
     pixels: &[u8],
 ) -> Result<(), ActionError> {
-    let bytes = pictures::encode(WallpaperOrigin::Personal, width, height, pixels)?;
+    let bytes = pictures::encode(WallpaperOrigin::Personal, own, width, height, pixels)?;
     let mut lock = revision::lock(paths)?;
     let (shown, current) = (expected.choice(), lock.current());
-    if shown.wallpaper_info() != current.wallpaper_info() || shown.last_reset() != current.last_reset() {
+    if !revision::same_wallpaper(shown, current) || shown.last_reset() != current.last_reset() {
         return Err(replaced());
     }
     let changed = lock
@@ -118,17 +129,17 @@ pub fn set_personal_wallpaper(
     Ok(())
 }
 
-/// Release the pinned picture the person saw and return to the theme's own background.
+/// Release the pinned wallpaper the person saw and return to the theme's own background.
 pub fn follow_theme_wallpaper(
     paths: &AppearancePaths,
     expected: &AppearanceRevision,
 ) -> Result<SaveResult, ActionError> {
-    let selection = Selection::stage(paths, None, Some(&WallpaperChange::Follow))?;
+    let selection = Selection::stage(paths, None, Some(&WallpaperChange::Follow), false)?;
     let lock = revision::lock(paths)?;
     if !revision::same_look(expected.choice(), lock.current()) || !selection.is_current(&paths.theme_store(), &lock) {
         return Err(replaced());
     }
-    selection.publish(paths, lock, &PreferenceEdits::default())
+    selection.publish(paths, lock, &PreferenceEdits::default(), SetupEdits::default())
 }
 
 fn replaced() -> ActionError {

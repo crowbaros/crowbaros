@@ -291,7 +291,7 @@ fn a_pack_installed_and_chosen_elsewhere_is_never_called_missing(cx: &mut TestAp
     assert!(!says(cx, "is not installed"));
     shop.installed.lock().unwrap().push("tela");
     wear(&paths, pack("crowbaros-tela"));
-    cx.update(|_, cx| view.update(cx, |this, cx| this.pages.appearance.read_store(cx)));
+    cx.update(|_, cx| view.update(cx, |this, cx| this.pages.wallpapers.appearance.read_store(cx)));
     let mut frames = 0;
     while cx.executor().tick() {
         cx.refresh().unwrap();

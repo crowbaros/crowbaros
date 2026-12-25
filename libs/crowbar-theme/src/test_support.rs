@@ -44,7 +44,7 @@ impl ThemeStore {
         lock.publish(DesktopChange {
             theme: Some(&theme),
             wallpaper,
-            preferences: None,
+            ..DesktopChange::default()
         })
         .map_err(|error| error.to_string())?;
         lock.project_app_files().check_writes()?;

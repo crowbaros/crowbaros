@@ -18,6 +18,7 @@ fn apply(lock: &mut AppearanceLock, theme: Option<&Theme>, wallpaper: WallpaperE
         theme,
         wallpaper,
         preferences: None,
+        ..DesktopChange::default()
     })
 }
 
@@ -62,6 +63,7 @@ fn a_fresh_account_has_no_files_until_the_first_choice_and_only_one_store_afterw
             theme: Some(&builtin::nord()),
             wallpaper: WallpaperEdit::Personal(&bytes),
             preferences: Some(preferences),
+            ..DesktopChange::default()
         })
         .unwrap();
     drop(writer);

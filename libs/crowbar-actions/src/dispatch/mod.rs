@@ -17,8 +17,8 @@ use crate::appearance::library::{
 use crate::appearance::{
     self, AppearanceChange, AppearanceGetArgs, AppearancePaths, AppearanceResetArgs, AppearanceSetArgs,
     AppearanceSyncArgs, AppearanceUndoArgs, PersonalPicture, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
-    ThemeListArgs, ThemePreviewArgs, WallpaperChange, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
-    WallpaperSetArgs,
+    ThemeListArgs, ThemePreviewArgs, WallpaperAddArgs, WallpaperChange, WallpaperFollowArgs, WallpaperListArgs,
+    WallpaperNextArgs, WallpaperPinArgs, WallpaperRemoveArgs, WallpaperSetArgs,
 };
 use crate::apps::{self, AppsListArgs, AppsStartArgs, FolderApps, OpenFolderArgs};
 use crate::bluetooth::{self, BluetoothDeviceArgs, BluetoothGetArgs, BluetoothScanArgs, BluetoothSetArgs};
@@ -81,6 +81,7 @@ use crate::windows::{
 };
 use crate::zone_suggestions::{self, ZoneSuggestionsGetArgs, ZoneSuggestionsPaths, ZoneSuggestionsSetArgs};
 use crowbar_ipc::root_helper::OutputStream;
+use crowbar_theme::wallpaper::SetupEdits;
 use serde_json::Value;
 use std::path::Path;
 
@@ -263,6 +264,9 @@ pub fn run_json_streaming_in(
             | ActionId::WallpaperNext
             | ActionId::WallpaperPin
             | ActionId::WallpaperFollow
+            | ActionId::WallpaperAdd
+            | ActionId::WallpaperRemove
+            | ActionId::WallpaperAdjust
             | ActionId::AppearanceReset
             | ActionId::AppearanceUndo
             | ActionId::TransferStatus
@@ -623,7 +627,7 @@ pub fn run_json_streaming_in(
         ActionId::WallpaperSet => {
             let parsed: WallpaperSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper set: {e}")))?;
-            set_wallpaper(appearance_paths()?, WallpaperChange::Background(parsed.background))?
+            set_wallpaper(appearance_paths()?, parsed.background.into())?
         }
         ActionId::WallpaperPin => {
             let parsed: WallpaperPinArgs = serde_json::from_value(args)
@@ -640,6 +644,37 @@ pub fn run_json_streaming_in(
             let _: WallpaperNextArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper next: {e}")))?;
             set_wallpaper(appearance_paths()?, WallpaperChange::Next)?
+        }
+        ActionId::WallpaperList => {
+            let _: WallpaperListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper list: {e}")))?;
+            serde_json::to_value(appearance::list_wallpapers(appearance_paths()?)?)
+                .map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WallpaperAdd => {
+            let parsed: WallpaperAddArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Provide a local picture path."))?;
+            let kept = appearance::add_wallpaper(appearance_paths()?, &parsed)?;
+            serde_json::json!({ "wallpaper": kept })
+        }
+        ActionId::WallpaperRemove => {
+            let parsed: WallpaperRemoveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper remove: {e}")))?;
+            let source = parsed.wallpaper.parse().map_err(ActionError::invalid_input)?;
+            appearance::remove_wallpaper(appearance_paths()?, &source)?;
+            serde_json::json!({ "wallpaper": source })
+        }
+        ActionId::WallpaperAdjust => {
+            let parsed: SetupEdits = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper adjust: {e}")))?;
+            if parsed.is_empty() {
+                return Err(ActionError::invalid_input("Choose fit, dim, tint or keep."));
+            }
+            let change = AppearanceChange {
+                setup: parsed,
+                ..Default::default()
+            };
+            saved_appearance(appearance::apply(appearance_paths()?, &change)?)?
         }
         ActionId::AppearanceReset => {
             let _: AppearanceResetArgs = serde_json::from_value(args)

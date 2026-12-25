@@ -240,11 +240,8 @@ impl ThemeStore {
     /// Match a bundled wallpaper to its installed original, including the published pixels.
     #[cfg(feature = "images")]
     pub fn original_family(&self, active: &ActiveTheme, info: &wallpaper::Info, rgba: &[u8]) -> Option<String> {
-        if info.origin != wallpaper::Origin::Bundled || active.background_revision.as_ref() != Some(&info.revision) {
-            return None;
-        }
-        let file = active.background.as_deref()?;
-        let theme = self.get_theme(&active.theme_id)?;
+        let (id, file) = active.artwork(info)?;
+        let theme = self.get_theme(id)?;
         let family = self.collection_family(&theme, file)?;
         let path = self.resolve_background_path(&theme, Some(file))?;
         if active.background_path.as_ref() != Some(&path) {

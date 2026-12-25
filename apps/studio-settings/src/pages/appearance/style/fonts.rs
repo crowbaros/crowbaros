@@ -118,7 +118,7 @@ impl Picker {
         });
         let events = cx.subscribe(&search, move |this: &mut Settings, _, event, cx| {
             if matches!(event, TextInputEvent::Changed) {
-                let current = role.of(this.pages.appearance.state.preferences().typography);
+                let current = role.of(this.pages.wallpapers.appearance.state.preferences().typography);
                 let style = controls(this);
                 style.shelf.move_on();
                 style.pickers[at(role)].filter(&style.shelf, Some(current), cx);
@@ -383,7 +383,7 @@ impl Picker {
             )
             .child(layout::disclosure(p, self.open));
         let trigger = activate(trigger, page.editable, cx, move |this, window, cx| {
-            let current = role.of(this.pages.appearance.state.preferences().typography);
+            let current = role.of(this.pages.wallpapers.appearance.state.preferences().typography);
             let style = controls(this);
             let was_open = style.pickers[at(role)].open;
             if !style.close_choices(window, cx) || !was_open {

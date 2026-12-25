@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearancePage, AppearanceState, Hint, Tools, artwork_label, tab_focus, toggled};
-use crate::{Settings, pages::appearance::state::PictureFile};
+use super::{AppearancePage, AppearanceState, Hint, Tools, tab_focus, toggled};
+use crate::{
+    Settings,
+    pages::appearance::state::{PictureFile, title},
+};
 use crowbar_actions::appearance::thumbnails::ThumbnailSize;
+use crowbar_theme::wallpaper::Source;
 use crowbar_ui::{
     Icon,
     compact::{choice_frame, signal},
+    ground_fill,
 };
 use gpui::{
     ClickEvent, Context, Div, FocusHandle, KeyDownEvent, ObjectFit, Role, Stateful, Window, div, prelude::*, px, rgb,
@@ -37,25 +42,31 @@ fn tiles(state: &AppearanceState) -> Vec<Tile> {
     let Some(theme) = state.theme() else {
         return vec![Tile::Kept];
     };
-    let kept = state.pinned().then_some(Tile::Kept);
     let builtin = theme.backgrounds.is_empty().then_some(Tile::Builtin);
-    let own = theme.backgrounds.iter().cloned().map(Tile::Background);
-    kept.into_iter().chain(own).chain(builtin).collect()
+    let mut tiles: Vec<_> = theme.backgrounds.iter().cloned().map(Tile::Background).collect();
+    tiles.extend(builtin);
+    if !tiles.contains(&on_show(state)) {
+        tiles.insert(0, Tile::Kept);
+    }
+    tiles
 }
 
-fn selected(state: &AppearanceState, tiles: &[Tile]) -> Option<usize> {
-    let tile = if state.pinned() || state.theme().is_none() {
-        Tile::Kept
-    } else {
-        let name = state.selected_background().map(str::to_owned);
-        name.map_or(Tile::Builtin, Tile::Background)
-    };
-    tiles.iter().position(|entry| *entry == tile)
+fn on_show(state: &AppearanceState) -> Tile {
+    match state.selected_background() {
+        Some(name) => Tile::Background(name),
+        None if state.shows_own_wallpaper() => Tile::Builtin,
+        None => Tile::Kept,
+    }
 }
 
-fn in_view(count: usize, room: usize, selected: Option<usize>, first: usize) -> Range<usize> {
+fn selected(state: &AppearanceState, tiles: &[Tile]) -> usize {
+    let tile = on_show(state);
+    tiles.iter().position(|entry| *entry == tile).unwrap_or(0)
+}
+
+fn in_view(count: usize, room: usize, selected: usize, first: usize) -> Range<usize> {
     let first = first.min(count.saturating_sub(room));
-    let first = selected.map_or(first, |index| first.clamp((index + 1).saturating_sub(room), index));
+    let first = first.clamp((selected + 1).saturating_sub(room), selected);
     first..count.min(first + room)
 }
 
@@ -124,8 +135,8 @@ impl Strip {
         }
         let focused = self.focused(window).cloned();
         let cursor = match &focused {
-            Some(tile) => place(tile).or(selected).unwrap_or(self.cursor),
-            None => selected.unwrap_or(0),
+            Some(tile) => place(tile).unwrap_or(selected),
+            None => selected,
         };
         self.cursor = cursor.clamp(self.range.start, self.range.end - 1);
         self.tiles = tiles;
@@ -140,7 +151,11 @@ impl AppearancePage {
         match tile {
             Tile::Kept => self.state.picture_file(),
             Tile::Background(name) => self.state.entry_on_show()?.picture(name),
-            Tile::Builtin => (!self.state.pinned()).then(|| self.state.picture_file()).flatten(),
+            Tile::Builtin => self
+                .state
+                .shows_own_wallpaper()
+                .then(|| self.state.picture_file())
+                .flatten(),
         }
     }
 
@@ -188,9 +203,12 @@ impl AppearancePage {
 
     fn tile_name(&self, tile: &Tile) -> String {
         match tile {
-            Tile::Kept => super::picture_name(&self.state),
+            Tile::Kept => self.state.wallpaper_name(),
             Tile::Builtin => self.state.builtin().into(),
-            Tile::Background(name) => artwork_label(self.state.entry_on_show(), name),
+            Tile::Background(file) => title(&Source::Theme {
+                id: self.themes.strip.theme.clone().unwrap_or_default(),
+                file: file.clone(),
+            }),
         }
     }
 
@@ -203,13 +221,16 @@ impl AppearancePage {
         let name = self.tile_name(tile);
         let size = ThumbnailSize::for_width((width * window.scale_factor()) as u32);
         let file = self.tile_file(tile);
-        let image = file.and_then(|file| self.themes.pictures.image(file, size));
+        let image = file.and_then(|file| self.pictures.image(file, size));
         let missing = match (tile, file) {
             (Tile::Background(_), None) => true,
-            (_, Some(file)) => self.themes.pictures.missing(file, size),
+            (_, Some(file)) => self.pictures.missing(file, size),
             _ => false,
         };
-        let kept = *tile == Tile::Kept && self.state.pinned();
+        let setup = self.state.setup();
+        let kept = chosen && setup.keep;
+        let plain = setup.plain.filter(|_| *tile == Tile::Kept);
+        let ground = plain.map(|plain| ground_fill(plain.ground(&self.state.colors().colors)));
         let hint = if kept {
             format!("{name}, kept across themes")
         } else {
@@ -241,6 +262,7 @@ impl AppearancePage {
             .justify_center()
             .text_size(p.interface.px(11.))
             .text_color(rgb(p.muted))
+            .when_some(ground, gpui::Styled::bg)
             .when(missing, |d| d.child("Unavailable"))
             .when_some(image, |d, image| {
                 d.child(
@@ -290,7 +312,7 @@ impl AppearancePage {
         .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone().into(), p)).into())
         .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
             if click.click_count() < 2 {
-                let page = &mut this.pages.appearance;
+                let page = &mut this.pages.wallpapers.appearance;
                 page.choose_tile(theme.as_deref(), &choice, window, cx);
             }
         }))
@@ -315,7 +337,7 @@ impl AppearancePage {
                     label,
                     true,
                     |this, _, cx| {
-                        this.pages.appearance.themes.strip.expanded ^= true;
+                        this.pages.wallpapers.appearance.themes.strip.expanded ^= true;
                         cx.notify();
                     },
                 )
@@ -340,7 +362,7 @@ impl AppearancePage {
         let strip = &self.themes.strip;
         let chosen = selected(&self.state, &strip.tiles);
         let shown: Vec<_> = strip.range.clone().collect();
-        let tile = |&index: &usize| self.tile(index, width, chosen == Some(index), tools);
+        let tile = |&index: &usize| self.tile(index, width, chosen == index, tools);
         div()
             .id("theme-wallpapers")
             .role(Role::RadioGroup)
@@ -351,7 +373,7 @@ impl AppearancePage {
             .flex_col()
             .gap(px(GAP))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                let page = &mut this.pages.appearance;
+                let page = &mut this.pages.wallpapers.appearance;
                 if !event.keystroke.modifiers.modified()
                     && page.themes.strip.focused(window).is_some()
                     && page.move_in_strip(&event.keystroke.key, room, window, cx)
@@ -378,16 +400,16 @@ mod tests {
         #[test]
         fn a_short_strip_moves_only_as_far_as_the_chosen_wallpaper_needs(
             (count, selected, first) in (1_usize..18).prop_flat_map(|count| {
-                (Just(count), proptest::option::of(0..count), 0_usize..20)
+                (Just(count), 0..count, 0_usize..20)
             }),
             room in 1_usize..9,
         ) {
             let range = in_view(count, room, selected, first);
             prop_assert_eq!(range.len(), count.min(room));
             prop_assert!(range.end <= count);
-            prop_assert!(selected.is_none_or(|index| range.contains(&index)));
+            prop_assert!(range.contains(&selected));
             for clicked in range.clone() {
-                prop_assert_eq!(in_view(count, room, Some(clicked), range.start), range.clone());
+                prop_assert_eq!(in_view(count, room, clicked, range.start), range.clone());
             }
         }
 

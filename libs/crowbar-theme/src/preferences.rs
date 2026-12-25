@@ -214,6 +214,7 @@ pub struct AppearanceIdentity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WallpaperSource {
     BuiltIn { choice: Wallpaper, in_theme: bool },
+    Plain(wallpaper::Plain),
     Pixels(wallpaper::Info),
 }
 
@@ -222,6 +223,7 @@ impl AppearanceIdentity {
     pub fn selected_background(&self) -> Option<&str> {
         match &self.wallpaper {
             WallpaperSource::BuiltIn { choice, in_theme } => in_theme.then(|| choice.background_filename()),
+            WallpaperSource::Plain(_) => None,
             WallpaperSource::Pixels(info) => match info.origin {
                 wallpaper::Origin::Bundled if self.background_revision.as_ref() == Some(&info.revision) => {
                     self.background.as_deref()
@@ -240,15 +242,16 @@ impl ActiveTheme {
             theme_id: self.theme_id.clone(),
             background: self.background.clone(),
             background_revision: self.background_revision.clone(),
-            wallpaper: pixels.cloned().map_or_else(
-                || WallpaperSource::BuiltIn {
+            wallpaper: match (pixels, self.wallpaper.plain) {
+                (Some(info), _) => WallpaperSource::Pixels(info.clone()),
+                (None, Some(plain)) => WallpaperSource::Plain(plain.kind),
+                (None, None) => WallpaperSource::BuiltIn {
                     choice,
                     in_theme: shipped_backgrounds
                         .iter()
                         .any(|name| name == choice.background_filename()),
                 },
-                WallpaperSource::Pixels,
-            ),
+            },
         }
     }
 }

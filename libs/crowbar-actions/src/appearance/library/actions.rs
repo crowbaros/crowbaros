@@ -1,28 +1,23 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorChange, ContrastReport, ImportReport, ImportSource, Imported, Picture, PictureUse, RoleColor, RoleColors,
-    ThemeDeletion, WallpaperStudy, WorkingTheme, credit, delete_theme, reset_theme, restore_theme,
+    ColorChange, ContrastReport, ImportReport, ImportSource, Imported, PictureUse, RoleColor, RoleColors,
+    ThemeDeletion, WorkingTheme, credit, delete_theme, reset_theme, restore_theme,
     save::{read_theme, save_unless},
 };
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, ThemeEntry, ThemeMarks, pictures::read_background, revision},
+    appearance::{AppearancePaths, ThemeEntry, ThemeMarks, revision},
 };
 use crowbar_theme::{
     Appearance, Theme,
-    artwork::{self, Composition, Generator, Level, Recipe, Settings},
     color::Rgb,
     editing::{ColorPlan, Role},
     extract::Study,
     store::LibraryTheme,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,78 +64,9 @@ pub struct ThemeEditArgs {
     pub remove: Option<usize>,
     pub color: Option<ColorChange>,
     pub colors: Option<RoleColors>,
-    #[serde(default, deserialize_with = "generation", skip_serializing_if = "Option::is_none")]
-    pub generate: Option<GenerateArgs>,
     pub appearance: Option<Appearance>,
     pub study: Option<Study>,
     pub accent: Option<Rgb>,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GenerateArgs {
-    pub generator: Generator,
-    pub seed: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub composition: Option<Composition>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub contrast: Option<Level>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub complexity: Option<Level>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub replace: Option<usize>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub recolor: bool,
-}
-
-fn generation<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<GenerateArgs>, D::Error> {
-    let fields = Map::<String, Value>::deserialize(decoder)?;
-    if fields
-        .values()
-        .any(|v| matches!(v, Value::Null | Value::Array(_) | Value::Object(_)))
-    {
-        return Err(serde::de::Error::custom(
-            "Use a name, number or boolean for each wallpaper setting.",
-        ));
-    }
-    if fields.contains_key("recolor") && !fields.contains_key("replace") {
-        return Err(serde::de::Error::custom("Choose a generated wallpaper to recolor."));
-    }
-    GenerateArgs::deserialize(Value::Object(fields))
-        .map(Some)
-        .map_err(serde::de::Error::custom)
-}
-
-impl GenerateArgs {
-    fn apply(self, paths: &AppearancePaths, theme: &mut WorkingTheme) -> Result<(), ActionError> {
-        if self.recolor && self.replace.is_none() {
-            return Err(ActionError::invalid_input("Choose a generated wallpaper to recolor."));
-        }
-        let current = self
-            .replace
-            .map(|i| {
-                theme
-                    .pictures()
-                    .get(i)
-                    .and_then(Picture::recipe)
-                    .ok_or_else(|| ActionError::invalid_input("Choose a generated wallpaper to update."))
-            })
-            .transpose()?;
-        let base = current.map_or_else(Settings::default, |r| r.settings);
-        let settings = Settings {
-            generator: self.generator,
-            seed: self.seed,
-            composition: self.composition.unwrap_or(base.composition),
-            contrast: self.contrast.unwrap_or(base.contrast),
-            complexity: self.complexity.unwrap_or(base.complexity),
-        };
-        let mut recipe = current
-            .filter(|_| !self.recolor)
-            .unwrap_or_else(|| Recipe::new(settings, &theme.colors()));
-        recipe.settings = settings;
-        let study = WallpaperStudy::render(recipe, &|| false)?;
-        theme.use_wallpaper(paths, &study, self.replace)
-    }
 }
 
 /// A theme as it was just saved, with the contrast of its colors.
@@ -174,7 +100,7 @@ impl ThemeReceipt {
     }
 }
 
-/// One theme of the library with every color, its contrast and the recipes of its generated wallpapers.
+/// One theme of the library with every color and its contrast.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ThemeDetails {
     #[serde(flatten)]
@@ -183,8 +109,6 @@ pub struct ThemeDetails {
     pub credits: Option<String>,
     pub roles: BTreeMap<Role, RoleColor>,
     pub contrast: ContrastReport,
-    /// By background filename. The other backgrounds are pictures.
-    pub recipes: BTreeMap<String, Recipe>,
 }
 
 fn as_saved(theme: &Theme) -> WorkingTheme {
@@ -204,19 +128,6 @@ pub fn show(paths: &AppearancePaths, args: &ThemeIdArgs) -> Result<ThemeDetails,
         .library_theme(&args.id)
         .ok_or_else(|| ActionError::invalid_input("Theme not found."))?;
     let theme = listed.theme.clone();
-    let mut recipes = BTreeMap::new();
-    for name in theme
-        .backgrounds
-        .iter()
-        .filter(|name| artwork::is_recipe(Path::new(name)))
-    {
-        let recipe = store
-            .resolve_background_path(&theme, Some(name))
-            .and_then(|path| read_background(&path).ok())
-            .and_then(|bytes| Recipe::decode(&bytes).ok())
-            .ok_or_else(|| ActionError::corrupt_state(format!("The wallpaper {name} cannot be read.")))?;
-        recipes.insert(name.clone(), recipe);
-    }
     let credits = credit(&theme);
     let colors = as_saved(&theme);
     Ok(ThemeDetails {
@@ -225,7 +136,6 @@ pub fn show(paths: &AppearancePaths, args: &ThemeIdArgs) -> Result<ThemeDetails,
         credits,
         roles: colors.roles(),
         contrast: colors.contrast(),
-        recipes,
     })
 }
 
@@ -289,13 +199,12 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<ThemeReceip
             "This theme changed. Read its latest version with theme show.",
         ));
     }
-    match (&args.image, &args.add, args.select, args.remove, args.generate) {
-        (Some(path), None, None, None, None) => theme.picture(paths, path, PictureUse::Study)?,
-        (None, Some(path), None, None, None) => theme.picture(paths, path, PictureUse::Add)?,
-        (None, None, Some(index), None, None) => theme.select(index)?,
-        (None, None, None, Some(index), None) => theme.remove(index)?,
-        (None, None, None, None, Some(_)) => (),
-        (None, None, None, None, None) => {
+    match (&args.image, &args.add, args.select, args.remove) {
+        (Some(path), None, None, None) => theme.picture(paths, path, PictureUse::Study)?,
+        (None, Some(path), None, None) => theme.picture(paths, path, PictureUse::Add)?,
+        (None, None, Some(index), None) => theme.select(index)?,
+        (None, None, None, Some(index)) => theme.remove(index)?,
+        (None, None, None, None) => {
             if args.name.is_none()
                 && args.appearance.is_none()
                 && args.study.is_none()
@@ -326,9 +235,6 @@ pub fn edit(paths: &AppearancePaths, args: &ThemeEditArgs) -> Result<ThemeReceip
                 "Choose one color operation per edit. Pass color or colors.",
             ));
         }
-    }
-    if let Some(make) = args.generate {
-        make.apply(paths, &mut theme)?;
     }
     ThemeReceipt::of(&save_unless(paths, &theme, &|| Ok(()))?, None)
 }

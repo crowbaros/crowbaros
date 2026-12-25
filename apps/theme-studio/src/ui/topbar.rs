@@ -130,8 +130,10 @@ fn leading(s: &mut Studio, w: &Window, cx: &mut Context<Studio>) -> Div {
 
 fn applied_mark(s: &mut Studio, brief: bool, w: &Window, cx: &mut Context<Studio>) -> Stateful<Div> {
     let p = s.palette;
-    let tip = if s.pinned {
-        "The desktop shows this theme with your pinned picture"
+    let tip = if s.pinned() {
+        "The desktop shows this theme with your pinned wallpaper"
+    } else if s.left_alone().is_some() {
+        "The desktop shows this theme with another wallpaper"
     } else {
         "The desktop shows this theme"
     };

@@ -6,12 +6,13 @@ use super::{
     work::Job,
 };
 use crowbar_actions::appearance::{
-    AppearancePaths,
+    AppearancePaths, WallpaperFile,
     library::WorkingTheme,
     thumbnails::{ThumbnailQueue, ThumbnailRequest, ThumbnailSize},
+    wallpapers,
 };
-use crowbar_theme::artwork;
-use crowbar_ui::{Icon, artwork_title, bind_activate, compact};
+use crowbar_theme::wallpaper::Source;
+use crowbar_ui::{Icon, bind_activate, compact, wallpaper_title};
 use gpui::{prelude::*, *};
 use gpui_component::{
     input::{InputEvent, InputState},
@@ -29,8 +30,9 @@ const GAP: f32 = 16.;
 struct Listed {
     file: PathBuf,
     name: String,
-    theme: String,
-    ground: u32,
+    origin: String,
+    words: String,
+    ground: Option<u32>,
 }
 
 pub(super) struct Workspace {
@@ -56,11 +58,11 @@ impl Workspace {
     }
 
     fn filter(&mut self, query: &str) {
-        let query = query.trim().to_lowercase();
+        let query = query.to_lowercase();
         self.shown = (0..self.listed.len())
             .filter(|&index| {
-                let entry = &self.listed[index];
-                entry.name.to_lowercase().contains(&query) || entry.theme.to_lowercase().contains(&query)
+                let words = &self.listed[index].words;
+                query.split_whitespace().all(|word| words.contains(word))
             })
             .collect();
         self.at = 0;
@@ -69,27 +71,27 @@ impl Workspace {
 
 fn read(paths: &AppearancePaths, open: Option<&str>) -> Vec<Listed> {
     let store = paths.theme_store();
-    let mut seen = BTreeSet::new();
-    let mut listed = Vec::new();
-    for entry in store.library() {
-        if entry.hidden || open == Some(entry.theme.id.as_str()) {
-            continue;
-        }
-        for name in &entry.theme.backgrounds {
-            if let Some(file) = store.resolve_background_path(&entry.theme, Some(name))
-                && !artwork::is_recipe(&file)
-                && seen.insert(file.clone())
-            {
-                listed.push(Listed {
-                    file,
-                    name: artwork_title(name),
-                    theme: entry.theme.name.clone(),
-                    ground: entry.theme.colors.surface,
-                });
-            }
-        }
-    }
-    listed
+    let ground = |file: &WallpaperFile| match file.source() {
+        Source::Theme { id, .. } => Some(store.get_theme(id)?.colors.surface),
+        _ => None,
+    };
+    wallpapers(paths)
+        .into_iter()
+        .filter(|file| open.is_none_or(|open| !file.in_theme(open)))
+        .map(|file| Listed {
+            name: wallpaper_title(file.source()),
+            origin: file.origin(),
+            words: format!(
+                "{} {} {}",
+                wallpaper_title(file.source()),
+                file.origin(),
+                file.themes.join(" ")
+            )
+            .to_lowercase(),
+            ground: ground(&file),
+            file: file.file,
+        })
+        .collect()
 }
 
 pub(super) fn open(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
@@ -105,7 +107,7 @@ pub(super) fn open(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
     });
     let (queue, mut arrivals) = s.paths.thumbnails().queue(|made| {
         let made = made.ok()?;
-        crowbar_ui::render_image_from_rgba(made.width, made.height, made.rgba)
+        crowbar_ui::render_wallpaper(made.width, made.height, made.rgba)
     });
     let paths = s.paths.clone();
     let open = s.theme().and_then(WorkingTheme::id).map(str::to_owned);
@@ -223,19 +225,29 @@ fn tile(
     let entry = page.listed.get(*page.shown.get(index)?)?;
     let image = page.pictures.get(&entry.file).cloned().flatten();
     let added = page.added.contains(&entry.file);
-    let (name, theme, ground) = (entry.name.clone(), entry.theme.clone(), entry.ground);
+    let (name, origin) = (entry.name.clone(), entry.origin.clone());
+    let ground = entry.ground.unwrap_or(p.surface);
     let stop = page.at == index;
     let focus = s.controls.handle(Key::Wallpaper(index), cx).tab_stop(stop);
     let focused = ringed(&focus, w);
     let studio = cx.weak_entity();
-    let tip = format!("{name} · {theme}");
+    let tip = format!("{name} · {origin}");
     let picture = div()
         .relative()
         .w(size.width)
         .h(size.height)
         .rounded(px(RADIUS))
         .bg(rgb(ground))
-        .children(image.map(|image| img(image).size_full().rounded(px(RADIUS)).object_fit(ObjectFit::Cover)))
+        .overflow_hidden()
+        .children(image.map(|image| {
+            img(image)
+                .debug_selector(|| "Wallpaper picture".into())
+                .absolute()
+                .inset_0()
+                .size_full()
+                .rounded(px(RADIUS))
+                .object_fit(ObjectFit::Cover)
+        }))
         .when(added, |d| {
             d.child(
                 div()
@@ -256,9 +268,9 @@ fn tile(
         .role(Role::Button)
         .aria_label(format!("Add {name}"))
         .aria_value(if added {
-            format!("{theme} · Added")
+            format!("{origin} · Added")
         } else {
-            theme.clone()
+            origin.clone()
         })
         .track_focus(&focus)
         .w(size.width)
@@ -276,7 +288,7 @@ fn tile(
                 .h(p.grow(28.))
                 .text_size(p.interface.px(12.))
                 .child(div().flex_none().max_w(relative(0.6)).truncate().child(name))
-                .child(quiet(p, theme).flex_1().min_w_0().truncate()),
+                .child(quiet(p, origin).flex_1().min_w_0().truncate()),
         )
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx));
     Some(bind_activate(tile, true, move |w, cx| {

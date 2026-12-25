@@ -5,7 +5,6 @@ use super::{
     json::{self, Field},
 };
 use crate::{
-    artwork::{self, MAX_RECIPE_BYTES, Recipe},
     images,
     preferences::Wallpaper,
     store::{MAX_JSON_BYTES, ShellAssetName, builtin_background_path, read_bundle_file as read},
@@ -105,13 +104,6 @@ impl<'a> Bundle<'a> {
             ReadError::TooLarge { .. } if limit < file_limit => file.invalid("images across the chain exceed 128 MiB"),
             error => ValidationError::read(&file.path, error),
         };
-        if folder != "previews" && artwork::is_recipe(&local) {
-            let bytes = self
-                .read(&local, limit.min(MAX_RECIPE_BYTES))
-                .map_err(|error| read_error(error, MAX_RECIPE_BYTES))?;
-            Recipe::decode(&bytes).map_err(|error| file.invalid(error))?;
-            return Ok(bytes);
-        }
         let extension = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or_default();
         let format = match extension.to_ascii_lowercase().as_str() {
             "png" => ImageFormat::Png,

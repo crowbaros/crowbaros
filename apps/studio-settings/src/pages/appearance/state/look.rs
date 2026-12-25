@@ -1,32 +1,38 @@
 // SPDX-License-Identifier: MIT
 
-use super::{
-    AppearanceState, Desktop, Entry, NOTHING_SAVED, PictureFile,
-    queue::{Choice, ChosenWallpaper, Sending},
+use super::{AppearanceState, Choice, Desktop, Entry, NOTHING_SAVED, PictureFile, queue::Sending, title};
+use crowbar_actions::appearance::{
+    AppearanceChange, AppearancePreferences, Wallpaper, WallpaperChange, WallpaperOrigin,
 };
-use crowbar_actions::appearance::{AppearancePreferences, AppearanceRevision, Wallpaper, WallpaperOrigin};
 use crowbar_theme::{
-    Theme,
+    Theme, ThemeColors,
     accessibility::{DisplayColors, display_colors},
     store::{LibraryTheme, SavedAppearance, ThemeOrigin},
+    wallpaper::{Adjustments, Ground, Plain, PlainWallpaper, Setup, Source},
 };
+use std::borrow::Cow;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in super::super) enum Picture<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Picture<'a> {
     Saved,
     Builtin,
-    Picked(&'a PictureFile),
     Theme(&'a str),
+    Picked(Cow<'a, Source>),
+    Plain(Plain),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Look<'a> {
     pub(super) desktop: Option<&'a Desktop>,
     saved: bool,
     pub(super) chosen: Option<&'a str>,
-    background: Option<&'a str>,
+    pub(super) background: Option<&'a str>,
     pub(super) picture: Picture<'a>,
     pub(super) builtin: Wallpaper,
+    listed_builtin: Option<&'static str>,
+    pub(super) keep: bool,
+    kept: Option<Ground>,
+    adjustments: Adjustments,
     pub(super) preferences: AppearancePreferences,
 }
 
@@ -43,8 +49,19 @@ impl<'a> Look<'a> {
             background: None,
             picture: Picture::Saved,
             builtin: Wallpaper::default(),
+            listed_builtin: None,
+            keep: false,
+            kept: None,
+            adjustments: Adjustments::default(),
             preferences: AppearancePreferences::default(),
         };
+        let setup = look.record().wallpaper();
+        if let Some(plain) = setup.plain {
+            look.picture = Picture::Plain(plain.kind);
+            look.kept = plain.kept;
+        }
+        look.keep = setup.keep;
+        look.adjustments = setup.adjustments;
         look.saved = look.record().revision() != 0;
         look.background = look.record().background();
         look.builtin = look.record().builtin_wallpaper();
@@ -60,22 +77,79 @@ impl<'a> Look<'a> {
         self.chosen.unwrap_or_else(|| self.record().theme_id())
     }
 
-    pub(super) fn pinned(&self) -> bool {
+    pub(super) fn plain(&self) -> Option<Plain> {
         match self.picture {
-            Picture::Saved => self.record().wallpaper_pinned(),
-            Picture::Picked(_) => true,
-            Picture::Builtin | Picture::Theme(_) => false,
+            Picture::Plain(kind) => Some(kind),
+            _ => None,
         }
     }
 
-    pub(super) fn background(&self) -> Option<&'a str> {
-        match self.picture {
-            Picture::Theme(name) => Some(name),
+    pub(super) fn is_own(&self) -> bool {
+        let own = match self.picture {
+            Picture::Theme(_) | Picture::Builtin => true,
+            Picture::Picked(_) | Picture::Plain(_) => false,
+            Picture::Saved => {
+                let bundled = |info: &crowbar_theme::wallpaper::Info| info.origin == WallpaperOrigin::Bundled;
+                self.theme() == self.record().theme_id()
+                    && self.record().wallpaper().source.is_none()
+                    && self.record().wallpaper_info().is_none_or(bundled)
+            }
+        };
+        own && !self.keep
+    }
+
+    pub(super) fn source(&self) -> Option<Source> {
+        match &self.picture {
             Picture::Saved => self
-                .desktop
-                .map(|desktop| &desktop.revision)
-                .and_then(AppearanceRevision::selected_background),
-            Picture::Builtin | Picture::Picked(_) => None,
+                .desktop?
+                .revision
+                .wallpaper_source()
+                .or_else(|| self.named_builtin()),
+            Picture::Theme(name) => Some(Source::Theme {
+                id: self.theme().to_owned(),
+                file: (*name).to_owned(),
+            }),
+            Picture::Picked(source) => Some(source.clone().into_owned()),
+            Picture::Builtin => self.named_builtin(),
+            Picture::Plain(_) => None,
+        }
+    }
+
+    fn named_builtin(&self) -> Option<Source> {
+        let has_pixels = self.picture == Picture::Saved && self.record().wallpaper_info().is_some();
+        self.listed_builtin.filter(|_| !has_pixels).map(|file| Source::Theme {
+            id: self.theme().to_owned(),
+            file: file.to_owned(),
+        })
+    }
+
+    pub(super) fn wallpaper(&self) -> Option<Choice> {
+        let plain = self.plain().map(Choice::Plain);
+        plain.or_else(|| self.source().map(Choice::Picture))
+    }
+
+    pub(super) fn shows_same_wallpaper(&self, other: &Self) -> bool {
+        let shown = |look: &Self| {
+            let info = look.record().wallpaper_info();
+            let nameless = look.picture == Picture::Saved && look.source().is_none() && info.is_some();
+            (look.wallpaper(), nameless, look.keep, look.kept)
+        };
+        shown(self) == shown(other)
+    }
+
+    pub(super) fn background(&self) -> Option<String> {
+        match self.source()? {
+            Source::Theme { id, file } if id == self.theme() => Some(file),
+            _ => None,
+        }
+    }
+
+    pub(super) fn setup(&self) -> Setup {
+        Setup {
+            adjustments: self.adjustments,
+            keep: self.keep,
+            plain: self.plain().map(|kind| PlainWallpaper { kind, kept: self.kept }),
+            source: None,
         }
     }
 
@@ -99,7 +173,7 @@ fn last_used<'a>(theme: &'a Theme, looks: &[Look<'a>]) -> Option<&'a str> {
     name.or_else(|| first(theme))
 }
 
-pub(in super::super) fn origin(entry: &LibraryTheme) -> &'static str {
+pub(in crate::pages) fn origin(entry: &LibraryTheme) -> &'static str {
     match (entry.origin, entry.modified) {
         (ThemeOrigin::Shipped, false) => "Shipped",
         (ThemeOrigin::Shipped, true) => "Shipped, edited",
@@ -110,34 +184,113 @@ pub(in super::super) fn origin(entry: &LibraryTheme) -> &'static str {
 }
 
 impl AppearanceState {
-    fn after<'a>(&'a self, looks: &[Look<'a>], choice: &'a Choice) -> Look<'a> {
-        let mut look = looks.last().copied().unwrap_or_else(|| Look::of(None));
+    fn colors_of(&self, look: &Look<'_>) -> DisplayColors {
+        match look.chosen.and_then(|id| self.entry(id)).map(Entry::theme) {
+            Some(theme) => display_colors(theme.appearance, &theme.colors),
+            None => look.record().display_colors(),
+        }
+    }
+
+    fn settle(&self, look: &mut Look<'_>) {
+        let plain = look.plain().filter(|_| look.keep);
+        look.kept = plain.map(|kind| look.kept.unwrap_or_else(|| kind.ground(&self.colors_of(look).colors)));
+    }
+
+    fn joined(&self, look: &Look<'_>) -> Option<&str> {
+        let source = match &look.picture {
+            Picture::Saved => look.record().wallpaper().source.as_ref()?,
+            Picture::Picked(source) => source.as_ref(),
+            Picture::Builtin | Picture::Theme(_) | Picture::Plain(_) => return None,
+        };
+        let Source::Theme { id, file } = source else {
+            return None;
+        };
+        let theme = self.entry(id).filter(|_| id == look.theme())?.theme();
+        theme.backgrounds.iter().map(String::as_str).find(|name| name == file)
+    }
+
+    pub(super) fn after<'a>(&'a self, looks: &[Look<'a>], choice: &'a AppearanceChange) -> Look<'a> {
+        let mut look = looks.last().cloned().unwrap_or_else(|| Look::of(None));
         look.saved |= !choice.is_empty();
+        let another = choice.theme.as_deref().is_some_and(|id| id != look.theme());
+        let recorded = look.desktop.and_then(|desktop| desktop.revision.wallpaper_source());
+        let left_behind = match look.picture {
+            Picture::Saved if recorded.is_some() => None,
+            Picture::Saved | Picture::Theme(_) | Picture::Builtin => look.source(),
+            Picture::Picked(_) | Picture::Plain(_) => None,
+        };
+        let own_before = look.is_own();
+        if choice.theme.is_some() && choice.setup.keep == Some(true) {
+            look.keep = true;
+            self.settle(&mut look);
+        }
         look.chosen = choice.theme.as_deref().or(look.chosen);
         let own = self
             .entry(look.theme())
             .and_then(|entry| last_used(entry.theme(), looks));
         let follow = own.map_or(Picture::Builtin, Picture::Theme);
+        let kept = look.keep;
+        let mut joins = false;
         if choice.theme.is_some() {
             look.background = own;
-            if !look.pinned() {
-                look.picture = follow;
+            if another && let Some(source) = left_behind {
+                look.picture = Picture::Picked(Cow::Owned(source));
+            }
+            let stays = look.keep || look.plain().is_some() || (!another && !own_before);
+            if !stays {
+                look.picture = follow.clone();
+            }
+            if choice.wallpaper.is_none()
+                && let Some(name) = self.joined(&look)
+            {
+                look.background = Some(name);
+                look.picture = Picture::Theme(name);
+                joins = true;
             }
         }
         match &choice.wallpaper {
-            Some(ChosenWallpaper::Background(name)) => {
+            Some(WallpaperChange::Background(name)) => {
                 look.background = Some(name);
                 look.picture = Picture::Theme(name);
+                look.keep = false;
             }
-            Some(ChosenWallpaper::Follow) => {
+            Some(WallpaperChange::Follow) => {
                 look.background = own;
                 look.picture = follow;
+                look.keep = false;
             }
-            Some(ChosenWallpaper::Own(_, file)) => look.picture = Picture::Picked(file),
-            None => {}
+            Some(WallpaperChange::Picture(Source::Theme { id, file }))
+                if id == look.theme()
+                    && self
+                        .entry(id)
+                        .is_some_and(|entry| entry.theme().backgrounds.contains(file)) =>
+            {
+                look.background = Some(file);
+                look.picture = Picture::Theme(file);
+            }
+            Some(WallpaperChange::Picture(source)) => look.picture = Picture::Picked(Cow::Borrowed(source)),
+            Some(WallpaperChange::Plain(kind)) => {
+                look.picture = Picture::Plain(*kind);
+                look.kept = None;
+            }
+            Some(WallpaperChange::Next | WallpaperChange::Personal(_)) | None => {}
         }
-        let shipped = look.background.and_then(Wallpaper::of_background);
-        look.builtin = shipped.unwrap_or(look.builtin);
+        let chose_own = joins || choice.wallpaper.is_some() && matches!(look.picture, Picture::Theme(_));
+        if chose_own || (choice.theme.is_some() && !kept) {
+            let shipped = look.background.and_then(Wallpaper::of_background);
+            look.builtin = shipped.unwrap_or(look.builtin);
+        }
+        if choice.theme.is_some() {
+            let file = look.builtin.background_filename();
+            let entry = self.entry(look.theme());
+            let lists = |entry: &Entry| entry.theme().backgrounds.iter().any(|name| name == file);
+            look.listed_builtin = entry.is_some_and(lists).then_some(file);
+        }
+        let mut setup = look.setup();
+        choice.setup.apply(&mut setup);
+        look.adjustments = setup.adjustments;
+        look.keep = setup.keep;
+        self.settle(&mut look);
         choice.preferences.apply(&mut look.preferences);
         look
     }
@@ -145,7 +298,7 @@ impl AppearanceState {
     pub(super) fn promised(&self) -> Vec<Look<'_>> {
         let saved = Look::of(self.latest.as_ref());
         let undone = || Look::of(self.latest.as_ref().and_then(|desktop| desktop.undone.as_deref()));
-        let mut looks = vec![saved];
+        let mut looks = vec![saved.clone()];
         match &self.queue.sending {
             Some(Sending::Choice(choice)) => looks.push(self.after(&looks, choice)),
             Some(Sending::Undo) => looks.push(undone()),
@@ -168,35 +321,42 @@ impl AppearanceState {
         self.after(&self.promised(), &self.queue.choice)
     }
 
-    pub(in super::super) fn background_for<'a>(&'a self, theme: &'a Theme) -> Option<&'a str> {
+    pub(in crate::pages) fn theme_colors(&self, place: &Source) -> Option<ThemeColors> {
+        let Source::Theme { id, .. } = place else { return None };
+        let theme = self.entry(id)?.theme();
+        Some(display_colors(theme.appearance, &theme.colors).colors)
+    }
+
+    pub(in crate::pages) fn background_for<'a>(&'a self, theme: &'a Theme) -> Option<&'a str> {
         last_used(theme, &self.looks())
     }
 
-    pub(in super::super) fn record(&self) -> &SavedAppearance {
+    pub(in crate::pages) fn record(&self) -> &SavedAppearance {
         self.look().record()
     }
 
-    pub(in super::super) fn entry_on_show(&self) -> Option<&Entry> {
+    pub(in crate::pages) fn entry_on_show(&self) -> Option<&Entry> {
         self.entry(self.look().theme())
     }
 
-    pub(in super::super) fn theme(&self) -> Option<&Theme> {
+    pub(in crate::pages) fn theme(&self) -> Option<&Theme> {
         self.entry_on_show().map(Entry::theme)
     }
 
-    pub(in super::super) fn colors(&self) -> DisplayColors {
-        let look = self.look();
-        match look.chosen.and_then(|id| self.entry(id)).map(Entry::theme) {
-            Some(theme) => display_colors(theme.appearance, &theme.colors),
-            None => look.record().display_colors(),
-        }
+    pub(in crate::pages) fn theme_id(&self) -> &str {
+        self.look().theme()
     }
 
-    pub(in super::super) fn preferences(&self) -> AppearancePreferences {
+    pub(in crate::pages) fn colors(&self) -> DisplayColors {
+        let look = self.look();
+        self.colors_of(&look)
+    }
+
+    pub(in crate::pages) fn preferences(&self) -> AppearancePreferences {
         self.look().preferences
     }
 
-    pub(in super::super) fn edited_since_applied(&self) -> bool {
+    pub(in crate::pages) fn edited_since_applied(&self) -> bool {
         let look = self.look();
         look.chosen.is_none()
             && look.record().revision() != 0
@@ -205,62 +365,84 @@ impl AppearanceState {
                 .is_some_and(|entry| !entry.listed.hidden && !look.shows(entry.theme()))
     }
 
-    pub(in super::super) fn picture(&self) -> Picture<'_> {
-        self.look().picture
+    pub(in crate::pages) fn wallpaper(&self) -> Option<Choice> {
+        self.look().wallpaper()
     }
 
-    pub(in super::super) fn picture_file(&self) -> Option<&PictureFile> {
-        let look = self.look();
-        match look.picture {
-            Picture::Saved => look.desktop.map(|desktop| &desktop.picture),
-            Picture::Picked(file) => Some(file),
-            Picture::Theme(name) => self.entry(look.theme())?.picture(name),
-            Picture::Builtin => None,
+    pub(in crate::pages) fn setup(&self) -> Setup {
+        self.look().setup()
+    }
+
+    fn file_of(&self, source: &Source) -> Option<&PictureFile> {
+        match source {
+            Source::Theme { id, file } => self.entry(id)?.picture(file),
+            Source::Added(_) | Source::Generated(_) => Some(&self.listed(source)?.picture),
         }
     }
 
-    pub(in super::super) fn picture_before(&self) -> Option<&PictureFile> {
-        Some(&self.latest.as_ref()?.undone.as_ref()?.picture)
+    pub(in crate::pages) fn picture_file(&self) -> Option<&PictureFile> {
+        let look = self.look();
+        match look.picture {
+            Picture::Saved => look.desktop?.picture.as_ref(),
+            _ => self.file_of(&look.source()?),
+        }
     }
 
-    pub(in super::super) fn card_file<'a>(&'a self, entry: &'a Entry) -> Option<&'a PictureFile> {
+    pub(in crate::pages) fn listed_file(&self) -> Option<&PictureFile> {
+        self.file_of(&self.look().source()?)
+    }
+
+    pub(in crate::pages) fn picture_before(&self) -> Option<&PictureFile> {
+        self.latest.as_ref()?.undone.as_ref()?.picture.as_ref()
+    }
+
+    pub(in crate::pages) fn card_file<'a>(&'a self, entry: &'a Entry) -> Option<&'a PictureFile> {
         entry.picture(self.background_for(entry.theme())?)
     }
 
-    pub(in super::super) fn selected_background(&self) -> Option<&str> {
+    pub(in crate::pages) fn selected_background(&self) -> Option<String> {
         self.look().background()
     }
 
-    pub(in super::super) fn pinned(&self) -> bool {
-        self.look().pinned()
+    pub(in crate::pages) fn shows_own_wallpaper(&self) -> bool {
+        self.look().is_own()
     }
 
-    pub(in super::super) fn builtin(&self) -> &'static str {
+    pub(in crate::pages) fn builtin(&self) -> &'static str {
         self.look().builtin.label()
     }
 
-    pub(in super::super) fn unidentified(&self) -> bool {
+    pub(in crate::pages) fn wallpaper_name(&self) -> String {
         let look = self.look();
-        look.picture == Picture::Saved && look.record().wallpaper_status().origin == Some(WallpaperOrigin::Ambiguous)
+        match look.wallpaper() {
+            Some(Choice::Plain(kind)) => kind.label().into(),
+            Some(Choice::Picture(source)) => title(&source),
+            None => match (&look.picture, look.record().wallpaper_info().map(|info| info.origin)) {
+                (Picture::Saved, Some(WallpaperOrigin::Personal)) => "Your picture".into(),
+                (Picture::Saved, Some(WallpaperOrigin::Ambiguous)) => "Unverified picture".into(),
+                (Picture::Saved, Some(WallpaperOrigin::Bundled)) => "Saved wallpaper".into(),
+                _ => look.builtin.label().into(),
+            },
+        }
     }
 
-    pub(super) fn named(&self, choice: &Choice) -> String {
+    pub(super) fn named(&self, choice: &AppearanceChange) -> String {
         let theme = choice.theme.as_ref().and_then(|id| self.entry(id));
         let what = match (theme, &choice.wallpaper) {
             (Some(entry), _) => self.name_of(entry.theme()),
             (None, Some(_)) => "The wallpaper".into(),
             (None, None) => return "Your change was".into(),
         };
-        let picture = theme.is_some() && choice.picture().is_some();
-        match (picture, choice.preferences.is_empty()) {
+        let picture = theme.is_some() && !matches!(choice.wallpaper, None | Some(WallpaperChange::Follow));
+        match (picture, choice.preferences.is_empty() && choice.setup.is_empty()) {
             (false, true) => format!("{what} was"),
-            (true, true) => format!("{what} and your picture were"),
+            (true, true) => format!("{what} and the wallpaper were"),
             (false, false) => format!("{what} and your other changes were"),
-            (true, false) => format!("{what}, your picture and your other changes were"),
+            (true, false) => format!("{what}, the wallpaper and your other changes were"),
         }
     }
 
-    pub(in super::super) fn name_of(&self, theme: &Theme) -> String {
+    pub(in crate::pages) fn name_of(&self, theme: &Theme) -> String {
         let twin =
             |entry: &Entry| !entry.listed.hidden && entry.theme().name == theme.name && entry.theme().id != theme.id;
         match self.entry(&theme.id).filter(|_| self.library.iter().any(twin)) {
@@ -269,7 +451,7 @@ impl AppearanceState {
         }
     }
 
-    pub(in super::super) fn title(&self) -> String {
+    pub(in crate::pages) fn title(&self) -> String {
         self.theme()
             .map_or_else(|| self.record().theme_name().to_owned(), |theme| self.name_of(theme))
     }

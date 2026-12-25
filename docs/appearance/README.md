@@ -57,7 +57,9 @@ pointer. Style, density, fonts, text size, icons, cursor and reduced motion
 hold for every theme. Each choice applies at once, and Undo takes it back. A new
 account starts with Nullkeel Dark and Signal Feather. From the first save,
 every reader uses the [same published revision](architecture.md#storage-and-first-save).
-The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
+[Wallpapers](../../apps/studio-settings/README.md#wallpapers) shows every
+wallpaper of every theme and your own images, and makes new ones with the
+Agent. The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
 They wait for an event while the desktop is still.
 
 For the strongest contrast, apply **High Contrast Dark** or **High Contrast
@@ -65,10 +67,11 @@ Light**. **Reduced motion** skips wallpaper fades. **Contrast adjusted**
 means the desktop repaired an unreadable palette. The theme keeps its own
 colors.
 
-Use **Ctrl+Shift+W** in [Viewer](../../apps/viewer/README.md),
-[Files](../../apps/files/README.md) or Studio Settings to pin a personal
-picture across themes. **Follow theme wallpaper** (**Ctrl+Alt+W**) in Viewer
-and Files, or choosing one of the theme's wallpapers in Settings, releases it. The [wallpaper commands](../../libs/crowbar-actions/README.md#personal-pictures)
+Use **Ctrl+Shift+W** in [Viewer](../../apps/viewer/README.md)
+or [Files](../../apps/files/README.md) to pin a personal picture across
+themes. **Follow theme wallpaper** (**Ctrl+Alt+W**) in both, or choosing one
+of the theme's wallpapers on Appearance in Settings, releases it. The
+[wallpaper commands](../../libs/crowbar-actions/README.md#personal-pictures)
 work from a terminal too.
 
 [`crowbar appearance undo`](../../libs/crowbar-actions/README.md#undo)

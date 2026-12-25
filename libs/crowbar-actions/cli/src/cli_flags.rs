@@ -66,6 +66,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceReset
         | ActionId::WallpaperNext
         | ActionId::WallpaperFollow
+        | ActionId::WallpaperList
         | ActionId::AppsList
         | ActionId::DefaultAppsGet
         | ActionId::InputGet
@@ -198,8 +199,30 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         }
         ActionId::WallpaperSet => match flags {
             [background] if !background.starts_with('-') => Ok(json!({"background": background})),
-            _ => Err(ActionError::invalid_input("Usage: crowbar wallpaper set <background>")),
+            _ => Err(ActionError::invalid_input(
+                "Usage: crowbar wallpaper set <background|id|@solid|@gradient>",
+            )),
         },
+        ActionId::WallpaperRemove => match flags {
+            [id] if !id.starts_with('-') => Ok(json!({"wallpaper": id})),
+            _ => Err(ActionError::invalid_input("Usage: crowbar wallpaper remove <id>")),
+        },
+        ActionId::WallpaperAdd => {
+            let usage = || ActionError::invalid_input("Usage: crowbar wallpaper add <image> [--generated]");
+            let (path, generated) = match flags {
+                [path] if !path.starts_with('-') => (path, false),
+                [path, flag] | [flag, path] if flag == "--generated" && !path.starts_with('-') => (path, true),
+                [separator, path] if separator == "--" => (path, false),
+                _ => return Err(usage()),
+            };
+            let path = std::path::absolute(path).map_err(|_| usage())?;
+            let mut args = json!({"path": path.to_str().ok_or_else(usage)?});
+            if generated {
+                args["generated"] = json!(true);
+            }
+            Ok(args)
+        }
+        ActionId::WallpaperAdjust => parse_wallpaper_adjust_flags(flags),
         ActionId::WorkspacesShow => parse_window_flags(id, flags, false, true),
         ActionId::WindowsMove => parse_window_flags(id, flags, true, true),
         ActionId::WindowsFocus | ActionId::WindowsClose | ActionId::WindowsMinimize | ActionId::WindowsUnminimize => {
@@ -865,10 +888,37 @@ fn expected_revision(value: &str) -> Result<u64, ActionError> {
         .map_err(|_| ActionError::invalid_input("Expected a revision number from 'crowbar appearance get'."))
 }
 
+fn parse_wallpaper_adjust_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let usage = || ActionError::invalid_input(super::action_help(ActionId::WallpaperAdjust).trim_end());
+    let mut args = Map::new();
+    let mut words = flags.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let (flag, inline) = split_flag(word);
+        let value = inline.or_else(|| words.next()).ok_or_else(usage)?;
+        let value = match flag {
+            "--fit" => Value::from(value),
+            "--dim" => Value::from(value.trim_end_matches('%').parse::<u8>().map_err(|_| usage())?),
+            "--tint" | "--keep" => match value {
+                "on" => Value::Bool(true),
+                "off" => Value::Bool(false),
+                _ => return Err(usage()),
+            },
+            _ => return Err(usage()),
+        };
+        if args.insert(flag[2..].to_owned(), value).is_some() {
+            return Err(usage());
+        }
+    }
+    if args.is_empty() {
+        Err(usage())
+    } else {
+        Ok(Value::Object(args))
+    }
+}
+
 fn parse_theme_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
     let mut args = Map::new();
-    let mut generation = Map::new();
     let mut colors = Vec::new();
     let mut words = flags.iter().map(String::as_str);
     while let Some(word) = words.next() {
@@ -908,12 +958,6 @@ fn parse_theme_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             (ActionId::ThemeCreate | ActionId::ThemeEdit, "--appearance" | "--study" | "--accent") => {
                 (&flag[2..], Value::from(value()?))
             }
-            (ActionId::ThemeEdit, "--generate") => ("generator", Value::from(value()?)),
-            (ActionId::ThemeEdit, "--composition" | "--contrast" | "--complexity") => {
-                (&flag[2..], Value::from(value()?))
-            }
-            (ActionId::ThemeEdit, "--seed" | "--replace") => (&flag[2..], Value::from(parse_u32(flag, value()?)?)),
-            (ActionId::ThemeEdit, "--recolor") if inline.is_none() => ("recolor", Value::Bool(true)),
             (ActionId::ThemeEdit, "--relink") => ("color", json!({"action":"relink","role":value()?})),
             (ActionId::ThemeEdit, "--correct") if inline.is_none() => ("color", json!({"action":"correct"})),
             (ActionId::ThemeEdit, "--select" | "--remove") => {
@@ -927,11 +971,7 @@ fn parse_theme_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
             (ActionId::ThemeCreate, _) => ("name", Value::from(word)),
             _ => ("id", Value::from(word)),
         };
-        let target = match key {
-            "generator" | "composition" | "contrast" | "complexity" | "seed" | "replace" | "recolor" => &mut generation,
-            _ => &mut args,
-        };
-        if target.insert(key.to_owned(), argument).is_some() {
+        if args.insert(key.to_owned(), argument).is_some() {
             return Err(usage());
         }
     }
@@ -951,12 +991,6 @@ fn parse_theme_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
     }
     if !colors.is_empty() {
         args.insert("colors".into(), Value::Array(colors));
-    }
-    if !generation.is_empty() {
-        if !generation.contains_key("generator") || !generation.contains_key("seed") {
-            return Err(usage());
-        }
-        args.insert("generate".into(), Value::Object(generation));
     }
     let required: &[&str] = match id {
         ActionId::ThemeCreate => &["name"],

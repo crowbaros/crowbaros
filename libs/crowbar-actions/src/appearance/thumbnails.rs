@@ -10,14 +10,11 @@ pub use queue::{ThumbnailArrivals, ThumbnailQueue};
 
 use crate::ActionError;
 use cache::{Cache, Stamp};
-use crowbar_theme::{
-    artwork::{self, Recipe},
-    images,
-};
+use crowbar_theme::images;
 use std::{
     io::Read,
     panic::catch_unwind,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Condvar, Mutex, PoisonError},
 };
 
@@ -53,8 +50,8 @@ impl ThumbnailSize {
     }
 }
 
-/// A wallpaper file and the size to show it at. The file is an image, a wallpaper recipe or
-/// the saved desktop's pixels.
+/// A wallpaper file and the size to show it at. The file is an image or the
+/// saved desktop's pixels.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ThumbnailRequest {
     pub file: PathBuf,
@@ -92,12 +89,7 @@ impl Thumbnails {
     pub fn get(&self, request: &ThumbnailRequest) -> Result<Thumbnail, ActionError> {
         let ThumbnailRequest { file: path, size } = request;
         let unreadable = |error: crowbar_fs::ReadError| ActionError::io(format!("Cannot read this picture: {error}"));
-        let limit = if artwork::is_recipe(path) {
-            artwork::MAX_RECIPE_BYTES
-        } else {
-            images::MAX_FILE
-        };
-        let (mut file, meta) = crowbar_fs::open_regular_nonblock(path, Some(limit)).map_err(unreadable)?;
+        let (mut file, meta) = crowbar_fs::open_regular_nonblock(path, Some(images::MAX_FILE)).map_err(unreadable)?;
         let stamp = Stamp::of(&meta);
         let key = stamp.key(path, *size);
         if let Some(kept) = self.cache.as_ref().and_then(|cache| cache.load(&key, *size)) {
@@ -107,11 +99,11 @@ impl Thumbnails {
         let _admitted = SOURCES.admit(meta.len());
         let mut bytes = Vec::with_capacity(meta.len() as usize);
         (&mut file)
-            .take(limit)
+            .take(images::MAX_FILE)
             .read_to_end(&mut bytes)
             .map_err(|error| unreadable(error.into()))?;
         let unchanged = settled && file.metadata().is_ok_and(|now| Stamp::of(&now) == stamp);
-        let made = catch_unwind(|| make(path, &bytes, *size))
+        let made = catch_unwind(|| make(&bytes, *size))
             .unwrap_or_else(|_| Err(ActionError::invalid_input("This picture is damaged.")))?;
         if let Some(cache) = self.cache.as_ref().filter(|_| unchanged) {
             let _ = cache.store(&key, &made);
@@ -129,15 +121,8 @@ impl Thumbnails {
     }
 }
 
-fn make(path: &Path, bytes: &[u8], size: ThumbnailSize) -> Result<Thumbnail, ActionError> {
+fn make(bytes: &[u8], size: ThumbnailSize) -> Result<Thumbnail, ActionError> {
     let (width, height) = size.pixels();
-    if artwork::is_recipe(path) {
-        let recipe = Recipe::decode(bytes).map_err(ActionError::invalid_input)?;
-        let rgba = recipe
-            .render(width, height, &|| false)
-            .ok_or_else(|| ActionError::unavailable("Could not draw this wallpaper."))?;
-        return Ok(Thumbnail { width, height, rgba });
-    }
     let picture =
         images::cover(bytes, width, height, |size| DECODED.admit(size)).map_err(ActionError::invalid_input)?;
     Ok(Thumbnail {

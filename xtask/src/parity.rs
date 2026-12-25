@@ -1041,19 +1041,51 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Studio Settings — Wallpapers",
+        actions: &[
+            "WallpaperList",
+            "WallpaperAdd",
+            "WallpaperRemove",
+            "WallpaperAdjust",
+            "WallpaperSet",
+            "AppearanceUndo",
+        ],
+        required_calls: &[
+            (
+                "apps/studio-settings/src/pages/wallpapers.rs",
+                &[
+                    "crowbar_actions::appearance::add_wallpaper",
+                    "crowbar_actions::appearance::remove_wallpaper",
+                ],
+            ),
+            (
+                "apps/studio-settings/src/pages/appearance.rs",
+                &[
+                    "crowbar_actions::appearance::apply",
+                    "crowbar_actions::appearance::undo",
+                    "crowbar_actions::appearance::wallpapers",
+                ],
+            ),
+            (
+                "apps/studio-settings/src/pages/wallpapers/create.rs",
+                &[
+                    "crowbar_actions::appearance::keep_generated",
+                    "crowbar_actions::appearance::library::artwork_offer",
+                    "crowbar_actions::appearance::library::generate_picture",
+                ],
+            ),
+        ],
+        forbidden_writes: &[],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Personal wallpaper",
         actions: &["WallpaperPin", "WallpaperFollow"],
         required_calls: &[
             (
                 "base/launcher/src/person_state.rs",
                 &["crowbar_actions::appearance::follow_theme_wallpaper"],
-            ),
-            (
-                "apps/studio-settings/src/pages/appearance/wallpaper.rs",
-                &[
-                    "crowbar_actions::appearance::load_wallpaper_for_edit",
-                    "crowbar_actions::appearance::PersonalPicture::read",
-                ],
             ),
             (
                 "apps/files/src/controller/wallpaper.rs",

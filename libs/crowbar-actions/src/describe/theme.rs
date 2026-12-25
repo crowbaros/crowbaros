@@ -157,7 +157,7 @@ pub(super) fn list(id: ActionId) -> ActionDescriptor {
     }
 }
 
-fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -> ActionDescriptor {
+pub(super) fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
@@ -170,12 +170,21 @@ fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -
     }
 }
 
+pub(super) fn wallpaper_adjust(id: ActionId) -> ActionDescriptor {
+    change(
+        id,
+        "Change how the wallpaper is shown on every display.",
+        "Set any of fit, dim, tint and keep. Omitted choices stay. They hold for every wallpaper until changed. Keep leaves the wallpaper, and the colors of a solid or gradient one, in place when the theme changes. Reverse it with appearance undo.",
+        super::wallpaper::adjust_input(),
+    )
+}
+
 pub(super) fn preview(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: format!("Try a theme on the desktop for up to {} seconds.", ONE_SHOT_TRIAL.as_secs()),
-        description: "Preview any theme of the library in the shell, frames and participating apps, with the saved fonts, style, icons and cursor. A pinned photo stays unless you name a background. The preview ends early if the saved theme or wallpaper changes. The same terminal or Agent thread can replace or cancel its trial. Nothing is saved. Keep it with theme apply and the trial ID.".into(),
+        description: "Preview any theme of the library in the shell, frames and participating apps, with the saved fonts, style, icons and cursor. A pinned wallpaper stays unless you name a background. The preview ends early if the saved theme or wallpaper changes. The same terminal or Agent thread can replace or cancel its trial. Nothing is saved. Keep it with theme apply and the trial ID.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
@@ -220,11 +229,11 @@ pub(super) fn apply(id: ActionId) -> ActionDescriptor {
 pub(super) fn wallpaper_set(id: ActionId) -> ActionDescriptor {
     change(
         id,
-        "Set a background from the saved theme.",
-        "Replace the wallpaper with a named background from the applied theme and release any pinned photo.",
+        "Set any wallpaper: a background of the applied theme, one from wallpaper list, @solid or @gradient.",
+        "Use a background filename of the applied theme to show it and follow the theme again. Use an ID from wallpaper list for a wallpaper of another theme or a picture of the person's, @solid for the theme's canvas color, or @gradient for a calm gradient of its colors. The theme does not change, and wallpaper adjust --keep decides whether the wallpaper stays when it does. Reverse it with appearance undo.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["background"],
-            "properties": { "background": background_schema() }
+            "properties": { "background": super::wallpaper::choice() }
         }),
     )
 }
@@ -233,7 +242,7 @@ pub(super) fn wallpaper_next(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Choose the next background from the saved theme.",
-        "Choose the next background in catalog order, wrapping to the first. If a picture is pinned, release it with wallpaper follow first.",
+        "Choose the next background in catalog order, wrapping to the first. If a wallpaper is pinned, release it with wallpaper follow first.",
         json!({ "type": "object", "additionalProperties": false, "properties": {} }),
     )
 }
@@ -242,7 +251,7 @@ pub(super) fn wallpaper_pin(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Pin a personal picture across themes.",
-        "Save a normalized local image without its path. The picture stays through theme changes until wallpaper follow or a named background.",
+        "Save a normalized local image without its path. The picture stays through theme changes until wallpaper follow or a named background. Nothing is added to the person's wallpapers. Use wallpaper add and wallpaper set for that.",
         json!({
             "type":"object", "additionalProperties":false, "required":["path"],
             "properties":{"path":{"type":"string","pattern":"^/","description":"Absolute path to a local image, up to 64 MiB."}}
@@ -254,7 +263,7 @@ pub(super) fn wallpaper_follow(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Follow theme wallpaper.",
-        "Release the pinned picture and return to the applied theme's last wallpaper. If its file cannot be read the picture stays pinned.",
+        "Release the pinned wallpaper and return to the applied theme's last one. If its file cannot be read the pinned one stays.",
         json!({"type":"object","additionalProperties":false,"properties":{}}),
     )
 }

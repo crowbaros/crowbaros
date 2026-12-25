@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Thumbnail, ThumbnailSize};
-use crowbar_theme::procedural::RENDER_VERSION;
 use image::{
     ExtendedColorType, ImageDecoder, ImageEncoder,
     codecs::png::{CompressionType, FilterType, PngDecoder, PngEncoder},
@@ -57,7 +56,6 @@ impl Stamp {
         let (width, height) = size.pixels();
         let digest = Sha256::new()
             .chain_update(FORMAT)
-            .chain_update(RENDER_VERSION.to_le_bytes())
             .chain_update(width.to_le_bytes())
             .chain_update(height.to_le_bytes())
             .chain_update(self.inode.to_le_bytes())

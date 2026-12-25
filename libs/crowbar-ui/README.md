@@ -9,7 +9,7 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 - **Bundled typography & bootstrap** (`fonts/`, `load_fonts`, `quit_on_last_window`, `bootstrap_app`, and `bootstrap_component_app` under `gpui-component`): Each of the [six embedded faces](fonts/README.md) registers independently. Base includes [Manrope and IBM Plex Mono with their OFL notices](../../docs/appearance/collection.md#offline-installation). The library provides `DESIGN.md` type scale constants (`FONT_UI`, `FONT_MONO`, `TEXT_TITLE`, `TEXT_SECTION`, `TEXT_BODY`, `TEXT_LABEL`, `TEXT_SUPPORTING`, `TEXT_TECHNICAL`, `TEXT_SELECTION_LABEL`).
 - **Live theming** (`src/theme.rs`): `UiPalette` (derived from `crowbar-theme` `ActiveTheme`, with `on_danger`, `selection_bg`, and `signal_fg`), `ThemeWatcher`, `load_user_active_theme`, `watch_user_theme`, `watch_user_palette`, `spawn_theme_watcher`, and (under the optional `gpui-component` feature) `sync_component_theme` and `watch_component_theme`. `sync_component_theme` edits `gpui_component::Theme` through `Theme::update`, so the library's tokens, which its `Root` and controls draw with, take our colours.
 - **The component library's text field** (`src/component_input.rs`, under `gpui-component`). `component_input` draws a single-line field with 12 px of padding on each side and the window's background. The input border uses the palette's line color at rest and its focus color while editing. High contrast suppresses the shadow.
-- **Shared text editing** (`src/text_buffer/`, `src/text_input/`): Pure-Rust `TextBuffer` (single-line and multiline UTF-16/grapheme/selection/IME/bounded-edit engine with optional masking and best-effort secret zeroization) and single-line GPUI `TextInput` (`TextInputStyle::Field` and `TextInputStyle::Bare`, configurable submit/cancel key ownership, `bind_text_input_keys`).
+- **Shared text editing** (`src/text_buffer/`, `src/text_input/`): Pure-Rust `TextBuffer` (single-line and multiline UTF-16/grapheme/selection/IME/bounded-edit engine with optional masking and best-effort secret zeroization) and GPUI `TextInput` for one line of text (`TextInputStyle::Field` and `TextInputStyle::Bare`, `with_wrapping` to show a long line on several rows, an ellipsis on a hint that does not fit, configurable submit/cancel key ownership, `bind_text_input_keys`).
 - The [OKLCH color picker](src/color_picker/) shows a lightness × chroma plane and a hue strip. Keep one `ColorPicker` per editor and supply the working RGB value at render time. Use `inline` with a role’s `ContrastTargets` or `expanded` with the active theme’s colors for a study’s starting color. Both check that theme’s surfaces. Pass `None` to `expanded` for a sample that leaves the accent alone. `ColorPick::Preview` updates local examples during a drag. `Commit` on release or a keyboard step can update history and the desktop. Use its `repeated` flag to group a held key into one Undo step. `Cancel` restores the previous value. A host that handles Escape itself calls `cancel_drag`. The picker reuses the plane image until its hue, targets, size or canvas changes and retains hue through gray. Dragging the hue strip limits the plane image to 320 × 144 pixels. Release or Escape restores full detail.
 - **Interaction state** (`src/draft.rs`, `src/focus.rs`): `DraftGuard` (unsaved-changes close-confirmation guard handling async saves) and `FocusPool<K>` (typed focus-handle allocation replacing fixed-size magic-indexed `Vec<FocusHandle>` arrays).
 - **[Interface icons](assets/icons/README.md)** (`src/icons.rs`). Call
@@ -59,6 +59,13 @@ Settings, Theme Studio and the shell's switcher scale the same 16∶9 scene to t
 space without reading any window content. `desktop_scene_over` takes a picture
 the app prepared, such as one that is still fading in. For installed themes, `artwork_title` turns simple filenames
 like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
+
+[`SampleWallpaper`](src/backdrop.rs) draws the
+[fit, dim and tint](../crowbar-theme/README.md#wallpapers) of the desktop in
+a scene of any size, the way the shell draws them on a display.
+`render_wallpaper` makes an image for the GPU. It repeats the pixels of a very
+small picture, whose edges would otherwise mix with whatever lies next to it
+in the texture atlas.
 
 ## Window tree checks
 
@@ -268,7 +275,7 @@ focus separately. A selected button keeps its check or fill when focus
 moves. On a filled button, use `on_accent` for the label and inset
 focus ring. Primary buttons draw their hover and pressed fills from
 `UiPalette.inks`. The same resolved inks supply selection and Editor syntax.
-`TextInput` tints the selected range and draws a solid edge under it.
+While it has the focus, `TextInput` tints the selected range and draws a solid edge under it.
 The display uses focus ink if the author's edge would blend into the tint.
 Use `compact::color_sample` for a color choice. It leaves the
 sample intact and adds an edge if the fill blends into the panel or its

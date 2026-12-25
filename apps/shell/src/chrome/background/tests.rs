@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Background, background_options, open_backgrounds};
+use super::{Background, Drawn, background_options, open_backgrounds};
 use crate::{launcher_client::LauncherClient, lock, tests::test_model};
 use crowbar_theme::{Appearance, builtin::nullkeel};
 use gpui::{
@@ -239,6 +239,7 @@ fn ember(file: &str, revision: &str) -> crate::theme_catalog::Update {
             width: 1,
             height: 1,
             origin: Origin::Bundled,
+            reduced_from: None,
         },
         original: Some(OriginalArtwork {
             family: "ember".into(),
@@ -291,7 +292,7 @@ fn the_wallpaper_layers_wait_for_matching_data_then_paint_once_per_native_size(c
     cx.update(|cx| apply_appearance(&model, unverified, cx));
     cx.run_until_parked();
     let fallback = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
-    assert_eq!(fallback.size(0), pixels(1, 1));
+    assert_eq!(fallback.size(0), pixels(256, 256));
     assert!(model.read_with(cx, |m, _| m.native.image(wide).is_none()));
     cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
     assert!(model.read_with(cx, |m, _| m.native.image(wide).is_none()));
@@ -980,8 +981,14 @@ fn a_replaced_preview_only_stays_on_the_display_that_already_drew_it(cx: &mut Te
     for layer in [first, second] {
         assert_eq!(draw(layer, cx), 0);
     }
-    assert_eq!(first.read_with(cx, |layer, _| layer.shown).unwrap(), Some(old.id));
-    assert_eq!(second.read_with(cx, |layer, _| layer.shown).unwrap(), Some(saved.id));
+    assert_eq!(
+        first.read_with(cx, |layer, _| layer.shown).unwrap(),
+        Some(Drawn::Image(old.id))
+    );
+    assert_eq!(
+        second.read_with(cx, |layer, _| layer.shown).unwrap(),
+        Some(Drawn::Image(saved.id))
+    );
     assert!(!displayed(second, &old, cx));
     assert!(displayed(second, &saved, cx));
 
@@ -1070,7 +1077,10 @@ fn a_replaced_preview_cannot_swap_in_a_late_native_frame(cx: &mut TestAppContext
     cx.run_until_parked();
     let late = model.read_with(cx, |m, _| m.native.image(screen)).unwrap();
     assert_eq!(draw(layer, cx), 0);
-    assert_eq!(layer.read_with(cx, |bg, _| bg.shown).unwrap(), Some(ordinary.id));
+    assert_eq!(
+        layer.read_with(cx, |bg, _| bg.shown).unwrap(),
+        Some(Drawn::Image(ordinary.id))
+    );
     assert!(!displayed(layer, &late, cx));
 }
 
@@ -1094,4 +1104,149 @@ fn reduced_motion_ends_a_fade_and_the_next_choice_can_fade_once_it_is_off(cx: &m
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.update(|cx| apply_appearance(&model, picture(4, Appearance::Light), cx));
     assert_eq!(draw(layer, cx), 1);
+}
+
+#[gpui::test]
+fn a_large_picture_in_the_center_is_as_large_as_the_picture_it_was_made_from(cx: &mut TestAppContext) {
+    use crate::apply_appearance;
+    use crowbar_theme::wallpaper::Fit;
+    let model = connected_model(cx);
+    let screen = pixels(80, 60);
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(80.), px(60.)));
+    cx.simulate_display_geometry_change(DisplayId::new(1), bounds, Some(screen));
+    cx.update(|cx| open_backgrounds(&model, cx));
+    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    cx.simulate_window_resize(layer.into(), bounds.size);
+    for (revision, own, width) in [(1, None, 1.), (2, Some((40, 30)), 40.), (3, Some((160, 120)), 160.)] {
+        let mut choice = picture(revision, Appearance::Dark);
+        choice.saved.catalog.active.wallpaper.adjustments.fit = Fit::Center;
+        choice.saved.wallpaper.as_mut().unwrap().reduced_from = own;
+        choice.image.as_mut().unwrap().info.reduced_from = own;
+        cx.update(|cx| apply_appearance(&model, choice, cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        draw(layer, cx);
+        let mut window = gpui::VisualTestContext::from_window(layer.into(), cx);
+        let placed = window.debug_bounds("Placed picture").unwrap();
+        let screen = window.update(|w, _| w.viewport_size());
+        assert_eq!((placed.size.width / screen.width * 80.).round(), width);
+        assert!((placed.center().x - screen.width / 2.).abs() < px(0.5));
+    }
+}
+
+fn full_quads(layer: WindowHandle<Background>, cx: &mut TestAppContext) -> Vec<gpui::Quad> {
+    use gpui::AppContext;
+    cx.update_window(layer.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let whole = window.viewport_size().scale(window.scale_factor());
+        let mut quads = window.painted_quads();
+        quads.retain(|quad| quad.bounds.size == whole);
+        quads
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+fn a_plain_wallpaper_is_drawn_from_the_theme_and_follows_it_unless_it_is_kept(cx: &mut TestAppContext) {
+    use crate::apply_appearance;
+    use crowbar_theme::{
+        ActiveTheme,
+        wallpaper::{Plain, PlainWallpaper},
+    };
+    let model = connected_model(cx);
+    let plain = |tone, revision, kept| {
+        let mut update = picture(revision, tone);
+        let active = &mut update.saved.catalog.active;
+        *active = ActiveTheme::from_theme(&nullkeel(tone), None);
+        active.wallpaper.plain = Some(PlainWallpaper {
+            kind: Plain::Gradient,
+            kept,
+        });
+        update.saved.wallpaper = None;
+        update.image = None;
+        update
+    };
+    let dark = Plain::Gradient.ground(&nullkeel(Appearance::Dark).colors);
+    let light = Plain::Gradient.ground(&nullkeel(Appearance::Light).colors);
+    cx.update(|cx| {
+        apply_appearance(&model, plain(Appearance::Dark, 1, None), cx);
+        open_backgrounds(&model, cx);
+    });
+    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    cx.simulate_window_resize(layer.into(), size(px(80.), px(60.)));
+    let fills =
+        |cx: &mut TestAppContext| -> Vec<_> { full_quads(layer, cx).iter().map(|quad| quad.background).collect() };
+    assert!(fills(cx).contains(&crowbar_ui::ground_fill(dark)));
+    assert_eq!(layer.read_with(cx, |bg, _| bg.shown).unwrap(), Some(Drawn::Plain(dark)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|cx| apply_appearance(&model, plain(Appearance::Light, 2, None), cx));
+    assert!(
+        model.read_with(cx, |m, _| m.motion.fading.is_some()),
+        "a new theme fades in"
+    );
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let shown = fills(cx);
+    assert!(shown.contains(&crowbar_ui::ground_fill(light)) && !shown.contains(&crowbar_ui::ground_fill(dark)));
+    cx.update(|cx| apply_appearance(&model, plain(Appearance::Dark, 3, Some(light)), cx));
+    cx.run_until_parked();
+    assert!(fills(cx).contains(&crowbar_ui::ground_fill(light)));
+}
+
+#[gpui::test]
+fn a_tint_or_dimming_is_one_layer_over_the_same_picture_and_never_fades_or_loads_again(cx: &mut TestAppContext) {
+    use crate::apply_appearance;
+    use crowbar_theme::wallpaper::Dim;
+    let model = connected_model(cx);
+    let first = picture(1, Appearance::Dark);
+    let shown = first.image.as_ref().unwrap().image.clone();
+    cx.update(|cx| {
+        apply_appearance(&model, first.clone(), cx);
+        open_backgrounds(&model, cx);
+    });
+    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    cx.simulate_window_resize(layer.into(), size(px(80.), px(60.)));
+    let before = full_quads(layer, cx).len();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let mut dimmed = first;
+    dimmed.saved.revision = 2;
+    let adjustments = &mut dimmed.saved.catalog.active.wallpaper.adjustments;
+    adjustments.dim = Dim::new(35).unwrap();
+    adjustments.tint = true;
+    let veil = dimmed.saved.catalog.active.veil().unwrap();
+    cx.update(|cx| apply_appearance(&model, dimmed, cx));
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+    let quads = full_quads(layer, cx);
+    assert_eq!(quads.len(), before + 1);
+    let fill = quads.last().unwrap().background.as_solid().unwrap();
+    assert!((fill.a - veil.opacity).abs() < 0.005);
+    assert!(displayed(layer, &shown, cx));
+}
+
+#[gpui::test]
+fn a_whole_picture_stands_on_the_canvas_and_native_artwork_only_fills(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, wallpaper::native::Native};
+    use crowbar_theme::wallpaper::Fit;
+    let model = connected_model(cx);
+    model.update(cx, |m, _| m.native = Native::default());
+    let screen = pixels(64, 36);
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(64.), px(36.)));
+    cx.simulate_display_geometry_change(DisplayId::new(1), bounds, Some(screen));
+    cx.update(|cx| open_backgrounds(&model, cx));
+    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    cx.simulate_window_resize(layer.into(), bounds.size);
+    let mut choice = ember("lava-glass.webp", &"a1".repeat(16));
+    for (revision, fit) in [(2, Fit::Fit), (3, Fit::Center), (4, Fit::Fill)] {
+        choice.saved.revision = revision;
+        choice.saved.catalog.active.wallpaper.adjustments.fit = fit;
+        let canvas = choice.saved.catalog.active.colors.canvas;
+        cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
+        cx.run_until_parked();
+        let native = model.read_with(cx, |m, _| m.native.image(screen).is_some());
+        assert_eq!(native, fit == Fit::Fill, "{fit:?}");
+        let ground = |quad: &gpui::Quad| quad.background.as_solid() == Some(gpui::rgb(canvas).into());
+        let grounds = full_quads(layer, cx).iter().filter(|quad| ground(quad)).count();
+        assert_eq!(grounds, 2, "{fit:?}");
+    }
 }

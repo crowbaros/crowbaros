@@ -94,7 +94,11 @@ impl Live {
 
 pub(crate) enum Operation {
     Favorite(String, bool),
-    Follow { id: String, revision: u64, picture: String },
+    Follow {
+        id: String,
+        revision: u64,
+        picture: Option<String>,
+    },
     ThemeStudio(Option<String>),
     Keep(Arc<ConnectedTrial>),
 }
@@ -104,7 +108,9 @@ impl Operation {
         match self {
             Self::Favorite(id, favorite) => client.favorite_theme(id, *favorite)?,
             Self::Follow { id, revision, picture } => {
-                return client.follow_theme_wallpaper(id, *revision, picture).map(Some);
+                return client
+                    .follow_theme_wallpaper(id, *revision, picture.as_deref())
+                    .map(Some);
             }
             Self::ThemeStudio(id) => client.launch_theme_studio(id.as_deref(), compositor)?,
             Self::Keep(owner) => return client.keep_preview(owner).map(Some),

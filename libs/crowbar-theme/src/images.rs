@@ -9,6 +9,9 @@ use std::{io::Cursor, path::Path};
 /// Maximum number of bytes in a source image before decoding.
 pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 
+/// Longest filename a picture is kept under, in bytes. It leaves room for what the Trash adds.
+pub const MAX_NAME: usize = 240;
+
 /// PNG, JPEG, WebP, GIF (first frame), BMP, and TIFF, with EXIF orientation.
 /// Reject special files and bound compressed bytes, dimensions, and decoded memory.
 pub fn load(path: &Path) -> Result<RgbaImage, String> {
@@ -35,12 +38,23 @@ pub fn picture_name(path: &Path, bytes: &[u8]) -> Result<String, String> {
     let format = image::guess_format(bytes).map_err(|_| "Choose a PNG, JPEG, WebP, GIF, BMP or TIFF image.")?;
     let extension = format.extensions_str().first().ok_or("Unsupported image format.")?;
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("picture");
-    let name = format!("{stem}.{extension}");
+    let name = fitted_name(stem, &format!(".{extension}"));
     if crate::validate_filename(&name).is_ok() && !name.chars().any(char::is_control) {
         Ok(name)
     } else {
         Ok(format!("picture.{extension}"))
     }
+}
+
+/// Join a name and its ending, with the name cut where the whole would be longer than
+/// [`MAX_NAME`].
+pub fn fitted_name(stem: &str, ending: &str) -> String {
+    let room = MAX_NAME.saturating_sub(ending.len());
+    if stem.len() <= room {
+        return format!("{stem}{ending}");
+    }
+    let cut = stem[..stem.floor_char_boundary(room)].trim_end_matches(['.', ' ']);
+    format!("{cut}{ending}")
 }
 
 /// Verify a wallpaper that the shell will load from its own assets.
@@ -49,6 +63,21 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
         return Err("Image exceeds 64 MiB.".into());
     }
     decode(bytes).map(drop)
+}
+
+/// The width and height of a source image as it is shown, or of the picture that stored pixels
+/// were made from. No pixels are decoded.
+pub fn size(bytes: &[u8]) -> Result<(u32, u32), String> {
+    if let Ok((info, _)) = wallpaper::decode(bytes) {
+        return Ok(info.own_size());
+    }
+    let (decoder, orientation) = open(bytes)?;
+    let (width, height) = decoder.dimensions();
+    Ok(if is_turned(orientation) {
+        (height, width)
+    } else {
+        (width, height)
+    })
 }
 
 /// Decode one local wallpaper thumbnail with the same input limits and orientation as the desktop.
@@ -107,10 +136,7 @@ pub fn cover<G>(bytes: &[u8], width: u32, height: u32, admit: impl FnOnce(u64) -
         return Ok(imageops::thumbnail(&stored, width, height));
     }
     let (decoder, orientation) = open(bytes)?;
-    let turned = matches!(
-        orientation,
-        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH
-    );
+    let turned = is_turned(orientation);
     let _admitted = admit(decoder.total_bytes());
     let turn = |(across, down)| if turned { (down, across) } else { (across, down) };
     let (across, down) = turn(covering(turn(decoder.dimensions()), (width, height)));
@@ -142,6 +168,13 @@ pub(super) fn decode(bytes: impl AsRef<[u8]>) -> Result<DynamicImage, String> {
     let mut decoded = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     decoded.apply_orientation(orientation);
     Ok(decoded)
+}
+
+fn is_turned(orientation: Orientation) -> bool {
+    matches!(
+        orientation,
+        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH
+    )
 }
 
 fn open(bytes: &[u8]) -> Result<(impl ImageDecoder, Orientation), String> {
@@ -186,6 +219,28 @@ mod tests {
         }
     }
 
+    proptest! {
+        #[test]
+        fn a_name_of_any_length_is_kept_in_a_filename_that_the_trash_can_take(
+            stem in "[a-zA-Z0-9 é漢🦀_-][a-zA-Z0-9 é漢🦀._-]{0,300}",
+            number in 2_u32..=9999,
+        ) {
+            let ending = format!("-{number}.jpeg");
+            let name = fitted_name(&stem, &ending);
+            prop_assert!(name.len() <= MAX_NAME);
+            let kept = name.strip_suffix(&ending).unwrap();
+            prop_assert!(stem.starts_with(kept));
+            prop_assert_eq!(kept == stem, stem.len() + ending.len() <= MAX_NAME);
+            prop_assert!(kept == stem || !kept.ends_with(['.', ' ']));
+            let png = [&b"\x89PNG\r\n\x1a\n"[..], &[0; 8]].concat();
+            let picked = picture_name(Path::new(&format!("{stem}.jpg")), &png).unwrap();
+            prop_assert!(crate::validate_filename(&picked).is_ok() && picked.len() <= MAX_NAME);
+            if !stem.contains("..") && !stem.ends_with('.') {
+                prop_assert!(stem.starts_with(picked.strip_suffix(".png").unwrap()), "{}", picked);
+            }
+        }
+    }
+
     #[test]
     fn a_turned_photo_is_covered_upright_and_admitted_before_it_is_decoded() {
         use image::{ImageEncoder, codecs::jpeg::JpegEncoder};
@@ -204,6 +259,7 @@ mod tests {
         let mut admitted = 0;
         let small = cover(&bytes, 384, 216, |size| admitted = size).unwrap();
         assert_eq!(small.dimensions(), (384, 576));
+        assert_eq!(size(&bytes).unwrap(), (600, 900));
         assert_eq!(admitted, 900 * 600 * 3);
         assert!(small.get_pixel(190, 20).0[0] > 230 && small.get_pixel(190, 550).0[0] < 30);
     }

@@ -100,6 +100,7 @@ impl SettingsApp {
 #[serde(rename_all = "kebab-case")]
 pub enum StudioSettingsPage {
     Appearance,
+    Wallpapers,
     Displays,
     Windows,
     Network,
@@ -115,8 +116,9 @@ pub enum StudioSettingsPage {
 
 impl StudioSettingsPage {
     /// All Studio Settings pages in sidebar order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Appearance,
+        Self::Wallpapers,
         Self::Displays,
         Self::Windows,
         Self::Network,
@@ -144,17 +146,18 @@ impl StudioSettingsPage {
     pub const fn entry(self) -> &'static SettingsPageEntry {
         match self {
             Self::Appearance => &STUDIO_SETTINGS_PAGES[0],
-            Self::Displays => &STUDIO_SETTINGS_PAGES[1],
-            Self::Windows => &STUDIO_SETTINGS_PAGES[2],
-            Self::Network => &STUDIO_SETTINGS_PAGES[3],
-            Self::Sound => &STUDIO_SETTINGS_PAGES[4],
-            Self::Bluetooth => &STUDIO_SETTINGS_PAGES[5],
-            Self::Input => &STUDIO_SETTINGS_PAGES[6],
-            Self::Power => &STUDIO_SETTINGS_PAGES[7],
-            Self::DateTime => &STUDIO_SETTINGS_PAGES[8],
-            Self::DefaultApps => &STUDIO_SETTINGS_PAGES[9],
-            Self::About => &STUDIO_SETTINGS_PAGES[10],
-            Self::Storage => &STUDIO_SETTINGS_PAGES[11],
+            Self::Wallpapers => &STUDIO_SETTINGS_PAGES[1],
+            Self::Displays => &STUDIO_SETTINGS_PAGES[2],
+            Self::Windows => &STUDIO_SETTINGS_PAGES[3],
+            Self::Network => &STUDIO_SETTINGS_PAGES[4],
+            Self::Sound => &STUDIO_SETTINGS_PAGES[5],
+            Self::Bluetooth => &STUDIO_SETTINGS_PAGES[6],
+            Self::Input => &STUDIO_SETTINGS_PAGES[7],
+            Self::Power => &STUDIO_SETTINGS_PAGES[8],
+            Self::DateTime => &STUDIO_SETTINGS_PAGES[9],
+            Self::DefaultApps => &STUDIO_SETTINGS_PAGES[10],
+            Self::About => &STUDIO_SETTINGS_PAGES[11],
+            Self::Storage => &STUDIO_SETTINGS_PAGES[12],
         }
     }
 }
@@ -263,8 +266,8 @@ impl SettingsPageEntry {
     }
 }
 
-/// All 12 Studio Settings pages in sidebar order.
-pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 12] = [
+/// All 13 Studio Settings pages in sidebar order.
+pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 13] = [
     SettingsPageEntry {
         app: SettingsApp::StudioSettings,
         slug: "appearance",
@@ -272,11 +275,9 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 12] = [
         breadcrumb: "Studio Settings › Appearance",
         uri: "crowbar-studio-settings://appearance",
         icon: "palette",
-        summary: "Theme, wallpaper, font, icons",
+        summary: "Theme, style, font, icons",
         keywords: &[
             "theme",
-            "wallpaper",
-            "background",
             "font",
             "style",
             "dark mode",
@@ -287,6 +288,26 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 12] = [
             "typography",
             "contrast",
             "motion",
+        ],
+    },
+    SettingsPageEntry {
+        app: SettingsApp::StudioSettings,
+        slug: "wallpapers",
+        title: "Wallpapers",
+        breadcrumb: "Studio Settings › Wallpapers",
+        uri: "crowbar-studio-settings://wallpapers",
+        icon: "image",
+        summary: "Browse, generate, fit, dim",
+        keywords: &[
+            "wallpaper",
+            "background",
+            "desktop picture",
+            "photo",
+            "solid color",
+            "gradient",
+            "generate wallpaper",
+            "dim",
+            "tint",
         ],
     },
     SettingsPageEntry {
@@ -616,7 +637,7 @@ pub const TIME_ZONE_PICKER: SettingsPageEntry = SettingsPageEntry {
 };
 
 /// Every Settings page entry across both Studio Settings and Lever Settings.
-pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 18] = [
+pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 19] = [
     STUDIO_SETTINGS_PAGES[0],
     STUDIO_SETTINGS_PAGES[1],
     STUDIO_SETTINGS_PAGES[2],
@@ -629,6 +650,7 @@ pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 18] = [
     STUDIO_SETTINGS_PAGES[9],
     STUDIO_SETTINGS_PAGES[10],
     STUDIO_SETTINGS_PAGES[11],
+    STUDIO_SETTINGS_PAGES[12],
     LEVER_SETTINGS_PAGES[0],
     LEVER_SETTINGS_PAGES[1],
     LEVER_SETTINGS_PAGES[2],
@@ -656,6 +678,7 @@ fn parse_studio_slug(raw: &str) -> Option<StudioSettingsPage> {
     }
     match raw.to_ascii_lowercase().as_str() {
         "appearance" => Some(StudioSettingsPage::Appearance),
+        "wallpapers" | "wallpaper" => Some(StudioSettingsPage::Wallpapers),
         "displays" | "display" => Some(StudioSettingsPage::Displays),
         "windows" | "window" => Some(StudioSettingsPage::Windows),
         "network" => Some(StudioSettingsPage::Network),

@@ -23,6 +23,7 @@ mod text_size;
 mod theme_keys;
 mod themes;
 mod typography;
+mod wallpapers;
 mod windows;
 
 pub(crate) fn add_harbor(paths: &crowbar_actions::appearance::AppearancePaths) -> crowbar_theme::Theme {
@@ -451,13 +452,15 @@ pub(crate) mod tests {
     }
 
     pub(super) fn notify(cx: &mut VisualTestContext, view: &gpui::Entity<Settings>) {
-        cx.update(|_, cx| view.update(cx, |settings, cx| settings.pages.appearance.read_store(cx)));
+        cx.update(|_, cx| {
+            view.update(cx, |settings, cx| settings.pages.wallpapers.appearance.read_store(cx));
+        });
         cx.run_until_parked();
     }
 
     pub(super) fn palette(cx: &VisualTestContext, view: &Entity<Settings>) -> UiPalette {
         cx.read(|cx| {
-            let page = &view.read(cx).pages.appearance;
+            let page = &view.read(cx).pages.wallpapers.appearance;
             page.palette(&crowbar_ui::FontBook::current(cx))
         })
     }
@@ -647,7 +650,7 @@ pub(crate) mod tests {
         let held = store.lock_appearance().unwrap();
         search_theme(cx, "harbor");
         drop(held);
-        let message = cx.read(|cx| view.read(cx).pages.appearance.state.error.clone().unwrap());
+        let message = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.state.error.clone().unwrap());
         assert!(message.starts_with("Harbor was not applied. "), "{message}");
         assert!(store.saved_appearance().unwrap().is_none());
         assert!(
@@ -656,9 +659,9 @@ pub(crate) mod tests {
                 .is_some()
         );
         keypress(cx, "enter");
-        assert!(cx.read(|cx| view.read(cx).pages.appearance.state.error.is_none()));
+        assert!(cx.read(|cx| view.read(cx).pages.wallpapers.appearance.state.error.is_none()));
         step(AppearanceStep::Theme);
-        click_control(cx, Role::RadioButton, "Wallpaper: harbor-west.png");
+        click_control(cx, Role::RadioButton, "Wallpaper: Harbor West");
 
         cx.simulate_keystrokes("ctrl-shift-i");
         super::styles::choose(cx, "Style", "Sharp");
@@ -690,7 +693,7 @@ pub(crate) mod tests {
                 super::compact::focused(cx, Role::Switch, MOTION);
                 keypress(cx, "space");
             }
-            assert!(cx.read(|cx| view.read(cx).pages.appearance.state.error.is_none()));
+            assert!(cx.read(|cx| view.read(cx).pages.wallpapers.appearance.state.error.is_none()));
             let current = store.saved_appearance().unwrap().unwrap();
             assert!(current.shows_edition(&harbor));
             assert_eq!(

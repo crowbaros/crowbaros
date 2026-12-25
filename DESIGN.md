@@ -336,13 +336,13 @@ In the launcher, **Applications →** ends **Recent** and opens the grid.
 
 The native surface authors no shadows, blur, translucent layers or entrance animation. Canvas/surface contrast and quiet one-pixel dividers establish depth. Two-pixel control borders communicate interactive state. Native window framing belongs to the compositor; the rounded, shadowed windows in the brand studies do not establish an app-authored frame here.
 
-Enabled buttons, chips and choice cards underline their labels on hover and keep their fills, borders and text opaque. Setting rows switch to the surface color. Disabled buttons use 50% opacity. The Settings page itself does not animate. A settled wallpaper change in the shell uses a 240 ms fade when motion is enabled. Text and surfaces take the new palette together. Fulcrum has no window animations. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
+Enabled buttons, chips and choice cards underline their labels on hover and keep their fills, borders and text opaque. Setting rows switch to the surface color. Disabled buttons use 50% opacity. The Settings page itself does not animate, except that a [wallpaper's picture](#wallpapers-page) fades in once. A settled wallpaper change in the shell uses a 240 ms fade when motion is enabled. Text and surfaces take the new palette together. Fulcrum has no window animations. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
 
 ## Shapes
 
 Use gently rounded controls. Theme and wallpaper cards have a 10px radius and an inset preview. Switches use a 34 × 20px track, a circular 16px thumb and a 2px inset. Keep the whole row interactive.
 
-**The State Separation Rule.** Distinguish keyboard focus from selection. In the Quick Theme Switcher and Appearance, an outer focus ring sits clear of the selection border. Use the legible accent or fall back to focus ink. Elsewhere, use a dashed outline for keyboard focus and on-accent contrast for a primary button. Mark a selected tile with a check. Keep its solid outline as focus moves elsewhere. Give the switch row a focus outline independent of its On/Off state.
+**The State Separation Rule.** Distinguish keyboard focus from selection. In the Quick Theme Switcher, on Appearance and on the cards of Wallpapers, an outer focus ring sits clear of the selection border. Use the legible accent or fall back to focus ink. Elsewhere, use a dashed outline for keyboard focus and on-accent contrast for a primary button. Mark a selected tile with a check. Keep its solid outline as focus moves elsewhere. Give the switch row a focus outline independent of its On/Off state.
 
 ## Components
 
@@ -488,9 +488,25 @@ Keep the strip wherever it fits under the bar at the current text size. On a nar
 
 The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 224 to 480px wide where the wallpapers fit beside it, and down to a thumbnail next to the name in a narrow window. Put the name, tone and wallpaper title beside the sample, with **Customize** as the one filled action, level with the end of the sample. Give a long name two lines and show the rest on hover. It opens Theme Studio on that theme. Keep the theme's wallpapers in one row as pictures without captions. Size the sample and the pictures so the row ends at the page's edge and level with the sample. **Show all** at the end of the heading opens the ones that do not fit, below the row. Name each one on hover and for assistive technology. Put **All**, **Dark** and **Light** at the start of the row above the gallery and search at its end. An empty result keeps search in place and offers to widen the filter. Keep **Clear search** inside the field.
 
-Show artwork behind the sample windows and five palette dots. Keep the name below the scene in a large tile and beside it in a compact one, with the check at its end. In Settings the favorite star stands there too, so every name starts on one line. Widen the tile with the text size so that themes told apart by their last word, such as High Contrast Dark and Light, keep their whole names, and shorten a longer name in the middle. Label the wallpaper with its title or personal filename. Draw the sample on the theme's own colors at once and let the artwork fade in over 160 ms, or appear at once under reduced motion. When the artwork is unavailable, keep the palette sample. Duplicate design names include the source and catalog ID in the accessible label and heading.
+Show artwork behind the sample windows and five palette dots. Keep the name below the scene in a large tile and beside it in a compact one, with the check at its end. In Settings a card shows the desktop as the theme would leave it: with the kept wallpaper while one is kept, and dimmed and tinted as the desktop is. The favorite star stands at the end of the name there too, so every name starts on one line. Widen the tile with the text size so that themes told apart by their last word, such as High Contrast Dark and Light, keep their whole names, and shorten a longer name in the middle. Label the wallpaper with its title, the same one on every page. Draw the sample on the theme's own colors at once and let the artwork fade in over 160 ms, or appear at once under reduced motion. When the artwork is unavailable, keep the palette sample. Duplicate design names include the source and catalog ID in the accessible label and heading.
 
 Tab stops once in each group. The arrow keys, Home, End, Page Up and Page Down move the focus without changing the choice, and Enter or Space makes it. A choice in Settings applies at once: mark the tile before the write returns, and if it is refused go back and say why. Paging, scrolling and filtering leave the selection alone.
+
+### Wallpapers page
+
+The [Wallpapers page](apps/studio-settings/README.md#wallpapers) and Appearance are two views of one desktop, so they share their parts: the row that stays in view with **Undo** at its end, the desktop sample, the card grid, the chips that narrow a gallery, the search field, the check at the end of a card's name and the words of a refusal. A choice, an Undo or a refusal on one page shows on the other. The row begins with the page's name, where Appearance has its tabs. The wallpaper on the desktop, the prompt and the gallery follow each other and scroll together.
+
+Show the desktop sample at a quarter of the width, from 224 to 344px, with the wallpaper's name in 23px bold type beside it. Set Fit and Dim in one column and Tint and Keep in a second one that starts on the same lines. Keep **Create theme from wallpaper** as a quiet button at the end of the name's row, disabled, not removed, when there is no picture. **Generate** is the only filled button on the page.
+
+In windows with 1600px or more for the content, put the prompt beside the controls, as tall as they are and 960px wide at most, so that the gallery starts higher. With less than 748px, keep a row of the gallery on the first screen: fold Fit, Dim, Tint and Keep behind a quiet **Adjust**, and show the prompt's options only once the prompt is in use.
+
+The prompt grows to three rows before it scrolls. Time and **Cancel** take the place of **Generate** while a picture is made, so nothing below moves. Say what went wrong on its own line below the prompt, with an icon. A finished picture comes forward by itself only if the person is still at the prompt. Otherwise the footer offers **Show it**. The footer is there only while it has something to say.
+
+A card is a 16∶9 picture with its name and its theme and, on the person's own images, a remove button while the card has the pointer or the focus. Show a name that is cut, or more than two themes, in full in a tooltip. Until a picture arrives, show the gradient of its theme's own colors at its final size, so that nothing moves.
+
+Use a segmented control for a choice between two to four short words that replace each other, such as Fit. Put the segments on one surface with 2px of padding and lift the chosen one. With a high-contrast theme, also give it a two-pixel border. The arrow keys move the choice. Tab passes the group in one step.
+
+A choice, a slider and a switch on this page act at once. A slider shows every step on the sample and saves the one it rests on. Name what a request sends and who receives it beside the button that sends it, before the person presses it.
 
 ### Theme Studio
 
@@ -498,7 +514,9 @@ Put the library, the editor and the live preview side by side from about 880px. 
 
 Show a theme in the library as one line: a strip of its canvas, elevated surface, text and accent, its name, and at most a dot for unsaved work, a pencil for an edited original and a check for the desktop. Keep the words for these in the tooltip and the accessible value.
 
-Open a color's picker below its row and keep the row and the preview in view. Lay a contrast notice over the lower edge of the preview, so that the preview holds still while a person drags. Say nothing about contrast while every pair passes. Draw the preview with the shared buttons, switches and icons, the person's fonts and style and the theme's own colors, even when the desktop would repair them, and say so in the notice. Let each scene fill the space it has: the desktop and the controls over the wallpaper, and code and terminal in windows that end on a whole line.
+Open a color's picker below its row and keep the row and the preview in view. Lay a contrast notice over the lower edge of the preview, so that the preview holds still while a person drags. Say nothing about contrast while every pair passes. Draw the preview with the shared buttons, switches and icons, the person's fonts and style and the theme's own colors, even when the desktop would repair them, and say so in the notice. Let each scene fill the space it has: the desktop and the controls over the wallpaper, and code and terminal in windows that end on a whole line. Fit, dim and tint the wallpaper as the desktop does.
+
+Mark the wallpaper that **Apply** would put on the desktop. When the desktop keeps one from elsewhere, such as its gradient, mark none, show that one in the preview, and name it in one quiet line below the strip.
 
 Fill an accent dot with the accent it gives in the chosen tone and mood, and leave out a dot that would look like another. Show the theme's name as text that ends in an ellipsis and turns into a field when a person chooses it.
 

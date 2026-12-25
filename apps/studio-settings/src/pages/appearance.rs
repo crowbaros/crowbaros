@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! Appearance page: applies each choice at once, and hosts the Themes and Style & Text tabs.
+//! Appearance page: applies each choice at once, and hosts the Themes and Style & Text tabs. The
+//! Wallpapers page works on the same desktop, with this page's queue of changes, pictures and Undo.
 
+pub(super) mod grid;
+pub(super) mod pictures;
 mod problem;
 mod recovery;
-mod state;
+mod sample;
+pub(super) mod state;
 mod style;
-mod tabs;
+pub(super) mod tabs;
 mod themes;
-mod tools;
-mod wallpaper;
+pub(super) mod tools;
 
 pub(crate) use style::Section;
 #[cfg(test)]
@@ -18,59 +21,42 @@ pub(crate) use tools::short_window;
 
 use crate::{
     Settings,
-    pages::{AppStarter, PageId, SettingsPage},
+    pages::{AppStarter, SettingsPage, common::tab_focus},
     theme::Palette,
 };
 use crowbar_actions::{
-    ActionError,
+    ActionError, ErrorKind,
     appearance::{self, AppearancePaths, AppearancePreferences},
     fulcrum::FulcrumBridge,
 };
+use crowbar_theme::wallpaper::Status;
 use gpui::{Context, Div, FocusHandle, ScrollHandle, Window, div, prelude::*, px};
-use state::{AppearanceState, Desktop, Entry, Loaded, PictureFile, Step, Written};
+use state::{AppearanceState, Desktop, Entry, Listed, Loaded, PictureFile, Step, Written};
 use std::sync::Arc;
 use tools::Tools;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WallpaperSection {
-    All,
-    Generate,
-}
-
-impl WallpaperSection {
-    fn page() -> Option<PageId> {
-        PageId::from_arg("wallpapers")
-    }
-
-    fn slug(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Generate => "generate",
-        }
-    }
-}
-
-fn open_wallpapers(this: &mut Settings, section: WallpaperSection, window: &mut Window, cx: &mut Context<Settings>) {
-    if let Some(page) = WallpaperSection::page() {
-        log::info!("STUDIO event=open-wallpapers section={}", section.slug());
-        this.select_page(page, window, cx);
-    }
-}
-
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
-    paths: AppearancePaths,
+    pub(super) paths: AppearancePaths,
+    pub(super) pictures: pictures::Pictures,
+    lists_wallpapers: bool,
     reading: bool,
     stale: bool,
+    undo: FocusHandle,
     tabs: tabs::Tabs,
     themes: themes::Themes,
     style: style::Controls,
-    wallpaper: wallpaper::Controls,
     recovery: recovery::Controls,
     pub(crate) scroll: ScrollHandle,
 }
 
-fn load(paths: &AppearancePaths) -> Loaded {
+fn moved(paths: &AppearancePaths, shown: Status) -> Option<ActionError> {
+    let error = appearance::load_wallpaper_for_edit(paths, shown).err()?;
+    (error.kind == ErrorKind::Conflict)
+        .then(|| ActionError::conflict("The desktop changed a moment ago, so choose it again."))
+}
+
+pub(super) fn load(paths: &AppearancePaths, lists_wallpapers: bool) -> Loaded {
     let store = paths.theme_store();
     let entry = |listed: crowbar_theme::store::LibraryTheme| {
         let file = |name: &String| store.resolve_background_path(&listed.theme, Some(name));
@@ -90,6 +76,13 @@ fn load(paths: &AppearancePaths) -> Loaded {
             .map_err(|error| problem::explained(paths, error)),
         library: store.library().into_iter().map(entry).collect(),
         favorites: store.favorites().unwrap_or_default(),
+        wallpapers: lists_wallpapers.then(|| {
+            let listed = |file: appearance::WallpaperFile| Listed {
+                picture: PictureFile::read(file.file.clone()),
+                file,
+            };
+            appearance::wallpapers(paths).into_iter().map(listed).collect()
+        }),
     }
 }
 
@@ -97,7 +90,7 @@ fn save(paths: &AppearancePaths, step: &Step) -> Result<Written, ActionError> {
     let saved = match step {
         Step::Apply(change, shown) => appearance::apply(paths, change).map_err(|error| {
             let depends = change.expected_revision.is_some();
-            wallpaper::moved(paths, *shown).filter(|_| depends).unwrap_or(error)
+            moved(paths, *shown).filter(|_| depends).unwrap_or(error)
         }),
         Step::Undo(revision) => appearance::undo(paths, Some(*revision)),
         Step::Reset => appearance::reset(paths),
@@ -109,7 +102,7 @@ fn save(paths: &AppearancePaths, step: &Step) -> Result<Written, ActionError> {
 }
 
 fn edit(this: &mut Settings, cx: &mut Context<Settings>, change: impl FnOnce(&mut AppearancePreferences)) {
-    let page = &mut this.pages.appearance;
+    let page = &mut this.pages.wallpapers.appearance;
     if !page.state.editable() {
         return;
     }
@@ -129,16 +122,23 @@ impl AppearancePage {
     ) -> Self {
         Self {
             state: AppearanceState::new(),
-            themes: themes::Themes::new(start_app, draw_pictures.then_some(&paths), window, cx),
+            themes: themes::Themes::new(start_app, window, cx),
+            pictures: pictures::Pictures::new(draw_pictures.then_some(&paths), cx),
+            lists_wallpapers: false,
+            undo: tab_focus(cx),
             paths,
             reading: false,
             stale: false,
             tabs: tabs::Tabs::new(cx),
             style: style::Controls::new(bridge, cx),
-            wallpaper: wallpaper::Controls::new(cx),
             recovery: recovery::Controls::new(cx),
             scroll: ScrollHandle::new(),
         }
+    }
+
+    pub(super) fn list_wallpapers(&mut self, cx: &mut Context<Settings>) {
+        self.lists_wallpapers = true;
+        self.read_store(cx);
     }
 
     pub(crate) fn read_store(&mut self, cx: &mut Context<Settings>) {
@@ -152,12 +152,14 @@ impl AppearancePage {
         }
         self.reading = true;
         self.stale = false;
-        let paths = self.paths.clone();
-        let task = cx.background_executor().spawn(async move { load(&paths) });
+        let (paths, lists_wallpapers) = (self.paths.clone(), self.lists_wallpapers);
+        let task = cx
+            .background_executor()
+            .spawn(async move { load(&paths, lists_wallpapers) });
         cx.spawn(async move |this, cx| {
             let loaded = task.await;
             let _ = this.update(cx, |this, cx| {
-                let page = &mut this.pages.appearance;
+                let page = &mut this.pages.wallpapers.appearance;
                 page.reading = false;
                 if page.state.sending() {
                     page.stale = true;
@@ -168,20 +170,18 @@ impl AppearancePage {
                         page.state.log("opened");
                     }
                     page.find_themes(cx);
+                    this.pages.wallpapers.library_read(cx);
                 }
-                page.go_on(cx);
+                this.pages.wallpapers.go_on(cx);
             });
         })
         .detach();
     }
 
-    fn go_on(&mut self, cx: &mut Context<Settings>) {
+    pub(super) fn go_on(&mut self, cx: &mut Context<Settings>) {
         self.follow_preferences(cx);
         self.send(cx);
         self.catch_up(cx);
-        if self.state.closes() {
-            cx.quit();
-        }
     }
 
     fn follow_preferences(&mut self, cx: &mut Context<Settings>) {
@@ -203,17 +203,14 @@ impl AppearancePage {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                let page = &mut this.pages.appearance;
-                if let (Ok(written), Some(picked)) = (&result, page.state.picture_sent()) {
-                    page.themes.keep_picture(picked, written.picture());
-                }
+                let page = &mut this.pages.wallpapers.appearance;
                 let refused = result.is_err();
                 page.stale |= refused;
                 page.state.finish(result);
                 if !refused {
                     page.state.log(event);
                 }
-                page.go_on(cx);
+                this.pages.wallpapers.go_on(cx);
             });
         })
         .detach();
@@ -224,10 +221,6 @@ impl AppearancePage {
             self.write(step, cx);
             cx.notify();
         }
-    }
-
-    pub(crate) fn close_after_saving(&mut self) -> bool {
-        self.state.close_once_saved()
     }
 
     fn show_tab(&mut self, tab: Tab, cx: &mut Context<Settings>) -> bool {
@@ -257,19 +250,21 @@ impl AppearancePage {
         self.tabs.focus()
     }
 
-    pub(crate) fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        if let Some(problem) = self.state.unreadable() {
-            window.focus(self.recovery.first(problem), cx);
-        } else {
-            let kept = match self.tabs.current {
-                Tab::Themes => self.keep_focus_in_header(window, cx),
-                Tab::Style => self.style.keep_focus(window, cx),
-            };
-            if !kept {
-                window.focus(self.tabs.focus(), cx);
-            }
-        }
-        window.defer(cx, |window, _| window.refresh());
+    pub(super) fn undo_focus(&self) -> &FocusHandle {
+        &self.undo
+    }
+
+    pub(super) fn top_bar(&self, start: impl IntoElement, tools: &Tools<'_, '_>) -> Div {
+        tabs::bar(&self.state, &self.undo, start, tools)
+    }
+
+    pub(super) fn recovery(&self, tools: &Tools<'_, '_>) -> Option<Div> {
+        let problem = self.state.unreadable()?;
+        Some(self.recovery.render(problem, &self.state, tools))
+    }
+
+    pub(super) fn recovery_focus(&self) -> Option<&FocusHandle> {
+        Some(self.recovery.first(self.state.unreadable()?))
     }
 
     pub(crate) fn palette(&self, book: &crowbar_ui::FontBook) -> Palette {
@@ -297,6 +292,19 @@ impl SettingsPage for AppearancePage {
             Tab::Themes => self.dismiss_search(window, cx),
             Tab::Style => self.style.step_back(window, cx),
         }
+    }
+
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        let recovery = self.recovery_focus().cloned();
+        let kept = recovery.is_none()
+            && match self.tabs.current {
+                Tab::Themes => self.keep_focus_in_header(window, cx),
+                Tab::Style => self.style.keep_focus(window, cx),
+            };
+        if !kept {
+            window.focus(recovery.as_ref().unwrap_or(self.tabs.focus()), cx);
+        }
+        window.defer(cx, |window, _| window.refresh());
     }
 
     fn prepare_render(&mut self, palette: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
@@ -345,25 +353,24 @@ impl SettingsPage for AppearancePage {
 
     fn top_row(&self, palette: Palette, window: &Window, cx: &Context<Settings>) -> Option<Div> {
         let tools = Tools { palette, window, cx };
-        tabs::stays_in_view(window).then(|| self.tabs.row(&self.state, &tools))
+        tabs::stays_in_view(window).then(|| self.top_bar(self.tabs.list(&tools), &tools))
     }
 
     fn render(&self, palette: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let tools = Tools { palette, window, cx };
-        let body = match (self.state.unreadable(), self.tabs.current) {
-            (Some(problem), _) => self.recovery.render(problem, &self.state, &tools),
-            (None, Tab::Themes) => self.themes(&tools),
-            (None, Tab::Style) => {
-                let picture = self.desktop_picture();
-                self.style.page(&self.state, picture, &self.scroll, &tools)
+        let body = self.recovery(&tools).unwrap_or_else(|| match self.tabs.current {
+            Tab::Themes => self.themes(&tools),
+            Tab::Style => {
+                let wallpaper = self.sample_wallpaper(style::PICTURE_WIDTH, window, cx);
+                self.style.page(&self.state, wallpaper, &self.scroll, &tools)
             }
-        };
+        });
         div()
             .flex()
             .flex_col()
             .gap(px(tabs::BELOW))
             .when(!tabs::stays_in_view(window), |d| {
-                d.child(self.tabs.row(&self.state, &tools))
+                d.child(self.top_bar(self.tabs.list(&tools), &tools))
             })
             .child(body)
     }

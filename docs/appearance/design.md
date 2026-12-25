@@ -46,9 +46,12 @@ wallpaper and syntax tests. Keep standalone variants usable.
 
 Aim for five images per original family. Include a signature composition,
 landscape, abstraction, minimal study and restrained branded artwork.
-Offer a solid color too. Judge each under a working window, behind the
+Judge each under a working window, behind the
 dock and on wide and narrow crops. Keep high-detail regions away from
-busy controls.
+busy controls. A solid color and a gentle gradient of the theme's own colors
+come with every theme and need no picture. For anything else the person
+[describes a wallpaper](../../apps/studio-settings/README.md#generate-a-wallpaper)
+to the Agent.
 
 ## Independent choices
 
