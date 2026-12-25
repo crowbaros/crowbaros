@@ -14,7 +14,7 @@ use crowbar_actions::{
 use crowbar_theme::{
     Appearance, Theme, ThemeStore, builtin,
     color::Rgb,
-    editing::{Link, Role},
+    editing::{Link, Role, look_alike},
     extract::Study,
 };
 use proptest::prelude::*;
@@ -370,19 +370,19 @@ fn a_saved_theme_keeps_the_chosen_colors_and_pictures_after_their_files_move() {
     let second = home.picture("Sun.bmp", [231, 176, 109], [0, 0, 0]);
     let mut theme = named("Harbor");
     home.add(&mut theme, &source, PictureUse::Study);
-    assert_eq!(theme.accent.rgb(), 0x14b0c8);
-    assert_eq!(theme.samples()[1].rgb(), 0x1144ec);
+    assert_eq!(theme.accent.rgb(), 0x1144ec);
+    assert_eq!(theme.samples()[1].rgb(), 0x14b0c8);
     theme.accent = theme.samples()[1];
     theme.study = Study::Vivid;
     theme.appearance = Appearance::Light;
     home.add(&mut theme, &second, PictureUse::Add);
     assert_eq!(theme.selected(), Some(1));
-    assert_eq!(theme.accent.rgb(), 0x1144ec);
+    assert_eq!(theme.accent.rgb(), 0x14b0c8);
     home.save(&theme);
     fs::remove_file(&source).unwrap();
     fs::remove_file(&second).unwrap();
     let mut reopened = home.open("harbor");
-    assert_eq!(reopened.colors(), Study::Vivid.palette(0x1144ec, Appearance::Light));
+    assert_eq!(reopened.colors(), Study::Vivid.palette(0x14b0c8, Appearance::Light));
     let listed = |theme: &WorkingTheme| theme.pictures().iter().map(|p| p.name().to_owned()).collect::<Vec<_>>();
     assert_eq!(listed(&reopened), ["sun.bmp", "sea-glass.bmp"]);
     assert_eq!(reopened.pictures()[1].preview(), theme.pictures()[0].preview());
@@ -429,7 +429,7 @@ fn unsupported_linked_and_changed_pictures_leave_the_library_and_the_working_the
     image(&path, [23, 47, 235], [0, 0, 0]);
     let error = save_theme(&home.paths, &saved).unwrap_err();
     assert_eq!(error.message, "A picture changed. Choose it again before saving.");
-    assert_eq!(saved.accent.rgb(), 0x15a658);
+    assert_eq!(saved.accent.rgb(), 0x172feb);
     let kept = home.open("noon");
     assert_eq!(kept.accent.rgb(), theme.colors().accent);
     assert_eq!(kept.pictures()[0].preview(), theme.pictures()[0].preview());
@@ -653,6 +653,41 @@ fn a_study_gives_the_same_palette_in_an_open_theme_and_from_the_command() {
             .unwrap();
             edit(&home.paths, &args).unwrap();
             assert_eq!(home.open(&id).colors(), working.colors(), "{study:?}");
+        }
+    }
+}
+
+#[test]
+fn every_shipped_theme_reads_well_in_every_tone_and_mood_and_offers_accents_that_differ() {
+    let dir = tempfile::tempdir().unwrap();
+    let system = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme");
+    let library = AppearancePaths::in_dir(dir.path().join("config"), system)
+        .theme_store()
+        .library();
+    assert!(library.len() > 40);
+    for entry in library {
+        for tone in Appearance::ALL {
+            for study in Study::ALL {
+                let mut open = WorkingTheme::colors_of(&entry.theme);
+                open.appearance = tone;
+                open.restudy(study);
+                let report = open.contrast();
+                assert_eq!(report.failing, 0, "{} {tone:?} {study:?} {report:?}", entry.theme.id);
+                let accents = open.accents();
+                for (index, (sample, shown)) in accents.iter().enumerate() {
+                    let mut trial = open.clone();
+                    trial.choose_accent(*sample);
+                    assert_eq!(trial.colors().accent, shown.rgb(), "{}", entry.theme.id);
+                    let others = &accents[..index];
+                    assert!(!others.iter().any(|(_, other)| look_alike(other.rgb(), shown.rgb())));
+                }
+                let present = open.colors().accent;
+                assert!(
+                    accents.iter().any(|(_, shown)| shown.rgb() == present),
+                    "{}",
+                    entry.theme.id
+                );
+            }
         }
     }
 }

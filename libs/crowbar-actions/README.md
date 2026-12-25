@@ -2351,7 +2351,7 @@ crowbar theme create "Sea Glass Night" --counterpart sea-glass
 - Both take `--appearance dark|light`,
   `--study natural|muted|vivid|monochrome` and `--accent '#rrggbb'`. A
   study or accent, even the one the theme has, or the other tone derives a
-  new palette and [replaces most colors](#colors-that-stay). A supplied
+  new palette and [replaces every color](#colors-that-stay). A supplied
   accent wins over a picture's. The same choices give the same palette
   offline.
 - Both also take [exact role colors](#inspect-and-edit-the-palette).
@@ -2400,8 +2400,10 @@ report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
 Repeat it for up to all 36 roles, in any order. They are saved together
 or not at all. An unknown or repeated role or a bad color refuses the
 whole edit and names that role. `--relink ROLE` lets a custom color follow
-its source again and refuses a role that has none. `--correct` repairs the
-pairs it can and keeps every passing pair.
+its source again and refuses a role that has none. `--correct` repairs every
+pair below target and changes only the colors it has to. A surface that no
+text could be read on keeps its hue and gets darker in a dark theme or
+lighter in a light one.
 
 #### Colors that stay
 
@@ -2416,10 +2418,9 @@ pairs it can and keeps every passing pair.
 | `ansi7`, `ansi15` | `text` |
 
 The other 15 roles, such as `canvas`, `text`, `accent` and `danger`, have
-no source. A new study, accent or tone replaces them, even if you set them
-by hand. A custom color of a role with a source stays under a new study or
-accent, and a new tone drops it. Colors given in the same edit apply last
-and always hold. To keep a palette and change its accent, set the role with
+no source. A new study, accent or tone replaces the whole palette, custom
+colors included, so that everything in it fits and can be read. Colors given
+in the same edit apply last and always hold. To keep a palette and change its accent, set the role with
 `--color accent=#rrggbb` instead of `--accent`.
 
 A study without an accent grows from the accent the theme has now. Going
@@ -2436,7 +2437,7 @@ An edit takes `colors` or `color`.
 In `contrast`, `pairs` lists each pair below target by its `foreground`
 and `background` roles, with the `ratio`, rounded down, and the `minimum`.
 `selected` marks a pair measured over a selected row. `failing` counts the
-pairs and `remaining` counts those that `correct` would leave.
+pairs and `remaining` those that `correct` would leave, which is none.
 
 A saved theme holds only its colors. One that equals its source, such as
 an `ansi1` with the same color as `danger`, reads as linked when the theme
@@ -2608,8 +2609,9 @@ theme and the wallpapers they added, and returns the original's entry.
 `theme delete` removes a personal theme for good. A shipped or installed
 one is hidden until `theme restore`, and its edits are discarded. The
 reply has the `id`, whether it is `hidden`, and `desktop_theme`. If the
-desktop shows the deleted theme it moves to Nullkeel in the same tone,
-and `desktop_theme` names it. The reply then has the
+desktop shows the deleted theme it moves to Nullkeel in the same tone, or
+to another theme of that tone if Nullkeel is deleted too, and
+`desktop_theme` names it. The reply then has the
 [`applications`](#retrying-application-settings) report, with `warnings` if
 an app's settings could not be updated. Otherwise `desktop_theme` is null.
 

@@ -185,7 +185,7 @@ impl WorkingTheme {
     }
 
     /// Derive a new palette with this study from the accent the person sees or sampled, even if the
-    /// study is the one the theme has. Colors set by hand stay.
+    /// study is the one the theme has. Colors set by hand since the theme was opened stay.
     pub fn restudy(&mut self, study: Study) {
         if self.has_own_palette() || self.plan.link(Role::Accent) == Link::Custom {
             self.accent = Rgb::from_color(self.colors().accent);
@@ -219,11 +219,38 @@ impl WorkingTheme {
         &self.samples
     }
 
+    /// The samples worth offering, each with the accent it gives in the present tone and study. Of
+    /// those that would look alike only one is kept, the present one if it is among them.
+    pub fn accents(&self) -> Vec<(Rgb, Rgb)> {
+        let own = self.has_own_palette();
+        let given = |sample: Rgb| {
+            if own {
+                sample
+            } else {
+                Rgb::from_color(self.study.palette(sample.rgb(), self.appearance).accent)
+            }
+        };
+        let present = self.accent_sample();
+        let offered: Vec<_> = self.samples.iter().map(|&sample| (sample, given(sample))).collect();
+        let first = offered.iter().position(|(sample, _)| *sample == present);
+        let mut kept: Vec<usize> = Vec::new();
+        for index in first.into_iter().chain(0..offered.len()) {
+            if !kept
+                .iter()
+                .any(|&other| editing::look_alike(offered[other].1.rgb(), offered[index].1.rgb()))
+            {
+                kept.push(index);
+            }
+        }
+        kept.sort_unstable();
+        kept.into_iter().map(|index| offered[index]).collect()
+    }
+
     pub fn colors(&self) -> ThemeColors {
         self.choices().resolve(&self.base())
     }
 
-    /// Whether this color was chosen by hand. A new tone drops the choices the theme was opened with.
+    /// Whether this color was chosen by hand. A new tone or study drops the choices the theme was opened with.
     pub fn link(&self, role: Role) -> Link {
         self.choices().link(role)
     }
@@ -234,7 +261,7 @@ impl WorkingTheme {
     }
 
     fn choices(&self) -> Cow<'_, ColorPlan> {
-        if self.appearance == self.opened_in {
+        if self.has_own_palette() {
             Cow::Borrowed(&self.plan)
         } else {
             Cow::Owned(self.plan.since_opened())

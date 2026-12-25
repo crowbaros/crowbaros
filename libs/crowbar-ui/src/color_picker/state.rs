@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_theme::editing::{MAX_CHROMA, SrgbGamut, oklch_to_rgb, rgb_to_oklch};
+use crowbar_theme::editing::{MAX_CHROMA, SrgbGamut, chroma_reach, oklch_to_rgb, rgb_to_oklch};
 use gpui::{Bounds, Modifiers, Pixels, Point};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,10 @@ impl Selection {
 
     pub(super) fn position(self, part: Part) -> (f32, f32) {
         match part {
-            Part::Plane => ((self.chroma / MAX_CHROMA) as f32, (1. - self.lightness) as f32),
+            Part::Plane => (
+                (self.chroma / chroma_reach(self.hue)).min(1.) as f32,
+                (1. - self.lightness) as f32,
+            ),
             Part::Hue => ((self.hue / 360.) as f32, 0.5),
         }
     }
@@ -98,7 +101,7 @@ impl Drag {
         match self.part {
             Part::Plane => Selection {
                 lightness: 1. - y,
-                requested_chroma: x.clamp(0., 1.) * MAX_CHROMA,
+                requested_chroma: x.clamp(0., 1.) * chroma_reach(self.start.hue),
                 ..self.start
             },
             Part::Hue => Selection {

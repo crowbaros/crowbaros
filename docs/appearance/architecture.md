@@ -423,10 +423,13 @@ share these operations in [`appearance::library`](../../libs/crowbar-actions/src
 | Restore | Lists a hidden theme again |
 
 Deleting the applied theme moves the desktop to embedded Nullkeel in the
-same tone in one revision. Undo brings back the look and not the theme.
+same tone in one revision. If the person deleted that one or hid it before,
+the next embedded theme in the tone takes its place, so the library always
+lists what the desktop shows. Undo brings back the look and not the theme.
 
 [Color studies](../../libs/crowbar-theme/src/extract.rs) use up to eight
-deterministic samples. The study, tone and chosen accent generate the
+deterministic samples of a picture. A vivid color ranks above a duller one
+that covers more, and shades of one hue count once. The study, tone and chosen accent generate the
 palette locally. An opened theme and a copy start from their own colors and
 no study. Choosing a study, Natural included, or a picture's colors replaces
 that starting point, in Theme Studio and with `--study` alike. A new accent
@@ -435,7 +438,8 @@ wallpaper leaves the colors alone.
 
 The [color plan](../../libs/crowbar-theme/src/editing/plan.rs) holds the
 colors chosen by hand over that palette. The rest follow their source, such
-as Keyword following Focus. A saved theme holds only its colors. When it is
+as Keyword following Focus. A new study or tone drops the choices the theme
+was opened with, since they were made for another palette. A saved theme holds only its colors. When it is
 opened again, a color that is not what its source would give counts as
 chosen by hand, so a new accent leaves it alone. Relinking lets it follow
 its source again.
@@ -445,8 +449,9 @@ the author's colors, including selection after compositing. The three
 simulations use the [Machado, Oliveira and Fernandes matrices](https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html)
 at full severity in linear RGB and convert the result to sRGB. The preview
 and numbers are illustrations. They cannot predict an individual's vision.
-Correction must reduce the set of failing pairs without adding one. A
-partial correction reports the remaining count.
+A correction repairs every failing pair. It moves inks first. Only when no
+ink can be read on all three surfaces does it move a surface, which keeps
+its hue and gets darker in a dark theme or lighter in a light one.
 
 A picture passes the same [reader](../../libs/crowbar-actions/src/appearance/library/pictures.rs)
 wherever it comes from. It checks identity, size and format, decodes with

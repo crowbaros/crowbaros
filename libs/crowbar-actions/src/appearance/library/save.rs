@@ -230,7 +230,7 @@ pub fn reset_theme(paths: &AppearancePaths, id: &str, expected_version: &str) ->
 }
 
 /// Remove a personal theme, or hide a shipped or installed one until [`restore_theme`]. A desktop
-/// that shows it moves to Nullkeel in the same tone.
+/// that shows it moves to another theme in the same tone, Nullkeel if it is listed.
 pub fn delete_theme(paths: &AppearancePaths, id: &str, expected_version: &str) -> Result<ThemeDeletion, ActionError> {
     let mut lock = revision::lock(paths)?;
     let deleted = lock.delete_theme(id, expected_version).map_err(revision::store_error)?;

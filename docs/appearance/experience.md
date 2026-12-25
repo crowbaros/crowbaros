@@ -114,8 +114,9 @@ installed theme can always be reset to its original.
 Theme Studio is one window with the library, the editor and a live preview.
 Opening another theme keeps unsaved work in the one before it, so looking
 around never asks a question. **New theme** starts from an image, a picture
-the Agent makes, an import or a blank palette. An image can also be dropped
-from Files or sent with **Create theme…** there.
+the Agent makes, an import or a blank palette. **Create theme…** in Files
+sends an image there too. Images dropped on the window join the open theme
+as wallpapers and leave its colors alone.
 
 Pick a [mood](../../apps/theme-studio/README.md#palette) and an accent, or open
 [any color](../../apps/theme-studio/README.md#edit-colors) right where it
@@ -154,7 +155,7 @@ were.
 
 A shipped or installed theme that a person deletes is hidden and can be
 restored. If a deleted theme was on the desktop, Nullkeel in the same tone
-takes its place.
+takes its place, or another theme of that tone if Nullkeel is the one deleted.
 
 ## Work with the Agent
 

@@ -428,7 +428,7 @@ fn correcting_text_also_corrects_what_the_linked_focus_then_changes() {
 
 proptest::proptest! {
     #[test]
-    fn a_correction_leaves_nothing_to_correct_and_breaks_no_pair(
+    fn a_correction_repairs_every_pair_of_any_palette(
         accent in 0..=0xffffff_u32, dark in proptest::prelude::any::<bool>(),
         study in proptest::sample::select(crowbar_theme::extract::Study::ALL.to_vec()),
         edits in proptest::collection::vec((any_role(), 0..=0xffffff_u32), 1..8),
@@ -440,13 +440,55 @@ proptest::proptest! {
         for (role, rgb) in edits {
             plan.set(role, Rgb::from_color(rgb));
         }
-        if let Some(fixed) = plan.correction(tone, &base) {
-            proptest::prop_assert!(fixed.correction(tone, &base).is_none());
-            let after = measurements(&fixed.resolve(&base));
-            for (old, new) in measurements(&plan.resolve(&base)).iter().zip(&after) {
-                proptest::prop_assert!(!old.contrast.passes() || new.contrast.passes(), "{}", new.contrast);
+        let before = measurements(&plan.resolve(&base));
+        let fixed = plan.correction(tone, &base);
+        proptest::prop_assert_eq!(fixed.is_none(), before.iter().all(|pair| pair.contrast.passes()));
+        if let Some(fixed) = fixed {
+            for pair in measurements(&fixed.resolve(&base)) {
+                proptest::prop_assert!(pair.contrast.passes(), "{}", pair.contrast);
             }
         }
+    }
+}
+
+#[test]
+fn a_correction_of_surfaces_no_ink_can_serve_keeps_their_hue_and_the_rest_of_the_theme() {
+    use crowbar_theme::{
+        Appearance,
+        accessibility::{display_colors, readable},
+        builtin,
+        color::Rgb,
+        editing::{ColorPlan, Role, measurements, rgb_to_oklch},
+    };
+    for (theme, canvas) in [
+        (builtin::gruvbox_dark(), 0x7fb0d0),
+        (builtin::nullkeel_dark(), 0x007aca),
+        (builtin::nullkeel_light(), 0x2a6a8a),
+    ] {
+        let tone = theme.appearance;
+        let mut base = theme.colors.clone();
+        let mut plan = ColorPlan::from_palette(&mut base);
+        plan.set(Role::Canvas, Rgb::from_color(canvas));
+        let edited = plan.resolve(&base);
+        assert_eq!(readable(&edited), None, "{}", theme.id);
+        assert_eq!(display_colors(tone, &edited).colors, builtin::nullkeel(tone).colors);
+        let fixed = plan.correction(tone, &base).unwrap().resolve(&base);
+        assert!(measurements(&fixed).iter().all(|pair| pair.contrast.passes()));
+        assert_eq!(readable(&fixed).as_ref(), Some(&fixed), "{}", theme.id);
+        let ([was, _, from], [now, chroma, to]) = (rgb_to_oklch(canvas), rgb_to_oklch(fixed.canvas));
+        assert!(
+            chroma > 0.02 && (from - to).abs() < 4.,
+            "{} {:06x}",
+            theme.id,
+            fixed.canvas
+        );
+        assert_eq!(now < was, tone == Appearance::Dark);
+        assert_eq!(
+            (fixed.surface, fixed.surface_elevated),
+            (theme.colors.surface, theme.colors.surface_elevated),
+            "{}",
+            theme.id
+        );
     }
 }
 
