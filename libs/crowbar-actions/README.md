@@ -234,8 +234,8 @@ conventions:
        `~/.config/crowbaros/recipes/<name>.toml` from a typed `recipe` object
        or raw `toml`, with optional `check_release = true` to verify the live
        upstream release, asset, and checksum before saving.
-     - `vendor-apps discard` (`mutates: true`, `needs_root: false`) — removes
-       a person's own recipe and its icon, for an app that is not installed
+     - `vendor-apps discard` (`mutates: true`, `needs_root: false`) — moves
+       a person's own recipe and its icon to the Trash, for an app that is not installed
        (`crowbar vendor-apps discard <name>`).
      - `vendor-apps add-website` (`mutates: true`, `needs_root: false`) — installs
        a website that has no recipe as a [web app](recipes/README.md#a-web-app)

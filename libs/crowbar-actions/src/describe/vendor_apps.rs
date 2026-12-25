@@ -710,8 +710,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Discard => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Remove a recipe of the person's own that is not installed.".to_string(),
-            description: format!("Remove a recipe saved in ~/{}/recipes and its icon, for an app that is not installed. A shipped recipe it took the place of is used again. A recipe CrowbarOS ships and one of an installed app are refused. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
+            summary: "Move a recipe of the person's own that is not installed to the Trash.".to_string(),
+            description: format!("Move a recipe saved in ~/{}/recipes and its icon to the Trash, for an app that is not installed. A shipped recipe it took the place of is used again. A recipe CrowbarOS ships and one of an installed app are refused. Runs as the person with no root and no ask.", crowbar_fs::PERSON_CONFIG_DIR),
             mutates: true,
             needs_root: false,
             input_schema: json!({

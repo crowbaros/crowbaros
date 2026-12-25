@@ -1962,11 +1962,14 @@ fn only_a_recipe_of_the_person_s_own_that_is_not_installed_is_discarded_with_its
     fs::write(own("mine.svg"), "<svg/>").unwrap();
     assert!(machine.run(&["vendor-apps", "install", "mine"]).status.success());
     assert_eq!(machine.run(&["vendor-apps", "discard", "mine"]).status.code(), Some(3));
-    assert!(own("mine.toml").exists());
+    let written = fs::read_to_string(own("mine.toml")).unwrap();
     machine.json(&["vendor-apps", "remove", "mine", "--json"]);
     let discarded = machine.json(&["vendor-apps", "discard", "mine", "--json"]);
     assert_eq!(discarded, json!({"name": "mine", "path": own("mine.toml")}));
     assert!(!own("mine.toml").exists() && !own("mine.svg").exists());
+    let trashed = |file: &str| home(&machine, ".local/share/Trash/files").join(file);
+    assert_eq!(fs::read_to_string(trashed("mine.svg")).unwrap(), "<svg/>");
+    assert_eq!(fs::read_to_string(trashed("mine.toml")).unwrap(), written);
 
     machine.json(&["vendor-apps", "discard", "shipped", "--json"]);
     let shown = machine.json(&["vendor-apps", "show", "shipped", "--json"]);

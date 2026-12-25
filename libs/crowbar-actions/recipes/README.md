@@ -29,7 +29,7 @@ crowbar vendor-apps check [codex]            # say which of them have a newer re
 crowbar vendor-apps remove codex [--trash]   # remove the app, and with --trash move what it keeps to the Trash
 crowbar vendor-apps save --json --input -    # validate and write a custom recipe to ~/.config/crowbaros/recipes/
 crowbar vendor-apps add-website calendar.google.com   # install any website as an app
-crowbar vendor-apps discard localsend        # remove a custom recipe of an app that is not installed, with its icon
+crowbar vendor-apps discard localsend        # move a custom recipe of an app that is not installed to the Trash, with its icon
 ```
 
 ## What it does

@@ -6,8 +6,8 @@ use super::{
 };
 use crate::digest::Algorithm;
 use crate::output::Output;
-use crate::store::Record;
-use crate::{checksum, fetch, journal, leftovers, origin};
+use crate::store::{Record, recipe_files};
+use crate::{checksum, fetch, journal, leftovers, origin, trash};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::software::pending_install;
 use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, INSTALL_RECORD};
@@ -365,7 +365,10 @@ pub(crate) fn discard_recipe(
             "{name} is installed. Remove it before its recipe."
         )));
     }
-    cx.home.remove_recipe(name).map_err(ActionError::io)?;
+    let files = recipe_files(name);
+    let trash = crowbar_fs::trash::trash_root().map_err(ActionError::io)?;
+    trash::check(&cx.home, &files, &trash).map_err(ActionError::io)?;
+    trash::move_all(&cx.home, &files, &trash).map_err(ActionError::io)?;
     Ok(VendorAppDiscardResult {
         name: name.to_string(),
         path: file.path.display().to_string(),

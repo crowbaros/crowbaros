@@ -41,7 +41,8 @@ with `used_by` stays, since those apps use it too. With a `trash_error` it is
 not known what may go: do not offer the move or delete the paths another way.
 The move is refused
 while the app runs, so ask them to close it. `crowbar vendor-apps discard <name>`
-removes a recipe you or the person saved, once the app is not installed.
+moves a recipe you or the person saved to the Trash, once the app is not
+installed.
 Personal recipes belong under
 `~/.config/crowbaros/recipes/`. Use `crowbar describe vendor-apps <act>` for
 one action, such as `save` for every recipe key.

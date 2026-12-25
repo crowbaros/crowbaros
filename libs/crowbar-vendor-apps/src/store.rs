@@ -22,6 +22,12 @@ use crate::output::Output;
 /// `apps/.backup-<name>`, until the new one's record is written.
 pub(crate) const BACKUP: &str = ".backup-";
 
+/// The paths from the home of a person's recipe and of the icon beside it.
+pub(crate) fn recipe_files(name: &str) -> [String; 3] {
+    let folder = recipes_folder();
+    ["toml", "svg", "png"].map(|extension| format!("{}/{name}.{extension}", folder.display()))
+}
+
 fn recipes_folder() -> PathBuf {
     Path::new(crowbar_fs::PERSON_CONFIG_DIR).join("recipes")
 }

@@ -344,7 +344,7 @@ pub const LOST_A_PACKAGE: &str = ", which went with";
 #[serde(deny_unknown_fields)]
 pub struct VendorAppDiscardResult {
     pub name: String,
-    /// The recipe file that was removed.
+    /// Where the recipe file was, before it went to the Trash.
     pub path: String,
 }
 
