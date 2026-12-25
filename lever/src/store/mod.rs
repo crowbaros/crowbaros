@@ -78,6 +78,8 @@ fn generated_image(
     })))
 }
 
+const CACHED_STATEMENTS: usize = 128;
+
 /// Minimum base64 characters starting with an image magic signature treated as
 /// an encoded image payload (the smallest valid 1x1 PNG is 67 bytes = 92
 /// base64 chars; 48 chars catches even partial payloads without
@@ -563,6 +565,7 @@ impl Store {
         drop(file);
 
         let conn = Connection::open(path).map_err(|e| format!("could not open database {}: {e}", path.display()))?;
+        conn.set_prepared_statement_cache_capacity(CACHED_STATEMENTS);
         folders::register(&conn).map_err(|e| format!("could not prepare folder checks: {e}"))?;
         schema::initialize(&conn, path, now)?;
         tighten_permissions(path)?;

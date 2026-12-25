@@ -1,6 +1,7 @@
 use super::branches::{Tree, folder};
 use super::*;
 use crate::observation::Observation;
+use crate::store::threads::ANY_WAITING;
 use crowbar_protocol::lever::{RecoveryAction, RecoveryState, TaskReport};
 use std::collections::{BTreeSet, VecDeque};
 
@@ -1461,5 +1462,34 @@ fn the_files_of_a_whole_task_are_those_of_every_level_and_work_that_waits_has_no
     assert_eq!(files(&first).0, ["deep.rs", "m.rs", "one.rs"]);
     assert_eq!(files(&one).0, ["deep.rs", "one.rs"]);
     assert!(tree.summary(&last).overlaps.is_empty() && tree.summary(&first).overlaps.is_empty());
+    tree.close();
+}
+
+#[test]
+fn an_edit_leaves_the_queries_for_work_that_waits_ready_to_run_again() {
+    use rusqlite::StatementStatus;
+    let tree = Tree::new("nested-order-statements");
+    in_order(&tree, "top", &["m", "last"], &[&[], &[1]], &TaskReport::Each);
+    in_order(&tree, "m", &["one", "two"], &[&[], &[1]], &TaskReport::Group);
+    let runs = || {
+        let query = tree.store.conn.prepare_cached(ANY_WAITING).unwrap();
+        query.get_status(StatementStatus::Run)
+    };
+    let before = runs();
+    for pass in 1..=3 {
+        assert!(tree.store.any_waiting().unwrap());
+        assert!(tree.store.end_held_out(12).unwrap().is_empty() && tree.store.due_tasks().unwrap().is_empty());
+        for thread in ["m", "one"] {
+            let turn = tree.last_turn(thread);
+            let file = format!("/tmp/{thread}.rs").into();
+            tree.store.files_edited(thread, turn, &[file], 12 + pass).unwrap();
+            tree.store.note_overlaps(thread, turn).unwrap();
+            for (child, turn) in tree.store.tasks_beside(thread, turn).unwrap() {
+                tree.store.child_assignment(&child, Some(turn)).unwrap();
+            }
+        }
+        assert!(tree.store.tasks_to_finish().unwrap().is_empty());
+    }
+    assert_eq!(runs() - before, 3);
     tree.close();
 }

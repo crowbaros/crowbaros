@@ -21,6 +21,9 @@ const HELD_BACK: &str = "CASE WHEN parent.waits_stopped THEN 'stopped'
 
 const WAITING: &str = "t.ended_at IS NULL AND t.state='starting' AND t.id IN (SELECT task FROM waiting_tasks)";
 
+pub(in crate::store) const ANY_WAITING: &str =
+    "SELECT 1 FROM tasks WHERE ended_at IS NULL AND state='starting' LIMIT 1";
+
 const PREREQUISITE_ANSWER_BYTES: usize = 16 * 1024;
 
 pub(crate) struct WaitingTask {
@@ -103,7 +106,7 @@ impl Store {
 
     pub(crate) fn any_waiting(&self) -> Result<bool, String> {
         self.conn
-            .prepare_cached("SELECT 1 FROM tasks WHERE ended_at IS NULL AND state='starting' LIMIT 1")
+            .prepare_cached(ANY_WAITING)
             .and_then(|mut query| query.exists([]))
             .map_err(|e| format!("could not look for tasks that wait: {e}"))
     }

@@ -16,6 +16,8 @@ mod sides;
 
 pub(super) use branches::waiting_for_delegates;
 pub(crate) use branches::{Admission, AssignmentAnswer, BranchLimits, Full, PlacesTaken};
+#[cfg(test)]
+pub(in crate::store) use order::ANY_WAITING;
 pub(crate) use order::{PrerequisiteResult, WaitingTask};
 pub(crate) use projects::NoteFilter;
 pub(crate) use retries::NextStart;
