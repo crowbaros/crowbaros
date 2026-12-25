@@ -218,6 +218,8 @@ The decisions settled here:
      helper first waits up to 15 seconds until every `runsv` of that name is gone,
      since it holds the lock that the next one needs. If one is still there, the
      service is left off, and the error says that it was not turned on.
+     Only a process of root's that runs `/usr/bin/runsv` counts, so no program can
+     pass for one by its name.
      While a `runsv` of [a service Base keeps up](#the-services-base-keeps-up) runs,
      its link is never made again, since that would stop the service. The helper
      runs only `sv start`. runit takes a package that came back up when it next looks

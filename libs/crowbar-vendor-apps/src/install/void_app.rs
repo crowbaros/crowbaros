@@ -473,15 +473,16 @@ pub(super) fn remove(
         if !began.get() || !is_there {
             return e;
         }
-        let off: String = (services.iter())
+        let off: Vec<_> = (services.iter())
             .filter(|service| !machine.service_is_on(service))
             .map(|service| format!(" The {service} service is off."))
             .collect();
-        let or_back = if off.is_empty() {
-            ""
-        } else {
-            ", or install it again to turn that back on"
+        let or_back = match off.len() {
+            0 => "",
+            1 => ", or install it again to turn that back on",
+            _ => ", or install it again to turn those back on",
         };
+        let off = off.concat();
         let rest = format!("{title} is still installed.{off} Remove it again to finish{or_back}.");
         ActionError::new(e.kind, format!("{} {rest}", e.message))
     })?;

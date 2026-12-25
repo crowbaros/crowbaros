@@ -8,6 +8,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+const SUPERVISOR: &str = "/usr/bin/runsv";
 const WITHIN: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(50);
 
@@ -15,6 +16,7 @@ pub(super) struct Services {
     pub(super) on: PathBuf,
     pub(super) source: PathBuf,
     pub(super) owner: u32,
+    pub(super) supervisor: PathBuf,
     pub(super) within: Duration,
     pub(super) is_kept_up: fn(&str) -> bool,
 }
@@ -31,6 +33,7 @@ impl Services {
             on: SERVICE_DIR.into(),
             source: SERVICE_SOURCE_DIR.into(),
             owner: 0,
+            supervisor: SUPERVISOR.into(),
             within: WITHIN,
             is_kept_up: |name| kept_up_service(name).is_some(),
         }
@@ -89,9 +92,11 @@ impl Services {
 
     pub(super) fn supervised_folders(&self, name: &str) -> Vec<Option<FolderId>> {
         let command = format!("runsv\0{name}\0");
+        let replaced = PathBuf::from(format!("{} (deleted)", self.supervisor.display()));
         let is_its_supervisor = |process: &PathBuf| {
             fs::metadata(process).is_ok_and(|about| about.uid() == self.owner)
                 && fs::read(process.join("cmdline")).is_ok_and(|said| said == command.as_bytes())
+                && fs::read_link(process.join("exe")).is_ok_and(|runs| runs == self.supervisor || runs == replaced)
         };
         let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
         (processes.map(|process| process.path()))

@@ -10,7 +10,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -32,6 +32,7 @@ impl Machine {
             on: dir.path().join("service"),
             source: dir.path().join("sv"),
             owner: fs::metadata(dir.path()).unwrap().uid(),
+            supervisor: fs::canonicalize("/bin/sh").unwrap(),
             within: SHORT,
             is_kept_up: |name| name.starts_with("kept"),
         };
@@ -261,6 +262,7 @@ fn what_is_no_service_of_roots_or_is_in_the_way_is_refused_and_left_as_it_is() {
         owner: machine.services.owner + 1,
         on: machine.services.on.clone(),
         source: machine.services.source.clone(),
+        supervisor: machine.services.supervisor.clone(),
         ..machine.services
     };
     machine.installs("tor");
@@ -334,6 +336,66 @@ fn a_link_that_a_removed_package_left_is_made_again_so_that_runit_takes_the_pack
     machine.installs(name);
     assert!(!machine.is_run_from_where_its_link_leads(name));
     assert_eq!(turns_on(), yes(), "at once, when the earlier one still ran");
+}
+
+struct Named(Child);
+
+impl Named {
+    fn runs(mut program: Command, name: &str, folder: &Path) -> Self {
+        program.arg0("runsv").arg(name).current_dir(folder);
+        let named = Self(program.stdin(Stdio::null()).spawn().unwrap());
+        let (at, until) = (format!("/proc/{}/cmdline", named.0.id()), Instant::now() + LONG);
+        while fs::read(&at).unwrap() != format!("runsv\0{name}\0").into_bytes() {
+            assert!(Instant::now() < until, "it does not run");
+            thread::sleep(Duration::from_millis(1));
+        }
+        named
+    }
+}
+
+impl Drop for Named {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+#[test]
+fn a_program_that_only_names_itself_as_a_services_supervisor_is_not_taken_for_it() {
+    let mut machine = Machine::new();
+    machine.services.within = LONG;
+    let name = &only_here("named");
+    machine.installs(name);
+    let _runit = Runit::looks_at(&machine.services.on);
+    machine.services.turn_on(name, yes).unwrap();
+    let is_left = |machine: &Machine| {
+        let link = fs::symlink_metadata(machine.link(name)).unwrap().ino();
+        (link, machine.services.supervised_folders(name))
+    };
+    let before = is_left(&machine);
+
+    let waits = machine.dir.path().join(name);
+    assert!(Command::new("mkfifo").arg(&waits).status().unwrap().success());
+    let mut other = Named::runs(Command::new("cat"), name, machine.dir.path());
+    machine.services.within = SHORT;
+    assert_eq!(machine.services.turn_on(name, yes), yes());
+    assert_eq!(is_left(&machine), before);
+    assert!(other.0.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn a_supervisor_whose_program_an_update_replaced_is_still_known() {
+    let mut machine = Machine::new();
+    let name = &only_here("replaced");
+    let program = machine.dir.path().join("runsv");
+    let sh = fs::canonicalize("/bin/sh").unwrap();
+    assert!(Command::new("cp").args([&sh, &program]).status().unwrap().success());
+    fs::write(machine.dir.path().join(name), "while :; do sleep 0.02; done\n").unwrap();
+    machine.services.supervisor = program.canonicalize().unwrap();
+    let _runsv = Named::runs(Command::new(&program), name, machine.dir.path());
+    assert_eq!(machine.services.supervised_folders(name).len(), 1);
+    fs::remove_file(&program).unwrap();
+    assert_eq!(machine.services.supervised_folders(name).len(), 1);
 }
 
 #[test]
