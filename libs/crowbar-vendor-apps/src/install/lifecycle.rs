@@ -5,10 +5,10 @@ use super::apply::{
     Checked, Fetched, Preflight, classify_install_error, fetch_checked, preflight_install, put_in_place,
 };
 use super::claims::{self, For};
-use super::keeps::{self, for_the_trash, own_folders, removal_of};
+use super::keeps::{self, for_the_trash, own_folders, removal_of, running_now};
 use super::side_by_side::side_by_side;
 use super::{
-    AsRoot, Context, check_home, check_root_acts, label, packages, refuse_systems_root, removal_now, reported_version,
+    AsRoot, Context, check_home, check_root_acts, label, packages, refuse_systems_root, reported_version,
     run_before_removal, run_root_acts, run_unmet_root_acts,
 };
 use crate::origin::{Asset, Release};
@@ -143,15 +143,6 @@ pub(crate) fn check_apps(
         }
     });
     Ok(VendorAppCheckResult { results })
-}
-
-pub(super) fn running_now(cx: &Context, found: &Found, record: &Record) -> Vec<VendorAppProcess> {
-    let removal = removal_now(record.removal.as_ref(), found.entry.download());
-    let keeps = removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]);
-    let folder = cx.home.app(&found.name);
-    let real = leftovers::resolved(&folder);
-    let (folders, _) = own_folders(cx, [folder, real], keeps);
-    leftovers::running_from(&folders)
 }
 
 /// The records of the installed apps that have releases, or the named ones', each of which must be installed.

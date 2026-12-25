@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::lifecycle::running_now;
+use super::keeps::{self, running_now};
 use super::{
-    Context, check_home, keeps, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
+    Context, check_home, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
     unmet_packages,
 };
 use crate::digest::Algorithm;

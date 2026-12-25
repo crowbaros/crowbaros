@@ -5,9 +5,9 @@ use super::{Context, Other, label, other_apps, removal_now};
 use crate::store::Record;
 use crate::{leftovers, trash};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::vendor_apps::WHOSE_IS_UNKNOWN;
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
-use crowbar_actions::vendor_apps::recipe::{Removal, check_creates, check_keeps, check_work};
+use crowbar_actions::vendor_apps::recipe::{Found, Removal, check_creates, check_keeps, check_work};
+use crowbar_actions::vendor_apps::{VendorAppProcess, WHOSE_IS_UNKNOWN};
 
 #[derive(Default)]
 pub(super) struct OthersPaths(BTreeMap<String, Vec<String>>);
@@ -52,6 +52,15 @@ pub(super) fn removal_of(cx: &Context, name: &str, record: &Record) -> Result<Re
     let recipe = found.as_ref().and_then(|found| found.entry.download());
     let removal = removal_now(record.removal.as_ref(), recipe).unwrap_or_default();
     check_record(cx, name, Some(&removal), &[]).map(|()| removal)
+}
+
+pub(super) fn running_now(cx: &Context, found: &Found, record: &Record) -> Vec<VendorAppProcess> {
+    let removal = removal_now(record.removal.as_ref(), found.entry.download());
+    let keeps = removal.as_ref().map_or(&[][..], |removal| &removal.keeps[..]);
+    let folder = cx.home.app(&found.name);
+    let real = leftovers::resolved(&folder);
+    let (folders, _) = own_folders(cx, [folder, real], keeps);
+    leftovers::running_from(&folders)
 }
 
 /// Where the app's own programs may run from: its folders, and each path it
