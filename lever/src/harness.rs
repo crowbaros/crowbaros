@@ -6,7 +6,7 @@
 //! names, or internal IDs cross this boundary into Lever's service or store.
 
 use crate::mcp::McpServerSpec;
-pub use crate::project::copies::{PersonSettings, SettingsAbove, SettingsFiles};
+pub use crate::project::copies::{PersonSettings, SettingsAbove, SettingsFiles, texts_in};
 use crowbar_protocol::lever::{
     AccessMode, FailureCause, HarnessInstanceConfig, HarnessKind, InstanceState, Review, StartFailure, TurnOrigin,
     WriteScope,
@@ -1673,9 +1673,9 @@ pub struct HarnessKindSpec {
     pub instructions: InstructionChannel,
     pub guidance_files: GuidanceFiles,
     pub settings_files: SettingsFiles,
-    /// Names the files where a configured harness of this kind keeps rules of
-    /// the person's own that hold in every folder.
-    pub person_settings: fn(&HarnessConfig) -> Vec<PathBuf>,
+    /// Names the places where a configured harness of this kind keeps settings
+    /// of the person's own that hold in every folder.
+    pub person_settings: fn(&HarnessConfig) -> PersonSettings,
     /// Resolves the continuation key identifying this instance's backing session store.
     pub continuation_key: ContinuationKeyResolver,
     /// Canonical Lever modes this harness kind is known to offer before live probing.
@@ -1704,10 +1704,7 @@ impl HarnessKindSpec {
 
     /// Where the person keeps their own settings of the harness in `config`.
     pub fn person_settings(&self, config: &HarnessConfig) -> PersonSettings {
-        PersonSettings {
-            home: config.home_dir(),
-            files: (self.person_settings)(config),
-        }
+        (self.person_settings)(config)
     }
 
     /// Computes the continuation key for `instance` using `home_dir` as the

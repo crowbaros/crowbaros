@@ -82,7 +82,7 @@ fn unreadable(path: &Path) -> ProjectError {
     ))
 }
 
-fn text(file: &File) -> Option<String> {
+pub(super) fn text(file: &File) -> Option<String> {
     let meta = file.metadata().ok().filter(Metadata::is_file)?;
     let mut text = String::new();
     let read = file.take(MAX_SETTINGS + 1).read_to_string(&mut text).ok()?;

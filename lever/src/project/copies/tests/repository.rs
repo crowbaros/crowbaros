@@ -110,6 +110,7 @@ pub(super) fn delegate(source: &Path) -> CopySource {
             },
             person: PersonSettings {
                 home: source.join("nobody"),
+                folders: Vec::new(),
                 files: Vec::new(),
             },
             acts_freely: true,
@@ -883,7 +884,15 @@ fn a_committed_link_or_submodule_brings_nothing_of_a_folder_that_the_copy_leaves
     let root = open_folder(source).unwrap();
     let from = CopySource::from(folder(source));
     let stage = stage::Stage::new(&fixture.state, "c-one").unwrap();
-    git::prepare(&root, &from, &[], &stage.directory, "c-one", &mut progress).unwrap();
+    git::prepare(
+        &root,
+        &from,
+        &Default::default(),
+        &stage.directory,
+        "c-one",
+        &mut progress,
+    )
+    .unwrap();
     assert!(progress.entries < 50, "{}", progress.entries);
     drop(stage);
     let copy = fixture.given();
@@ -1016,8 +1025,9 @@ fn a_delegates_copy_takes_the_settings_that_limit_its_harness_from_the_folder_or
 }
 
 #[test]
-fn a_settings_file_above_the_project_folder_that_the_copy_would_lose_refuses_a_delegates_copy() {
-    use SettingsAbove::{Never, Repository, RepositoryOrRoot};
+fn a_settings_file_above_only_one_of_both_folders_refuses_a_delegates_copy() {
+    use SettingsAbove::{Never, Repository, RepositoryOrRoot, Root};
+    const REACHES: [SettingsAbove; 4] = [Never, Repository, RepositoryOrRoot, Root];
     const NAMES: &[&str] = &["tool.json", ".tool/config"];
     let made = |fixture: &Fixture, project: &Path, above: SettingsAbove| {
         let mut source = delegate(project);
@@ -1036,38 +1046,50 @@ fn a_settings_file_above_the_project_folder_that_the_copy_would_lose_refuses_a_d
         put(&project, "page", "one");
         let file = fixture.root.join(depth).join(name);
         put(&fixture.root, &file, "denies");
-        let refused = Err(format!(
-            "A copy can’t take {}, which can limit what Claude Code may do here. Work in the folder, or ask the person.",
-            file.display()
-        ));
-        let check = |outcomes: [bool; 3]| {
-            for (above, taken) in [Never, Repository, RepositoryOrRoot].into_iter().zip(outcomes) {
+        let (taken, lost, gained) = (
+            Ok(()),
+            Err(format!(
+                "A copy can’t take {}, which can limit what Claude Code may do here. Work in the folder, or ask the person.",
+                file.display()
+            )),
+            Err(format!(
+                "Claude Code would follow {} in a copy, but not in {}. Work in the folder, or ask the person.",
+                fixture.root.join(NAMES[0]).display(),
+                project.display()
+            )),
+        );
+        let check = |outcomes: [&std::result::Result<(), String>; 4]| {
+            for (above, expected) in REACHES.into_iter().zip(outcomes) {
                 let made = made(&fixture, &project, above).map(|_| ());
-                let expected = if taken { Ok(()) } else { refused.clone() };
-                assert_eq!(made, expected, "{file:?} {above:?}");
+                assert_eq!(made, *expected, "{file:?} {above:?}");
             }
         };
-        check([true, true, false]);
+        check([&taken, &taken, &lost, &lost]);
         fs::create_dir(fixture.root.join("mono/.git")).unwrap();
-        check([true, false, false]);
+        check([&taken, &lost, &lost, &lost]);
         fs::rename(&file, fixture.root.join("moved")).unwrap();
-        check([true, true, true]);
+        check([&taken; 4]);
         symlink(fixture.root.join("moved"), &file).unwrap();
-        check([true, false, false]);
+        check([&taken, &lost, &lost, &lost]);
         fs::rename(&file, fixture.root.join("link")).unwrap();
         put(&fixture.root, NAMES[0], "above the repository");
-        check([true, true, true]);
+        check([&taken, &taken, &gained, &taken]);
         fs::rename(fixture.root.join("link"), &file).unwrap();
         fs::rename(fixture.root.join("mono/.git"), project.join(".git")).unwrap();
         fs::create_dir(project.join(".git/info")).unwrap();
         fs::rename(project.join(".git"), fixture.root.join("mono/apps/.git")).unwrap();
-        check([true, depth == "mono", depth == "mono"]);
+        let (repository, or_root) = if depth == "mono" {
+            (&taken, &gained)
+        } else {
+            (&lost, &lost)
+        };
+        check([&taken, repository, or_root, &lost]);
     }
 
     let fixture = Fixture::repository();
     fixture.commit("first");
     put(&fixture.root, NAMES[0], "denies");
-    for above in [Never, Repository, RepositoryOrRoot] {
+    for above in REACHES {
         made(&fixture, &fixture.source, above).unwrap();
     }
     let around = Fixture::new();
@@ -1076,7 +1098,7 @@ fn a_settings_file_above_the_project_folder_that_the_copy_would_lose_refuses_a_d
         if repository {
             fs::create_dir(around.root.join(".git")).unwrap();
         }
-        for above in [Never, Repository, RepositoryOrRoot] {
+        for above in REACHES {
             made(&around, &around.source, above).unwrap();
         }
     }
@@ -1208,7 +1230,15 @@ fn a_change_after_a_file_was_read_is_noticed_and_one_that_never_mattered_is_not(
         let root = open_folder(source).unwrap();
         let from = CopySource::from(folder(source));
         let stage = stage::Stage::new(&fixture.state, "c-one").unwrap();
-        git::prepare(&root, &from, &[], &stage.directory, "c-one", &mut progress).unwrap();
+        git::prepare(
+            &root,
+            &from,
+            &Default::default(),
+            &stage.directory,
+            "c-one",
+            &mut progress,
+        )
+        .unwrap();
         seen::confirm(&root, &progress).unwrap();
         change(source);
         let result = seen::confirm(&root, &progress);
@@ -1462,9 +1492,24 @@ fn partial_and_sparse_clones_are_copied_whole_or_not_at_all_and_never_fetch() {
         fixture.made(&request(), delegate(&sparse)).unwrap_err();
         let copy = fixture.made(&clean, delegate(&sparse)).unwrap();
         assert_eq!(files(at(&copy)), files(source));
+        let mut limited = delegate(&sparse);
+        let task = limited.task.as_mut().unwrap();
+        (task.acts_freely, task.settings.loads) = (false, &["in"]);
+        put(&sparse, "in/mine", "mine");
+        put(&sparse, ".git/info/exclude", "/in/mine\n");
+        match fixture.made(&clean, limited) {
+            Ok(copy) => {
+                assert_eq!(named(&copy, CopyExclusion::Ignored), ["in/mine"]);
+                assert_eq!(index, "--no-sparse-index");
+            }
+            Err(error) => {
+                assert!(error.message().contains("in/mine is only in"), "{error:?}");
+                assert_eq!(index, "--sparse-index");
+            }
+        }
     }
     let copies: Vec<_> = fs::read_dir(fixture.state.join("copies")).unwrap().collect();
-    assert_eq!(copies.len(), 4);
+    assert_eq!(copies.len(), 5);
 }
 
 #[test]

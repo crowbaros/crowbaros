@@ -37,18 +37,21 @@ pub(crate) fn person_settings(env: &[(String, String)]) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn settings_paths(env: &[(String, String)]) -> Vec<PathBuf> {
+pub(super) fn config_folder(env: &[(String, String)]) -> Option<PathBuf> {
     let var = |key: &str| env_var(env, key);
-    let config_dir = var(OPENCODE_CONFIG_DIR_ENV)
+    var(OPENCODE_CONFIG_DIR_ENV)
         .map(PathBuf::from)
         .or_else(|| var("XDG_CONFIG_HOME").map(|x| PathBuf::from(x).join("opencode")))
-        .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".config/opencode")));
+        .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".config/opencode")))
+}
+
+pub(super) fn settings_paths(env: &[(String, String)]) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = config_dir {
+    if let Some(dir) = config_folder(env) {
         files.push(dir.join("opencode.json"));
         files.push(dir.join("opencode.jsonc"));
     }
-    files.extend(var("OPENCODE_CONFIG").map(PathBuf::from));
+    files.extend(env_var(env, "OPENCODE_CONFIG").map(PathBuf::from));
     files
 }
 

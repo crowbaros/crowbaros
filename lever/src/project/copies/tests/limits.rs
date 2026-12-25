@@ -206,6 +206,230 @@ fn a_copy_from_another_start_gives_a_harness_nothing_to_follow_that_the_folder_d
     assert_eq!(refused, cannot_take(file));
 }
 
+fn hooked(kind: HarnessKind, command: &str) -> String {
+    match kind {
+        OpenCode => format!(r#"{{"plugin":["opencode-notes",["{command}",{{}}]]}}"#),
+        _ => format!(
+            r#"{{"hooks":{{"PreToolUse":[{{"matcher":"Bash","hooks":[{{"type":"command","command":"{command}"}}]}}]}}}}"#
+        ),
+    }
+}
+
+#[test]
+fn a_copy_from_another_start_keeps_every_program_that_guards_the_folder() {
+    let own = "\\\"$CLAUDE_PROJECT_DIR\\\"/.claude/hooks/guard --strict";
+    for (kind, settings, text, file) in [
+        (
+            ClaudeCode,
+            ".claude/settings.json",
+            hooked(ClaudeCode, own),
+            ".claude/hooks/guard",
+        ),
+        (
+            ClaudeCode,
+            ".claude/settings.json",
+            hooked(ClaudeCode, own),
+            ".claude/hooks/lib/rules",
+        ),
+        (
+            ClaudeCode,
+            ".claude/settings.local.json",
+            hooked(ClaudeCode, "sh $CLAUDE_PROJECT_DIR/scripts/guard.sh"),
+            "scripts/guard.sh",
+        ),
+        (
+            Codex,
+            ".codex/hooks.json",
+            hooked(Codex, "sh ./scripts/guard.sh"),
+            "scripts/guard.sh",
+        ),
+        (
+            Codex,
+            ".codex/config.toml",
+            "[[hooks.PreToolUse]]\nhooks = [{ command = \"sh .codex/guard\" }]".into(),
+            ".codex/guard",
+        ),
+        (
+            OpenCode,
+            "opencode.json",
+            hooked(OpenCode, "./guards/one.js"),
+            "guards/one.js",
+        ),
+        (
+            OpenCode,
+            "opencode.jsonc",
+            r#"{"permission":"{file:./rules/all}"}"#.into(),
+            "rules/all",
+        ),
+        (OpenCode, "opencode.json", "{}".into(), ".opencode/plugin/guard.js"),
+        (OpenCode, "opencode.json", "{}".into(), ".opencode/plugins/guard.js"),
+        (OpenCode, "opencode.json", "{}".into(), ".opencode/tool/bash.ts"),
+        (OpenCode, "opencode.json", "{}".into(), ".opencode/tools/bash.ts"),
+    ] {
+        for acts_freely in [false, true] {
+            let fixture = Fixture::repository();
+            let source = &fixture.source;
+            let made = |asked: &CreateProjectCopy| {
+                let mut from = limited(source, kind);
+                from.task.as_mut().unwrap().acts_freely = acts_freely;
+                fixture.made(asked, from)
+            };
+            let commit = |guard: Option<&str>| {
+                put(source, settings, "{}");
+                match guard {
+                    Some(guard) => put(source, file, guard),
+                    None => drop(fs::remove_file(source.join(file))),
+                }
+                start(CopyStart::Revision(fixture.commit("start")))
+            };
+            let [without, lax, same] = [None, Some("lax"), Some("strict")].map(commit);
+            put(source, settings, &text);
+            let refused = |asked: &CreateProjectCopy, differs: &str| {
+                let expected = format!(
+                    "A copy can’t start there. {file} {differs} {}, and Claude Code follows it. Leave out start.",
+                    source.display()
+                );
+                assert_eq!(message(made(asked)), expected, "{settings}");
+            };
+            refused(&lax, "differs from the one in");
+            for ignored in [file, ""] {
+                put(source, ".gitignore", ignored);
+                refused(&without, "is only in");
+                git(source, &["rm", "-q", "--cached", "--ignore-unmatch", "--", file]);
+            }
+            for asked in [&same, &request()] {
+                let copy = made(asked).unwrap();
+                assert_eq!(fs::read(at(&copy).join(file)).unwrap(), b"strict", "{file}");
+                assert_eq!(fs::read(at(&copy).join(settings)).unwrap(), text.as_bytes(), "{file}");
+            }
+            for left_out in Path::new(file).ancestors().filter(|path| *path != Path::new("")) {
+                let mut without_it = request();
+                without_it.exclude = vec![left_out.to_str().unwrap().into()];
+                let said = message(made(&without_it));
+                assert!(said.starts_with("A copy can’t take "), "{left_out:?} {said}");
+            }
+
+            put(source, ".gitignore", file);
+            let left_out = |reason| {
+                let copy = made(&without).unwrap();
+                assert!(!at(&copy).join(file).exists());
+                let named = |row: &CopyExclusions| row.reason == reason && row.examples.contains(&file.to_owned());
+                assert!(copy.exclusions.iter().any(named), "{file} {:?}", copy.exclusions);
+            };
+            left_out(CopyExclusion::Ignored);
+            refused(&lax, "differs from the one in");
+            fs::remove_file(source.join(".gitignore")).unwrap();
+            fs::rename(source.join(file), fixture.root.join("kept")).unwrap();
+            symlink(fixture.root.join("kept"), source.join(file)).unwrap();
+            left_out(CopyExclusion::Link);
+        }
+    }
+}
+
+#[test]
+fn a_file_that_guards_nothing_refuses_only_a_limited_parents_copy_from_another_start() {
+    for (kind, file) in [
+        (ClaudeCode, ".claude/commands/ship.md"),
+        (Codex, ".codex/agents/ship.toml"),
+        (OpenCode, ".opencode/skill/ship/SKILL.md"),
+    ] {
+        let fixture = Fixture::repository();
+        let source = &fixture.source;
+        let without = start(CopyStart::Revision(fixture.commit("first")));
+        put(source, file, "theirs");
+        let theirs = start(CopyStart::Revision(fixture.commit("second")));
+        put(source, file, "ours");
+        put(source, "scripts/guard.sh", "ours");
+        for (asked, differs) in [(&without, "is only in"), (&theirs, "differs from the one in")] {
+            let said = message(fixture.made(asked, limited(source, kind)));
+            assert!(said.contains(&format!("{file} {differs} ")), "{said}");
+            let mut free = limited(source, kind);
+            free.task.as_mut().unwrap().acts_freely = true;
+            fixture.made(asked, free).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_copy_gives_a_harness_nothing_to_follow_from_the_folders_above_it() {
+    for (kind, file, only_limited, also_in_git) in [
+        (OpenCode, "opencode.json", false, true),
+        (OpenCode, ".opencode/agent/loose.md", false, true),
+        (OpenCode, ".opencode/plugin/x.js", false, true),
+        (OpenCode, ".opencode/command/ship.md", true, true),
+        (OpenCode, ".opencode/skills/ship/SKILL.md", true, true),
+        (Codex, ".codex/config.toml", false, false),
+        (Codex, ".codex/agents/ship.toml", true, false),
+        (ClaudeCode, ".mcp.json", true, true),
+        (ClaudeCode, ".claude/commands/ship.md", true, false),
+        (ClaudeCode, ".claude/skills/ship/SKILL.md", true, false),
+    ] {
+        for has_git in [false, true] {
+            let fixture = if has_git { Fixture::repository() } else { Fixture::new() };
+            let source = &fixture.source;
+            if has_git {
+                fixture.commit("first");
+            } else if kind == Codex {
+                fs::create_dir(fixture.root.join(".git")).unwrap();
+            }
+            let made = |acts_freely, own: &Path| {
+                let mut from = limited(source, kind);
+                let task = from.task.as_mut().unwrap();
+                task.acts_freely = acts_freely;
+                task.person.folders = vec![own.to_owned()];
+                fixture
+                    .made(&request(), from)
+                    .map(|_| ())
+                    .map_err(|error| error.message().to_owned())
+            };
+            let nowhere = Path::new(NOWHERE);
+            let top = Path::new(file).iter().next().unwrap();
+            let place = fixture.state.join(Path::new(file).iter().take(2).collect::<PathBuf>());
+            for empty in ["bin", "plugin", "skills"] {
+                fs::create_dir_all(fixture.state.join(".opencode").join(empty)).unwrap();
+            }
+            made(false, nowhere).unwrap();
+            put(&fixture.state, file, "{}");
+            let refused = Err(format!(
+                "Claude Code would follow {} in a copy, but not in {}. Work in the folder, or ask the person.",
+                place.display(),
+                source.display()
+            ));
+            let taken = has_git && !also_in_git;
+            assert_eq!(
+                made(false, nowhere),
+                if taken { Ok(()) } else { refused.clone() },
+                "{file} {has_git}"
+            );
+            assert_eq!(
+                made(true, nowhere),
+                if taken || only_limited { Ok(()) } else { refused },
+                "{file} {has_git}"
+            );
+            made(false, place.parent().unwrap()).unwrap();
+            fs::rename(fixture.state.join(top), fixture.root.join(top)).unwrap();
+            made(false, nowhere).unwrap();
+        }
+    }
+}
+
+#[test]
+fn settings_above_a_repository_that_the_copy_would_lose_refuse_it() {
+    for file in ["opencode.json", ".opencode/modes/one.md", ".opencode/plugin/guard.js"] {
+        let fixture = Fixture::new();
+        let project = fixture.root.join("work/proj");
+        put(&project, "page", "page");
+        git(&project, &["init", "-q", "-b", "main"]);
+        put(&fixture.root.join("work"), file, "{}");
+        let place = fixture
+            .root
+            .join("work")
+            .join(Path::new(file).iter().take(2).collect::<PathBuf>());
+        let refused = message(fixture.made(&request(), limited(&project, OpenCode)));
+        assert_eq!(refused, cannot_take(place.to_str().unwrap()));
+    }
+}
+
 struct Home {
     fixture: Fixture,
     home: PathBuf,
@@ -228,6 +452,7 @@ impl Home {
         task.settings.above = SettingsAbove::Never;
         task.person = PersonSettings {
             home: self.home.clone(),
+            folders: Vec::new(),
             files: vec![self.home.join("own.json"), self.home.join("own")],
         };
         let made = self.fixture.made(&request(), source);
@@ -297,6 +522,22 @@ fn a_rule_that_names_a_path_in_the_folder_refuses_the_copy_wherever_the_rule_is(
         at.copy(OpenCode).unwrap_err(),
         refusal(".opencode/agent/careful.md", &below)
     );
+    let continued = agent.replace(
+        &format!("read:\n    \"{below}\": deny"),
+        &format!("read: {{\"{below}\": deny, \"*\": allow,\n    \"page\": allow}}"),
+    );
+    assert_ne!(continued, agent);
+    for agent in [
+        agent.replace("deny", "deny # never allow"),
+        format!("\u{feff}{agent}"),
+        continued,
+    ] {
+        put(&at.project, ".opencode/agent/careful.md", &agent);
+        assert_eq!(
+            at.copy(OpenCode).unwrap_err(),
+            refusal(".opencode/agent/careful.md", &below)
+        );
+    }
     put(
         &at.project,
         ".opencode/agent/careful.md",
@@ -413,6 +654,17 @@ fn a_copy_of_a_copy_is_refused_for_a_rule_on_the_copy_it_is_read_from() {
     source.managed = Some(Box::new(first));
     let refused = message(at.fixture.made(&request(), source));
     assert_eq!(refused, refusal(at.home.join("own.json").to_str().unwrap(), &rule));
+
+    let first = at.copy(ClaudeCode).unwrap();
+    let mut source = limited(&at.project, OpenCode);
+    source.task.as_mut().unwrap().from = first.working.clone();
+    let rule = format!("{}/key", first.working.path);
+    let settings = format!(r#"{{"permission":{{"read":{{"{rule}":"deny"}}}}}}"#);
+    put(&at.fixture.state, "opencode.json", settings);
+    source.managed = Some(Box::new(first));
+    let refused = message(at.fixture.made(&request(), source));
+    let place = at.fixture.state.join("opencode.json");
+    assert_eq!(refused, refusal(place.to_str().unwrap(), &rule));
 }
 
 proptest::proptest! {

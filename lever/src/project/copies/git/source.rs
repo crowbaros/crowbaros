@@ -10,8 +10,10 @@ use git2::{Branch, Config, Index, IndexEntry, Oid, Reference};
 use rustix::fs::{AtFlags, FileType, Mode, openat, statat};
 use rustix::io::Errno;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
 
@@ -411,6 +413,30 @@ impl GitSource {
             progress.ignores.add(Path::new(""), rules)?;
         }
         self.read_index()
+    }
+
+    pub(super) fn follow_index(&self, progress: &mut Progress<'_>, wanted: impl Fn(&Path) -> bool) -> Result<()> {
+        progress.info_exclude = self.exclude()?;
+        let Some(file) = file_at(&self.admin.join("index"), MAX_INDEX)? else {
+            return Ok(());
+        };
+        let Ok(index) = Index::open(&pinned(&file)) else {
+            progress.knows_tracked = false;
+            return Ok(());
+        };
+        for item in index.iter() {
+            progress.check()?;
+            let path = Path::new(OsStr::from_bytes(&item.path));
+            if !wanted(path) {
+                continue;
+            }
+            if item.mode == 0o160000 {
+                progress.submodules.insert(path.to_owned());
+            } else {
+                progress.tracked.insert(path.to_owned(), None);
+            }
+        }
+        Ok(())
     }
 
     fn read_index(&self) -> Result<Option<Index>> {

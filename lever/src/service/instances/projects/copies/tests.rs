@@ -143,6 +143,7 @@ impl Desk {
             settings: SettingsFiles::NONE,
             person: PersonSettings {
                 home: "/".into(),
+                folders: Vec::new(),
                 files: Vec::new(),
             },
             acts_freely: true,

@@ -1,12 +1,12 @@
-use super::environment::env_var;
 use super::jsonc::parse_jsonc;
-use super::permissions::{ALLOW, settings_paths};
-use crate::harness::{HarnessConfig, SettingsAbove, SettingsFiles};
+use super::permissions::{ALLOW, config_folder, settings_paths};
+use crate::harness::{HarnessConfig, PersonSettings, SettingsAbove, SettingsFiles, texts_in};
 use serde_json::Value;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-const OWN_FOLDER: &str = ".opencode";
+const MANAGED: &str = "/etc/opencode";
+const SETTINGS: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 const AGENTS: [&str; 4] = ["agent", "agents", "mode", "modes"];
 
 pub(super) const FILES: SettingsFiles = SettingsFiles {
@@ -20,26 +20,52 @@ pub(super) const FILES: SettingsFiles = SettingsFiles {
         ".opencode/mode",
         ".opencode/modes",
     ],
-    loads: &[OWN_FOLDER],
-    above: SettingsAbove::RepositoryOrRoot,
+    loads: &[".opencode"],
+    code: &[
+        ".opencode/plugin",
+        ".opencode/plugins",
+        ".opencode/tool",
+        ".opencode/tools",
+    ],
+    above: SettingsAbove::Root,
+    adds: &[
+        (".opencode/command", SettingsAbove::Root),
+        (".opencode/commands", SettingsAbove::Root),
+        (".opencode/skill", SettingsAbove::Root),
+        (".opencode/skills", SettingsAbove::Root),
+    ],
     limits: Some(limits),
+    uses,
 };
 
-pub(super) fn of_person(config: &HarnessConfig) -> Vec<PathBuf> {
+pub(super) fn of_person(config: &HarnessConfig) -> PersonSettings {
+    let managed = Path::new(MANAGED);
     let mut files = settings_paths(&config.env);
-    let mut folders: Vec<_> = files
-        .first()
-        .and_then(|file| file.parent())
-        .map(Path::to_owned)
+    files.extend(SETTINGS.map(|name| managed.join(name)));
+    let folders: Vec<_> = config_folder(&config.env)
         .into_iter()
+        .chain([managed.to_owned()])
         .collect();
-    if let Some(home) = env_var(&config.env, "HOME") {
-        let own = Path::new(&home).join(OWN_FOLDER);
-        files.extend(["opencode.json", "opencode.jsonc"].map(|name| own.join(name)));
-        folders.push(own);
-    }
     files.extend(folders.iter().flat_map(|folder| AGENTS.map(|name| folder.join(name))));
-    files
+    PersonSettings {
+        home: config.home_dir(),
+        folders,
+        files,
+    }
+}
+
+fn uses(_: &Path, text: &str) -> Vec<String> {
+    let settings = parse_jsonc(text).unwrap_or_default();
+    let mut used: Vec<_> = ["plugin", "plugins"]
+        .iter()
+        .flat_map(|name| texts_in(&settings[*name]))
+        .collect();
+    used.extend(
+        text.split("{file:")
+            .skip(1)
+            .filter_map(|rest| Some(rest.split_once('}')?.0.to_owned())),
+    );
+    used
 }
 
 fn limits(path: &Path, text: &str) -> Option<Vec<String>> {
@@ -78,16 +104,32 @@ fn limiting(settings: &Value, rules: &mut Vec<String>) {
 }
 
 fn agent_rules(text: &str) -> Vec<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let header = text.strip_prefix("---").and_then(|rest| rest.split("\n---").next());
-    let allows = |line: &&str| line.trim_end().trim_end_matches(['"', '\'']).ends_with(ALLOW);
     let lines = header.unwrap_or_default().lines();
-    lines.filter(|line| !allows(line)).map(str::to_owned).collect()
+    lines.filter(|line| !only_allows(line)).map(str::to_owned).collect()
+}
+
+fn only_allows(line: &str) -> bool {
+    let Some((key, effect)) = line.trim().rsplit_once(':') else {
+        return false;
+    };
+    let quoted = |text: &str, quote: char| {
+        let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
+        (!inner.contains(quote)).then(|| inner.to_owned())
+    };
+    let unquoted = |text: &str| quoted(text, '"').or_else(|| quoted(text, '\''));
+    let is_plain = !key.contains(['"', '\'', '{', '}', '[', ']', ',', '#']) && !key.contains(": ");
+    let effect = effect.trim();
+    let allows = effect == ALLOW || unquoted(effect).as_deref() == Some(ALLOW);
+    allows && (is_plain || unquoted(key.trim_end()).is_some())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crowbar_protocol::lever::OPENCODE_CONFIG_DIR_ENV;
+    use std::path::PathBuf;
 
     #[test]
     fn the_persons_settings_are_where_opencode_reads_them() {
@@ -103,8 +145,9 @@ mod tests {
             config.env.push((name.into(), value.into()));
             let person = super::super::HARNESS_SPEC.person_settings(&config);
             assert_eq!(person.home, Path::new("/home/book"));
+            assert_eq!(person.folders, [folder, "/etc/opencode"].map(Path::new));
             let mut expected = vec![PathBuf::from("/work/own.conf")];
-            for folder in [folder, "/home/book/.opencode"] {
+            for folder in [folder, "/etc/opencode"] {
                 for name in ["opencode.json", "opencode.jsonc", "agent", "agents", "mode", "modes"] {
                     expected.push(Path::new(folder).join(name));
                 }
@@ -113,6 +156,36 @@ mod tests {
             files.sort();
             expected.sort();
             assert_eq!(files, expected);
+        }
+    }
+
+    #[test]
+    fn a_line_of_an_agent_that_does_more_than_allow_one_thing_counts() {
+        let counted = |line: &str| {
+            let rules = agent_rules(&format!("---\n{line}\n---\nHelp."));
+            rules.iter().any(|rule| !rule.is_empty())
+        };
+        for line in [
+            "  \"/x/*\": allow",
+            "'/x/*' : 'allow'",
+            "/x/*: \"allow\" ",
+            "edit: allow\r",
+        ] {
+            assert!(!counted(line), "{line:?}");
+        }
+        for line in [
+            "\"/x/*\": deny",
+            "\"/x/*\": deny # never allow",
+            "\"/x/*\": deny # not: allow",
+            "read: {\"/x/*\": deny, \"*\": allow",
+            "\"/x/*\": deny, \"*\": allow",
+            "/x/*: deny, y: allow",
+            "\"/x/*\":",
+            "- /x/*",
+            "allow",
+            "read: disallow",
+        ] {
+            assert!(counted(line), "{line:?}");
         }
     }
 }

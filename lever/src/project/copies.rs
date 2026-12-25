@@ -1,5 +1,6 @@
 mod files;
 mod git;
+mod guards;
 mod limits;
 mod rules;
 mod seen;
@@ -17,6 +18,7 @@ use crowbar_protocol::lever::{
 };
 pub(super) use git::{info_exclude, starts};
 use git2::Oid;
+pub use guards::texts_in;
 use rustix::fs::FileType;
 use seen::Seen;
 pub use settings::{PersonSettings, SettingsAbove, SettingsFiles};
@@ -430,7 +432,7 @@ fn prepare(source: &CopySource, state: &Path, progress: &mut Progress<'_>) -> Re
     let mut stage = stage::Stage::new(state, &id)?;
     let git = git::prepare(&root, source, &settings, &stage.directory, &id, progress)?;
     if git.is_none() {
-        files::copy_current(&root, &stage.directory, None, &settings, progress)?;
+        files::copy_current(&root, &stage.directory, None, &settings.files, progress)?;
         seen::confirm(&root, progress)?;
     }
     settings::confirm(&settings, &root, source, &copies, &stage.directory, progress)?;
@@ -502,6 +504,7 @@ struct Progress<'a> {
     ignores: Ignores,
     has_own_git: bool,
     ignores_modes: bool,
+    knows_tracked: bool,
 }
 
 impl<'a> Progress<'a> {
@@ -531,6 +534,7 @@ impl<'a> Progress<'a> {
             ignores: Ignores::default(),
             has_own_git: false,
             ignores_modes: false,
+            knows_tracked: true,
         }
     }
 
