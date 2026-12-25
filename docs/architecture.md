@@ -3703,6 +3703,16 @@ every crate and saves the build cache. `Interface` starts only the legs a change
 | `Shell`, `Viewer` | The tests of that one app |
 | `Desktop` | The saved appearance and spelling checks |
 
+`Shell` and `Viewer` run on [Depot](https://depot.dev), without a cache, for a
+pull request from this repository while the repository variable `CI_DEPOT` is
+`on`. Every other run and every other job uses GitHub's runners, which are free.
+Some tests of `Apps` and `Rust` could not move: they need a newer kernel than
+Depot's Linux 6.12. Nor could `Base boots`, since Depot has no KVM.
+
+If Depot stops taking jobs, its legs wait in the queue and `CI passed` waits with
+them. Set `CI_DEPOT` to `off`, cancel the run and choose *Re-run all jobs*.
+Rerunning only the failed jobs keeps the old runners.
+
 [`prune_builds.py`](../.github/workflows/prune_builds.py) removes the builds that CI's
 own commands no longer use before `main` saves a cache.
 

@@ -129,7 +129,8 @@ class Changes(unittest.TestCase):
                 classify.main()
             self.log = log.getvalue()
         outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
-        self.interface_legs = json.loads(outputs.pop('interface_legs'))
+        self.interface_legs = [leg['suite'] for leg in json.loads(outputs.pop('interface_legs'))]
+        self.rust_legs = json.loads(outputs.pop('rust_legs'))
         return outputs
 
     def test_docs_alone_need_no_job(self):
@@ -711,8 +712,7 @@ class Changes(unittest.TestCase):
 
     def test_the_rust_legs_together_test_every_package_but_xtask(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
-        self.assertIn("contains(format(' {0} ', needs.changes.outputs.rust_packages), ' crowbar-lever ') "
-                      """&& '["Crates", "Lever 1 of 3", "Lever 2 of 3", "Lever 3 of 3", "Codex oldest", "Codex newest"]' || '["Crates"]'""", job)
+        self.assertIn('suite: ${{ fromJSON(needs.changes.outputs.rust_legs) }}', job)
         self.assertIn('fail-fast: false', job)
         for step, leg in [('Lint', 'Crates'), ('Test', 'Crates')]:
             self.assertIn(f"- name: {step}\n        if: matrix.suite == '{leg}'\n", job)
@@ -769,7 +769,7 @@ class Changes(unittest.TestCase):
 
     def test_the_interface_legs_together_test_every_target_of_what_changed(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
-        self.assertIn('suite: ${{ fromJSON(needs.changes.outputs.interface_legs) }}', job)
+        self.assertIn('include: ${{ fromJSON(needs.changes.outputs.interface_legs) }}', job)
         self.assertIn("- name: Test Interface\n        if: matrix.suite == 'Apps' || matrix.suite == 'Shell'\n", job)
         self.assertIn('fail-fast: false', job)
         self.assertIn("- name: Test Viewer\n        if: matrix.suite == 'Viewer'\n", job)
@@ -847,6 +847,29 @@ class Changes(unittest.TestCase):
         for name in ('Prepare the Interface cache', 'Save Cargo cache'):
             self.assertIn(f'- name: {name}\n        {guard}', job)
         self.assertLess(job.index('Prepare the Interface cache'), job.index('Save Cargo cache'))
+
+    def test_depot_runs_only_our_own_pull_requests_and_only_while_it_is_on(self):
+        legs = ['Lint', 'Apps', 'Shell', 'Viewer', 'Desktop']
+        for switch in ('on', 'off', '', 'true', None):
+            for event in ('pull_request', 'push', 'schedule', None):
+                for repo in ('crowbaros/crowbaros', '', None):
+                    for source in ('crowbaros/crowbaros', 'example/crowbaros', '', None):
+                        env = {'EVENT': event, 'CI_DEPOT': switch, 'REPO': repo, 'PR_REPO': source}
+                        env = {name: value for name, value in env.items() if value is not None}
+                        ours = (switch, event, repo, source) == ('on', 'pull_request', *['crowbaros/crowbaros'] * 2)
+                        with self.subTest(**env):
+                            self.assertEqual(classify.with_runners(legs, env), [
+                                {'suite': leg, 'runner': classify.DEPOT if ours and leg in ('Shell', 'Viewer') else classify.GITHUB}
+                                for leg in legs])
+
+    def test_only_interface_can_run_on_depot(self):
+        workflow = WORKFLOW.read_text()
+        interface = workflow.split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
+        self.assertIn('    runs-on: ${{ matrix.runner }}\n', interface)
+        self.assertEqual(workflow.count('runs-on: ${{ matrix.runner }}'), 1)
+        self.assertEqual(set(re.findall(r'runs-on: (.*)', workflow + COMPOSITOR_WORKFLOW.read_text())),
+                         {'ubuntu-24.04', '${{ matrix.runner }}'})
+        self.assertIn('PR_REPO: ${{ github.event.pull_request.head.repo.full_name }}\n', workflow)
 
     def test_transfer_engine_changes_run_the_service_without_the_desktop_apps(self):
         head = self.commit({'libs/crowbar-transfer/src/writer.rs': 'pub fn ok() {}\n'})
@@ -1755,9 +1778,13 @@ class SuiteTimes(unittest.TestCase):
             self.assertEqual(total, len(tests))
             self.assertLessEqual(max(sizes) - min(sizes), 1)
 
-    def test_the_lever_legs_name_every_share_once(self):
-        named = re.findall(r'"Lever (\d+) of (\d+)"', WORKFLOW.read_text())
-        self.assertEqual(named, [(str(n), str(len(named))) for n in range(1, len(named) + 1)])
+    def test_the_rust_legs_name_every_lever_share_once(self):
+        self.assertEqual(classify.rust_legs({'rust_packages': ''}), [])
+        self.assertEqual(classify.rust_legs({'rust_packages': 'crowbar-fs xtask'}), ['Crates'])
+        first, *lever, oldest, newest = classify.rust_legs({'rust_packages': 'crowbar-fs crowbar-lever'})
+        self.assertEqual((first, oldest, newest), ('Crates', 'Codex oldest', 'Codex newest'))
+        shares = [tuple(map(int, lever_tests.SHARE.fullmatch(leg).groups())) for leg in lever]
+        self.assertEqual(shares, [(n, len(lever)) for n in range(1, len(lever) + 1)])
 
     def test_a_lever_test_that_failed_runs_again_on_its_own(self):
         lib, process, suite, rest = self.LEVER_PROGRAMS
