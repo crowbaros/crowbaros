@@ -6,18 +6,12 @@ use crate::{
     appearance::{
         AppearancePaths, BackgroundPreview,
         pictures::PictureFile,
-        selection::usual_background,
+        selection::{own_background, stays},
         thumbnails::{ThumbnailRequest, ThumbnailSize, Thumbnails},
     },
 };
 use crowbar_fs::FileTarget;
-use crowbar_theme::{
-    ThemeStore,
-    artwork::{self, Recipe},
-    color::Rgb,
-    extract, images,
-    store::SavedAppearance,
-};
+use crowbar_theme::{ThemeStore, color::Rgb, extract, images, store::SavedAppearance};
 use sha2::{Digest, Sha256};
 use std::{fs::File, path::Path, sync::Arc};
 
@@ -35,43 +29,9 @@ pub enum PictureUse {
 #[derive(Clone, Debug)]
 pub struct Picture {
     pub(super) name: String,
-    source: Source,
+    file: PictureFile,
     preview: Arc<BackgroundPreview>,
     samples: Vec<Rgb>,
-}
-
-#[derive(Clone, Debug)]
-enum Source {
-    Generated(Recipe),
-    File { file: PictureFile, recipe: Option<Recipe> },
-}
-
-/// A finished, cancellable preview ready to add to a working theme.
-#[derive(Clone, Debug)]
-pub struct WallpaperStudy {
-    recipe: Recipe,
-    preview: Arc<BackgroundPreview>,
-}
-
-impl WallpaperStudy {
-    /// Prepare this study on a worker before presenting or accepting it.
-    pub fn render(recipe: Recipe, cancelled: &dyn Fn() -> bool) -> Result<Self, ActionError> {
-        let bytes = recipe.encode().map_err(ActionError::internal)?;
-        let digest = Sha256::digest(bytes).into();
-        let preview = BackgroundPreview::generated(recipe, digest, cancelled)?;
-        Ok(Self {
-            recipe,
-            preview: Arc::new(preview),
-        })
-    }
-
-    pub fn recipe(&self) -> Recipe {
-        self.recipe
-    }
-
-    pub fn preview(&self) -> &BackgroundPreview {
-        &self.preview
-    }
 }
 
 impl Picture {
@@ -88,13 +48,6 @@ impl Picture {
         self.preview.digest
     }
 
-    pub fn recipe(&self) -> Option<Recipe> {
-        match &self.source {
-            Source::Generated(recipe) => Some(*recipe),
-            Source::File { recipe, .. } => *recipe,
-        }
-    }
-
     pub(super) fn from_theme(thumbnails: &Thumbnails, path: &Path, name: String) -> Result<Self, ActionError> {
         let unreadable = || {
             ActionError::corrupt_state(format!(
@@ -106,24 +59,19 @@ impl Picture {
         };
         let file = PictureFile::open(root, Path::new(file)).map_err(|_| unreadable())?;
         let bytes = file.read().map_err(|_| unreadable())?;
-        let (preview, recipe) = if artwork::is_recipe(path) {
-            BackgroundPreview::background(path, bytes).map_err(|_| unreadable())?
-        } else {
-            let request = ThumbnailRequest {
-                file: path.to_owned(),
-                size: ThumbnailSize::Standard,
-            };
-            let small = thumbnails.get(&request).map_err(|_| unreadable())?;
-            let preview = BackgroundPreview {
-                width: small.width,
-                height: small.height,
-                rgba: small.rgba,
-                digest: Sha256::digest(&bytes).into(),
-            };
-            (preview, None)
+        let request = ThumbnailRequest {
+            file: path.to_owned(),
+            size: ThumbnailSize::Standard,
+        };
+        let small = thumbnails.get(&request).map_err(|_| unreadable())?;
+        let preview = BackgroundPreview {
+            width: small.width,
+            height: small.height,
+            rgba: small.rgba,
+            digest: Sha256::digest(&bytes).into(),
         };
         Ok(Self {
-            source: Source::File { file, recipe },
+            file,
             name,
             preview: Arc::new(preview),
             samples: Vec::new(),
@@ -132,9 +80,9 @@ impl Picture {
 
     pub(super) fn imported(name: String, file: File, bytes: Vec<u8>) -> Result<Self, ActionError> {
         let file = PictureFile::new(file, bytes.len() as u64);
-        let (preview, recipe) = BackgroundPreview::background(Path::new(&name), bytes)?;
+        let preview = BackgroundPreview::background(bytes)?;
         Ok(Self {
-            source: Source::File { file, recipe },
+            file,
             name,
             preview: Arc::new(preview),
             samples: Vec::new(),
@@ -143,16 +91,12 @@ impl Picture {
 
     /// The same picture, read from now on from the copy in the library.
     pub(super) fn kept_at(self, path: &Path) -> Self {
-        let recipe = self.recipe();
         let copy = path
             .parent()
             .zip(path.file_name())
             .and_then(|(root, name)| PictureFile::open(root, Path::new(name)).ok());
         match copy {
-            Some(file) => Self {
-                source: Source::File { file, recipe },
-                ..self
-            },
+            Some(file) => Self { file, ..self },
             None => self,
         }
     }
@@ -173,7 +117,7 @@ impl Picture {
         let samples = sample(&pixels)?;
         let thumb = images::thumbnail_from_pixels(pixels);
         Ok(Self {
-            source: Source::File { file, recipe: None },
+            file,
             name,
             preview: Arc::new(BackgroundPreview {
                 width: thumb.width(),
@@ -193,37 +137,22 @@ impl Picture {
         Ok(picture)
     }
 
-    /// Decode the picture again at a size that covers this many pixels. This blocks, so call it on a worker.
-    pub fn sharp(&self, width: u32, height: u32) -> Result<BackgroundPreview, ActionError> {
-        if self.recipe().is_some() {
-            return Ok(self.preview().clone());
-        }
-        let pixels =
-            images::cover(&self.verified_bytes()?, width, height, |_| ()).map_err(ActionError::invalid_input)?;
-        Ok(BackgroundPreview {
-            width: pixels.width(),
-            height: pixels.height(),
-            rgba: pixels.into_raw(),
-            digest: self.preview.digest,
-        })
+    /// Decode the picture again at a size that covers this many pixels, with its own width and height.
+    /// This blocks, so call it on a worker.
+    pub fn sharp(&self, width: u32, height: u32) -> Result<(BackgroundPreview, (u32, u32)), ActionError> {
+        BackgroundPreview::covering(&self.verified_bytes()?, width, height)
     }
 
     fn colors(&self) -> Result<Vec<Rgb>, ActionError> {
         if !self.samples.is_empty() {
             return Ok(self.samples.clone());
         }
-        if self.recipe().is_some() {
-            return Err(ActionError::invalid_input("Choose a picture to take colors from."));
-        }
         sample(&images::wallpaper_pixels(self.verified_bytes()?).map_err(ActionError::invalid_input)?)
     }
 
     /// The file as it was previewed, or a conflict if it changed since.
     pub(in crate::appearance) fn verified_bytes(&self) -> Result<Vec<u8>, ActionError> {
-        let bytes = match &self.source {
-            Source::File { file, .. } => file.read().map_err(|_| changed())?,
-            Source::Generated(recipe) => recipe.encode().map_err(ActionError::internal)?,
-        };
+        let bytes = self.file.read().map_err(|_| changed())?;
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.preview.digest {
             return Err(changed());
         }
@@ -260,6 +189,7 @@ impl WorkingTheme {
             accent: samples[0],
             samples,
             pictures: vec![picture],
+            selected: Some(0),
             ..Self::blank()
         })
     }
@@ -268,80 +198,78 @@ impl WorkingTheme {
         &self.pictures
     }
 
-    /// The picture that applying this theme shows, unless the person pinned one of their own.
+    /// The picture that applying this theme shows, unless the wallpaper on the desktop is pinned.
+    /// None if applying it leaves the wallpaper on the desktop as it is.
     pub fn selected(&self) -> Option<usize> {
-        (!self.pictures.is_empty()).then_some(self.selected)
+        self.selected
     }
 
-    /// Select the picture this desktop has with the theme, unless another one was chosen here.
+    /// Whether applying this theme leaves the wallpaper of this desktop as it is, without a picture
+    /// chosen here.
+    pub fn leaves_wallpaper(&self, desktop: &SavedAppearance) -> bool {
+        self.selected.is_none() && stays(desktop, self.id())
+    }
+
+    /// Select the picture this desktop has with the theme, or none while it has another wallpaper
+    /// that stays, unless a picture was chosen here.
     pub fn follow_wallpaper(&mut self, desktop: &SavedAppearance) {
-        let Some(theme) = &self.saved else { return };
-        let usual = usual_background(desktop, theme);
-        if !self.chose_wallpaper()
-            && let Some(index) = self.pictures.iter().position(|picture| Some(picture.name()) == usual)
-        {
-            self.selected = index;
+        let first = (!self.pictures.is_empty()).then_some(0);
+        let Some(theme) = &self.saved else {
+            let left_alone = !desktop.wallpaper_pinned() && stays(desktop, None);
+            if !self.chose_wallpaper() {
+                self.selected = self.selected.or(first).filter(|_| !left_alone);
+                self.kept = self.wallpaper().map(str::to_owned);
+            } else if left_alone {
+                self.kept = None;
+            }
+            return;
+        };
+        let own = own_background(desktop, theme).map(str::to_owned);
+        if !self.chose_wallpaper() {
+            self.selected = own.as_deref().and_then(|name| {
+                let listed = self.pictures.iter().position(|picture| picture.name() == name);
+                listed.or(self.selected).or(first)
+            });
         }
-        self.kept = usual.map(str::to_owned);
+        self.kept = own;
     }
 
     pub fn select(&mut self, index: usize) -> Result<(), ActionError> {
         if index >= self.pictures.len() {
             return Err(ActionError::invalid_input("Choose a picture in this theme."));
         }
-        self.selected = index;
+        self.selected = Some(index);
         Ok(())
     }
 
-    /// Take a picture out. If it was the selected one, the one the desktop has with this theme is
-    /// selected again, or the next one if that is gone too.
+    /// Take a picture out. If it was the selected one, what the desktop has with this theme is
+    /// selected again, or the next one if that is gone too. A new theme has the next one until
+    /// [`follow_wallpaper`](Self::follow_wallpaper).
     pub fn remove(&mut self, index: usize) -> Result<(), ActionError> {
         if index >= self.pictures.len() {
             return Err(ActionError::invalid_input("Choose a picture in this theme."));
         }
-        let selected = self.selected == index;
         self.pictures.remove(index);
-        if self.selected > index || self.selected == self.pictures.len() {
-            self.selected = self.selected.saturating_sub(1);
-        }
-        let shown = |picture: &Picture| Some(picture.name()) == self.kept.as_deref();
-        if selected && let Some(shown) = self.pictures.iter().position(shown) {
-            self.selected = shown;
+        let removed_selected = self.selected == Some(index);
+        self.selected = match self.selected {
+            Some(at) if at == index => {
+                let had = self.saved.as_ref().is_some_and(|theme| !theme.backgrounds.is_empty());
+                match &self.kept {
+                    None if had => None,
+                    kept => {
+                        let shown = |picture: &Picture| Some(picture.name()) == kept.as_deref();
+                        let next = self.pictures.len().checked_sub(1).map(|last| index.min(last));
+                        self.pictures.iter().position(shown).or(next)
+                    }
+                }
+            }
+            Some(at) if at > index => Some(at - 1),
+            other => other,
+        };
+        if self.saved.is_none() && removed_selected {
+            self.kept = self.wallpaper().map(str::to_owned);
         }
         Ok(())
-    }
-
-    /// Add the displayed study or update one generated wallpaper, preserving the theme's colors.
-    pub fn use_wallpaper(
-        &mut self,
-        paths: &AppearancePaths,
-        study: &WallpaperStudy,
-        replace: Option<usize>,
-    ) -> Result<(), ActionError> {
-        let recipe = study.recipe;
-        if let Some(index) = replace {
-            match self.pictures.get(index).and_then(Picture::recipe) {
-                None => return Err(ActionError::invalid_input("Choose a generated wallpaper to update.")),
-                Some(current) if current == recipe => return self.select(index),
-                Some(_) => (),
-            }
-        }
-        if self
-            .pictures
-            .iter()
-            .enumerate()
-            .any(|(index, item)| Some(index) != replace && item.recipe() == Some(recipe))
-        {
-            return Err(ActionError::invalid_input("This wallpaper is already in the theme."));
-        }
-        let style = recipe.settings.generator.label().to_ascii_lowercase();
-        let picture = Picture {
-            source: Source::Generated(recipe),
-            name: format!("{style}-{}.{}", recipe.settings.seed, artwork::EXTENSION),
-            preview: study.preview.clone(),
-            samples: Vec::new(),
-        };
-        self.place(paths, picture, replace)
     }
 
     /// Study a replacement picture or add a wallpaper while keeping the current palette.

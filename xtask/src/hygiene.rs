@@ -210,7 +210,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
         name: "xbps-install",
         spelled_by: &["libs/crowbar-actions", "base/helpers"],
-        started_by: &[],
+        started_by: &["libs/crowbar-actions"],
     },
     OutsideInterface {
         name: "xbps-remove",
@@ -320,7 +320,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
         name: "crowbar",
         spelled_by: &[],
-        started_by: &["base/vendor-updates"],
+        started_by: &["base/vendor-updates", "libs/crowbar-actions"],
     },
     OutsideInterface {
         name: "crowbaros-shell",

@@ -44,6 +44,7 @@ pub(crate) fn release(recipe: &Recipe, machine: &str) -> Result<Release, String>
             key: Some(architecture.to_string()),
             url: format!("{repository}/{}", stanza.filename),
             digest: Some(format!("sha256:{}", stanza.sha256)),
+            size: stanza.size,
         }],
         redirects: origin.redirects.clone(),
     })
@@ -56,6 +57,7 @@ struct Stanza {
     version: String,
     filename: String,
     sha256: String,
+    size: Option<u64>,
 }
 
 /// Splits a deb822 control file into paragraphs, separated by blank lines
@@ -141,6 +143,10 @@ fn choose(text: &str, package: &str, architecture: &str, tag: Option<&str>) -> R
             version: version.to_string(),
             filename: filename.to_string(),
             sha256,
+            size: field(&paragraph, "Size")
+                .ok()
+                .flatten()
+                .and_then(|size| size.parse().ok()),
         });
     }
     if let Some(tag) = tag
@@ -325,6 +331,7 @@ mod tests {
             "pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.88-1_amd64.deb"
         );
         assert_eq!(stanza.sha256, SHA_A);
+        assert_eq!(stanza.size, Some(151_738_380));
         let error = choose(&index("1.0-1"), "google-chrome-stable", "arm64", None).unwrap_err();
         assert!(error.contains("lists no google-chrome-stable for arm64"), "{error}");
         assert!(choose(&index("1.0-1"), "google-chrome", "amd64", None).is_err());

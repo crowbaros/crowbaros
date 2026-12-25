@@ -248,104 +248,24 @@ fn repeated_color_flags_set_the_roles_a_json_list_sets() {
 }
 
 #[test]
-fn generated_wallpapers_keep_their_recipe_and_every_edit_names_the_version_it_expects() {
-    let desk = Desk::new("generated");
-    let before = desk.run(&["appearance", "get"]);
+fn generated_studies_are_gone_from_the_command_and_the_answer() {
+    let desk = Desk::new("no-studies");
     desk.run(&["theme", "create", "Hills"]);
-    assert_eq!(desk.show("hills")["recipes"], json!({}));
-    let first = desk.edit(
-        "hills",
-        &[
-            "--generate",
-            "geometry",
-            "--seed=4294967295",
-            "--composition",
-            "left",
-            "--contrast",
-            "high",
-            "--complexity=low",
-            "--color",
-            "accent=#e5bb66",
-        ],
-    );
-    let name = "geometry-4294967295.cbart";
-    assert_eq!(first["backgrounds"], json!([name]));
     let shown = desk.show("hills");
-    let art = &shown["recipes"][name];
-    assert_eq!(
-        art["settings"],
-        json!({"generator":"geometry","seed":4294967295_u32,"composition":"left","contrast":"high","complexity":"low"})
-    );
-    assert_eq!(art["colors"]["accent"], "#e5bb66");
+    assert!(shown.get("recipes").is_none());
     let version = shown["version"].as_str().unwrap();
+    let edit = ["theme", "edit", "hills", "--expected-version", version];
     for args in [
-        &["--generate", "waves"][..],
+        &["--generate", "waves", "--seed", "1"][..],
         &["--seed", "1"],
-        &["--generate", "grain", "--seed", "4294967296"],
-        &["--generate", "waves", "--seed", "1", "--contrast", "off"],
-        &["--generate", "waves", "--seed", "1", "--seed=2"],
-        &["--generate", "waves", "--seed", "1", "--recolor"],
-        &["--generate", "waves", "--seed", "1", "--replace=3"],
-        &["--generate", "waves", "--seed", "1", "--remove=0"],
-        &["--generate", "unknown", "--seed", "1"],
+        &["--recolor"],
     ] {
-        desk.refuse(&[&["theme", "edit", "hills", "--expected-version", version], args].concat());
+        desk.refuse(&[&edit[..], args].concat());
     }
-    let reject = |generate: Value| {
-        let input = json!({"id":"hills","expected_version":version,"name":"Ridge","generate":generate});
-        desk.refuse(&["theme", "edit", "--input", &input.to_string()]);
-    };
-    reject(json!(["waves", 1, "left", "low", "high", 0, false]));
-    reject(Value::Null);
-    reject(json!({"generator":{"waves":null},"seed":1,"replace":0}));
-    reject(json!({"generator":"waves","seed":1,"composition":{"left":null}}));
-    reject(json!({"generator":"waves","seed":1,"shader":"custom"}));
-    for field in [
-        "generator",
-        "seed",
-        "composition",
-        "contrast",
-        "complexity",
-        "replace",
-        "recolor",
-    ] {
-        let mut generate = json!({"generator":"waves","seed":1,"replace":0});
-        generate[field] = Value::Null;
-        reject(generate);
-    }
-    for recolor in [false, true] {
-        reject(json!({"generator":"waves","seed":1,"recolor":recolor}));
-    }
+    let input = json!({"id":"hills","expected_version":version,"generate":{"generator":"waves","seed":1}});
+    desk.refuse(&["theme", "edit", "--input", &input.to_string()]);
+    assert!(!desk.text(&["theme", "edit", "--help"]).contains("--generate"));
     assert_eq!(desk.show("hills"), shown);
-
-    let next = desk.edit(
-        "hills",
-        &["--generate=landscape", "--seed", "0", "--color", "accent=#627fc0"],
-    );
-    assert_eq!(next["backgrounds"], json!(["landscape-0.cbart", name]));
-    let input = json!({"id":"hills","expected_version":next["version"],
-        "generate":{"generator":"waves","seed":8,"replace":1,"recolor":false}});
-    let updated = desk.run(&["theme", "edit", "--input", &input.to_string()]);
-    assert_eq!(updated["backgrounds"], json!(["waves-8.cbart", "landscape-0.cbart"]));
-    let recipes = desk.show("hills")["recipes"].clone();
-    assert_eq!(recipes["waves-8.cbart"]["colors"], art["colors"]);
-    assert_eq!(recipes["waves-8.cbart"]["settings"]["composition"], "left");
-    assert_eq!(recipes["landscape-0.cbart"]["settings"]["composition"], "right");
-    assert_eq!(recipes["landscape-0.cbart"]["colors"]["accent"], "#627fc0");
-    desk.edit(
-        "hills",
-        &["--generate=waves", "--seed", "9", "--replace=0", "--recolor"],
-    );
-    let recipes = desk.show("hills")["recipes"].clone();
-    assert_eq!(recipes["waves-9.cbart"]["colors"]["accent"], "#627fc0");
-    let text = desk.text(&["theme", "show", "hills"]);
-    assert!(
-        text.contains("0  waves-9.cbart  Waves · seed 9") && text.contains("Landscape"),
-        "{text}"
-    );
-    let help = desk.text(&["theme", "edit", "--help"]);
-    assert!(help.contains("--generate") && help.contains("--composition") && help.contains("--recolor"));
-    assert_eq!(desk.run(&["appearance", "get"]), before);
 }
 
 #[test]
@@ -354,7 +274,10 @@ fn export_reviews_before_writing_and_stdin_cannot_change_the_approved_copy() {
     let home = &desk.0;
     let target = home.root.join("New release");
     desk.run(&["theme", "create", "Bluff"]);
-    let edited = desk.edit("bluff", &["--generate", "waves", "--seed", "47"]);
+    let black = home.appearance_paths().theme_store();
+    let theme = black.get_theme("nullkeel-black").unwrap();
+    let picture = black.resolve_background_path(&theme, Some("black.png")).unwrap();
+    let edited = desk.edit("bluff", &["--add", picture.to_str().unwrap()]);
     let version = edited["version"].as_str().unwrap();
     let source = json!({"theme":"bluff","expected_version":version,"author":"The coast","license":"CC-BY-4.0"});
     let mut args = json!({"source":source,"destination":target});

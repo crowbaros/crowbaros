@@ -2,18 +2,18 @@
 
 use super::{
     Filter, SwitcherControl as Control, ThemeSwitcher,
-    browse::{TONES, visible},
+    browse::{Pin, TONES, visible},
     segments::{segment, track},
 };
 use crate::{
     model::Popover,
-    ui::{Close, Edges},
+    ui::{Close, Edges, asset},
 };
-use crowbar_theme::{Appearance, accessibility::display_colors, typography::TextSize, wallpaper::Status};
+use crowbar_theme::{Appearance, accessibility::display_colors, typography::TextSize, wallpaper::Fit};
 use crowbar_ui::compact::{choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
 use crowbar_ui::{
-    ButtonLabel, ButtonVariant, Icon, UiPalette, artwork_title, bind_activate, button, styled_desktop_scene,
-    wallpaper_label,
+    ButtonLabel, ButtonVariant, Icon, SampleWallpaper, UiPalette, artwork_title, bind_activate, button,
+    wallpaper_desktop_scene, wallpaper_label,
 };
 use gpui::{prelude::*, *};
 use std::{ops::Range, sync::Arc};
@@ -318,6 +318,12 @@ impl ThemeSwitcher {
         if model.trial_sequence.is_none() && !self.browser.saving {
             self.pictures.saved = model.wallpaper.as_ref().map(|p| p.image.clone());
         }
+        if self.pictures.saved.is_none()
+            && let Some(builtin) = self.browser.pin.as_ref().and_then(Pin::builtin)
+        {
+            let source = asset(builtin.asset_name()).into();
+            self.pictures.saved = w.use_asset::<ImgResourceLoader>(&source, cx).and_then(Result::ok);
+        }
         if layout.scene_width().is_some() {
             for &index in &layout.themes {
                 if let Some(key) = self.browser.tile_key(index)
@@ -457,7 +463,12 @@ impl ThemeSwitcher {
         } else if self.browser.pin.is_some() {
             m.wallpaper
                 .as_ref()
-                .filter(|p| Some(&p.info) == self.browser.pin.as_ref())
+                .filter(|p| {
+                    self.browser
+                        .pin
+                        .as_ref()
+                        .is_some_and(|pin| pin.info.as_ref() == Some(&p.info))
+                })
                 .map(|p| p.image.clone())
         } else {
             self.browser
@@ -467,6 +478,22 @@ impl ThemeSwitcher {
         };
         let display = display_colors(theme.appearance, &theme.colors);
         let palette = UiPalette::from_display(&display);
+        let setup = m.themes.as_ref().map(|catalog| &catalog.active.wallpaper);
+        let wallpaper = SampleWallpaper {
+            ground: setup
+                .and_then(|setup| setup.plain)
+                .map(|plain| plain.ground(&display.colors)),
+            veil: setup.and_then(|setup| setup.veil(&display.colors)),
+            image: image.map(|image| {
+                let size = image.size(0);
+                (image, (size.width.0 as u32, size.height.0 as u32))
+            }),
+            fit: match setup.map(|setup| setup.adjustments.fit) {
+                Some(Fit::Fit) => Fit::Fit,
+                _ => Fit::Fill,
+            },
+            ..SampleWallpaper::default()
+        };
         let title = theme.name.clone();
         let id = theme.id.clone();
         let shown = self.displayed(cx).map(|live| live.choice.index);
@@ -512,8 +539,8 @@ impl ThemeSwitcher {
             .fit_tile(ui, self.tile(Control::Theme(id), desc, selected, w, cx))
             .when(candidate, |el| el.bg(rgb(hover)))
             .when_some(layout.scene_width(), |el, width| {
-                el.child(styled_desktop_scene(
-                    image,
+                el.child(wallpaper_desktop_scene(
+                    wallpaper,
                     palette,
                     width,
                     palette.surface_style(visuals),
@@ -777,7 +804,7 @@ impl ThemeSwitcher {
             }]);
         }
         if self.follow_focused(w) {
-            return StatusLine::Notice("Enter unpins your picture and restores the saved theme’s wallpaper.".into());
+            return StatusLine::Notice("Enter unpins this wallpaper and restores the saved theme’s own.".into());
         }
         if let Some(index) = browser.index()
             && self.desktop_index(cx) != Some(index)
@@ -836,7 +863,7 @@ impl ThemeSwitcher {
             return StatusLine::Keys(vec![("← →", "Try wallpapers"), ("↑", "Themes")]);
         }
         if browser.pin.is_some() {
-            return StatusLine::Text("Your pinned picture stays across themes.");
+            return StatusLine::Text("Your pinned wallpaper stays across themes.");
         }
         if self.backgrounds().is_empty() {
             return StatusLine::Text(
@@ -1119,11 +1146,8 @@ impl Render for ThemeSwitcher {
                 .gap(px(10.))
                 .child(self.heading(&layout, w, cx))
                 .child(self.strip(&layout, w, cx));
-            if let Some(info) = &self.browser.pin {
-                let source = wallpaper_label(Some(Status {
-                    revision: self.browser.revision,
-                    origin: Some(info.origin),
-                }));
+            if let Some(pin) = &self.browser.pin {
+                let source = wallpaper_label(Some(pin.status));
                 let available = self.can_follow();
                 panel = panel.child(
                     row()
@@ -1131,7 +1155,7 @@ impl Render for ThemeSwitcher {
                         .flex_shrink_0()
                         .child(label(source))
                         .child(self.action(Control::Follow, "Follow theme wallpaper", available, w, cx))
-                        .when(!available, |d| d.child("Keep a theme before releasing the pin.")),
+                        .when(!available, |d| d.child("Keep a theme before unpinning the wallpaper.")),
                 );
             }
             panel.child(self.footer(&layout, w, cx))

@@ -1,4 +1,5 @@
-use super::super::acts::{CoreAct, PowerAct, ResolvedAct, ResolvedPlan, ServiceAct, SnapshotAct, SoftwareAct};
+use super::super::acts::{CoreAct, PowerAct, ResolvedAct, ServiceAct, SnapshotAct, SoftwareAct};
+use super::super::plan::ResolvedPlan;
 use crowbar_ipc::root_helper::{ActRow, ActWords, AskAct};
 
 fn words(title: &str, sentence: Option<&str>, rows: &[(&str, &str, bool)]) -> ActWords {

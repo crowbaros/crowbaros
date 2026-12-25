@@ -16,7 +16,7 @@ service, `crowbar-launcher`, is a program of its own, in
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
-| `crowbar-root-helper` | root | Base's root helper. Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `system-copy applied`, `status`) with no ask, and for `software install`, `software remove`, `software update` (XBPS itself first unless it is on hold, then everything else; each act followed by `crowbar-boot-kernel`'s check), `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, `diagnostics core`, and `time-zone set` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, and for [`system-copy apply` and `system-copy undo`](#changed-files), from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service`, the snapshot change itself, a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`, or the link at `/etc/localtime`). The person's own `time-zone set` on the desktop needs no ask. It refuses to stop or restart [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it. |
+| `crowbar-root-helper` | root | Base's root helper. Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `system-copy applied`, `status`) with no ask, and for `software install`, `software remove`, `software update` (XBPS itself first unless it is on hold, then everything else; each act followed by `crowbar-boot-kernel`'s check), `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, `diagnostics core`, and `time-zone set` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, and for [`software update-everything`](#a-whole-update) and [`system-copy apply` and `system-copy undo`](#changed-files), from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service`, the snapshot change itself, a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`, or the link at `/etc/localtime`). The person's own `time-zone set` on the desktop needs no ask. It refuses to stop or restart [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it. |
 | `crowbar-snapshots` | root | Verifies the permanent home and reads or stages snapshots in Base's private Btrfs store. On the desktop, `crowbar-root-helper` lists, makes, and restores system snapshots with this same code, behind Fulcrum's ask for a change. At a console, `sudo crowbar-snapshots create LABEL` or `rollback LABEL` asks the person to type `yes` at the terminal first. |
 | `crowbar-boot-kernel` | root | Settles which kernel the system root boots. Base's boot menu names one kernel, and a package update leaves the kernels it replaces in `/boot`. The menu moves to the newest Void kernel there, newer than the one it boots, whose initramfs is built and, while NVIDIA's driver is installed (`/var/lib/dkms/nvidia`, its source in `/usr/src/nvidia-*`, or the booted kernel's module), whose `modules.dep` lists NVIDIA's `nvidia`, `nvidia-modeset`, `nvidia-drm`, and `nvidia-uvm` with their files there. A newer kernel that is not ready is held back with a warning that names what it lacks and where DKMS's `make.log` is. It fails when the kernel the menu keeps lacks something, as after a driver update whose build failed. Void runs it as the kernel hook `/etc/kernel.d/post-install/90-crowbar-boot-menu` (`--hook`), after DKMS and dracut, on the root the hook runs in; there, before an update's new driver is built, a kernel that is not ready is only noted. `crowbar-root-helper` runs the same check after every `software` act: it writes the warning in the act's output, fails `software update` on it, and fails any act when the kernel the menu keeps is not ready, since xbps reports success when DKMS fails. |
 | `crowbar-unlock` | root | The compositor's unlock authority. It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring: `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
@@ -97,6 +97,8 @@ The decisions settled here:
        aligned with `crowbar-actions` (`invalid-input`, `conflict`,
        `unavailable`, `permission-denied`, `corrupt-state`, `io-error`,
        `internal`).
+     - `{"reply":"step","step":"...","state":"..."}` — where a
+       [whole update](#a-whole-update) is. No other act sends it.
      - `{"reply":"password","act":"...","account":"...","wrong":false}` —
        the person's own act takes their password (see "Off the desktop"
        below): `act` is the exact act in the words an ask would show, as
@@ -111,8 +113,8 @@ The decisions settled here:
      act (`software install`, `software remove`, `software update`,
      `power restart`, `power off`, `power sleep`, `snapshots create`,
      `snapshots restore`, `services start`, `services stop`,
-     `services restart`, `diagnostics core`, an explicit command, or a batch
-     of them), the
+     `services restart`, `diagnostics core`, `software update-everything`, an
+     explicit command, or a batch of those that may be in one), the
      helper words the exact act: a title that names it, the
      sentence that says what it does, and rows of label and value, such as
      each exact argv it will run, in order and with no shell, a snapshot's
@@ -368,6 +370,63 @@ The decisions settled here:
      whatever it names, before any service starts, so a timed YOLO mode
      never outlasts a boot. A rule until turned off stays, and the helper
      tells Fulcrum so when it connects.
+
+### A whole update
+
+`software update-everything` takes a snapshot, updates Void's packages and
+installs the Void packages vendor apps need, behind one ask
+(`root_helper/update.rs`). It is asked for by itself and refused in a list.
+
+```json
+{"thing":"software","act":"update-everything","args":
+  {"snapshot":true,"system":true,"apps":[{"name":"spotify","packages":["nss"]}]}}
+```
+
+**What the caller may say.** Which parts there are, and the names of apps and
+Void packages. A field that carries a command, or any other the helper does not
+know, is `invalid-input` before any ask, and so is a request for neither the system
+nor an app, one for more than 28 apps, an app named twice, one with no packages or more than 64,
+or a name that is no app's or no package's. The helper makes every act itself,
+and the ask's title from them: **Update everything** when Void's packages are
+updated, and **Install packages for apps** when they are not.
+
+**What it does, in order**, holding the act lock:
+
+1. **The snapshot.** When it cannot be made, the answer is the error and
+   nothing else has run. An error in place of an answer always means that
+   nothing was changed, unless the caller had gone.
+2. **Older updates' snapshots** beyond the newest 3 go. The ask shows their
+   labels. One that cannot be removed is a line of output.
+3. **Void's packages**, as `software update` does it, with the boot menu
+   settled after.
+4. **Each app's packages**, one `software install` for each app.
+
+A part of 3 or 4 that fails is named in the answer, and the next still runs.
+Before each part the helper looks whether its caller is still there. If it
+went, the part under way finishes and no later one begins.
+
+As a part begins and ends, the caller hears
+`{"reply":"step","step":"snapshot"|"system"|"app","state":"begins"|"done"|"failed"}`,
+with the `app`, the snapshot's `label`, or a `message` where there is one. The
+label comes as soon as the snapshot is on the disk, so a caller that writes it
+down knows the way back after a power cut. No other act sends a step. The answer:
+
+```json
+{"snapshot":"update-20261225-150500","removed_snapshots":["update-20261209-184800"],
+ "system":{"ok":true},"apps":[{"name":"spotify","ok":false,"message":"..."}],"restart":["kernel"]}
+```
+
+**An update's snapshots.** Their labels are `update-YYYYMMDD-HHMMSS`, in UTC, and
+no other act makes one with such a label, so the helper tells them from the
+person's own by it. A label that is taken gives way to the next free second. The
+order is that of Btrfs's subvolume IDs, so a clock that was wrong removes no
+newer snapshot. No act deletes a snapshot a caller names.
+
+**`restart`** says why the machine should restart (`restart.rs`): `kernel`, when
+the boot menu's kernel is not the running one; `graphics_driver`, when the
+loaded NVIDIA module is not of the installed driver; and `core_library`, when
+the C library running programs hold was replaced. It is empty when the menu's
+kernel is not ready, since a restart would then lose the display.
 
 ### Changed files
 

@@ -21,6 +21,7 @@ struct ApiAsset {
     name: String,
     browser_download_url: String,
     digest: Option<String>,
+    size: Option<u64>,
 }
 
 /// The release of `repository` with the tag `origin` names, or its latest.
@@ -61,6 +62,7 @@ fn parse(text: &str, origin: String, redirects: Vec<String>) -> Result<Release, 
                 key: None,
                 url: a.browser_download_url,
                 digest: a.digest,
+                size: a.size,
             })
             .collect(),
         redirects,
@@ -82,13 +84,16 @@ mod tests {
         assert_eq!(release.tag, "rust-v0.172.0");
         let asset = release.asset("codex-x86_64-unknown-linux-musl.tar.gz").unwrap();
         assert!(asset.digest.as_deref().unwrap().starts_with("sha256:a2342a8f"));
+        assert_eq!(asset.size, Some(3));
         assert_eq!(release.asset("old").unwrap().digest, None);
+        assert_eq!(release.asset("old").unwrap().size, None);
         assert!(release.asset("missing").unwrap_err().contains("has no file missing"));
     }
 
     fn pinned(tag: &str) -> Origin {
         let recipe = include_str!("../../../crowbar-actions/recipes/codex.toml");
-        let mut origin = crowbar_actions::vendor_apps::recipe::parse(recipe).unwrap().origin;
+        let entry = crowbar_actions::vendor_apps::recipe::Entry::parse("codex", recipe).unwrap();
+        let mut origin = entry.download().origin.clone();
         origin.api = Some("http://127.0.0.1:9".into());
         origin.tag = Some(tag.into());
         origin

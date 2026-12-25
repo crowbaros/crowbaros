@@ -218,7 +218,7 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
     assert_eq!(set.input_schema["required"], json!(["background"]));
     assert_eq!(
         set.input_schema["properties"]["background"],
-        fields["backgrounds"]["items"]
+        action("appearance", "set").input_schema["properties"]["wallpaper"]
     );
     let pin = action("wallpaper", "pin");
     assert_eq!(pin.input_schema["required"], json!(["path"]));
@@ -229,6 +229,7 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
         action("wallpaper", "next"),
         pin,
         action("wallpaper", "follow"),
+        action("wallpaper", "adjust"),
     ] {
         assert!(writer.mutates && !writer.needs_root);
         assert_eq!(writer.input_schema["additionalProperties"], false);
@@ -244,6 +245,8 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
             "wallpaper_origin",
             "wallpaper_pinned",
             "wallpaper_revision",
+            "wallpaper_choice",
+            "wallpaper_adjustments",
         ] {
             assert!(
                 writer.output_schema["required"]
@@ -531,33 +534,5 @@ fn font_icon_and_cursor_settings_are_sparse_in_edits_and_complete_in_saved_choic
                 input["properties"]
             );
         }
-    }
-}
-
-#[test]
-fn adding_and_revising_artwork_use_the_reported_settings_and_only_revisions_offer_recolor() {
-    let edit = descriptor_for(ActionId::ThemeEdit);
-    let show = descriptor_for(ActionId::ThemeShow);
-    let forms = edit.input_schema["properties"]["generate"]["oneOf"].as_array().unwrap();
-    assert_eq!(forms.len(), 2);
-    assert_eq!(forms[0]["required"], json!(["generator", "seed"]));
-    assert_eq!(forms[1]["required"], json!(["generator", "seed", "replace"]));
-    let recipe = &show.output_schema["properties"]["recipes"]["additionalProperties"]["properties"];
-    let settings = &recipe["settings"]["properties"];
-    assert_eq!(forms[0]["properties"], *settings);
-    let mut update = settings.clone();
-    update["replace"] = edit.input_schema["properties"]["remove"].clone();
-    update["recolor"] = json!({"type":"boolean"});
-    assert_eq!(forms[1]["properties"], update);
-    assert!(forms.iter().all(|form| form["additionalProperties"] == false));
-    for settings in [
-        json!({"generator":"waves","seed":1}),
-        json!({"generator":"waves","seed":1,"replace":0}),
-        json!({"generator":"waves","seed":1,"replace":0,"recolor":true}),
-    ] {
-        let input = json!({"id":"hills","expected_version":"0123456789abcdef","generate":settings});
-        let args: crate::appearance::library::ThemeEditArgs = serde_json::from_value(input).unwrap();
-        let encoded = serde_json::to_value(args).unwrap();
-        assert_eq!(encoded["generate"], settings);
     }
 }

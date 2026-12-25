@@ -180,7 +180,7 @@ mod tests {
         let crowbar = crowbar_saying(
             dir.path(),
             r#"[ "$*" = "vendor-apps check --json" ] || exit 9
-echo '{"results":[{"name":"codex","status":"available","release":"rust-v2","version":"codex-cli 1"}]}'"#,
+echo '{"results":[{"name":"codex","label":"Codex","status":"available","release":"rust-v2","version":"codex-cli 1"}]}'"#,
         );
         let result = checked(&crowbar).unwrap();
         assert_eq!(result.available().collect::<Vec<_>>(), [("codex", "rust-v2")]);

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
+mod updates;
 mod workflow;
+use crowbar_actions::job::Jobs;
+use crowbar_actions::software::links::SOFTWARE_UPDATES_LINK;
+use crowbar_actions::watch::TimeFormatWatcher;
 use crowbar_ui::{
     ButtonVariant, FocusPool, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, titlebar,
     watch_component_theme, window_controls,
 };
-use crowbaros_software::transactions::{Operation, PACKAGES_VENDOR_APPS_LINK};
+use crowbaros_software::transactions::{Operation, PACKAGES_VENDOR_APPS_LINK, VendorOperation};
 use crowbaros_software::{Filter, Package, installed};
 use gpui::{
     App, Bounds, Context, Entity, Focusable, KeyBinding, Role, ScrollStrategy, Subscription, UniformListScrollHandle,
@@ -14,6 +18,7 @@ use gpui_component::{
     Root,
     input::{InputEvent, InputState},
 };
+use updates::UpdatesEvent;
 use workflow::{Page, Workflow};
 
 actions!(packages, [Find, Quit, Tab, BackTab]);
@@ -42,6 +47,7 @@ struct Packages {
     window_controls_focus: WindowControlFocus,
     controls: FocusPool<Control>,
     _input: Subscription,
+    _updates: Subscription,
     _restore_focus: Subscription,
 }
 
@@ -49,10 +55,43 @@ impl Packages {
     fn new(open_on: Opening, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut app = Self::empty(w, cx);
         app.load(cx);
-        if open_on == Opening::VendorApps {
-            app.vendor_apps(w, cx);
+        match open_on {
+            Opening::Installed => Self::open_updates_with_news(w, cx),
+            Opening::VendorApps => app.vendor_apps(w, cx),
+            Opening::Updates => app.open_updates(w, cx),
         }
         app
+    }
+
+    fn open_updates_with_news(w: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(w, async move |this, cx| {
+            if !cx
+                .background_executor()
+                .spawn(async { Jobs::for_user().is_ok_and(|jobs| updates::has_news(&jobs)) })
+                .await
+            {
+                return;
+            }
+            let _ = this.update_in(cx, |app, w, cx| {
+                if matches!(app.workflow.page, Page::Installed) {
+                    app.open_updates(w, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn heard_from_updates(&mut self, event: &UpdatesEvent, w: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            UpdatesEvent::UpdateApp(name) => self.run_vendor_op(VendorOperation::Update(name.clone()), w, cx),
+            UpdatesEvent::SoftwareChanged => {
+                self.forget_vendor_checks();
+                self.load(cx);
+                if matches!(self.workflow.page, Page::VendorApps) {
+                    self.load_vendor_apps(cx);
+                }
+            }
+        }
     }
 
     fn empty(w: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -68,8 +107,18 @@ impl Packages {
             }
         });
         input.read(cx).focus_handle(cx).focus(w, cx);
+        let workflow = Workflow::new(w, cx);
+        let updates = cx.subscribe_in(&workflow.updates, w, |app, _, event, w, cx| {
+            app.heard_from_updates(event, w, cx);
+        });
+        cx.on_release(|app, cx| {
+            if matches!(app.workflow.page, Page::Updates) {
+                app.workflow.updates.read(cx).window_closed();
+            }
+        })
+        .detach();
         Self {
-            workflow: Workflow::new(w, cx),
+            workflow,
             inventory: Inventory::Loading,
             filter: Filter::All,
             visible: Vec::new(),
@@ -80,6 +129,7 @@ impl Packages {
             window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
             _input: subscription,
+            _updates: updates,
             _restore_focus: cx.on_focus_lost(w, |app, w, cx| w.focus(&app.focus, cx)),
         }
     }
@@ -302,11 +352,7 @@ impl Render for Packages {
                     .pt(px(8.))
                     .gap(px(8.))
                     .child(self.workflow_button("repositories".into(), "Repositories", true, w, cx, Self::repository))
-                    .child(
-                        self.workflow_button("updates".into(), "Check updates", true, w, cx, |app, _, cx| {
-                            app.preview(Operation::Updates, cx);
-                        }),
-                    )
+                    .child(self.workflow_button("updates".into(), "Updates", true, w, cx, Self::open_updates))
                     .child(self.workflow_button("vendor-apps".into(), "Vendor apps", true, w, cx, Self::vendor_apps)),
             )
             .child(
@@ -353,13 +399,15 @@ impl Render for Packages {
 enum Opening {
     Installed,
     VendorApps,
+    Updates,
 }
 
-/// The view the arguments ask for: Vendor apps for its link, and the
-/// installed packages for anything else.
+/// The view the arguments ask for: Vendor apps or Updates for its link, and
+/// the installed packages for anything else.
 fn opening(args: &[String]) -> Opening {
     match args {
         [link] if link.trim_end_matches('/') == PACKAGES_VENDOR_APPS_LINK => Opening::VendorApps,
+        [link] if link.trim_end_matches('/') == SOFTWARE_UPDATES_LINK => Opening::Updates,
         _ => Opening::Installed,
     }
 }
@@ -388,6 +436,9 @@ fn main() -> std::process::ExitCode {
         .with_assets(gpui_kit_assets::Assets)
         .run(crowbar_ui::with_user_theme(move |cx| {
             init(cx);
+            crowbar_ui::time_format::follow(cx, |updates| {
+                TimeFormatWatcher::for_user(move |format| updates.force_send(format).is_ok()).ok()
+            });
             let bounds = Bounds::centered(None, size(px(760.), px(580.)), cx);
             #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
@@ -412,7 +463,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_vendor_apps_link_opens_vendor_apps_and_anything_else_opens_the_installed_packages() {
+    fn each_link_opens_its_view_and_anything_else_opens_the_installed_packages() {
+        assert_eq!(opening(&[SOFTWARE_UPDATES_LINK.into()]), Opening::Updates);
         assert_eq!(opening(&[]), Opening::Installed);
         assert_eq!(opening(&[PACKAGES_VENDOR_APPS_LINK.into()]), Opening::VendorApps);
         assert_eq!(opening(&[format!("{PACKAGES_VENDOR_APPS_LINK}/")]), Opening::VendorApps);

@@ -20,7 +20,7 @@ themes. The filters combine. **Customize** opens the theme in
   from a previous choice must never replace the current one.
 - Enter keeps the choice. Escape or dismissal drops the trial and restores
   focus. Opening and closing without changing anything saves nothing.
-- A trial with the person's own picture pinned shows that picture.
+- A trial with a pinned wallpaper shows that wallpaper.
 - Some apps may need reopening after **Keep**. If nothing matches a
   search, **Show all themes** clears it without ending the trial. When only
   the filter hides a match, **Search all themes** keeps the words. Enter in
@@ -92,10 +92,28 @@ the desktop shows and says why.
 
 ### Wallpapers
 
-Choosing a personal picture in Viewer, Files or Settings pins it across theme
-changes. In Settings it leads the row of wallpapers, and choosing one of the
-theme's own releases it. Choosing one of a theme's wallpapers remembers it for
-that theme. Moving to the next wallpaper respects the pin.
+**Wallpapers** in Settings is where a person looks for a picture without
+thinking about themes. It lists every wallpaper of every theme, generated
+ones and the person's own images in one gallery. A click applies one at once
+and leaves the theme alone. **Undo** takes it back.
+
+A wallpaper goes with the theme unless the person turns **Keep across theme
+changes** on. That one switch covers pictures, solid colors and gradients. A
+picture set from Viewer or Files starts with it on. Moving to the next
+wallpaper respects it. On Appearance, choosing one of the theme's own
+wallpapers returns the desktop to that theme's wallpapers and turns it off.
+Choosing one of a theme's wallpapers remembers it for that theme.
+
+Appearance and Wallpapers are two views of one desktop. What a person
+chooses, undoes or cannot have on one shows on the other at once.
+
+**Fit**, **Dim** and **Tint to theme** hold for every wallpaper, so a person
+who likes a dimmed desktop sets it once.
+
+Adding an image copies it to a folder the person can open. Removing one asks
+first, names the picture and uses the Trash. Generating names the Model and
+who runs it before anything is sent, can be cancelled and never changes the
+desktop by itself.
 
 ### Applications
 
@@ -128,8 +146,9 @@ other tone, create its counterpart, which is a new theme.
 
 **Save** keeps the theme in the library and leaves the desktop alone.
 **Apply** puts it on the desktop with the wallpaper selected in the editor,
-and rests as **Applied** while that would change nothing. **Preview on desktop** shows it there while
-a person works, unless a personal picture is pinned, and nothing else does.
+and rests as **Applied** while that would change nothing. **Preview on
+desktop** shows it there while a person works, beside a pinned wallpaper if
+there is one, and nothing else does.
 
 [Contrast](design.md#color-and-accessibility) is mentioned only when a pair of
 colors is hard to read. One click repairs it and Undo takes that back.
@@ -167,7 +186,7 @@ takes its place, or another theme of that tone if Nullkeel is the one deleted.
 | “Make my text bigger.” | Change that one setting and leave the rest alone |
 | “Make this theme warmer.” | Edit a copy of the theme, show what changed and apply it only when asked |
 | “Design a theme from this picture.” | Save a new theme from the supplied image without applying it |
-| “Draw a sunset over a bay for my desktop.” | Check Lever's image generation, return one picture as a new theme or say why it cannot |
+| “Draw a sunset over a bay for my desktop.” | Check Lever's image generation, return one picture as a new theme or say how to set generation up |
 | “Compare this update with my theme.” | Show the releases, sources, changes, missing assets and conflicts. Wait for approval and keep Apply separate |
 | “Undo that.” | Reverse the last change to the desktop |
 

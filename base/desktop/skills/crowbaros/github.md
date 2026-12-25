@@ -16,8 +16,10 @@ signed in, HTTPS `git clone`, `fetch`, and `push` authenticate automatically.
    the person to sign in again.
 3. **Not signed in:** Tell the person to run `gh auth login` in their own
    terminal. Do **not** run `gh auth login --web` inside an agent thread shell:
-   threads set `CROWBAR_THREAD_ID`, which opens an isolated per-thread Chromium
-   or Google Chrome profile without the person's GitHub session.
+   it opens the default browser. Threads set `CROWBAR_THREAD_ID`, with which
+   Chromium, Google Chrome, Brave and Microsoft Edge use the thread's own
+   profile, without the person's GitHub session. Any other browser opens with
+   the person's own.
 4. If the person wants to sign in with a token, use `request_secret` with
    `delivery` set to `file`. Explain that GitHub CLI will save the token.
    Check that the keyring is unlocked first, since `gh` can fall back to

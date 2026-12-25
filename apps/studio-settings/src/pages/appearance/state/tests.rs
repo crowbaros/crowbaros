@@ -9,13 +9,16 @@ use crate::{
     tree_tests::{add_harbor, tests::window_paths},
 };
 use crowbar_actions::ErrorKind;
-use crowbar_actions::appearance::{self, AppearancePaths, PersonalPicture, PreferenceEdits, WallpaperChange};
+use crowbar_actions::appearance::{
+    self, AppearancePaths, PersonalPicture, PreferenceEdits, WallpaperAddArgs, WallpaperChange,
+};
 use crowbar_theme::{
     accessibility::ContrastMode,
     cursor,
     icons::{AppIcons, FolderColor, IconStyle, PackName, Treatment},
     style::{Border, Corners, Density, Size, Style, StyleSettings},
     typography::{FontName, TextSize, Typography},
+    wallpaper::{Dim, SetupEdits},
 };
 use std::fs;
 
@@ -40,7 +43,7 @@ impl Account {
     }
 
     fn read(&self, state: &mut AppearanceState) {
-        state.observe(load(&self.paths));
+        state.observe(load(&self.paths, state.wallpapers().is_none()));
     }
 
     fn apply(&self, change: AppearanceChange) -> u64 {
@@ -76,17 +79,29 @@ impl Account {
         writes
     }
 
-    fn picture(&self) -> (PersonalPicture, PictureFile) {
-        let path = self.dir.path().join("sky.png");
-        image::RgbaImage::from_pixel(2, 1, image::Rgba([14, 32, 68, 255]))
-            .save(&path)
-            .unwrap();
-        (PersonalPicture::read(&path).unwrap(), PictureFile::read(path))
+    fn add(&self, picture: &str, shade: u8) -> Source {
+        let generated = picture.starts_with("@generated");
+        let path = self.dir.path().join(picture.rsplit_once('/').unwrap().1);
+        draw(&path, shade);
+        appearance::add_wallpaper(&self.paths, &WallpaperAddArgs { path, generated }).unwrap()
     }
 
     fn pin(&self) {
         let (shown, _) = appearance::load_for_edit(&self.paths).unwrap();
-        appearance::set_personal_wallpaper(&self.paths, &shown, 1, 1, &[42; 4]).unwrap();
+        appearance::set_personal_wallpaper(&self.paths, &shown, (1, 1), 1, 1, &[42; 4]).unwrap();
+    }
+}
+
+fn draw(path: &std::path::Path, shade: u8) {
+    image::RgbaImage::from_pixel(2, 1, image::Rgba([shade, 32, 68, 255]))
+        .save(path)
+        .unwrap();
+}
+
+fn keep(on: bool) -> SetupEdits {
+    SetupEdits {
+        keep: Some(on),
+        ..SetupEdits::default()
     }
 }
 
@@ -101,9 +116,8 @@ fn choose_nth(state: &mut AppearanceState, index: usize) -> bool {
     state.choose_background(&theme, &name)
 }
 
-fn pick(state: &mut AppearanceState, picked: (PersonalPicture, PictureFile)) {
-    let opening = state.open_picture();
-    state.picture_opened(opening, Ok(picked));
+fn pick(state: &mut AppearanceState, source: &Source) -> bool {
+    state.choose_wallpaper(&Choice::Picture(source.clone()))
 }
 
 fn motion(allowed: bool) -> PreferenceEdits {
@@ -177,7 +191,7 @@ fn a_new_account_saves_even_the_theme_on_show_once_it_is_chosen() {
     let account = Account::new();
     let mut state = account.open();
     assert_eq!(shown(&state), "nullkeel-dark");
-    assert_eq!(state.selected_background(), Some("signal-feather.png"));
+    assert_eq!(state.selected_background().as_deref(), Some("signal-feather.png"));
     assert!(!state.offers_undo() && state.next().is_none());
     assert!(!account.paths.theme_store().appearance_directory().exists());
     assert!(choose(&mut state, "nullkeel-dark"));
@@ -196,7 +210,7 @@ fn a_choice_shows_before_it_is_written_and_writes_what_the_shared_action_writes(
     assert!(choose_nth(&mut state, 2));
     state.edit(|preferences| preferences.reduced_motion = false);
     assert_eq!(shown(&state), "nullkeel-light");
-    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+    assert_eq!(state.selected_background().as_deref(), Some("nightwatch.png"));
     assert!(!state.colors().is_dark && !state.preferences().reduced_motion);
     assert_eq!(state.saved().revision(), 0);
     assert_eq!(ui.settle(&mut state), 1);
@@ -250,21 +264,16 @@ fn apps_to_reopen_are_named_until_the_desktop_looks_as_it_did_when_they_started(
 }
 
 #[test]
-fn a_waiting_picture_is_given_up_aloud_when_the_record_turns_out_unreadable() {
+fn a_waiting_choice_is_given_up_aloud_when_the_record_turns_out_unreadable() {
     let account = Account::new();
     account.apply_theme("nord", "signal-feather.png");
     let mut state = account.open();
-    let (picture, file) = account.picture();
-    assert!(state.reload());
-    pick(&mut state, (picture.clone(), file.clone()));
+    state.hold_dim(Dim::new(40).unwrap());
     assert!(state.queue.unsaved() && state.next().is_none());
     fs::write(account.paths.theme_store().active_path(), b"partial").unwrap();
     account.read(&mut state);
     assert!(!state.queue.unsaved());
-    assert_eq!(state.error.take().as_deref(), Some(PICTURE_REFUSED));
-    pick(&mut state, (picture, file));
-    assert!(!state.queue.unsaved());
-    assert_eq!(state.error.as_deref(), Some(PICTURE_REFUSED));
+    assert_eq!(state.error.as_deref(), Some(WALLPAPER_REFUSED));
 }
 
 #[test]
@@ -303,7 +312,7 @@ fn undo_takes_back_a_choice_that_is_still_being_written() {
     assert_eq!(shown(&state), "nord", "the change on its way out never flashes past");
     assert_eq!(account.settle(&mut state), 1);
     assert_eq!(state.saved().theme_id(), "nord");
-    assert_eq!(state.selected_background(), Some("quiet-signal.png"));
+    assert_eq!(state.selected_background().as_deref(), Some("quiet-signal.png"));
     assert!(state.undo());
     account.settle(&mut state);
     assert_eq!(state.saved().theme_id(), "nullkeel-light");
@@ -344,7 +353,7 @@ fn a_refused_choice_goes_back_and_says_what_was_not_applied() {
     let message = state.error.clone().unwrap();
     assert!(message.starts_with("Harbor was not applied. "), "{message}");
     assert_eq!(shown(&state), "nullkeel-dark");
-    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+    assert_eq!(state.selected_background().as_deref(), Some("nightwatch.png"));
     assert!(!state.preferences().reduced_motion, "a later change of its own stays");
     assert_eq!(account.settle(&mut state), 1);
     assert_eq!(state.saved().theme_id(), "nullkeel-dark");
@@ -383,44 +392,45 @@ fn each_theme_comes_back_with_the_picture_last_chosen_for_it() {
         let index = names.iter().position(|b| b == name).unwrap();
         assert!(choose_nth(&mut state, index));
         account.settle(&mut state);
-        assert_eq!(state.selected_background(), Some(name));
+        assert_eq!(state.selected_background().as_deref(), Some(name));
     }
     assert!(choose(&mut state, "nullkeel-light"));
-    assert_eq!(state.selected_background(), Some("quiet-signal.png"));
+    assert_eq!(state.selected_background().as_deref(), Some("quiet-signal.png"));
     account.settle(&mut state);
-    assert_eq!(state.selected_background(), Some("quiet-signal.png"));
+    assert_eq!(state.selected_background().as_deref(), Some("quiet-signal.png"));
 }
 
 #[test]
-fn a_picked_picture_stays_through_themes_until_a_wallpaper_of_the_theme_is_chosen() {
+fn a_kept_picture_stays_through_themes_until_a_wallpaper_of_the_theme_is_chosen() {
     let account = Account::new();
     add_harbor(&account.paths);
+    let sky = account.add("@added/sky.png", 14);
     account.apply_theme("harbor", "harbor-west.png");
     let mut state = account.open();
-    let (picture, file) = account.picture();
-    pick(&mut state, (picture, file.clone()));
-    assert!(state.pinned());
-    assert_eq!(state.picture_file(), Some(&file));
+    assert!(pick(&mut state, &sky) && !pick(&mut state, &sky));
+    state.adjust(keep(true));
+    let copy = state.listed(&sky).unwrap().picture.clone();
+    assert_eq!(state.picture_file(), Some(&copy));
     account.settle(&mut state);
-    assert!(state.saved().wallpaper_pinned() && state.pinned());
-    assert_ne!(state.picture_file(), Some(&file), "the desktop keeps its own copy");
+    assert!(state.saved().wallpaper_pinned());
+    assert_ne!(state.picture_file(), Some(&copy), "the desktop keeps its own pixels");
+    assert_eq!(state.listed_file(), Some(&copy));
     assert_eq!(state.selected_background(), None);
 
     assert!(choose(&mut state, "nullkeel-light"));
-    assert!(state.pinned());
     account.settle(&mut state);
-    assert!(state.pinned() && state.saved().theme_id() == "nullkeel-light");
+    assert_eq!(state.saved().theme_id(), "nullkeel-light");
+    assert_eq!(state.wallpaper(), Some(Choice::Picture(sky)));
 
     assert!(choose_nth(&mut state, 1));
     let sent = state.next().unwrap();
     assert!(choose(&mut state, "harbor"));
-    assert!(!state.pinned());
-    assert_eq!(state.selected_background(), Some("harbor-west.png"));
+    assert!(!state.setup().keep);
+    assert_eq!(state.selected_background().as_deref(), Some("harbor-west.png"));
     account.write(&mut state, sent);
-    assert_eq!(state.selected_background(), Some("harbor-west.png"));
     account.settle(&mut state);
     assert!(!state.saved().wallpaper_pinned());
-    assert_eq!(state.selected_background(), Some("harbor-west.png"));
+    assert_eq!(state.selected_background().as_deref(), Some("harbor-west.png"));
     assert!(!state.follow_theme("harbor"));
 }
 
@@ -430,11 +440,11 @@ fn following_the_theme_returns_to_its_own_wallpaper() {
     account.apply_theme("nullkeel-dark", "nightwatch.png");
     account.pin();
     let mut state = account.open();
-    assert!(state.pinned() && state.follow_theme("nullkeel-dark"));
-    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+    assert!(state.setup().keep && state.follow_theme("nullkeel-dark"));
+    assert_eq!(state.selected_background().as_deref(), Some("nightwatch.png"));
     account.settle(&mut state);
     assert!(!state.saved().wallpaper_pinned());
-    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+    assert_eq!(state.selected_background().as_deref(), Some("nightwatch.png"));
 }
 
 #[test]
@@ -488,7 +498,7 @@ fn an_edited_theme_reaches_the_desktop_only_when_it_is_chosen_again() {
     assert!(!state.edited_since_applied());
     account.settle(&mut state);
     assert_eq!(state.saved().colors().accent, accent.rgb());
-    assert_eq!(state.selected_background(), Some("nightwatch.png"));
+    assert_eq!(state.selected_background().as_deref(), Some("nightwatch.png"));
     assert!(!state.edited_since_applied());
     assert!(!choose(&mut state, "nullkeel-dark"));
 }

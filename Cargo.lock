@@ -1978,6 +1978,7 @@ name = "crowbaros-software"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "chrono",
  "crowbar-actions",
  "crowbar-ipc",
  "crowbar-ui",

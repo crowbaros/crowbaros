@@ -28,6 +28,13 @@ impl NoVendorApps {
 }
 
 impl VendorAppsPort for NoVendorApps {
+    fn plan_updates(
+        &self,
+        _on: crate::job::OnProgress<'_>,
+    ) -> Result<Box<dyn crate::vendor_apps::PlannedUpdates + '_>, ActionError> {
+        Err(ActionError::unavailable("no vendor apps here"))
+    }
+
     fn list(&self) -> Result<crate::vendor_apps::VendorAppList, ActionError> {
         Self::none()
     }
@@ -365,6 +372,13 @@ impl FakeVendorApps {
 }
 
 impl VendorAppsPort for FakeVendorApps {
+    fn plan_updates(
+        &self,
+        _on: crate::job::OnProgress<'_>,
+    ) -> Result<Box<dyn crate::vendor_apps::PlannedUpdates + '_>, ActionError> {
+        Err(ActionError::unavailable("no vendor apps here"))
+    }
+
     fn list(&self) -> Result<crate::vendor_apps::VendorAppList, ActionError> {
         self.called("list".into());
         Ok(crate::vendor_apps::VendorAppList {
@@ -424,6 +438,8 @@ impl VendorAppsPort for FakeVendorApps {
             root_acts_ran: 0,
             still_running: Vec::new(),
             kept: Vec::new(),
+            holds: None,
+            work: Vec::new(),
         })
     }
 
@@ -443,11 +459,13 @@ impl VendorAppsPort for FakeVendorApps {
         Ok(VendorAppCheckResult {
             results: vec![VendorAppCheckItem {
                 name: "tool".into(),
+                label: "Tool".into(),
                 status: VendorAppCheckStatus::Available,
                 release: Some("v2".into()),
                 version: Some("tool 1".into()),
                 message: None,
                 running: Vec::new(),
+                download: None,
             }],
         })
     }
@@ -519,7 +537,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
     assert_eq!(id, ActionId::VendorAppsCheck);
     assert_eq!(
         out,
-        json!({"results": [{"name": "tool", "status": "available", "release": "v2", "version": "tool 1"}]})
+        json!({"results": [{"name": "tool", "label": "Tool", "status": "available", "release": "v2", "version": "tool 1"}]})
     );
 
     for (act, args) in [

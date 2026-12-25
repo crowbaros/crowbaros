@@ -14,6 +14,7 @@ pub(crate) mod network;
 pub(crate) mod power;
 pub(crate) mod sound;
 pub(crate) mod storage;
+pub(crate) mod wallpapers;
 pub(crate) mod windows;
 
 use crate::Settings;
@@ -31,7 +32,7 @@ use crowbar_actions::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
 use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
-use gpui::{Context, Div, FocusHandle, ScrollHandle, Window};
+use gpui::{Context, Div, FocusHandle, ScrollHandle, Stateful, Window};
 use std::sync::Arc;
 
 pub(crate) type AppStarter =
@@ -86,6 +87,7 @@ impl Backends {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PageId {
     Appearance,
+    Wallpapers,
     Displays,
     Windows,
     Network,
@@ -100,8 +102,9 @@ pub(crate) enum PageId {
 }
 
 impl PageId {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Appearance,
+        Self::Wallpapers,
         Self::Displays,
         Self::Windows,
         Self::Network,
@@ -118,17 +121,18 @@ impl PageId {
     pub(crate) fn index(self) -> usize {
         match self {
             Self::Appearance => 0,
-            Self::Displays => 1,
-            Self::Windows => 2,
-            Self::Network => 3,
-            Self::Sound => 4,
-            Self::Bluetooth => 5,
-            Self::Input => 6,
-            Self::Power => 7,
-            Self::DateTime => 8,
-            Self::DefaultApps => 9,
-            Self::About => 10,
-            Self::Storage => 11,
+            Self::Wallpapers => 1,
+            Self::Displays => 2,
+            Self::Windows => 3,
+            Self::Network => 4,
+            Self::Sound => 5,
+            Self::Bluetooth => 6,
+            Self::Input => 7,
+            Self::Power => 8,
+            Self::DateTime => 9,
+            Self::DefaultApps => 10,
+            Self::About => 11,
+            Self::Storage => 12,
         }
     }
 
@@ -136,6 +140,7 @@ impl PageId {
         use crowbar_ui::Icon;
         match self {
             Self::Appearance => Icon::Palette,
+            Self::Wallpapers => Icon::Image,
             Self::Displays => Icon::Display,
             Self::Windows => Icon::Columns,
             Self::Network => Icon::Wifi,
@@ -153,6 +158,7 @@ impl PageId {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
+            Self::Wallpapers => "Wallpapers",
             Self::Displays => "Displays",
             Self::Windows => "Windows",
             Self::Network => "Network",
@@ -171,6 +177,7 @@ impl PageId {
         use crowbar_protocol::settings::StudioSettingsPage;
         match self {
             Self::Appearance => StudioSettingsPage::Appearance,
+            Self::Wallpapers => StudioSettingsPage::Wallpapers,
             Self::Displays => StudioSettingsPage::Displays,
             Self::Windows => StudioSettingsPage::Windows,
             Self::Network => StudioSettingsPage::Network,
@@ -189,6 +196,7 @@ impl PageId {
         use crowbar_protocol::settings::StudioSettingsPage;
         match page {
             StudioSettingsPage::Appearance => Self::Appearance,
+            StudioSettingsPage::Wallpapers => Self::Wallpapers,
             StudioSettingsPage::Displays => Self::Displays,
             StudioSettingsPage::Windows => Self::Windows,
             StudioSettingsPage::Network => Self::Network,
@@ -206,6 +214,13 @@ impl PageId {
     pub(crate) fn from_arg(raw: &str) -> Option<Self> {
         crowbar_protocol::settings::parse_studio_settings_arg(raw).map(Self::from_protocol)
     }
+}
+
+/// Where on Wallpapers another page leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WallpaperSection {
+    All,
+    Generate,
 }
 
 /// Narrow contract every Studio Settings page implements for `main.rs` chrome.
@@ -239,6 +254,10 @@ pub(crate) trait SettingsPage {
         false
     }
     fn footer_status(&self) -> String;
+    /// What the page asks or says below the content instead of its status and Refresh.
+    fn footer(&self, _p: Palette, _window: &Window, _cx: &Context<Settings>) -> Option<Stateful<Div>> {
+        None
+    }
     fn error(&self) -> Option<String>;
     fn close_choices(&mut self, _window: &mut Window, _cx: &mut Context<Settings>) -> bool {
         false
@@ -255,12 +274,14 @@ pub(crate) trait SettingsPage {
     fn top_row(&self, _p: Palette, _window: &Window, _cx: &Context<Settings>) -> Option<Div> {
         None
     }
+    /// Gives the keyboard a new place after the control it was on has gone.
+    fn restore_focus(&mut self, _window: &mut Window, _cx: &mut Context<Settings>) {}
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div;
 }
 
 /// Owns all page-scoped modules and dispatches narrow [`SettingsPage`] calls.
 pub(crate) struct Pages {
-    pub(crate) appearance: appearance::AppearancePage,
+    pub(crate) wallpapers: wallpapers::WallpapersPage,
     pub(crate) displays: displays::DisplaysPage,
     pub(crate) network: network::NetworkPage,
     pub(crate) sound: sound::SoundPage,
@@ -284,15 +305,17 @@ impl Pages {
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
         let windows_paths = crowbar_actions::windows::placement::WindowsPaths::in_dir(paths.config_dir().to_path_buf());
+        let start_app = Arc::clone(&backends.start_app);
+        let appearance = appearance::AppearancePage::new(
+            paths,
+            backends.start_app,
+            Arc::clone(&backends.settings_bridge),
+            backends.draw_pictures,
+            window,
+            cx,
+        );
         Self {
-            appearance: appearance::AppearancePage::new(
-                paths,
-                backends.start_app,
-                Arc::clone(&backends.settings_bridge),
-                backends.draw_pictures,
-                window,
-                cx,
-            ),
+            wallpapers: wallpapers::WallpapersPage::new(appearance, start_app, window, cx),
             displays: displays::DisplaysPage::new(backends.fulcrum, window, cx),
             windows: windows::WindowsPage::new(
                 windows_paths,
@@ -321,7 +344,8 @@ impl Pages {
 
     pub(crate) fn active(&self, page: PageId) -> &dyn SettingsPage {
         match page {
-            PageId::Appearance => &self.appearance,
+            PageId::Appearance => &self.wallpapers.appearance,
+            PageId::Wallpapers => &self.wallpapers,
             PageId::Displays => &self.displays,
             PageId::Windows => &self.windows,
             PageId::Network => &self.network,
@@ -338,7 +362,8 @@ impl Pages {
 
     pub(crate) fn active_mut(&mut self, page: PageId) -> &mut dyn SettingsPage {
         match page {
-            PageId::Appearance => &mut self.appearance,
+            PageId::Appearance => &mut self.wallpapers.appearance,
+            PageId::Wallpapers => &mut self.wallpapers,
             PageId::Displays => &mut self.displays,
             PageId::Windows => &mut self.windows,
             PageId::Network => &mut self.network,

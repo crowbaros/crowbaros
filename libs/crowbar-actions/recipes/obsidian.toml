@@ -1,0 +1,24 @@
+description = "Notes kept as plain files"
+format = "appimage"
+updates_itself = false
+
+[app]
+name = "Obsidian"
+group = "work"
+maker = "Obsidian"
+words = ["markdown", "writing", "vault"]
+homepage = "https://obsidian.md/"
+
+[origin]
+github = "obsidianmd/obsidian-releases"
+
+[assets]
+x86_64 = "Obsidian-{version-no-v}.AppImage"
+aarch64 = "Obsidian-{version-no-v}-arm64.AppImage"
+
+[checksum]
+source = "github-digest"
+
+[remove]
+keeps = [".config/obsidian"]
+holds = "settings, sign-in, the list of your vaults, and earlier versions of notes"

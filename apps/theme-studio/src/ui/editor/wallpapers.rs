@@ -2,10 +2,14 @@
 
 use super::super::{
     Action, Key, Studio,
-    controls::{Control, RADIUS, heading, quiet, ringed},
+    controls::{Control, RADIUS, heading, quiet, ringed, status},
     topbar,
 };
-use crowbar_ui::{Icon, artwork_title, bind_activate, compact};
+use crowbar_theme::{
+    store::SavedAppearance,
+    wallpaper::{Plain, Source},
+};
+use crowbar_ui::{Icon, bind_activate, compact, wallpaper_title};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 
@@ -19,13 +23,16 @@ fn tile(
     let p = s.palette;
     let session = s.session.as_ref()?;
     let selected = session.theme.selected() == Some(index);
-    let name = artwork_title(session.theme.pictures().get(index)?.name());
+    let name = wallpaper_title(&Source::Theme {
+        id: session.theme.id().unwrap_or_default().to_owned(),
+        file: session.theme.pictures().get(index)?.name().to_owned(),
+    });
     let image = session.tiles.get(index)?.clone();
     let stop = session.theme.selected().unwrap_or(0) == index;
     let focus = s.controls.handle(Key::Picture(index), cx).tab_stop(stop);
     let focused = ringed(&focus, w);
-    let tip = if selected && s.pinned {
-        format!("{name} · your pinned picture stays when you apply")
+    let tip = if selected && s.pinned() {
+        format!("{name} · your pinned wallpaper stays when you apply")
     } else if selected {
         format!("{name} · shown when you apply")
     } else {
@@ -50,11 +57,21 @@ fn tile(
         focused,
     )
     .child(
-        img(image)
+        div()
+            .relative()
             .w(size.width)
             .h(size.height)
             .rounded(px(RADIUS - 2.))
-            .object_fit(ObjectFit::Cover),
+            .overflow_hidden()
+            .child(
+                img(image)
+                    .debug_selector(|| "Tile picture".into())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(px(RADIUS - 2.))
+                    .object_fit(ObjectFit::Cover),
+            ),
     )
     .child(
         div()
@@ -92,10 +109,32 @@ fn strip_key(s: &mut Studio, event: &KeyDownEvent, w: &mut Window, cx: &mut Cont
     s.focus_on(Key::Picture(next), w, cx);
 }
 
+fn left_alone(desktop: &SavedAppearance, count: usize) -> String {
+    let setup = desktop.wallpaper();
+    let kept = match (&setup.plain, &setup.source) {
+        _ if setup.keep => "your pinned wallpaper".to_owned(),
+        (Some(plain), _) => match plain.kind {
+            Plain::Solid => "its solid color".to_owned(),
+            Plain::Gradient => "its gradient".to_owned(),
+        },
+        (_, Some(source)) => format!("“{}”", wallpaper_title(source)),
+        _ => "its own picture".to_owned(),
+    };
+    if count == 0 {
+        format!("None yet. The desktop keeps {kept} with this theme.")
+    } else {
+        format!("The desktop keeps {kept}. Choose a wallpaper here to show it instead.")
+    }
+}
+
 pub(super) fn view(s: &mut Studio, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
     let p = s.palette;
     let Some(session) = &s.session else { return div() };
     let loading = session.loading;
+    let chosen = session.theme.selected().is_some();
+    let left_alone = s
+        .left_alone()
+        .map(|desktop| left_alone(desktop, session.theme.pictures().len()));
     let count = if loading {
         let listed = session.theme.id().and_then(|id| s.library.entry(id));
         listed.map_or(0, |entry| entry.theme.backgrounds.len())
@@ -116,8 +155,10 @@ pub(super) fn view(s: &mut Studio, width: f32, w: &Window, cx: &mut Context<Stud
         "Use its colors",
         Action::PictureColors,
     )
+    .enabled(chosen)
     .help("Take a new palette from the selected wallpaper");
     let remove = button(Key::RemovePicture, Icon::Trash, "Remove", Action::RemovePicture)
+        .enabled(chosen)
         .help("Remove the selected wallpaper")
         .shortcut("Delete");
     let add = if narrow {
@@ -177,10 +218,15 @@ pub(super) fn view(s: &mut Studio, width: f32, w: &Window, cx: &mut Context<Stud
         .gap(px(4.))
         .child(head)
         .when(count > 0, |d| d.child(strip))
-        .when(count == 0, |d| {
-            d.child(quiet(
-                p,
-                "None yet. The desktop shows its built-in wallpaper with this theme.",
-            ))
+        .children(match left_alone {
+            Some(note) => Some(
+                status("wallpapers-note", p, note)
+                    .text_color(rgb(p.muted))
+                    .into_any_element(),
+            ),
+            None if count > 0 => None,
+            None => {
+                Some(quiet(p, "None yet. The desktop shows its built-in wallpaper with this theme.").into_any_element())
+            }
         })
 }

@@ -1,0 +1,42 @@
+description = "Browser with ads and trackers blocked"
+format = "deb"
+updates_itself = false
+version = ["brave-browser", "--version"]
+
+[app]
+name = "Brave"
+group = "browsers"
+maker = "Brave Software"
+notes = ["In a call you can share a browser tab. Sharing a window or the whole screen doesn't work on CrowbarOS yet."]
+words = ["web", "internet", "privacy"]
+homepage = "https://brave.com/"
+
+[origin]
+apt = "https://brave-browser-apt-release.s3.brave.com"
+suite = "stable"
+component = "main"
+package = "brave-browser"
+
+[assets]
+x86_64 = "amd64"
+aarch64 = "arm64"
+
+[checksum]
+source = "apt"
+
+[links]
+brave-browser = "opt/brave.com/brave/brave-browser"
+
+[desktop]
+entry = "brave-browser.desktop"
+icons = "opt/brave.com/brave/product_logo_{size}.png"
+
+[start]
+with = "chromium-based"
+
+[remove]
+keeps = [".config/BraveSoftware", ".cache/BraveSoftware"]
+holds = "bookmarks, history and saved passwords on this machine"
+
+[signature]
+pgp = "dists/stable/InRelease"

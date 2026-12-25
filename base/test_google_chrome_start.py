@@ -92,7 +92,7 @@ def refused_profiles(case):
     locked.chmod(0o500)
     config = case.home / '.config'
     state = case.home / '.local/state/crowbaros/agent-browser/google-chrome/open'
-    for name in ('google-chrome', 'chromium'):
+    for name in ('google-chrome', 'chromium', 'BraveSoftware/Brave-Browser', 'microsoft-edge'):
         (config / name / 'Default').mkdir(parents=True, exist_ok=True)
     link = case.root / 'link'
     link.symlink_to(config / 'google-chrome')
@@ -108,6 +108,7 @@ def refused_profiles(case):
         [f'--user-data-dir={locked}/below'], [f'--user-data-dir={config}/google-chrome'],
         [f'--user-data-dir={config}/chromium/'], [f'--user-data-dir={config}/x/../google-chrome/Default'],
         [f'--user-data-dir={link}'], [f'--user-data-dir={inside}'], [f'--user-data-dir={state}'],
+        [f'--user-data-dir={config}/BraveSoftware/Brave-Browser'], [f'--user-data-dir={config}/microsoft-edge/Default'],
     ):
         with case.subTest(args=args):
             result = case.start(*args, 'https://example.org', thread=THREAD)

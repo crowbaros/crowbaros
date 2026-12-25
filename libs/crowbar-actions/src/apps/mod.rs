@@ -39,6 +39,7 @@ mod terminal;
 mod tests;
 mod types;
 mod uri;
+mod web;
 
 pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
@@ -56,8 +57,10 @@ pub use desktop_entry::{
 pub(crate) use folder::Catalog;
 pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolderResult, open_folder, open_folder_at};
 #[cfg(feature = "icons")]
-pub use icon_drawing::{MAX_ICON_SOURCE_EDGE, draw_icon};
+pub use icon_drawing::{DRAWN_EDGES, MAX_ICON_SOURCE_EDGE, draw_icon, draw_icon_at};
 pub use icon_theme::{FoundTheme, INDEX_FILE, IconTheme};
+#[cfg(feature = "icons")]
+pub(crate) use icons::draw_icon_file;
 pub use icons::{IconFolders, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, hicolor_png_sizes};
 #[cfg(test)]
 pub(crate) use launch::start_with;
@@ -76,3 +79,4 @@ pub use types::{
     StartFor,
 };
 pub use uri::{is_valid_uri, looks_like_cli_link};
+pub use web::check_address;

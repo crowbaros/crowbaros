@@ -6,7 +6,6 @@
 
 pub mod accessibility;
 mod agent;
-pub mod artwork;
 pub mod builtin;
 pub mod color;
 pub mod cursor;
@@ -238,6 +237,8 @@ pub struct ActiveTheme {
     pub icons: icons::IconStyle,
     #[serde(default, skip_serializing_if = "cursor::Cursor::is_default")]
     pub cursor: cursor::Cursor,
+    #[serde(default, skip_serializing_if = "wallpaper::Setup::is_default")]
+    pub wallpaper: wallpaper::Setup,
     /// The saved revision this came from.
     #[serde(default)]
     pub generation: u64,
@@ -267,6 +268,7 @@ impl ActiveTheme {
             text_size: preferences.text_size,
             icons: preferences.icons,
             cursor: preferences.cursor,
+            wallpaper: wallpaper::Setup::default(),
             generation: 0,
         }
     }
@@ -292,8 +294,34 @@ impl ActiveTheme {
                 == (self.contrast == accessibility::ContrastMode::High)
     }
 
-    /// Show this theme with every desktop-wide preference of the saved one.
+    /// The theme and file whose pixels these are, or none for a picture of the person's.
+    pub fn artwork(&self, info: &wallpaper::Info) -> Option<(&str, &str)> {
+        if info.origin != wallpaper::Origin::Bundled {
+            return None;
+        }
+        match &self.wallpaper.source {
+            Some(wallpaper::Source::Theme { id, file }) => Some((id, file)),
+            Some(_) => None,
+            None => (self.background_revision.as_ref() == Some(&info.revision))
+                .then_some((self.theme_id.as_str(), self.background.as_deref()?)),
+        }
+    }
+
+    /// The colors to draw instead of a picture, if the wallpaper is a plain one.
+    pub fn ground(&self) -> Option<wallpaper::Ground> {
+        Some(self.wallpaper.plain?.ground(&self.colors))
+    }
+
+    /// The one layer that tints and dims the wallpaper of this theme.
+    pub fn veil(&self) -> Option<wallpaper::Veil> {
+        self.wallpaper.veil(&self.colors)
+    }
+
+    /// Show this theme with every desktop-wide preference of the saved one, and its wallpaper
+    /// adjustments. The wallpaper itself stays this theme's.
     pub fn follow_saved(&mut self, saved: &Self) {
+        self.wallpaper.adjustments = saved.wallpaper.adjustments;
+        self.wallpaper.keep = saved.wallpaper.keep;
         self.visuals = saved.visuals;
         self.typography = saved.typography;
         self.text_size = saved.text_size;

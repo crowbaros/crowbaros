@@ -46,8 +46,16 @@ A program the person installs that Void's repositories do not carry, taken from 
 _Avoid_: Third-party app, external app
 
 **Recipe**:
-The file that describes one vendor app: where its releases come from, which file to take, how the download is checked, and any optional root acts to run through Base's root helper behind one ask.
+The file that describes one vendor app: what people see of it, where its releases come from, which file to take, how the download is checked, and any optional root acts to run through Base's root helper behind one ask.
 _Avoid_: Manifest, formula, package
+
+**Update snapshot**:
+The read-only snapshot of the system files that an update of everything takes before it changes anything, labelled `update-` and the date and time. The last 3 are kept, and an older one goes with the next update. The person's own snapshots are never removed.
+_Avoid_: Backup, restore point
+
+**Job**:
+A change to this machine's software that runs in a process of its own, so that it goes on when the window or the call that began it is gone. One runs at a time, and any program of the person's can follow it.
+_Avoid_: Task, transaction
 
 **Release manifest**:
 A vendor's small JSON file, one for each machine, that names its latest release, the address of the release's file, and the file's checksum. A recipe may name a folder of them as its origin.
@@ -99,6 +107,16 @@ Nullkeel Dark. Each is a theme of its own in the library.
 A shipped or installed theme as its author made it. The person's edits of
 it are kept apart, so resetting the theme brings the original back.
 
+**Own wallpaper**:
+A picture in the person's `Pictures/Wallpapers` folder. An added one is a
+copy of a file they chose. A generated one was made by a Model and lies in
+`Generated` inside that folder.
+
+**Kept wallpaper**:
+A wallpaper that stays when the theme changes, because the person turned
+**Keep across theme changes** on or another program pinned a picture. The
+actions and other apps call it pinned.
+
 **Hidden theme**:
 A shipped or installed theme the person deleted. It is no longer offered,
 and restoring it lists it again.
@@ -114,7 +132,7 @@ style instead.
 
 **Personalization**:
 The person's own choices that hold for every theme: style, density, fonts,
-text size, icons, cursor, reduced motion and a pinned picture.
+text size, icons, cursor, reduced motion and a kept wallpaper.
 
 **Display scale**:
 How large one display draws everything on it, as a percentage. Each

@@ -105,7 +105,7 @@ fn a_shell_shortcut_respects_a_live_edit_only_until_the_next_save_even_before_no
     d.shell.writes.trials.set_locked(false);
     let (paths, server) = d.endpoint(1);
     let (mut live, changed) = controller();
-    live.update(&paths, Some(LiveEdit::design(&WorkingTheme::blank(), None)));
+    live.update(&paths, Some(LiveEdit::design(&WorkingTheme::blank())));
     changed();
     assert!(live.showing());
     assert_eq!(next(&mut d.shell(Request::CycleBackground {}))["ok"], false);
@@ -132,7 +132,7 @@ fn an_unsaved_design_shows_its_picture_respects_the_pinned_photo_and_ends_on_sav
         .picture(&paths, &d.home.path().join("east.png"), PictureUse::Study)
         .unwrap();
     theme.set_tone(Appearance::Light);
-    live.update(&paths, Some(LiveEdit::design(&theme, None)));
+    live.update(&paths, Some(LiveEdit::design(&theme)));
     changed();
     assert!(live.showing());
     let before = d.set(PreferenceEdits {
@@ -151,13 +151,13 @@ fn an_unsaved_design_shows_its_picture_respects_the_pinned_photo_and_ends_on_sav
     );
     assert_eq!(appearance::get(&paths).unwrap(), before);
     let (base, _) = appearance::load_for_edit(&paths).unwrap();
-    appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[42; 4]).unwrap();
+    appearance::set_personal_wallpaper(&paths, &base, (1, 1), 1, 1, &[42; 4]).unwrap();
     changed();
     assert!(!live.showing());
     let pinned = d.snapshot();
     assert!(pinned["trial_sequence"].is_null());
     theme.set_tone(Appearance::Dark);
-    live.update(&paths, Some(LiveEdit::design(&theme, None)));
+    live.update(&paths, Some(LiveEdit::design(&theme)));
     changed();
     assert!(live.showing());
     assert_eq!(d.snapshot()["wallpaper"], pinned["wallpaper"]);
@@ -180,7 +180,7 @@ fn a_design_without_artwork_previews_the_same_wallpaper_as_apply() {
     assert!(saved["wallpaper"].is_object());
     let mut theme = WorkingTheme::blank();
     theme.name = "Seabird".into();
-    live.update(&paths, Some(LiveEdit::design(&theme, None)));
+    live.update(&paths, Some(LiveEdit::design(&theme)));
     changed();
     assert!(live.showing());
     let preview = d.snapshot();

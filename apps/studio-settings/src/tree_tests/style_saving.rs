@@ -89,7 +89,8 @@ fn a_refused_style_goes_back_and_says_why_where_a_refused_theme_does(cx: &mut Te
     let store = paths.theme_store();
     let held = store.lock_appearance().unwrap();
     search_theme(cx, "nord");
-    let error = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.state.error.clone());
+    let error =
+        |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).pages.wallpapers.appearance.state.error.clone());
     let theme = error(cx).unwrap();
     let place = |cx: &mut VisualTestContext, words: &str| {
         let tree = assert_window_tree(cx);
@@ -170,7 +171,10 @@ fn a_font_removed_while_its_choice_is_saved_stays_chosen_and_undo_brings_no_file
     );
     assert!(says(cx, "Geist is not installed. Manrope is shown until it is."));
     assert!(says(cx, "Geist is removed."), "neither message hides the other");
-    assert_eq!(cx.read(|cx| view.read(cx).pages.appearance.state.error.clone()), None);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).pages.wallpapers.appearance.state.error.clone()),
+        None
+    );
     keypress(cx, "ctrl-z");
     assert_eq!(chosen(cx, "Interface font"), "Manrope");
     assert_eq!(appearance::get(&paths).unwrap().typography.interface, font("Manrope"));

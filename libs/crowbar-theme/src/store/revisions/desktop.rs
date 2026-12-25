@@ -54,6 +54,10 @@ impl Desktop {
         self.wallpaper.validate()
     }
 
+    pub(super) fn display_colors(&self) -> ThemeColors {
+        accessibility::display_colors(self.theme.appearance, &self.theme.colors).colors
+    }
+
     pub(super) fn active(&self, revision: u64) -> ActiveTheme {
         let Self {
             theme,
@@ -77,6 +81,7 @@ impl Desktop {
             text_size: preferences.text_size,
             icons: preferences.icons,
             cursor: preferences.cursor,
+            wallpaper: wallpaper.setup.clone(),
             generation: revision,
         }
     }

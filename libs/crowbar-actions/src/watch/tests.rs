@@ -188,12 +188,12 @@ fn replacing_an_existing_personal_photo_delivers_a_new_revision() {
     use crate::appearance::{load_for_edit, set_personal_wallpaper};
     let (root, paths) = temp_paths("changed-photo");
     let (start, _) = load_for_edit(&paths).unwrap();
-    set_personal_wallpaper(&paths, &start, 1, 1, &[1; 4]).unwrap();
+    set_personal_wallpaper(&paths, &start, (1, 1), 1, 1, &[1; 4]).unwrap();
     let (first, _) = load_for_edit(&paths).unwrap();
     assert!(start.choice().wallpaper_info().is_none());
     assert!(first.choice().wallpaper_info().is_some());
     let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
-    set_personal_wallpaper(&paths, &first, 1, 1, &[2; 4]).unwrap();
+    set_personal_wallpaper(&paths, &first, (1, 1), 1, 1, &[2; 4]).unwrap();
     let snapshot = watcher.wait_change(Duration::from_secs(20)).unwrap();
     assert!(snapshot.appearance.unwrap().custom_wallpaper);
     let second = snapshot.revision.unwrap();

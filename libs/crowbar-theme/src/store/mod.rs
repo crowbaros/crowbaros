@@ -13,7 +13,8 @@ mod watch;
 pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 
 pub use applications::{AppFiles, AppSupport, FileStatus};
-pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path, read_recipe, shell_asset_path};
+pub use backgrounds::is_background_name;
+pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path, shell_asset_path};
 pub use bundles::{DeletedTheme, StagedTheme, theme_after};
 pub use library::{LIBRARY_FILE_NAME, LibraryTheme, ThemeOrigin};
 pub(crate) use revisions::files::digest;

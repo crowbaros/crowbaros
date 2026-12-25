@@ -6,10 +6,15 @@ use crate::{
     ui::{Action, Studio, library::RowId, session::Session, sidebar, work::Proceed},
 };
 use crowbar_actions::appearance::{
-    self, AppearanceChange, WallpaperChange, apply,
+    self, AppearanceChange, WallpaperAddArgs, WallpaperChange, apply,
     library::{WorkingTheme, delete_theme, open_theme, restore_theme, save_theme},
 };
-use crowbar_theme::{ThemeColors, extract::Study, store::SavedAppearance};
+use crowbar_theme::{
+    ThemeColors,
+    extract::Study,
+    store::SavedAppearance,
+    wallpaper::{Plain, SetupEdits, Source},
+};
 use gpui::{
     Entity, TestAppContext, VisualTestContext,
     proptest::{collection::vec, prelude::*, sample::select},
@@ -47,6 +52,11 @@ enum Act {
     Settings(usize, bool),
     Pin(bool),
     Release(bool),
+    Plain(Plain, bool),
+    Own(bool),
+    Keep(bool, bool),
+    Applied(&'static str, bool),
+    Trip(bool),
     ChosenThenChanged(usize, u32),
     Chooser(usize),
 }
@@ -84,6 +94,11 @@ fn act() -> impl Strategy<Value = Act> {
         8 => (0..3_usize, noticed()).prop_map(|(index, noticed)| Act::Settings(index, noticed)),
         1 => noticed().prop_map(Act::Pin),
         1 => noticed().prop_map(Act::Release),
+        2 => (select(Plain::ALL.to_vec()), noticed()).prop_map(|(kind, noticed)| Act::Plain(kind, noticed)),
+        2 => noticed().prop_map(Act::Own),
+        1 => (any::<bool>(), noticed()).prop_map(|(keep, noticed)| Act::Keep(keep, noticed)),
+        2 => (select(THEMES.to_vec()), noticed()).prop_map(|(id, noticed)| Act::Applied(id, noticed)),
+        1 => noticed().prop_map(Act::Trip),
         2 => (0..3_usize, any::<u32>()).prop_map(|(index, seed)| Act::ChosenThenChanged(index, seed)),
         2 => (0..8_usize).prop_map(Act::Chooser),
     ]
@@ -100,6 +115,10 @@ fn beside_settings() -> impl Strategy<Value = Act> {
         1 => Just(Act::Save),
         3 => (0..3_usize).prop_map(Act::Picture),
         1 => Just(Act::Reload),
+        1 => (select(Plain::ALL.to_vec()), noticed()).prop_map(|(kind, noticed)| Act::Plain(kind, noticed)),
+        1 => noticed().prop_map(Act::Own),
+        1 => noticed().prop_map(Act::Trip),
+        1 => Just(Act::Copy),
     ]
 }
 
@@ -121,11 +140,17 @@ impl Act {
                 | Self::Settings(..)
                 | Self::Pin(_)
                 | Self::Release(_)
+                | Self::Plain(..)
+                | Self::Own(_)
+                | Self::Keep(..)
+                | Self::Applied(..)
+                | Self::Trip(_)
                 | Self::Chooser(_)
         )
     }
 }
 
+#[derive(Clone)]
 struct Work {
     theme: WorkingTheme,
     colors: ThemeColors,
@@ -148,6 +173,14 @@ impl Work {
             steps.dedup_by(|step, earlier| step.same_as(earlier));
             steps.pop_if(|step| step.same_as(&self.theme));
         }
+        self
+    }
+
+    fn copied(mut self) -> Self {
+        self.theme = self.theme.duplicate();
+        let base = &self.theme;
+        let steps = self.steps.iter_mut().flatten();
+        steps.for_each(|step| *step = base.returned_to(step));
         self
     }
 
@@ -188,6 +221,26 @@ fn set_wallpaper(desk: &Desk, wallpaper: WallpaperChange) -> Result<(), crowbar_
     apply(&desk.paths, &change).map(drop)
 }
 
+fn set_keep(desk: &Desk, keep: bool) -> Result<(), crowbar_actions::ActionError> {
+    let setup = SetupEdits {
+        keep: Some(keep),
+        ..Default::default()
+    };
+    let change = AppearanceChange {
+        setup,
+        ..Default::default()
+    };
+    apply(&desk.paths, &change).map(drop)
+}
+
+fn set_theme(desk: &Desk, id: &str) -> Result<(), crowbar_actions::ActionError> {
+    let change = AppearanceChange {
+        theme: Some(id.into()),
+        ..Default::default()
+    };
+    apply(&desk.paths, &change).map(drop)
+}
+
 fn elsewhere(desk: &Desk, act: Act) {
     let _ = match act {
         Act::Change(id, seed, _) => open_theme(&desk.paths, id).and_then(|mut theme| {
@@ -206,9 +259,25 @@ fn elsewhere(desk: &Desk, act: Act) {
             }
         }
         Act::Pin(_) => appearance::load_for_edit(&desk.paths).and_then(|(revision, _)| {
-            appearance::set_personal_wallpaper(&desk.paths, &revision, 1, 1, &[7; 4]).map(drop)
+            appearance::set_personal_wallpaper(&desk.paths, &revision, (1, 1), 1, 1, &[7; 4]).map(drop)
         }),
         Act::Release(_) => set_wallpaper(desk, WallpaperChange::Follow),
+        Act::Plain(kind, _) => set_wallpaper(desk, WallpaperChange::Plain(kind)),
+        Act::Own(_) => {
+            let path = desk.picture("own.png", [200, 40, 90]);
+            appearance::add_wallpaper(&desk.paths, &WallpaperAddArgs { path, generated: false })
+                .and_then(|source| set_wallpaper(desk, WallpaperChange::Picture(source)))
+        }
+        Act::Keep(keep, _) => set_keep(desk, keep),
+        Act::Applied(id, _) => set_theme(desk, id),
+        Act::Trip(_) => {
+            let home = desk.store.display_appearance().unwrap().theme_id().to_owned();
+            let away = THEMES.iter().find(|id| **id != home).unwrap();
+            set_keep(desk, true)
+                .and_then(|()| set_theme(desk, away))
+                .and_then(|()| set_theme(desk, &home))
+                .and_then(|()| set_keep(desk, false))
+        }
         _ => Ok(()),
     };
 }
@@ -292,10 +361,13 @@ fn perform(desk: &Desk, studio: &Entity<Studio>, cx: &mut VisualTestContext, act
             assert!(steps(cx) == expected || followed && clean);
         }
         Act::Revert => {
+            let open = |cx: &mut VisualTestContext| read(studio, cx, |s| s.session.as_ref().map(RowId::of));
+            let before = open(cx);
             do_act(studio, cx, Action::Revert);
             do_act(studio, cx, Action::Keep);
+            let same = open(cx) == before;
             read(studio, cx, |s| {
-                assert!(s.session.as_ref().is_none_or(Session::is_new) || !s.dirty());
+                assert!(!same || s.session.as_ref().is_none_or(Session::is_new) || !s.dirty());
             });
         }
         Act::Save => do_act(studio, cx, Action::Save),
@@ -306,7 +378,12 @@ fn perform(desk: &Desk, studio: &Entity<Studio>, cx: &mut VisualTestContext, act
         | Act::Restore(_, noticed)
         | Act::Settings(_, noticed)
         | Act::Pin(noticed)
-        | Act::Release(noticed) => {
+        | Act::Release(noticed)
+        | Act::Plain(_, noticed)
+        | Act::Own(noticed)
+        | Act::Keep(_, noticed)
+        | Act::Applied(_, noticed)
+        | Act::Trip(noticed) => {
             elsewhere(desk, act);
             if noticed {
                 keys(cx, "ctrl-r");
@@ -394,6 +471,22 @@ fn check(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
                 session.is_new() || session.dirty() != session.theme.unchanged(),
                 "the unsaved mark is wrong"
             );
+            let theme = &session.theme;
+            let desktop = s.saved.as_ref().unwrap();
+            assert!(
+                theme.selected().is_some() || theme.pictures().is_empty() || theme.leaves_wallpaper(desktop),
+                "no wallpaper is selected though applying shows one"
+            );
+            if let Some(Source::Theme { id, file }) = &desktop.wallpaper().source
+                && id == desktop.theme_id()
+                && theme.id() == Some(id)
+            {
+                let of_theme = s
+                    .library
+                    .entry(id)
+                    .is_some_and(|entry| entry.theme.backgrounds.contains(file));
+                assert!(!of_theme, "a picture of the theme passes for one from elsewhere");
+            }
         }
         let mut ids: Vec<_> = sessions(s).filter_map(|session| session.theme.id()).collect();
         let count = ids.len();
@@ -429,6 +522,10 @@ fn no_work_is_lost_hidden_or_doubled_and_the_keyboard_stays_whatever_happens(
     #[strategy = prop_oneof![2 => vec(act(), 1..30), 1 => vec(beside_settings(), 1..30)]] acts: Vec<Act>,
     cx: &mut TestAppContext,
 ) {
+    play(acts, cx);
+}
+
+fn play(acts: Vec<Act>, cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let desk = Desk::new();
     let pictures = [
@@ -462,9 +559,8 @@ fn no_work_is_lost_hidden_or_doubled_and_the_keyboard_stays_whatever_happens(
         chose |= matches!(act, Act::Picture(_) | Act::ChosenThenChanged(..));
         saved |= matches!(act, Act::Save | Act::Apply | Act::Made(_));
         read(&studio, cx, |s| {
-            let mut saved_themes = sessions(s).filter(|session| !session.is_new());
             assert!(
-                chose || !saved_themes.any(|session| session.theme.chose_wallpaper()),
+                chose || !sessions(s).any(|session| session.theme.chose_wallpaper()),
                 "a wallpaper nobody chose here is selected"
             );
             let edited = s
@@ -481,8 +577,11 @@ fn no_work_is_lost_hidden_or_doubled_and_the_keyboard_stays_whatever_happens(
             .into_iter()
             .map(|work| work.following(&desktop))
             .collect();
-        for work in expected.into_iter().map(|work| work.following(&desktop)) {
-            if let Some(at) = found.iter().position(|other| other.is(&work)) {
+        for work in expected {
+            let copy = work.clone().copied().following(&desktop);
+            let work = work.following(&desktop);
+            let same = |other: &Work| other.is(&work) || (other.theme.id().is_none() && other.is(&copy));
+            if let Some(at) = found.iter().position(same) {
                 found.swap_remove(at);
             } else {
                 assert!(work.needs_nothing(), "{act:?} lost work");
@@ -490,4 +589,45 @@ fn no_work_is_lost_hidden_or_doubled_and_the_keyboard_stays_whatever_happens(
         }
     }
     tree(cx);
+}
+
+#[gpui::test]
+fn a_theme_opened_after_an_unseen_change_of_the_desktop_shows_what_applying_it_would(cx: &mut TestAppContext) {
+    for wallpaper in [Act::Plain(Plain::Solid, false), Act::Own(false)] {
+        play(vec![Act::Open(1), wallpaper, Act::Open(0), Act::Save, Act::Reload], cx);
+    }
+}
+
+#[gpui::test]
+fn reverting_a_theme_deleted_elsewhere_goes_on_with_the_edits_of_another(cx: &mut TestAppContext) {
+    let nord = Act::Mood(Study::Natural);
+    play(
+        vec![
+            Act::DeleteHere,
+            nord,
+            Act::Open(1),
+            Act::Mood(Study::Muted),
+            Act::DeleteEdited,
+            Act::Revert,
+        ],
+        cx,
+    );
+}
+
+#[gpui::test]
+fn edits_of_a_deleted_theme_keep_their_steps_when_a_new_one_is_applied_under_its_name(cx: &mut TestAppContext) {
+    for wallpaper in [Act::Tone, Act::Own(true), Act::Plain(Plain::Gradient, true)] {
+        play(
+            vec![wallpaper, Act::Tone, Act::Made("Bay"), Act::DeleteEdited, Act::Apply],
+            cx,
+        );
+    }
+}
+
+#[gpui::test]
+fn deleting_a_theme_opens_one_that_is_still_there(cx: &mut TestAppContext) {
+    play(
+        vec![Act::Made("Harbor"), Act::Delete("cove", false), Act::DeleteHere],
+        cx,
+    );
 }

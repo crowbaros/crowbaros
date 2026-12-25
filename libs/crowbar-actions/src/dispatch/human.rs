@@ -3,6 +3,7 @@ mod record;
 mod system_copy;
 mod time_zone;
 mod transfer;
+mod updates;
 
 use crate::appearance::library::{
     ArtworkResult, ContrastReport, ThemeDeletion, ThemeDetails, ThemeOrigin, ThemeReceipt,
@@ -10,7 +11,7 @@ use crate::appearance::library::{
 use crate::bluetooth::BluetoothSnapshot;
 use crate::displays::{DisplayConfigured, DisplayDecided, DisplayList};
 
-use crate::appearance::{AppReport, Appearance, ThemeEntry, ThemeList, TrialCanceled, TrialInfo};
+use crate::appearance::{AppReport, Appearance, ThemeEntry, ThemeList, TrialCanceled, TrialInfo, WallpaperList};
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
@@ -27,7 +28,8 @@ use crate::text::printable;
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
-    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult, recipe,
+    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
+    recipe::{Entry, paragraphs},
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
 use crate::windows::{
@@ -149,18 +151,6 @@ fn details(theme: &ThemeDetails) -> String {
     }
     for (index, name) in theme.entry.backgrounds.iter().enumerate() {
         let _ = write!(text, "\n{index}  {}", name.escape_debug());
-        if let Some(recipe) = theme.recipes.get(name) {
-            let settings = recipe.settings;
-            let _ = write!(
-                text,
-                "  {} · seed {} · {} · {} contrast · {} complexity",
-                settings.generator.label(),
-                settings.seed,
-                settings.composition.label(),
-                settings.contrast.label(),
-                settings.complexity.label()
-            );
-        }
     }
     for (role, color) in &theme.roles {
         let after = color.correction.map_or_else(String::new, |value| format!(" → {value}"));
@@ -174,6 +164,23 @@ fn details(theme: &ThemeDetails) -> String {
     }
     text.push_str(&contrast(&theme.contrast));
     text
+}
+
+fn wallpaper_list(list: &WallpaperList) -> String {
+    let mut lines = Vec::new();
+    for entry in &list.wallpapers {
+        let mark = if list.shown.as_ref() == Some(&entry.wallpaper) {
+            "* "
+        } else {
+            "  "
+        };
+        let mut line = format!("{mark}{}", entry.wallpaper.escape_debug());
+        if !entry.themes.is_empty() {
+            let _ = write!(line, "  {}", entry.themes.join(", ").escape_debug());
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
 }
 
 fn preview(info: &TrialInfo) -> String {
@@ -218,6 +225,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         | ActionId::WallpaperSet
         | ActionId::WallpaperPin
         | ActionId::WallpaperFollow
+        | ActionId::WallpaperAdjust
         | ActionId::WallpaperNext => {
             if let Ok(app) = serde_json::from_value::<Appearance>(output.clone()) {
                 let mut lines = vec![
@@ -239,6 +247,13 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                         output["wallpaper_origin"].as_str().unwrap_or_default()
                     ),
                     format!("wallpaper-pinned: {}", app.wallpaper_pinned),
+                    format!(
+                        "wallpaper-choice: {}",
+                        app.wallpaper_choice.as_deref().unwrap_or("none").escape_debug()
+                    ),
+                    format!("wallpaper-fit: {}", app.wallpaper_adjustments.fit.label()),
+                    format!("wallpaper-dim: {}%", app.wallpaper_adjustments.dim.percent()),
+                    format!("wallpaper-tint: {}", app.wallpaper_adjustments.tint),
                     format!("interface-font: {}", app.typography.interface),
                     format!("monospace-font: {}", app.typography.monospace),
                     format!("text-size: {}", app.text_size),
@@ -291,6 +306,16 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::WallpaperList => serde_json::from_value::<WallpaperList>(output.clone())
+            .map_or_else(|_| output.to_string(), |list| wallpaper_list(&list)),
+        ActionId::WallpaperAdd => {
+            let id = output["wallpaper"].as_str().unwrap_or_default().escape_debug();
+            format!("Added {id}. Desktop unchanged.\nShow it with crowbar wallpaper set \"{id}\".")
+        }
+        ActionId::WallpaperRemove => format!(
+            "Moved {} to the Trash.",
+            output["wallpaper"].as_str().unwrap_or_default().escape_debug()
+        ),
         ActionId::ThemePreview => serde_json::from_value::<TrialInfo>(output.clone())
             .map_or_else(|_| output.to_string(), |info| preview(&info)),
         ActionId::ThemeCancel => serde_json::from_value::<TrialCanceled>(output.clone()).map_or_else(
@@ -670,6 +695,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::SoftwareCheck | ActionId::SoftwareUpdateEverything | ActionId::SoftwareProgress => {
+            updates::format(id, output).unwrap_or_else(|| serde_json::to_string_pretty(output).unwrap_or_default())
+        }
         ActionId::ServicesList => match serde_json::from_value::<ServiceList>(output.clone()) {
             Ok(list) => {
                 let width = list.services.iter().map(|s| s.name.len()).max().unwrap_or(0);
@@ -865,6 +893,14 @@ fn format_close(answer: &WindowCloseAnswer) -> String {
     }
 }
 
+fn named(title: &str, description: &str) -> String {
+    if description.is_empty() {
+        printable(title)
+    } else {
+        format!("{}: {}", printable(title), printable(description))
+    }
+}
+
 fn format_vendor_app_list(list: &VendorAppList) -> String {
     let mut lines = Vec::new();
     if list.apps.is_empty() {
@@ -887,7 +923,7 @@ fn format_vendor_app_list(list: &VendorAppList) -> String {
                 if app.needs_root {
                     src.push_str(", root");
                 }
-                [printable(&app.name), state, src, printable(&app.description)]
+                [printable(&app.name), state, src, named(&app.title, &app.description)]
             })
             .collect();
         let w0 = rows.iter().map(|r| r[0].chars().count()).max().unwrap_or(0);
@@ -908,9 +944,26 @@ fn format_vendor_app_list(list: &VendorAppList) -> String {
 }
 
 fn format_vendor_app_show(details: &VendorAppDetails) -> String {
-    let mut lines = vec![format!("name: {}", printable(&details.name))];
+    let mut lines = vec![
+        format!("name: {}", printable(&details.name)),
+        format!("title: {}", printable(&details.title)),
+    ];
     if !details.description.is_empty() {
         lines.push(format!("description: {}", printable(&details.description)));
+    }
+    if let Some(group) = details.group {
+        lines.push(format!("group: {}", group.label()));
+    }
+    for (key, value) in [("maker", &details.maker), ("homepage", &details.homepage)] {
+        if let Some(value) = value {
+            lines.push(format!("{key}: {}", printable(value)));
+        }
+    }
+    for paragraph in details.about.iter().flat_map(|about| paragraphs(about)) {
+        lines.push(format!("about: {}", printable(&paragraph)));
+    }
+    for note in &details.notes {
+        lines.push(format!("note: {}", printable(note)));
     }
     lines.push(format!("source: {}", printable(&details.source)));
     if details.replaces_shipped {
@@ -922,7 +975,11 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     if let Some(origin) = &details.origin {
         lines.push(format!("origin: {}", printable(origin)));
     }
-    if let Some(recipe) = details.toml.as_deref().and_then(|toml| recipe::parse(toml).ok()) {
+    let entry = details
+        .toml
+        .as_deref()
+        .and_then(|toml| Entry::parse(&details.name, toml).ok());
+    if let Some(recipe) = entry.as_ref().map(Entry::download) {
         if !recipe.origin.redirects.is_empty() {
             lines.push(format!("redirects: {}", printable(&recipe.origin.redirects.join(", "))));
         }
@@ -947,6 +1004,9 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
     if let Some(path) = &details.recipe_path {
         lines.push(format!("recipe: {}", printable(path)));
     }
+    if let Some(error) = &details.recipe_error {
+        lines.push(format!("recipe-error: {}", printable(error)));
+    }
     if !details.root_packages.is_empty() {
         lines.push(format!("root-packages: {}", details.root_packages.join(", ")));
     }
@@ -963,6 +1023,15 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
             printable(&cmd.argv.join(" ")),
             printable(&cmd.cwd)
         ));
+    }
+    for path in &details.keeps {
+        lines.push(format!("keeps: ~/{}", printable(path)));
+    }
+    if let Some(holds) = &details.holds {
+        lines.push(format!("holds: {}", printable(holds)));
+    }
+    for path in &details.work {
+        lines.push(format!("your-work: ~/{}", printable(path)));
     }
     lines.join("\n")
 }

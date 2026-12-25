@@ -6,10 +6,18 @@
 # Placed this way it does not update itself, so `crowbar vendor-apps update`
 # does. Its settings and profile are in ~/.config/google-chrome, which
 # removing it leaves.
-description = "Google Chrome, Google's web browser"
+description = "Google's web browser"
 format = "deb"
 updates_itself = false
 version = ["google-chrome", "--version"]
+
+[app]
+name = "Google Chrome"
+group = "browsers"
+maker = "Google"
+notes = ["In a call you can share a browser tab. Sharing a window or the whole screen doesn't work on CrowbarOS yet."]
+words = ["web", "internet", "browser"]
+homepage = "https://www.google.com/chrome/"
 
 [origin]
 apt = "https://dl.google.com/linux/chrome/deb"
@@ -49,6 +57,7 @@ argument = "--crowbar-agent-clear"
 
 [remove]
 keeps = [".config/google-chrome", ".local/state/crowbaros/agent-browser/google-chrome"]
+holds = "bookmarks, history and saved passwords on this machine"
 
 # Google signs the repository's InRelease with PGP. It is not checked yet.
 [signature]

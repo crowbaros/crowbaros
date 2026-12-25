@@ -40,8 +40,12 @@ conventions:
      - [`theme preview` and `theme cancel`](#desktop-previews)
        (`mutates: true`, `needs_root: false`) start and end a desktop trial.
      - `theme apply`, `wallpaper set` and `wallpaper next`
-       (`mutates: true`, `needs_root: false`) apply a theme or choose one of
-       its backgrounds.
+       (`mutates: true`, `needs_root: false`) apply a theme or choose a
+       wallpaper.
+     - [`wallpaper list`](#wallpapers) (`mutates: false`,
+       `needs_root: false`), `wallpaper add`, `wallpaper remove` and
+       `wallpaper adjust` (`mutates: true`, `needs_root: false`) name every
+       wallpaper, keep the person's own and say how the desktop shows them.
      - [`wallpaper pin` and `wallpaper follow`](#personal-pictures)
        (`mutates: true`, `needs_root: false`) pin a local image across
        themes or return to the theme's own wallpaper.
@@ -190,15 +194,32 @@ conventions:
        Base's root helper behind Fulcrum's ask. XBPS installs no other update
        while it has one itself. With `xbps` on hold only the second command
        runs, and it changes nothing while XBPS has an update.
+     - `software check` (`mutates: false`, `needs_root: false`) — lists the
+       Void packages and vendor apps an update of everything would change,
+       installing nothing (`crowbar software check`).
+     - `software update-everything` (`mutates: true`, `needs_root: false`) —
+       brings Void packages and vendor apps up to date after a snapshot,
+       behind one ask (`crowbar software update-everything
+       [--without-snapshot] [--background]`). See
+       [Updating everything](#updating-everything).
+     - `software progress` (`mutates: false`, `needs_root: false`) — where the
+       current or last of those is, and how it went (`crowbar software
+       progress [--wait <seconds>]`).
    - Vendor app actions (see [Vendor apps](#vendor-apps) below):
      - `vendor-apps list` (`mutates: false`, `needs_root: false`) — lists
        every known vendor-app recipe (shipped in `/usr/share/crowbaros/recipes`
        and the person's own in `~/.config/crowbaros/recipes`, plus any
-       installed app whose recipe is missing), with installed status and
-       reported version (`crowbar vendor-apps list`).
+       installed app whose recipe is missing or refused), with its name for people, group,
+       maker, launcher entry, installed status and reported version
+       (`crowbar vendor-apps list`). The JSON answer for forty apps is under
+       24,000 bytes, which every harness gives its Model whole when an action
+       succeeds. A test holds it there.
      - `vendor-apps show` (`mutates: false`, `needs_root: false`) — shows one
-       vendor app's recipe details, TOML source, installed version, and any
-       `[root]` acts (`crowbar vendor-apps show <name>`).
+       vendor app's recipe details, what people are told about it, TOML source,
+       installed version, any `[root]` acts, and what its recipe says removing
+       it leaves in the home (`crowbar vendor-apps show <name>`). An installed
+       app whose recipe is refused is shown from its install record, with
+       `source` `refused` and the reason in `recipe_error`.
      - `vendor-apps save` (`mutates: true`, `needs_root: false`) — validates
        and atomically writes a person's recipe to
        `~/.config/crowbaros/recipes/<name>.toml` from a typed `recipe` object
@@ -291,6 +312,7 @@ conventions:
      `theme_validate`,
      `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
+     `wallpaper_list`, `wallpaper_add`, `wallpaper_remove`, `wallpaper_adjust`,
      `apps_list`, `apps_start`, `git_clone`, `sound_get`, `sound_set`,
      `bluetooth_get`, `bluetooth_set`, `bluetooth_scan`, `bluetooth_pair`,
      `bluetooth_connect`, `bluetooth_disconnect`, `bluetooth_remove`,
@@ -303,7 +325,8 @@ conventions:
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
      `software_install`, `software_remove`,
-     `software_update`, `windows_list`, `workspaces_show`, `windows_move`,
+     `software_update`, `software_check`, `software_update_everything`,
+     `software_progress`, `windows_list`, `workspaces_show`, `windows_move`,
      `windows_focus`, `windows_close`, `windows_minimize`,
      `windows_unminimize`, `services_list`, `services_show`,
      `services_start`, `services_stop`, `services_restart`, `vendor_apps_list`,
@@ -1234,6 +1257,116 @@ the copy's path, and how many bytes it holds.
 
 ## Software
 
+### Updating everything
+
+`software update-everything` ([`src/software/updates/`](src/software/updates/mod.rs))
+is one act for the person's button and the Agent:
+
+1. **Look.** Void's index, read in memory with `xbps-install -Mun` as the
+   person, and each vendor's latest release, side by side, four vendors at a
+   time, so one that does not answer holds up little else. No ask. What it finds
+   goes into `ready.json`. While XBPS
+   itself has an update, that command lists little else, so the rest is asked
+   for in a temporary folder under `/var/tmp` whose package database says what
+   the system's own will say once XBPS is updated.
+2. **Check.** Whether a snapshot can be made and there is room for the update.
+   If not, nothing is asked and nothing changes. The room needed is every
+   archive to download, every new installed size, since the snapshot keeps the
+   old files, twice each app's download, and 512 MiB.
+3. **Ask.** One [root act](../../base/helpers/README.md#a-whole-update). The
+   root helper takes the snapshot, updates Void's packages and installs what
+   the apps need. Meanwhile, once the snapshot is made, the apps' files are
+   downloaded and checked. An app whose packages failed is no longer waited for.
+4. **Apps.** Each app's release goes in place, as the person. An app whose
+   download or packages failed is left as it was and named in `failed`. An app
+   whose recipe runs a command as root is left out and named too.
+
+When only vendor apps have updates and none needs a Void package, there is no
+ask and no snapshot: an app is in the home, which no snapshot holds.
+
+| How it ends | `outcome` | Exit |
+| --- | --- | --- |
+| It ran to its end, even if a part failed | `updated` | 0 |
+| Nothing waited | `nothing_to_do` | 0 |
+| The person said no | `refused` | 5 |
+| It was called off, or its starter went, before the yes | none: `state` is `cancelled` | 5 |
+| Nobody answered a thread's ask within 150 s of its start, or the look took that long. The error says which | none: `state` is `cancelled` | 4 |
+| No snapshot could be made | `no_snapshot`, with `reason` and, for a full disk, `free` and `needed` | 4 |
+| Another job runs | its file is not touched | 3 |
+| Void was not reached and no app has an update, or the root helper went away | `failed` | 4 |
+
+A failed app does not make the command fail: an error would drop the rest of
+the answer. A caller that wants all or nothing reads `failed`. Its `kind` says
+what was not updated: an `app`, the `system`'s packages, or, as
+`unchecked_void` and `unchecked_vendors`, a side that could not be looked up. A
+restart that a result offers and nobody answered is kept in the next job's
+`update.restart`, so it is in the next result too, and is still on offer when that
+update is called off or cut short (`Job::restart_on_offer`). An app that was removed or
+installed again meanwhile is left as it is and named nowhere. `updated` is the
+difference of what is installed before and after, never the plan.
+
+Each app has a `label` to show people: its title, with its recipe's file name
+after it unless CrowbarOS ships the recipe, since a recipe can give any title.
+`now` and `reopen` name apps the same way. The ask shows the recipe's file name,
+which is what the root helper is given.
+
+`--background`, on the desktop alone, answers as soon as the update has begun. For a
+thread, the update runs in a process of its own and the call answers at the yes.
+Before that a Stop, or 150 s in all, calls it off and takes the ask back.
+
+`ready.json`, beside the job's files, keeps what waits: the last look, by a check
+or an update, less what an update brought up to date. A side or an app that a look
+did not reach keeps what it had. A look that began before an update ended
+says nothing of what the update left, so it is dropped. A time in the file that
+is yet to come, from a clock that was wrong, counts as none.
+
+### Jobs
+
+[`src/job/`](src/job/mod.rs) runs a change in a process that outlives what began
+it. Its folder is `$XDG_STATE_HOME/crowbaros/software/`, for the person alone:
+
+| File | What it holds |
+| --- | --- |
+| `lock` | Held by the running job for its whole life, with the job's ID in it. One job of any kind runs at a time |
+| `update.json`, `update.log` | The current or last update of everything, and up to 1 MiB of its raw output |
+| `app.json`, `app.log` | The same for one app or package, so that installing one does not take the place of the update's result. Nothing writes them yet |
+
+- Only the holder of the lock writes, a whole new file each time, so a reader
+  never finds half of one. A change of state is written at once, and progress at
+  most once a second. The answer of the command that ran the job comes from
+  its memory and not from the file.
+- When the yes, the snapshot's label or the result cannot be written, as on a
+  full disk, the job empties its own log to make room and tries once more. If
+  that fails too, the log and the error output say so, and a later reader finds the
+  job cut short.
+- A lock that is a link or no regular file is never opened: the error names it
+  and says to move it elsewhere. Anything else odd in a file's place counts as no
+  file and the next job replaces it, except a folder, which is named in the same
+  way. Reads are bounded.
+- A file with no result whose job does not hold the lock was cut short. If
+  `can_stop` is still true it had changed nothing, and its state is
+  `cancelled`. Otherwise it is `interrupted`, and `update.snapshot` names the
+  way back when there is one.
+- `Jobs::cancel` ends a job while `can_stop` is true. It opens the process
+  first and then checks that this very job holds the lock, so it never signals
+  another process. When the job had noted the person's yes in the same moment, it
+  says that the job had begun, with its snapshot: the root helper finishes the
+  step under way and starts no other.
+- A yes can come so late that the job ends before it notes it. `updates::cancel`,
+  which Packages uses, and a thread's call that runs out of time then look for a
+  snapshot made since the update began. If there is one, they say that the
+  update had begun, and its state becomes `interrupted`. An update without a
+  snapshot leaves nothing to look for, and a job that ends another way in that
+  moment, as with Ctrl+C, has nobody to look: both read `cancelled`, though the
+  first step is still finished.
+- The job and its starter speak over two pipes. The job says
+  `{"begun":"<id>"}` or why not, then `{"running":true}`. The starter writes
+  `go` to let it go on alone. An input that closes before that calls the job
+  off while it can still stop.
+- A job never takes a password at the terminal it was started from.
+
+### Searching and showing packages
+
 `software search` and `software show` ([`src/software/`](src/software/mod.rs))
 spawn `/usr/bin/xbps-query` (`CROWBAR_XBPS_QUERY` for tests) as a child process
 of the caller as the person, with no root and no ask:
@@ -1611,13 +1744,16 @@ and replays it when the desktop starts.
 Vendor app recipes
 are in two crates. This one holds what makes a vendor app an action, in
 `src/vendor_apps/`: the seven actions' arguments and answers, the recipe model
-and its checks (`recipe/`), and `VendorAppsPort`, the port the actions are
-carried out through. The engine that finds a release, downloads and checks
-it, unpacks it, and keeps its record is
+and its checks (`recipe/`), the catalog (`catalog/`), and `VendorAppsPort`, the
+port the actions are carried out through. `catalog::read` gives every app the
+recipes describe and whether it is installed. It reads files alone, runs nothing
+and asks no network, so a program that links no installer can use it. With the
+`icons` feature, `CatalogApp::draw_icon` draws the app's icon. The engine that
+finds a release, downloads and checks it, unpacks it, and keeps its record is
 [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md), which depends on
 this crate and implements the port. This crate does not depend on the engine,
 so a program that links the actions and installs nothing links no HTTP client
-and no archive reader. Base installs the TOML files in
+and no archive reader. Base installs the recipes and their icons in
 [`recipes/`](recipes/) to `/usr/share/crowbaros/recipes/`. See
 [`recipes/README.md`](recipes/README.md) for the complete recipe key reference,
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
@@ -1642,9 +1778,10 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 - **Root acts behind one ask.** What a recipe does as the person runs as the
   person with no root and no ask, as every shipped recipe but Spotify's does. A
   recipe may declare an optional `[root]` table (`packages = [...]` for Void
-  XBPS prerequisites and `[[root.install]]` / `[[root.remove]]` explicit
-  `argv` + `cwd` commands, never shell strings). Before downloading or changing
-  anything in home, `vendor-apps install` and `vendor-apps update` leave out
+  XBPS prerequisites and, in a shipped recipe alone, `[[root.install]]` /
+  `[[root.remove]]` explicit `argv` + `cwd` commands, never shell strings).
+  `Found::allowed` refuses a root command in a recipe of the person's own.
+  Before downloading or changing anything in home, `vendor-apps install` and `vendor-apps update` leave out
   the Void packages XBPS has installed, and send the rest of the ordered list of
   root acts to Base's root helper behind one Fulcrum ask
   (`RootRequest::Act` for one act, `RootRequest::Batch` for several). With
@@ -1993,8 +2130,8 @@ show Nullkeel Dark.
 
 `appearance get` reads the record. `appearance set`, `appearance undo`,
 `appearance reset`, `theme apply`, `wallpaper set`, `wallpaper next`,
-`wallpaper pin` and `wallpaper follow` return the revision each saved, or
-the current one if the desktop already matched. They add `applications`,
+`wallpaper adjust`, `wallpaper pin` and `wallpaper follow` return the
+revision each saved, or the current one if the desktop already matched. They add `applications`,
 the [result for each app](#retrying-application-settings), and `warnings`
 if an app's files could not be updated.
 
@@ -2008,9 +2145,11 @@ if an app's files could not be updated.
 | `background`, `background_revision` | Filename chosen in the theme and the pixel revision saved with it. Either can be null. |
 | `selected_background` | Filename on screen, or null when another picture covers it. |
 | `wallpaper` | Built-in picture that is drawn when `wallpaper_origin` is `built-in`. |
-| `wallpaper_origin`, `wallpaper_revision` | [Pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md) and revision. The origin is `built-in` with a null revision, or `bundled`, `personal` or `ambiguous` with a pixel revision. |
+| `wallpaper_origin`, `wallpaper_revision` | [Pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md) and revision. The origin is `built-in` with a null revision, or `bundled`, `personal` or `ambiguous` with a pixel revision. `plain` is a [solid color or gradient](#wallpapers), which has no pixels. |
 | `custom_wallpaper` | Whether separate pixels are saved, including bundled artwork. |
-| `wallpaper_pinned` | True for personal pictures and pictures of unverified origin. |
+| `wallpaper_pinned` | The wallpaper stays when the theme changes. |
+| `wallpaper_choice` | What `wallpaper set` takes to show this wallpaper again, unless its picture or theme was removed since. Null for pixels without a file. |
+| `wallpaper_adjustments` | [`fit`, `dim` and `tint`](#wallpapers). |
 | `visuals` | [Style, density and overrides](#desktop-style-and-density). |
 | `typography`, `text_size` | [Fonts](#typography) and the [size of body text](#text-size) in pixels. |
 | `icons`, `cursor` | [Icon treatment, folder color and app icons](#icons), and [cursor family and size](#cursors). |
@@ -2034,8 +2173,9 @@ crowbar appearance set --input '{"theme":"nord","visuals":{"style":"sharp"},"tex
 ```
 
 `--theme` takes an ID from [`theme list`](#themes-and-backgrounds) and
-`--wallpaper` a background of that theme, or of the applied one. A pinned
-picture stays unless you name a wallpaper. Every other setting holds for
+`--wallpaper` what [`wallpaper set`](#wallpapers) takes, where a filename
+is a background of that theme, or of the applied one. A pinned
+wallpaper stays unless you name another. Every other setting holds for
 every theme. Colors belong to a theme. To change an accent,
 [edit the theme](#make-and-edit-themes) and apply it. For high contrast,
 apply `high-contrast-dark` or `high-contrast-light`.
@@ -2292,20 +2432,74 @@ Agent sends `{"id":"nord"}` or `{"id":"nord","remove":true}`. The reply
 contains `id` and `favorite`. The desktop stays as it is.
 
 `theme apply ID` puts a theme on the desktop as it is now. It keeps a
-pinned picture. Otherwise it recalls the last background chosen for that
+pinned wallpaper and a solid or gradient one. Otherwise it recalls the last background chosen for that
 theme or uses the first one. A theme without pictures falls back to
 built-in artwork. The desktop holds a copy, so later edits of the theme
 show only when you apply it again.
 
 `wallpaper set BACKGROUND` chooses a background of the applied theme.
 `wallpaper next` wraps from the last one to the first and refuses to
-replace a pin. Paths and names outside the theme are refused. Use JSON
-for a filename that starts with a hyphen.
+replace a pinned wallpaper. Paths and names outside the theme are refused.
+Use JSON for a filename that starts with a hyphen.
+
+### Wallpapers
+
+Any wallpaper goes with any theme. Studio Settings’ [Wallpapers page](../../apps/studio-settings/README.md#wallpapers)
+and these commands share one [list](src/appearance/wallpapers.rs).
+
+```sh
+crowbar wallpaper list
+crowbar wallpaper set nord/long-night.webp
+crowbar wallpaper set @gradient
+crowbar wallpaper add ./coast.jpg
+crowbar wallpaper adjust --fit fit --dim 20 --tint on --keep on
+crowbar wallpaper remove @added/coast.jpg
+```
+
+`wallpaper list` returns the wallpaper `shown`, null if it is not in the
+list, and all `wallpapers`, each with its ID as `wallpaper` and the `themes`
+that have it. Two themes with
+the same file give one entry. An ID has one of these forms.
+
+| ID | Wallpaper |
+| --- | --- |
+| `@solid`, `@gradient` | One or two colors of the theme, drawn for each display |
+| `THEME/FILE` | A background of any theme in the library |
+| `@added/FILE` | A picture in the person's `Pictures/Wallpapers` folder |
+| `@generated/FILE` | A picture in `Generated` inside that folder |
+
+`wallpaper set` with an ID shows that wallpaper and leaves the theme alone.
+It stays until another theme is applied. A solid color or gradient holds
+across themes and takes the colors of each.
+
+`wallpaper adjust` changes any of four choices, one or more at a time.
+They hold for every wallpaper and one [Undo](#undo) takes them back.
+
+| Choice | Values |
+| --- | --- |
+| `fit` | `fill` (default) covers the display and crops the rest. `fit` shows the whole picture and `center` shows it at its own size, both on the theme's canvas. A picture of more than about four megapixels is saved smaller, so `center` draws it at its own size but softer. |
+| `dim` | How much darker, 0 (default) to 80 percent |
+| `tint` | `on` draws a picture toward the theme's colors. It has no effect on a solid color or gradient. |
+| `keep` | `on` keeps this wallpaper when the theme changes. A solid color or gradient keeps the colors it has now. |
+
+`wallpaper add PATH` copies a picture to `Pictures/Wallpapers` and answers
+with its ID. The original stays as it is, a picture that is already there is
+not copied twice and the desktop does not change. A new picture never takes
+the ID of one that the desktop or Undo still shows, even after that one was
+removed. A long filename is cut so that it and its number fit. `--generated` files it with the pictures a Model made. `wallpaper remove` moves an `@added` or
+`@generated` picture to the Trash and refuses every other ID. The desktop
+goes on showing a removed picture until another is chosen.
+
+Every PNG, JPEG, WebP, GIF, BMP and TIFF file the person puts in the folder by
+hand is listed too, whatever their number. Hidden files, links and names with
+`..` or a backslash are not, and no command takes them. Adding a link copies
+the picture it points to. The folder itself may be a link to another disk.
 
 ### Personal pictures
 
-Pin a local image across theme changes. The store keeps bounded pixels
-and the background to return to. The original file can move or disappear.
+Viewer, Files and `wallpaper pin` put a picture on the desktop without
+adding it to the folder. The store keeps bounded pixels and the background
+to return to. The original file can move or disappear.
 
 ```sh
 crowbar wallpaper pin ./portrait.png
@@ -2316,25 +2510,26 @@ crowbar wallpaper follow
 The JSON input for `wallpaper pin` takes an absolute path, for example
 `{"path":"/tmp/portrait.png"}`. The terminal also accepts a relative
 filename. The source path stays out of replies and the saved record.
+The picture is kept across themes, as with `wallpaper adjust --keep on`.
 `wallpaper follow` takes `{}` and restores the applied theme's own
-picture. A missing or damaged picture leaves the pin intact. An
+picture, also after a color, a gradient or a picture of another theme. A missing or damaged picture leaves the pinned one intact. An
 unverified picture has the same protection as a personal photo.
 
 Naming a background with `wallpaper set BACKGROUND`,
 `theme apply ID BACKGROUND` or `appearance set --wallpaper` also releases
-a pin. Choosing a theme alone and opening a preview without a background
-keep it.
+a pinned wallpaper. Choosing a theme alone and opening a preview without a
+background keep it.
 
 ### Small pictures
 
 [`appearance::thumbnails`](src/appearance/thumbnails.rs) gives a gallery a
-small picture of any wallpaper file: one a theme lists, a personal image, a
-wallpaper recipe or the saved desktop's pixels. It knows nothing of GPUI.
+small picture of any wallpaper file: one a theme lists, a personal image or
+the saved desktop's pixels. It knows nothing of GPUI.
 
 ```rust
 let (queue, mut arrivals) = paths.thumbnails().queue(|picture| {
     let picture = picture.ok()?;
-    crowbar_ui::render_image_from_rgba(picture.width, picture.height, picture.rgba)
+    crowbar_ui::render_wallpaper(picture.width, picture.height, picture.rgba)
 });
 queue.show(missing_on_screen.chain(missing_just_below));
 while let Some((request, image)) = arrivals.next().await { /* keep it and redraw */ }
@@ -2410,7 +2605,6 @@ crowbar theme create "Sea Glass Night" --counterpart sea-glass
 - `theme edit ID` accepts `--name` and at most one picture operation.
   `--image PATH` replaces the first wallpaper and samples it for a new
   accent. `--add PATH` keeps the palette and puts the new wallpaper first.
-  [`--generate`](#generate-a-wallpaper) draws one from the theme's colors.
   `--select INDEX` puts a wallpaper first and `--remove INDEX` drops one.
   Indices count from zero. A theme holds up to 16 pictures. Use absolute
   paths in JSON input. Terminal arguments also accept relative paths.
@@ -2439,10 +2633,8 @@ newer one. Read it again with `theme show` before choosing.
 ### Read a theme
 
 `theme show ID --json` returns the theme's entry from `theme list` with
-its `author`, `credits` (or null), `roles`, `contrast` and `recipes`. It
-reads a deleted theme too and opens no pictures. `recipes` maps each
-[generated wallpaper](#generate-a-wallpaper) to its settings and colors
-by filename. The other backgrounds are pictures.
+its `author`, `credits` (or null), `roles` and `contrast`. It
+reads a deleted theme too and opens no pictures.
 
 ### Inspect and edit the palette
 
@@ -2460,7 +2652,7 @@ crowbar theme edit lagoon --expected-version "$version" --correct
 ```
 
 An edit accepts one color operation. It applies after any image, tone,
-study and accent change and before a generated wallpaper.
+study and accent change.
 `--color ROLE=#rrggbb` sets an exact color. Use the role keys of the
 report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
 Repeat it for up to all 36 roles, in any order. They are saved together
@@ -2508,32 +2700,6 @@ pairs and `remaining` those that `correct` would leave, which is none.
 A saved theme holds only its colors. One that equals its source, such as
 an `ansi1` with the same color as `danger`, reads as linked when the theme
 is opened again.
-
-### Generate a wallpaper
-
-```sh
-crowbar theme edit headland --expected-version "$version" --generate waves --seed 104729 \
-  --composition left --contrast low --complexity high
-crowbar theme edit headland --expected-version "$version" --accent '#ffbb44' \
-  --generate waves --seed 104729 --replace 0 --recolor
-```
-
-Supply a style and an integer seed from 0 through 4294967295.
-Choose `gradient`, `geometry`, `contours`, `landscape`, `grain`, `waves` or
-`patterns`. Composition takes `left`, `center` or `right` (default).
-Contrast and complexity take `low`, `medium` (default) or `high`.
-
-Generation counts as one picture operation. A new wallpaper takes its
-colors after the other changes in the same command and becomes the first
-one. `--replace INDEX` updates a generated wallpaper in place, keeping
-omitted settings and captured colors. Add `--recolor` to take the current
-colors. An exact duplicate of another recipe in the theme is refused.
-
-The JSON edit takes a `generate` object with `generator`, `seed` and
-optional `composition`, `contrast`, `complexity` and `replace` fields.
-With `replace`, `recolor` is an optional boolean. The theme keeps a
-[recipe](../../docs/appearance/theme-spec.md#wallpaper-recipes) in place
-of a picture.
 
 ### Import local colors
 
@@ -2611,8 +2777,8 @@ choices. Add `--json` for the following statuses. The check takes no arguments o
 
 | `status` | Next step |
 | --- | --- |
-| `off` | Enable image generation in Lever Settings or [generate a wallpaper locally](#generate-a-wallpaper). |
-| `unavailable` | Check the connection and configuration in Lever Settings or generate one locally. |
+| `off` | Enable image generation in Lever Settings, or show a [gradient](#wallpapers). |
+| `unavailable` | Check the connection and configuration in Lever Settings. |
 | `ambiguous` | **Automatic** found several choices. Pick a default in Lever Settings. |
 | `offered` | Inspect `target` and use the returned `offer` for the chosen destination. |
 
@@ -2656,9 +2822,10 @@ paths and backend details are not kept.
 Look at the theme before applying it. To drop it, delete it with its ID
 and version. Imported artwork stays out of portable exports.
 
-Theme Studio and other pages get the picture alone from
-[`generate_picture`](src/appearance/library/artwork.rs), which saves
-nothing.
+Theme Studio and the [Wallpapers page](../../apps/studio-settings/README.md#generate-a-wallpaper)
+get the picture alone from [`generate_picture`](src/appearance/library/artwork.rs),
+which saves nothing. `keep_generated` then files it with the person's
+wallpapers under a name taken from the prompt.
 
 ### Reset, delete and restore
 
@@ -2697,7 +2864,7 @@ checked writers and never commit the overlay.
 
 In an unlocked CrowbarOS session, try a theme for up to 30 seconds.
 The shell, window frames and participating native apps follow the trial
-with the saved fonts, style, icons, cursor and text size. A pinned photo
+with the saved fonts, style, icons, cursor and text size. A pinned wallpaper
 stays in place unless you name a background. Foot, Ghostty, GTK and the
 desktop portal keep their saved settings. A preview saves nothing.
 
@@ -2781,15 +2948,17 @@ last and the names its pictures got, so an editor can undo past a save.
 palette as `--study`, `--appearance`, `--accent` and `--image` do.
 
 `open_theme` selects the wallpaper the desktop has with the theme, or its
-first, and `follow_wallpaper` keeps an open one in step. `save_and_apply`
+first, and `follow_wallpaper` keeps an open one in step. If the desktop has
+another wallpaper that applying the theme leaves alone, such as a gradient,
+none is selected and `leaves_wallpaper` is true until the person selects one. `save_and_apply`
 shows the selected one, and a save puts it first if it is another one than
 the desktop has. So a wallpaper the person picked in Settings stays, and does
 not reorder the theme. An editor calls `follow_wallpaper` on the earlier
 copies it keeps too, so that undoing another edit does not bring back a
-wallpaper the desktop merely had before. A pinned picture always stays.
+wallpaper the desktop merely had before. A pinned wallpaper always stays.
 `OnDesktop::shows` is the one test of whether a theme is applied: true exactly
 when `save_and_apply` would change nothing, down to the pixels of the
-wallpaper and the one remembered under a pinned picture. [The store](../crowbar-theme/README.md#the-theme-library)
+wallpaper and the one remembered under a pinned one. [The store](../crowbar-theme/README.md#the-theme-library)
 describes the files.
 
 A save stages and verifies any new pixels and the complete record before

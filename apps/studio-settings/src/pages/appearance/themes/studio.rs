@@ -38,7 +38,7 @@ impl Studio {
             ButtonVariant::Primary,
             enabled && !self.opening,
             move |_, cx| {
-                let _ = view.update(cx, |this, cx| this.pages.appearance.open_studio(cx));
+                let _ = view.update(cx, |this, cx| this.pages.wallpapers.appearance.open_studio(cx));
             },
         );
         let focused = self.focus.is_focused(window);
@@ -81,7 +81,7 @@ impl AppearancePage {
         cx.spawn(async move |this, cx| {
             let opened = launch.await;
             let _ = this.update(cx, |this, cx| {
-                let page = &mut this.pages.appearance;
+                let page = &mut this.pages.wallpapers.appearance;
                 page.themes.studio.opening = false;
                 if let Err(error) = opened {
                     log::warn!("STUDIO event=customize-failed {error}");

@@ -6,8 +6,7 @@ use super::{
     backgrounds::is_background_name, library::read_theme, read_bundle_file, revisions::files,
 };
 use crate::{
-    Appearance, SCHEMA_VERSION, Theme, artwork, builtin, validate_filename, validate_label, validate_name,
-    validate_slug,
+    Appearance, SCHEMA_VERSION, Theme, builtin, validate_filename, validate_label, validate_name, validate_slug,
 };
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
@@ -164,9 +163,6 @@ impl StagedTheme {
             if bytes.is_empty() || bytes.len() as u64 > MAX_PICTURE_BYTES {
                 return Err(refused("Choose a picture of at most 64 MiB."));
             }
-            if artwork::is_recipe(Path::new(&name)) {
-                artwork::Recipe::decode(&bytes).map_err(refused)?;
-            }
             files::replace(&folder.join(PICTURES).join(&name), &bytes)?;
             added.push(name);
         }
@@ -289,7 +285,8 @@ impl AppearanceLock {
         let mut desktop_theme = None;
         if self.current().is_theme(&entry.theme) {
             let theme = theme_after(&self.store.library(), id, self.current().appearance());
-            let wallpaper = if self.current().wallpaper_pinned() {
+            let shown = self.current().wallpaper();
+            let wallpaper = if shown.keep || shown.plain.is_some() {
                 WallpaperEdit::Keep
             } else {
                 WallpaperEdit::Builtin
@@ -297,7 +294,7 @@ impl AppearanceLock {
             let changed = self.publish(DesktopChange {
                 theme: Some(&theme),
                 wallpaper,
-                preferences: None,
+                ..DesktopChange::default()
             })?;
             desktop_theme = changed.then_some(theme.id);
         }

@@ -6,6 +6,7 @@
 
 pub use crowbar_theme;
 
+mod backdrop;
 pub mod color_picker;
 pub mod compact;
 #[cfg(feature = "gpui-component")]
@@ -30,6 +31,7 @@ pub mod time_format;
 pub mod tree_check;
 mod typography;
 
+pub use backdrop::{SampleWallpaper, ground_fill, placed_picture, render_wallpaper, veil_layer};
 pub use color_picker::{ColorPick, ColorPicker};
 #[cfg(feature = "gpui-component")]
 pub use component_input::component_input;
@@ -39,7 +41,7 @@ pub use components::{
     status_footer, titlebar, titlebar_height, toggle_pill, window_controls,
 };
 pub use cursors::CursorShape;
-pub use desktop::{artwork_title, desktop_scene, desktop_scene_over, styled_desktop_scene};
+pub use desktop::{artwork_title, desktop_scene, styled_desktop_scene, wallpaper_desktop_scene, wallpaper_title};
 pub use draft::DraftGuard;
 pub use focus::FocusPool;
 pub use icons::{Icon, IconPalette};

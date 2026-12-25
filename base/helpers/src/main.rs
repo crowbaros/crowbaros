@@ -10,6 +10,7 @@ mod crypt;
 mod ctrl_alt_del;
 mod keyring;
 mod log_limit;
+mod restart;
 mod root_helper;
 mod root_password;
 mod shell_connect;

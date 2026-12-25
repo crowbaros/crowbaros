@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Typed focus-handle pool replacing fixed-capacity magic-indexed `Vec<FocusHandle>` arrays.
 
-use gpui::{App, FocusHandle};
+use gpui::{App, FocusHandle, Window};
 use std::{collections::HashMap, hash::Hash};
 
 /// Lazily allocates and reuses stable tab-stoppable [`FocusHandle`]s keyed by any typed key `K`.
@@ -51,6 +51,12 @@ impl<K: Eq + Hash> FocusPool<K> {
     /// Look up an already-allocated [`FocusHandle`] without creating one.
     pub fn get(&self, key: &K) -> Option<&FocusHandle> {
         self.handles.get(key)
+    }
+
+    /// The key whose handle has the keyboard.
+    pub fn focused(&self, window: &Window) -> Option<&K> {
+        let mut handles = self.handles.iter();
+        handles.find_map(|(key, handle)| handle.is_focused(window).then_some(key))
     }
 
     /// Drop handles for keys that are no longer mounted.

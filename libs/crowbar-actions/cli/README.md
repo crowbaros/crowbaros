@@ -97,8 +97,7 @@ preview](../README.md#inspect-and-edit-the-palette). Pass the version as
 `--expected-version` to `theme edit` with one color operation, or repeat
 `--color ROLE=#rrggbb` to set several roles at once. `theme create` takes
 the same flag. Both report the contrast pairs below target and the new
-version. [Generate a wallpaper](../README.md#generate-a-wallpaper) with
-`theme edit ID --expected-version V --generate landscape --seed 37`.
+version.
 [`theme reset`, `theme delete` and `theme restore`](../README.md#reset-delete-and-restore)
 bring back an original, remove a theme or list a deleted one again.
 
@@ -112,6 +111,14 @@ the style, fonts, icons, cursor and text size for every theme.
 installed and add or take away fonts and app icons for the person.
 [`crowbar appearance undo`](../README.md#undo) takes back the last change
 to the desktop.
+
+[`crowbar wallpaper list`](../README.md#wallpapers) names every wallpaper of
+every theme and the person's own. `crowbar wallpaper set ID` shows one
+without changing the theme, or a color with `@solid` and `@gradient`.
+`crowbar wallpaper adjust` takes `--fit fill|fit|center`, `--dim PERCENT`,
+`--tint on|off` and `--keep on|off`. `crowbar wallpaper add PATH` copies a
+picture to `Pictures/Wallpapers` and `crowbar wallpaper remove ID` moves it
+to the Trash.
 
 [`crowbar theme artwork --json`](../README.md#agent-artwork) checks Lever's
 image generation capability. Review the Provider or Harness and Model, then use

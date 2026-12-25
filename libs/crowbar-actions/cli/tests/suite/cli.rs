@@ -318,7 +318,7 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
     let store = paths.theme_store();
     assert!(home.run(&["theme", "apply", "nord"], None).status.success());
     let (shown, _) = load_for_edit(&paths).unwrap();
-    set_personal_wallpaper(&paths, &shown, 1, 1, &[25, 50, 75, 255]).unwrap();
+    set_personal_wallpaper(&paths, &shown, (1, 1), 1, 1, &[25, 50, 75, 255]).unwrap();
     let identity = store.load_identity().unwrap();
     let before = store.saved_appearance().unwrap().unwrap();
     let pixels = before.wallpaper_bytes(&store).unwrap().unwrap();
@@ -334,6 +334,7 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
             "selected_background": null, "wallpaper": "signal-feather", "wallpaper_origin": "personal",
             "wallpaper_revision": before.wallpaper_info().unwrap().revision, "wallpaper_pinned": true,
             "custom_wallpaper": true,
+            "wallpaper_choice": null, "wallpaper_adjustments": {"fit":"fill","dim":0,"tint":false},
             "visuals": {
                 "style":"crowbar", "density":"comfortable", "corners":"inherit", "frame_border":"inherit",
                 "bar_and_dock":"inherit"

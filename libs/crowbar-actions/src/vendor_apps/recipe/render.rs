@@ -1,12 +1,50 @@
+use super::app::App;
+use super::entry::Entry;
 use super::model::{Checksum, Field, Recipe};
 use std::fmt::Write as _;
 
-impl Recipe {
-    /// Renders this recipe as canonical TOML in the same layout as CrowbarOS's
+impl Entry {
+    /// Renders this entry as canonical TOML in the same layout as CrowbarOS's
     /// shipped recipes.
     pub fn to_toml(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "description = {}", toml_str(&self.description));
+        let recipe = self.download();
+        recipe.write_keys(&mut out);
+        self.app.write_table(&mut out);
+        recipe.write_tables(&mut out);
+        out
+    }
+}
+
+impl App {
+    fn write_table(&self, out: &mut String) {
+        out.push_str("\n[app]\n");
+        let _ = writeln!(out, "name = {}", toml_str(&self.name));
+        if let Some(group) = self.group {
+            let _ = writeln!(out, "group = {}", toml_str(group.as_str()));
+        }
+        for (key, value) in [("maker", &self.maker), ("about", &self.about)] {
+            if let Some(value) = value {
+                let _ = writeln!(out, "{key} = {}", toml_str(value));
+            }
+        }
+        for (key, values) in [("notes", &self.notes), ("words", &self.words)] {
+            if !values.is_empty() {
+                let _ = writeln!(out, "{key} = {}", toml_str_array(values));
+            }
+        }
+        if let Some(homepage) = &self.homepage {
+            let _ = writeln!(out, "homepage = {}", toml_str(homepage));
+        }
+        if self.plate {
+            out.push_str("plate = true\n");
+        }
+    }
+}
+
+impl Recipe {
+    fn write_keys(&self, out: &mut String) {
         let _ = writeln!(out, "format = {}", toml_str(self.format.as_str()));
         let _ = writeln!(out, "updates_itself = {}", self.updates_itself);
         if !self.version.is_empty() {
@@ -20,7 +58,9 @@ impl Recipe {
                 .collect();
             let _ = writeln!(out, "version_env = {{ {} }}", set.join(", "));
         }
+    }
 
+    fn write_tables(&self, out: &mut String) {
         out.push_str("\n[origin]\n");
         if let Some(v) = &self.origin.github {
             let _ = writeln!(out, "github = {}", toml_str(v));
@@ -138,6 +178,12 @@ impl Recipe {
             if !removal.keeps.is_empty() {
                 let _ = writeln!(out, "keeps = {}", toml_str_array(&removal.keeps));
             }
+            if !removal.work.is_empty() {
+                let _ = writeln!(out, "work = {}", toml_str_array(&removal.work));
+            }
+            if let Some(holds) = &removal.holds {
+                let _ = writeln!(out, "holds = {}", toml_str(holds));
+            }
         }
 
         if let Some(root) = &self.root {
@@ -171,8 +217,6 @@ impl Recipe {
                 }
             }
         }
-
-        out
     }
 }
 

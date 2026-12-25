@@ -151,6 +151,19 @@ pub(crate) fn settle(root: &Path) -> io::Result<Settled> {
     })
 }
 
+pub(crate) fn boots(root: &Path) -> io::Result<Option<(String, Vec<String>)>> {
+    let menu = match fs::read_to_string(root.join(MENU)) {
+        Ok(menu) => menu,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let boots = boot_version(&menu)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
+        .to_string();
+    let lacks = lacks(root, &boots, nvidia_installed(root, &boots)?)?;
+    Ok(Some((boots, lacks)))
+}
+
 /// Replaces the menu at `path` with `menu` booting kernel `newer` in place
 /// of `boots`, checked before it is written, through a file of its own.
 fn write_menu(path: &Path, menu: &str, boots: &str, newer: &str) -> io::Result<()> {

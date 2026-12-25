@@ -3,7 +3,7 @@
 use super::FilesController;
 use crate::fs_model::{ImageFingerprint, image_fingerprint};
 use crowbar_actions::appearance::{self, AppearancePaths};
-use crowbar_theme::wallpaper::Status;
+use crowbar_theme::{images, wallpaper::Status};
 use std::{fs, path::PathBuf};
 
 #[derive(PartialEq, Eq)]
@@ -59,10 +59,12 @@ impl WallpaperJob {
                     .ok_or("The picture changed. Refresh Files and select it again.")
             };
             verify()?;
-            let image =
-                crowbar_theme::images::load(&path).map_err(|_| "Choose a readable still picture of at most 64 MiB.")?;
+            let unreadable = |_| "Choose a readable still picture of at most 64 MiB.";
+            let source = images::read(&path).map_err(unreadable)?;
+            let own = images::size(&source).map_err(unreadable)?;
+            let image = images::wallpaper_pixels(source).map_err(unreadable)?;
             verify()?;
-            appearance::set_personal_wallpaper(paths, &expected, image.width(), image.height(), image.as_raw())
+            appearance::set_personal_wallpaper(paths, &expected, own, image.width(), image.height(), image.as_raw())
                 .map_err(|e| e.to_string())?;
             Ok("Picture pinned across themes.")
         } else {

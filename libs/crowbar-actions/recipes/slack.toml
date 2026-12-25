@@ -1,7 +1,14 @@
-description = "Slack, messaging for teams"
+description = "Team messages and channels"
 format = "deb"
 updates_itself = false
 version = ["slack", "--version"]
+
+[app]
+name = "Slack"
+group = "chat"
+maker = "Slack"
+words = ["work", "calls"]
+homepage = "https://slack.com/"
 
 [origin]
 apt = "https://packagecloud.io/slacktechnologies/slack/debian"
@@ -24,6 +31,7 @@ entry = "slack.desktop"
 
 [remove]
 keeps = [".config/Slack"]
+holds = "settings and sign-in"
 
 [signature]
 pgp = "dists/jessie/InRelease"

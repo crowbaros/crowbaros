@@ -1,7 +1,9 @@
-use super::super::acts::{PowerAct, ResolvedAct, ResolvedPlan, SoftwareAct};
+use super::super::acts::{PowerAct, ResolvedAct, SoftwareAct};
 use super::super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
+use super::super::plan::ResolvedPlan;
+use super::super::update::UpdatePlan;
 use super::yolo::{Linked, Rig, UNTIL, UNTIL_OFF_RULE, UNTIL_RULE, accept_link, next_request};
-use super::{TempSocket, wait_until};
+use super::{FakeBackend, TempSocket, wait_until};
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::root_helper::{AskAct, CallerIdentity, FULCRUM_ASK_VERSION, MAX_REQUEST_FRAME, YoloMode};
 use serde_json::{Value, json};
@@ -138,6 +140,19 @@ fn the_root_helper_words_each_act_as_fulcrums_ask_contract_writes_it() {
     assert_eq!(
         ResolvedPlan::Batch(vec![install_tree(), ResolvedAct::Power(PowerAct::Restart)]).ask_act(),
         act_of(&ask_contract!("ask.batch.request"))
+    );
+    let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+    backend.update_snapshots = Ok([
+        "update-20261209-184800",
+        "update-20261215-090000",
+        "update-20261220-090000",
+    ]
+    .map(String::from)
+    .to_vec());
+    let request = json!({"snapshot": true, "system": true, "apps": [{"name": "spotify", "packages": ["nss"]}]});
+    assert_eq!(
+        ResolvedPlan::Update(UpdatePlan::resolve(&request, &backend).unwrap()).ask_act(),
+        act_of(&ask_contract!("ask.update.request"))
     );
 
     let batch = ask_contract!("ask.batch.request");

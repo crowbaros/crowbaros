@@ -1,12 +1,12 @@
-use super::Backend;
-use super::acts::{CoreAct, ResolvedAct, ResolvedPlan, SoftwareAct};
+use super::acts::{CoreAct, ResolvedAct, SoftwareAct};
+use super::plan::ResolvedPlan;
+use super::{Backend, Failure, result_value};
 use crate::sys;
 use crowbar_ipc::root_helper::{
     CoreCopy, OutputStream, PowerActResult, RootAction, RootErrorCode, RootReply, ServiceActResult, SoftwareResult,
     SoftwareUpdateResult, TimeZoneChange,
 };
 use crowbar_ipc::time_zone::ZONEINFO_DIR;
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs::OpenOptions;
 use std::io::{self, Read};
@@ -132,16 +132,6 @@ impl StderrScanner {
     }
 }
 
-/// A typed answer as the `result` of [`RootReply::Ok`].
-pub(super) fn result_value(result: &impl Serialize) -> Result<Value, (RootErrorCode, String)> {
-    serde_json::to_value(result).map_err(|e| {
-        (
-            RootErrorCode::Internal,
-            format!("The act's result could not be written: {e}"),
-        )
-    })
-}
-
 /// Runs a software, power, service, or explicit command act as root,
 /// streaming its output. A service act is ended past
 /// [`super::acts::SERVICE_ACT_DEADLINE`].
@@ -175,8 +165,6 @@ pub(super) fn run_root_act_within(
     }
     said.and_then(|()| ran_result(act))
 }
-
-type Failure = (RootErrorCode, String);
 
 fn run_command(
     act: &ResolvedAct,
@@ -640,11 +628,11 @@ pub(super) fn run_approved_plan(
     op: String,
     caller_closed: &dyn Fn() -> bool,
     backend: &dyn Backend,
-    emit_output: &mut dyn FnMut(Option<OutputStream>, &str),
+    emit: &mut dyn FnMut(RootReply),
 ) -> (RootReply, String, String) {
     let _running = ACT_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // Emit Running once ACT_LOCK is held so Lever retires the pending ask before execution.
-    emit_output(None, "");
+    emit(RootReply::Running);
     // Re-check caller_closed after acquiring ACT_LOCK so an act stopped while waiting never runs.
     if caller_closed() {
         return (
@@ -656,9 +644,18 @@ pub(super) fn run_approved_plan(
             "cancelled:caller_disconnected_before_run".to_string(),
         );
     }
-    let mut emit_output = |stream: OutputStream, text: &str| emit_output(Some(stream), text);
+    let mut emit_output = |stream: OutputStream, text: &str| {
+        emit(RootReply::Output {
+            stream,
+            text: text.to_string(),
+        });
+    };
     let emit_output: &mut dyn FnMut(OutputStream, &str) = &mut emit_output;
     match plan {
+        ResolvedPlan::Update(plan) => {
+            let (reply, outcome) = plan.run(caller_closed, backend, emit);
+            (reply, op, outcome)
+        }
         ResolvedPlan::Files(act) => match backend.files().run(&act).and_then(|changed| result_value(&changed)) {
             Ok(result) => (RootReply::Ok { result }, op, "ok".to_string()),
             Err((code, message)) => (

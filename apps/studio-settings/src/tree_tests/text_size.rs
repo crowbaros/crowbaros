@@ -172,7 +172,7 @@ fn heights_of_labels_that_fit_without_overlap(
         .filter_map(|item| Some((item, item.bounds?)))
         .collect();
     let (scale, width, height, face) = cx.update(|window, cx| {
-        let page = &view.read(cx).pages.appearance;
+        let page = &view.read(cx).pages.wallpapers.appearance;
         let size = window.viewport_size();
         (
             f64::from(window.scale_factor()),

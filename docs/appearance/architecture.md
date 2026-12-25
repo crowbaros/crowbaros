@@ -29,18 +29,23 @@ both. [`crowbar-actions`](../../libs/crowbar-actions/README.md#the-saved-desktop
 owns the operations. Studio Settings, Theme Studio, Viewer, Files, the
 launcher, the `crowbar` command and the Agent all call the same ones.
 
-## Pinned pictures
+## Pinned wallpapers
+
+Any wallpaper can be pinned: a picture of a theme or of the person, a solid
+color, a gradient or the built-in artwork. The theme's background stays
+recorded underneath the pin, and so does the theme the wallpaper came from.
+A theme change or a preview without an explicit background keeps the
+wallpaper. An automatic cycle cannot release the pin.
 
 A [personal picture](../../libs/crowbar-actions/src/appearance/pictures.rs)
-saves normalized pixels without a source path. Unverified pixels have
-the same protection. The theme's background stays recorded underneath the
-pin. A theme change or a preview without an explicit background keeps
-those pixels. An automatic cycle cannot release the pin.
+from another app saves normalized pixels without a source path and starts
+pinned. Unverified pixels have the same protection.
 
 The record remembers the last background chosen for each of up to 128
 themes by filename. A returning theme uses that file if it still lists it.
-Follow theme wallpaper checks the pinned picture and applied theme before
-it saves. A built-in wallpaper must decode from the same asset the shell
+Follow theme wallpaper checks the pinned wallpaper and applied theme before
+it saves. The person's [other wallpapers](#wallpapers) are read from their
+folder each time. A built-in wallpaper must decode from the same asset the shell
 draws. Missing or damaged artwork leaves the pin in place.
 
 ## Wallpaper on each display
@@ -57,7 +62,8 @@ For example, at 150% a 2560-pixel output spans 1707 logical units. Scaling
 that rounded width back would give 2561 pixels. Moving a display leaves
 the target size alone. Reconnecting it creates a new layer.
 
-The launcher identifies an original only when the active theme resolves to
+The launcher identifies an original only when the theme the picture belongs
+to, applied or not, resolves to
 the system collection and the bundled revision, selected file, dimensions
 and normalized pixels agree. It sends the theme ID, family and filename
 with the bounded picture. The catalog separately reports the family
@@ -108,7 +114,8 @@ theme. Every other choice is the person's and holds for all themes.
 | What | Comes from |
 | --- | --- |
 | Colors and tone | The applied theme |
-| Wallpaper | A pinned picture, else the background chosen for the theme, else built-in artwork |
+| Wallpaper | One the person keeps, else a solid color or gradient, else a picture chosen since the theme was applied, else the background chosen for the theme, else built-in artwork |
+| Fit, dim and tint of the wallpaper | The person's choice, for every wallpaper |
 | Style, density, corners, window borders, bar and dock size | The person's preferences. **By style** and **By density** follow the first two. The shadow belongs to the style |
 | Fonts, text size, icons, cursor | The person's preferences |
 | Reduced motion | The person's preference. A theme cannot turn motion back on |
@@ -191,7 +198,7 @@ holds everything.
 
 | Place | Holds |
 | --- | --- |
-| `appearance/active.json` | [The desktop](../../libs/crowbar-theme/README.md#saved-revisions): schema version 4, its revision, the desktop before it, the last background for each theme and the themes applied last |
+| `appearance/active.json` | [The desktop](../../libs/crowbar-theme/README.md#saved-revisions): schema version 5, its revision, the desktop before it, the last background for each theme and the themes applied last |
 | `appearance/wallpaper-<sha256>.rgba` | The pixels a desktop in the record names |
 | `themes/<id>/` | [A theme](../../libs/crowbar-theme/README.md#the-theme-library) the person made, or their edit of a shipped or installed one with that ID |
 | `themes/library.json` | Favorite and hidden theme IDs |
@@ -250,9 +257,10 @@ changes, even if themes come or go. A choice there is one [change](#storage-and-
 the background as soon as it is made. The window shows it at once, sends one
 write at a time and keeps only the newest choice waiting behind it. A refused
 write returns the window to the saved desktop and keeps the choices that do not
-depend on it. A change of the wallpaper, also together with a theme, names the
-revision it was chosen on, so it never replaces a wallpaper the person has not
-seen. A theme or a preference alone merges with what another program saved.
+depend on it. A change of the wallpaper or of Keep across theme changes, also
+together with a theme, names the revision it was chosen on, so it never
+replaces a wallpaper the person has not seen. A theme alone, the fit, dim and
+tint, or a preference merges with what another program saved.
 
 The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
 `watch_appearance` on the existing launcher socket. Each notification
@@ -370,7 +378,7 @@ the person's existing preview connection: a palette, preferences and
 optional wallpaper pixels, with no path. One worker per editor prepares
 the latest request. Replacing an edit interrupts a pending transfer. The
 same connected editor can reuse its last wallpaper by revision. The
-launcher, shell and native apps check the base revision. A pinned picture
+launcher, shell and native apps check the base revision. A pinned wallpaper
 stays in place while a theme is edited. An edit receipt cannot publish a
 revision. The normal Save or Apply action does, under the writer lock.
 Expiry and disconnection leave the editor's unsaved work available.
@@ -407,7 +415,7 @@ The launcher says whether the applied theme is in the library. The
 switcher marks it and offers its background controls only then. A pin
 replaces these controls with Follow theme wallpaper. That request names
 the saved appearance revision, active theme ID and displayed pixel
-revision. A newer picture or a different theme survives a stale request.
+revision, if there are pixels. A newer picture or a different theme survives a stale request.
 
 When a reset fails, the launcher reports the saved revision it can
 verify at refusal. The shell keeps the embedded appearance through that
@@ -497,14 +505,33 @@ the person saw. After a save the handle is the library's copy.
 
 A picture gets a filename that the theme has not used while it was open and
 that the desktop, the desktop before it and the last background chosen for
-this theme do not name either. A theme is compared with the desktop by its
+this theme do not name either, also if they show it with another theme. A theme is compared with the desktop by its
 colors and that filename, so a new picture always shows as a change.
 
-A [wallpaper recipe](theme-spec.md#wallpaper-recipes) captures six colors
-of the theme and stands in for a picture. Later palette edits leave the
-recipe alone until the person chooses to recolor it. A live edit uses a
-1280 × 720 picture and Apply one of 2560 × 1440, both drawn on a worker.
-The shell receives static RGBA pixels.
+### Wallpapers
+
+The [saved desktop](../../libs/crowbar-theme/README.md#wallpapers) says how
+every wallpaper is shown. Fit, Dim and Tint sit in the record beside the
+pixels, so the pixels on disk never change with them and moving Dim writes no
+picture. The shell lays the picture out and draws one translucent layer over
+it on the GPU. The switcher's trial, the previews in Settings and Theme
+Studio and every display use the same `Placement` and `Veil`.
+
+A solid color or gradient is two colors in the record. The shell draws it at
+the size of each display, with dither, so it has no steps and follows the
+theme without a new picture.
+
+[The gallery](../../libs/crowbar-actions/README.md#wallpapers) is read from
+the theme library and one folder, `Pictures/Wallpapers`. The folder is the
+list: there is no index that can disagree with it, and the person can open
+it in Files. Adding copies through the same picture reader. Removing moves a
+file to the Trash.
+
+A picture from the Agent takes the path of [Agent artwork](#agent-artwork).
+The request holds the person's description, a sentence with six theme colors
+if they keep **Match current theme colors** on, and one reference picture if they
+choose it. Opening the page asks Lever, on this computer, which Model would
+make it and sends nothing else.
 
 ### Local color imports
 
@@ -568,8 +595,8 @@ For the person, the [artwork action](../../libs/crowbar-actions/src/appearance/l
 asks Lever for `capability-status` on the person's socket. It checks
 the peer UID and gives the handshake and check two seconds in total.
 Lever resolves the image generation capability. If it is off, unavailable
-or ambiguous, Theme Studio says what to change in Lever Settings. Checking
-sends no thread history, prompt or image.
+or ambiguous, the page that asked says what to change in Lever Settings.
+Checking sends no thread history, prompt or image.
 
 A ready response names the Model and either the Provider and its
 endpoint or the Harness instance. For a personal request, the action
@@ -790,7 +817,10 @@ them.
 | [`theme artwork`](#agent-artwork) | No arguments to check, an offer with a prompt and optional reference to generate, or an offer with a picture to return | Availability, or a new theme |
 | `theme preview`, `theme cancel` | ID with an optional background, or a trial ID | Trial ID, sequence and base revision, or the current revision |
 | `theme apply` | ID with an optional background or trial ID | The saved desktop and the result for each app |
-| `wallpaper set`, `wallpaper next` | A background of the applied theme, or no arguments | The saved desktop |
+| [`wallpaper list`](#wallpapers) | No arguments | The wallpaper on the desktop and every other with its ID and themes |
+| `wallpaper set`, `wallpaper next` | A background of the applied theme, an ID from the list or a solid color or gradient, or no arguments | The saved desktop |
+| `wallpaper adjust` | Any of fit, dim, tint and keep | The saved desktop |
+| `wallpaper add`, `wallpaper remove` | A local image, or an ID of the person's own | The ID. The desktop stays |
 | `wallpaper pin`, `wallpaper follow` | A local image, or no arguments | The saved desktop with the picture pinned or released |
 | `theme validate` | A local bundle | Validation findings |
 | [`theme export`](#portable-export) | A theme and version or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |

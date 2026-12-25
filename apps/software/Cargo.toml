@@ -8,15 +8,15 @@ publish = false
 
 [features]
 default = ["ui"]
-ui = ["dep:async-channel", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
+ui = ["dep:async-channel", "dep:chrono", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
 test-support = ["gpui?/test-support", "crowbar-ui?/test-support"]
 
 [dependencies]
 async-channel = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
 roxmltree = "0.21"
-tempfile = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 gpui = { workspace = true, optional = true }
 gpui_platform = { workspace = true, optional = true }
@@ -28,6 +28,7 @@ crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], op
 crowbaros-software = { path = ".", default-features = false, features = ["test-support"] }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 
 [[bin]]
 name = "crowbaros-software"

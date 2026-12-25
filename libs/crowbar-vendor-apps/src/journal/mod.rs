@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::beneath;
 use crate::output::Output;
-use crate::store::{BACKUP, Home, Lock, RECORD, Record};
+use crate::store::{BACKUP, Home, Lock, Record};
+use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
 use crowbar_actions::vendor_apps::recipe::check_name;
 
 #[cfg(test)]
@@ -586,7 +587,7 @@ pub(crate) fn lock(home: &Home, out: &mut Output<'_>) -> Result<Lock, String> {
         }
     }
     for name in &names {
-        if name.starts_with('.') || !apps.join(name).is_dir() || apps.join(name).join(RECORD).exists() {
+        if name.starts_with('.') || !apps.join(name).is_dir() || apps.join(name).join(INSTALL_RECORD).exists() {
             continue;
         }
         if check_name(name).is_err() {

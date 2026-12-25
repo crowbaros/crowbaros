@@ -5,7 +5,7 @@ use crate::{
     ActionError,
     appearance::{
         AppReport, AppearanceChange, AppearancePaths, SaveResult, WallpaperChange, change::apply, revision,
-        selection::usual_background, store::finish,
+        selection::own_background, store::finish,
     },
 };
 use crowbar_theme::{Theme, ThemeStore, slugify, store::StagedTheme};
@@ -40,7 +40,7 @@ fn stale() -> ActionError {
 }
 
 /// Open any theme for editing, with its own colors and pictures. The one the desktop has with this
-/// theme is selected.
+/// theme is selected, or none while the desktop has another wallpaper that this theme leaves alone.
 pub fn open_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingTheme, ActionError> {
     let mut theme = read_theme(paths, id)?;
     theme.follow_wallpaper(&paths.theme_store().display_appearance().unwrap_or_default());
@@ -50,11 +50,14 @@ pub fn open_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingTheme, Act
 /// The picture the desktop has with a theme after this save. If another one was chosen there in the
 /// meantime, the working copy keeps what it knew, for [`WorkingTheme::follow_wallpaper`] to see.
 fn kept_after(store: &ThemeStore, theme: &WorkingTheme, saved: &Theme) -> Option<String> {
+    if theme.saved.is_none() && theme.selected.is_some() && !theme.chose_wallpaper() {
+        return saved.backgrounds.first().cloned();
+    }
     let desktop = store.display_appearance().unwrap_or_default();
-    let before = theme.saved.as_ref().and_then(|theme| usual_background(&desktop, theme));
+    let before = theme.saved.as_ref().and_then(|theme| own_background(&desktop, theme));
     let known = theme.kept.as_deref();
     let kept = if before == known {
-        usual_background(&desktop, saved)
+        own_background(&desktop, saved)
     } else {
         known
     };
@@ -89,6 +92,7 @@ pub(super) fn read_theme(paths: &AppearancePaths, id: &str) -> Result<WorkingThe
         pictures,
         names: theme.backgrounds.iter().cloned().collect(),
         kept: theme.backgrounds.first().cloned(),
+        selected: (!theme.backgrounds.is_empty()).then_some(0),
         ..WorkingTheme::colors_of(&theme)
     })
 }
@@ -169,7 +173,7 @@ pub(super) fn save_unless(
     Ok(WorkingTheme {
         name: entry.theme.name.clone(),
         pictures,
-        selected: if theme.puts_first() { 0 } else { theme.selected },
+        selected: theme.selected.map(|at| if theme.puts_first() { 0 } else { at }),
         kept: kept_after(&store, theme, &entry.theme),
         saved: Some(entry.theme),
         ..theme.clone()
@@ -219,7 +223,9 @@ pub fn save_and_apply(
         && let Some(theme) = &saved.saved
     {
         let desktop = paths.theme_store().display_appearance().unwrap_or_default();
-        saved.kept = usual_background(&desktop, theme).map(str::to_owned);
+        if !desktop.wallpaper_pinned() {
+            saved.kept = own_background(&desktop, theme).map(str::to_owned);
+        }
     }
     Ok((saved, applied))
 }
@@ -233,7 +239,7 @@ fn show(
         .theme_store()
         .display_appearance()
         .map_err(revision::store_error)?;
-    let usual = theme.saved.as_ref().and_then(|theme| usual_background(&desktop, theme));
+    let usual = theme.saved.as_ref().and_then(|theme| own_background(&desktop, theme));
     let chosen = theme
         .wallpaper()
         .filter(|name| !desktop.wallpaper_pinned() && usual != Some(name));

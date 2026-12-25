@@ -2,13 +2,14 @@
 
 use super::*;
 use crate::appearance::{AppearancePaths, load_for_edit};
-use crowbar_theme::{artwork::Settings, builtin_themes, wallpaper};
+use crowbar_theme::wallpaper;
 use image::{ImageFormat, Rgba, RgbaImage};
 use proptest::prelude::*;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
+    path::Path,
     pin::pin,
     sync::{
         Barrier,
@@ -330,16 +331,9 @@ fn a_file_that_is_no_picture_gives_an_error_and_keeps_nothing() {
 }
 
 #[test]
-fn recipes_and_saved_pixels_have_pictures_too() {
+fn saved_pixels_have_pictures_too() {
     let dir = tempfile::tempdir().unwrap();
     let kept = thumbnails(dir.path());
-    let recipe = Recipe::new(Settings::default(), &builtin_themes()[0].colors);
-    let file = dir.path().join("study.cbart");
-    fs::write(&file, recipe.encode().unwrap()).unwrap();
-    assert_eq!(
-        kept.get(&request(file)).unwrap().rgba,
-        recipe.render(384, 216, &|| false).unwrap()
-    );
     let pixels = drawing(800, 400, 9);
     let file = dir.path().join("saved.rgba");
     fs::write(&file, wallpaper::encode(800, 400, [7; 16], pixels.as_raw()).unwrap()).unwrap();
@@ -351,15 +345,6 @@ fn recipes_and_saved_pixels_have_pictures_too() {
 }
 
 #[test]
-fn a_recipe_is_never_read_past_its_own_limit() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("huge.cbart");
-    fs::write(&file, vec![b' '; artwork::MAX_RECIPE_BYTES as usize + 1]).unwrap();
-    let refused = thumbnails(dir.path()).get(&request(file)).unwrap_err();
-    assert!(refused.message.starts_with("Cannot read this picture: "), "{refused}");
-}
-
-#[test]
 fn an_account_without_a_saved_picture_shows_the_built_in_one() {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("themes"));
@@ -367,7 +352,7 @@ fn an_account_without_a_saved_picture_shows_the_built_in_one() {
     let file = saved.wallpaper_file(&paths);
     assert_eq!(
         file,
-        paths.theme_store().wallpaper_path(saved.choice().builtin_wallpaper())
+        Some(paths.theme_store().wallpaper_path(saved.choice().builtin_wallpaper()))
     );
     assert!(paths.thumbnails().cache.is_none());
     let kept = paths.with_cache_dir(dir.path().join("cache")).thumbnails();

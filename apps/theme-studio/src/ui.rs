@@ -208,7 +208,7 @@ struct Studio {
     active: Option<String>,
     tone: Appearance,
     applied: Option<OnDesktop>,
-    pinned: bool,
+    saved: Option<SavedAppearance>,
     library: Library,
     session: Option<Session>,
     kept: Vec<Session>,
@@ -327,7 +327,7 @@ impl Studio {
         let size = w.viewport_size();
         let mut s = Self {
             applied: None,
-            pinned: false,
+            saved: None,
             library: Library::default(),
             session: None,
             kept: Vec::new(),
@@ -389,6 +389,16 @@ impl Studio {
 
     fn dirty(&self) -> bool {
         self.session.as_ref().is_some_and(Session::dirty)
+    }
+
+    fn pinned(&self) -> bool {
+        self.saved.as_ref().is_some_and(SavedAppearance::wallpaper_pinned)
+    }
+
+    fn left_alone(&self) -> Option<&SavedAppearance> {
+        let desktop = self.saved.as_ref()?;
+        let session = self.session.as_ref().filter(|session| !session.loading)?;
+        session.theme.leaves_wallpaper(desktop).then_some(desktop)
     }
 
     fn superseded(&self) -> bool {
@@ -511,8 +521,8 @@ impl Studio {
     fn list(&mut self, listing: Listing, cx: &mut Context<Self>) {
         self.library.refresh(listing.themes);
         self.applied = listing.applied;
-        self.pinned = listing.saved.as_ref().is_some_and(SavedAppearance::wallpaper_pinned);
-        if let Some(desktop) = listing.saved.as_ref().filter(|_| !self.saving) {
+        self.saved = listing.saved;
+        if let Some(desktop) = self.saved.as_ref().filter(|_| !self.saving) {
             let held = self.session.iter_mut().chain(&mut self.kept);
             held.for_each(|session| session.follow_wallpaper(desktop));
         }
@@ -614,15 +624,23 @@ impl Studio {
         let mut session = self.kept.remove(at);
         if session.holds_steps() {
             session.become_copy(self.number());
+            self.follow_as_new(&mut session);
             self.kept.push(session);
         } else {
             session.release(w);
         }
     }
 
+    fn follow_as_new(&self, session: &mut Session) {
+        if let Some(desktop) = self.saved.as_ref().filter(|_| session.is_new()) {
+            session.follow_wallpaper(desktop);
+        }
+    }
+
     fn enter(&mut self, mut session: Session, w: &mut Window, cx: &mut Context<Self>) {
         self.leave_session(w);
         self.yield_id(session.theme.id(), w);
+        self.follow_as_new(&mut session);
         if session.is_new() && session.number == 0 {
             session.number = self.number();
         }
@@ -654,9 +672,11 @@ impl Studio {
 
     fn edit_a_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let number = self.number();
-        let Some(session) = &mut self.session else { return };
+        let Some(mut session) = self.session.take() else { return };
         session.become_copy(number);
-        self.library.cursor = Some(RowId::of(session));
+        self.follow_as_new(&mut session);
+        self.library.cursor = Some(RowId::of(&session));
+        self.session = Some(session);
         self.show_library(w, cx);
         self.follow_edit(w, cx);
         self.select_name(w, cx);
@@ -697,6 +717,7 @@ impl Studio {
         let turn = self.turn;
         let paths = self.paths.clone();
         let first = !self.library.read();
+        let known = self.saved.as_ref().map(SavedAppearance::revision);
         let listed = id
             .as_ref()
             .and_then(|id| self.library.entry(id))
@@ -708,7 +729,9 @@ impl Studio {
                 .unwrap_or_else(|| "nullkeel-dark".to_owned());
             let opened = work::open(&paths, &id);
             let found = opened.as_ref().ok().and_then(|session| session.theme.version());
-            let listing = listing.or_else(|| (found != listed).then(|| Listing::read(&paths)));
+            let desktop = paths.theme_store().display_appearance().ok();
+            let moved = desktop.map(|desktop| desktop.revision()) != known;
+            let listing = listing.or_else(|| (moved || found != listed).then(|| Listing::read(&paths)));
             (listing, opened, id)
         });
         cx.spawn_in(w, async move |this, cx| {
@@ -885,8 +908,8 @@ impl Studio {
             }
             Outcome::Deleted(done) => {
                 self.show_title(w);
-                let next = next.or_else(|| self.active.clone());
-                match next.filter(|id| self.library.entry(id).is_some()) {
+                let listed = |id: &String| self.library.entry(id).is_some();
+                match next.into_iter().chain(self.active.clone()).find(listed) {
                     Some(id) => {
                         self.open(Some(id), w, cx);
                         self.focus_on(Key::More, w, cx);
@@ -950,7 +973,7 @@ impl Studio {
                         desktop.applications,
                     ));
                 } else if desktop.appearance.wallpaper_pinned {
-                    self.say("Applied. Your pinned picture stays.");
+                    self.say("Applied. Your pinned wallpaper stays.");
                 }
             }
             Some(Err(error)) => {
@@ -1141,7 +1164,7 @@ impl Studio {
 
     fn live_edit(&self) -> Option<LiveEdit> {
         let session = self.session.as_ref().filter(|session| !session.loading)?;
-        self.preview.on_desktop.then(|| LiveEdit::design(&session.theme, None))
+        self.preview.on_desktop.then(|| LiveEdit::design(&session.theme))
     }
 
     fn follow_desktop(&mut self) {
@@ -1512,7 +1535,7 @@ impl Studio {
     fn remove_picture(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = &mut self.session else { return };
         let Some(index) = session.theme.selected() else { return };
-        if session.remove_picture(index) {
+        if session.remove_picture(index, self.saved.as_ref()) {
             let selected = session.theme.selected();
             let next = selected.map_or(Key::Add, Key::Picture);
             self.strip_scroll.scroll_to_item(selected.unwrap_or(0));

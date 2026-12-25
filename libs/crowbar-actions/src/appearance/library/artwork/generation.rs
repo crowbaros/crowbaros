@@ -136,7 +136,7 @@ pub fn generate_picture(
 }
 
 fn unavailable() -> ActionError {
-    ActionError::unavailable("Could not reach Lever. Check Lever Settings or use Generate for local wallpapers.")
+    ActionError::unavailable("Could not reach Lever. Try again, or check Lever Settings.")
 }
 
 fn receive(
@@ -192,7 +192,9 @@ fn receive(
         } => Err(ActionError::unavailable(
             "This image generator is unavailable. Check Lever Settings.",
         )),
-        Reply::Error { .. } => Err(ActionError::unavailable("Image generation failed. Nothing was saved.")),
+        Reply::Error { .. } => Err(ActionError::unavailable(
+            "No picture came back. Check the network and your description, then try again.",
+        )),
         _ => Err(unavailable()),
     }
 }

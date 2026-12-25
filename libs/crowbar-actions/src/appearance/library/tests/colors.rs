@@ -195,22 +195,18 @@ fn one_faulty_color_refuses_the_whole_set_and_is_named() {
 }
 
 #[test]
-fn colors_follow_the_other_choices_and_reach_the_wallpaper_drawn_in_the_same_edit() {
+fn colors_apply_after_the_other_choices_of_the_same_edit() {
     let desk = Desk::new();
     desk.run("create", json!({"name":"Shoal"}));
     let answer = desk.edit(
         "shoal",
-        json!({"appearance":"light","study":"muted","accent":"#335577","generate":{"generator":"waves","seed":3},
+        json!({"appearance":"light","study":"muted","accent":"#335577",
             "colors":[{"role":"canvas","value":"#fafbf0"},{"role":"accent","value":"#0a5c4a"}]}),
     );
     assert_eq!(answer["appearance"], "light");
-    assert_eq!(answer["backgrounds"], json!(["waves-3.cbart"]));
     let shown = desk.show("shoal");
     assert_eq!(shown["roles"]["canvas"]["value"], "#fafbf0");
-    let art = &shown["recipes"]["waves-3.cbart"];
-    assert_eq!(art["settings"]["seed"], 3);
-    assert_eq!(art["colors"]["canvas"], "#fafbf0");
-    assert_eq!(art["colors"]["accent"], "#0a5c4a");
+    assert_eq!(shown["roles"]["accent"]["value"], "#0a5c4a");
 }
 
 #[test]
@@ -396,7 +392,7 @@ fn the_shipped_guide_designs_a_readable_theme_with_its_own_examples() {
     assert_eq!(desk.refuse("edit", edit.clone()).kind, ErrorKind::Conflict);
     edit["expected_version"] = created["version"].clone();
     let finished = desk.run("edit", edit);
-    assert_eq!(finished["backgrounds"], json!(["landscape-7.cbart"]));
+    assert_eq!(finished["backgrounds"], json!([]));
     let preview: ThemePreviewArgs = serde_json::from_value(preview.clone()).unwrap();
     assert_eq!(preview.id, finished["id"]);
 

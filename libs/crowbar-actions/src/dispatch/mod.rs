@@ -17,8 +17,8 @@ use crate::appearance::library::{
 use crate::appearance::{
     self, AppearanceChange, AppearanceGetArgs, AppearancePaths, AppearanceResetArgs, AppearanceSetArgs,
     AppearanceSyncArgs, AppearanceUndoArgs, PersonalPicture, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
-    ThemeListArgs, ThemePreviewArgs, WallpaperChange, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
-    WallpaperSetArgs,
+    ThemeListArgs, ThemePreviewArgs, WallpaperAddArgs, WallpaperChange, WallpaperFollowArgs, WallpaperListArgs,
+    WallpaperNextArgs, WallpaperPinArgs, WallpaperRemoveArgs, WallpaperSetArgs,
 };
 use crate::apps::{self, AppsListArgs, AppsStartArgs, FolderApps, OpenFolderArgs};
 use crate::bluetooth::{self, BluetoothDeviceArgs, BluetoothGetArgs, BluetoothScanArgs, BluetoothSetArgs};
@@ -33,6 +33,7 @@ use crate::fulcrum::SocketFulcrumBridge;
 use crate::git::{self, GitCloneArgs};
 use crate::idle_art::{self, IdleArtDisableArgs, IdleArtGetArgs, IdleArtPaths, IdleArtSetArgs};
 use crate::input::{self, InputGetArgs, InputPaths, InputSetArgs};
+use crate::job::Jobs;
 use crate::network::{
     self, NetworkConnectArgs, NetworkDisconnectArgs, NetworkForgetArgs, NetworkGetArgs, NetworkScanArgs,
     NetworkSetArgs, PassphrasePort,
@@ -48,6 +49,7 @@ use crate::record::{
 use crate::root_helper;
 use crate::services::{self, ServiceAct, ServiceNameArgs, ServicesListArgs};
 use crate::snapshots::{self, SnapshotLabelArgs, SnapshotsListArgs};
+use crate::software::updates::{self, SoftwareCheckArgs, SoftwareProgressArgs, SoftwareUpdateEverythingArgs};
 use crate::software::{
     self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
@@ -79,6 +81,7 @@ use crate::windows::{
 };
 use crate::zone_suggestions::{self, ZoneSuggestionsGetArgs, ZoneSuggestionsPaths, ZoneSuggestionsSetArgs};
 use crowbar_ipc::root_helper::OutputStream;
+use crowbar_theme::wallpaper::SetupEdits;
 use serde_json::Value;
 use std::path::Path;
 
@@ -261,6 +264,9 @@ pub fn run_json_streaming_in(
             | ActionId::WallpaperNext
             | ActionId::WallpaperPin
             | ActionId::WallpaperFollow
+            | ActionId::WallpaperAdd
+            | ActionId::WallpaperRemove
+            | ActionId::WallpaperAdjust
             | ActionId::AppearanceReset
             | ActionId::AppearanceUndo
             | ActionId::TransferStatus
@@ -621,7 +627,7 @@ pub fn run_json_streaming_in(
         ActionId::WallpaperSet => {
             let parsed: WallpaperSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper set: {e}")))?;
-            set_wallpaper(appearance_paths()?, WallpaperChange::Background(parsed.background))?
+            set_wallpaper(appearance_paths()?, parsed.background.into())?
         }
         ActionId::WallpaperPin => {
             let parsed: WallpaperPinArgs = serde_json::from_value(args)
@@ -638,6 +644,37 @@ pub fn run_json_streaming_in(
             let _: WallpaperNextArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper next: {e}")))?;
             set_wallpaper(appearance_paths()?, WallpaperChange::Next)?
+        }
+        ActionId::WallpaperList => {
+            let _: WallpaperListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper list: {e}")))?;
+            serde_json::to_value(appearance::list_wallpapers(appearance_paths()?)?)
+                .map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WallpaperAdd => {
+            let parsed: WallpaperAddArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Provide a local picture path."))?;
+            let kept = appearance::add_wallpaper(appearance_paths()?, &parsed)?;
+            serde_json::json!({ "wallpaper": kept })
+        }
+        ActionId::WallpaperRemove => {
+            let parsed: WallpaperRemoveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper remove: {e}")))?;
+            let source = parsed.wallpaper.parse().map_err(ActionError::invalid_input)?;
+            appearance::remove_wallpaper(appearance_paths()?, &source)?;
+            serde_json::json!({ "wallpaper": source })
+        }
+        ActionId::WallpaperAdjust => {
+            let parsed: SetupEdits = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper adjust: {e}")))?;
+            if parsed.is_empty() {
+                return Err(ActionError::invalid_input("Choose fit, dim, tint or keep."));
+            }
+            let change = AppearanceChange {
+                setup: parsed,
+                ..Default::default()
+            };
+            saved_appearance(appearance::apply(appearance_paths()?, &change)?)?
         }
         ActionId::AppearanceReset => {
             let _: AppearanceResetArgs = serde_json::from_value(args)
@@ -1015,6 +1052,26 @@ pub fn run_json_streaming_in(
             let _: SoftwareUpdateArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software update: {e}")))?;
             let result = software::update_at(ctx.root_helper_socket, on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareCheck => {
+            let _: SoftwareCheckArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software check: {e}")))?;
+            let result = updates::check(&Jobs::for_user()?, ctx.vendor_apps)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareUpdateEverything => {
+            let parsed: SoftwareUpdateEverythingArgs = serde_json::from_value(args).map_err(|e| {
+                ActionError::invalid_input(format!("Invalid arguments for software update-everything: {e}"))
+            })?;
+            let mut on_output = on_output;
+            let result = updates::update_everything(parsed, ctx.root_helper_socket, ctx.vendor_apps, &mut on_output)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoftwareProgress => {
+            let parsed: SoftwareProgressArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for software progress: {e}")))?;
+            let result = updates::progress(&Jobs::for_user()?, parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::ServicesList => {

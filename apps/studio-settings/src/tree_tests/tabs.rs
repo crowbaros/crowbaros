@@ -37,14 +37,15 @@ fn the_two_tabs_open_by_pointer_and_arrows_and_start_at_the_top(cx: &mut TestApp
         focused(cx, Role::Tab, "Style & Text");
         shown(cx, "Style & Text");
         wheel(cx, -30.);
-        let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.offset());
+        let scroll = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.offset());
         assert!(scroll.y < px(0.));
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.pages
+                    .wallpapers
                     .appearance
                     .open_tab(crate::pages::appearance::Tab::Themes, window, cx);
-                assert_eq!(this.pages.appearance.scroll.offset().y, px(0.));
+                assert_eq!(this.pages.wallpapers.appearance.scroll.offset().y, px(0.));
             });
         });
         cx.run_until_parked();
@@ -132,7 +133,7 @@ fn the_tabs_stay_in_view_while_the_page_scrolls_unless_the_window_is_short(cx: &
         [(980., 720.), (360., 560.), (1920., 330.), (640., 280.), (213., 133.)].map(|(w, h)| (w, h, h >= 330.))
     {
         resize(cx, width, height);
-        let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
+        let scroll = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.clone());
         assert!(scroll.max_offset().y > px(0.), "{width}×{height}");
         let top = |cx: &mut VisualTestContext| {
             let tree = assert_window_tree(cx);

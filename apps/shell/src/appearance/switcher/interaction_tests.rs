@@ -155,11 +155,13 @@ impl Switcher {
         current.saved.catalog.themes = designs;
         current.saved.catalog.active.background = Some("signal-feather.png".into());
         if pinned {
+            current.saved.catalog.active.wallpaper.keep = true;
             current.saved.wallpaper = Some(crowbar_theme::wallpaper::Info {
                 revision: "ab".repeat(16),
                 width: 1,
                 height: 1,
                 origin: crowbar_theme::wallpaper::Origin::Personal,
+                reduced_from: None,
             });
         }
         cx.update(|cx| {
@@ -409,7 +411,7 @@ fn a_filtered_theme_only_offers_enter_to_preview_while_it_has_focus(cx: &mut Tes
         report
             .find(
                 Role::Status,
-                "Enter unpins your picture and restores the saved theme’s wallpaper."
+                "Enter unpins this wallpaper and restores the saved theme’s own."
             )
             .is_some()
     );
@@ -805,6 +807,7 @@ fn the_saved_choice_uses_its_committed_pixels(cx: &mut TestAppContext) {
                     width: 1,
                     height: 1,
                     origin: crowbar_theme::wallpaper::Origin::Bundled,
+                    reduced_from: None,
                 },
                 original: None,
                 rgba: vec![38, 56, 12, 255],
@@ -1386,11 +1389,13 @@ fn an_external_pin_cannot_replace_wallpaper_focus_with_follow(cx: &mut TestAppCo
         ui.window.update(|_, cx| {
             ui.model.update(cx, |m, _| {
                 m.appearance_revision += 1;
+                m.themes.as_mut().unwrap().active.wallpaper.keep = true;
                 m.wallpaper_info = Some(crowbar_theme::wallpaper::Info {
                     revision: "cd".repeat(16),
                     width: 1,
                     height: 1,
                     origin: crowbar_theme::wallpaper::Origin::Personal,
+                    reduced_from: None,
                 });
             });
             cx.refresh_windows();
@@ -1508,6 +1513,7 @@ fn first_arrow_picture(ui: &Switcher, cx: &mut TestAppContext) -> theme_catalog:
             width: 1,
             height: 1,
             origin: Origin::Bundled,
+            reduced_from: None,
         },
         original: None,
         rgba: vec![10, 15, 30, 255],
@@ -1993,6 +1999,7 @@ fn returning_to_saved_after_an_arrow_burst_reinstates_the_original_pixels(cx: &m
             width: 1,
             height: 1,
             origin: Origin::Bundled,
+            reduced_from: None,
         },
         original: None,
         rgba: vec![220, 190, 70, 255],

@@ -2,7 +2,7 @@
 
 use super::{Input, TextInput};
 use crate::TextBuffer;
-use gpui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window, point};
+use gpui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window, point, px};
 use std::ops::Range;
 
 /// Returns the text of `state` in `range_utf16` and writes the resolved UTF-16
@@ -116,15 +116,18 @@ impl EntityInputHandler for TextInput {
         let range = self.state.range_from_utf16(&range_utf16);
         let disp_start = self.state.content_to_display_offset(range.start);
         let disp_end = self.state.content_to_display_offset(range.end);
+        let (start, end) = (
+            last_layout.shown(disp_start, self.scroll),
+            last_layout.shown(disp_end, self.scroll),
+        );
+        let (left, right) = if end.y > start.y {
+            (px(0.), bounds.size.width)
+        } else {
+            (start.x, end.x)
+        };
         Some(Bounds::from_corners(
-            point(
-                bounds.left() - self.scroll_x + last_layout.x_for_index(disp_start),
-                bounds.top(),
-            ),
-            point(
-                bounds.left() - self.scroll_x + last_layout.x_for_index(disp_end),
-                bounds.bottom(),
-            ),
+            bounds.origin + point(left, start.y),
+            bounds.origin + point(right, end.y + last_layout.height()),
         ))
     }
 
@@ -137,7 +140,7 @@ impl EntityInputHandler for TextInput {
         let bounds = self.last_bounds?;
         bounds.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
-        let disp_idx = last_layout.closest_index_for_x(point.x - bounds.left() + self.scroll_x);
+        let disp_idx = last_layout.closest(point - bounds.origin + self.scroll);
         let utf8_index = self.state.display_to_content_offset(disp_idx);
         Some(self.state.offset_to_utf16(utf8_index))
     }

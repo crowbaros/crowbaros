@@ -9,7 +9,11 @@ use crate::{
 };
 use crowbar_protocol::launcher::{EditPreview, EditSettings};
 use crowbar_theme::{
-    ActiveTheme, Theme, icons::AppIcons, preferences::PreferenceEdits, store::SavedAppearance, wallpaper,
+    ActiveTheme, Theme,
+    icons::AppIcons,
+    preferences::PreferenceEdits,
+    store::SavedAppearance,
+    wallpaper::{self, SetupEdits},
 };
 use std::sync::Arc;
 
@@ -34,13 +38,13 @@ impl ThemeTrial {
     /// Read and validate a listed theme without creating any account files.
     pub fn stage(paths: &AppearancePaths, id: &str, background: Option<&str>) -> Result<Self, ActionError> {
         let wallpaper = background.map(|name| WallpaperChange::Background(name.to_owned()));
-        Self::library(Selection::stage(paths, Some(id), wallpaper.as_ref())?)
+        Self::library(Selection::stage(paths, Some(id), wallpaper.as_ref(), false)?)
     }
 
     /// Preview another background of the applied theme, with the colors it was applied with.
     pub fn stage_background(paths: &AppearancePaths, id: &str, background: &str) -> Result<Self, ActionError> {
         let wallpaper = WallpaperChange::Background(background.to_owned());
-        let selection = Selection::stage(paths, None, Some(&wallpaper))?;
+        let selection = Selection::stage(paths, None, Some(&wallpaper), false)?;
         if selection.saved.theme_id() != id {
             return Err(ActionError::conflict("Choose a wallpaper of the current theme."));
         }
@@ -166,7 +170,8 @@ impl ThemeTrial {
     pub fn keeps_photo(&self) -> bool {
         match &self.choice {
             Choice::Library(selection) => {
-                matches!(selection.picture, Picture::Keep) && selection.saved.wallpaper_pinned()
+                matches!(selection.picture, Picture::Keep)
+                    && (selection.saved.wallpaper_pinned() || selection.saved.wallpaper().source.is_some())
             }
             Choice::Edit(edit) => edit.preview.keep_wallpaper,
         }
@@ -196,6 +201,7 @@ impl ThemeTrial {
                 if chosen.is_none() {
                     active.builtin_wallpaper = saved.builtin_wallpaper;
                 }
+                active.wallpaper = saved.wallpaper;
                 active
             }
             None => ActiveTheme {
@@ -203,6 +209,9 @@ impl ThemeTrial {
                 ..saved
             },
         };
+        if !matches!(selection.picture, Picture::Keep) {
+            active.wallpaper.clear();
+        }
         active.background_revision = self.wallpaper.as_ref().map(|info| info.revision.clone());
         active
     }
@@ -256,6 +265,6 @@ impl ThemeTrial {
                 "The theme or the desktop changed during the preview. Choose the theme again.",
             ));
         }
-        selection.publish(paths, lock, &PreferenceEdits::default())
+        selection.publish(paths, lock, &PreferenceEdits::default(), SetupEdits::default())
     }
 }

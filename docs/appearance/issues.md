@@ -119,7 +119,7 @@ file, and Chrome's `Classic` theme with an explicit mode is the opt-out
 | ID | Proposed issue | Needs | Proof |
 | --- | --- | --- | --- |
 | A44 | Inspect and edit a desktop element in place | A25, A26, A29 | Select each allowed component by pointer and keyboard. Cancel and restore focus. Exclude protected surfaces |
-| A47 | Manage wallpapers per display | A15, A24 | Test hotplug, fit modes, brightness, dimming, blur, rotation and optional accent extraction under a lock |
+| A47 | Manage wallpapers per display | A15, A24 | Test hotplug, a fit, dim and tint for each display, blur, rotation and optional accent extraction under a lock |
 | A48 | Share chosen personalization across paired machines | A39 | Requires OS pairing and the Agent's home. Test explicit asset selection, offline conflict handling and exclusion of display assignments |
 
 ## 9. Community

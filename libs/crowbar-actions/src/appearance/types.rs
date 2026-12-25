@@ -13,7 +13,7 @@ use crowbar_theme::{
     store::{AppSupport, Application, SavedAppearance, ThemeOrigin},
     style::{StyleEdits, StyleSettings},
     typography::{FontEdits, Typography},
-    wallpaper::Origin,
+    wallpaper::{Adjustments, Origin, Plain, Setup},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -45,6 +45,8 @@ impl Eq for PersonalPicture {}
 #[serde(rename_all = "kebab-case")]
 pub enum WallpaperKind {
     BuiltIn,
+    /// The theme's colors without a picture.
+    Plain,
     Bundled,
     Personal,
     Ambiguous,
@@ -69,6 +71,10 @@ pub struct Appearance {
     pub wallpaper_revision: Option<String>,
     pub wallpaper_pinned: bool,
     pub custom_wallpaper: bool,
+    /// What `wallpaper set` takes to show this wallpaper again, unless its picture or theme was
+    /// removed since. None for pixels without a file.
+    pub wallpaper_choice: Option<String>,
+    pub wallpaper_adjustments: Adjustments,
     pub visuals: StyleSettings,
     pub typography: Typography,
     pub text_size: TextSize,
@@ -100,9 +106,10 @@ impl Appearance {
             contrast_adjusted: display.contrast == crowbar_theme::accessibility::ContrastMode::Adjusted,
             background: identity.background,
             background_revision: identity.background_revision,
-            selected_background,
+            selected_background: selected_background.clone(),
             wallpaper: saved.builtin_wallpaper(),
             wallpaper_origin: match pixels.map(|info| info.origin) {
+                None if saved.wallpaper().plain.is_some() => WallpaperKind::Plain,
                 None => WallpaperKind::BuiltIn,
                 Some(Origin::Bundled) => WallpaperKind::Bundled,
                 Some(Origin::Personal) => WallpaperKind::Personal,
@@ -111,6 +118,19 @@ impl Appearance {
             wallpaper_revision: pixels.map(|info| info.revision.clone()),
             wallpaper_pinned: saved.wallpaper_pinned(),
             custom_wallpaper: pixels.is_some(),
+            wallpaper_choice: match saved.wallpaper() {
+                Setup { plain: Some(plain), .. } => Some(match plain.kind {
+                    Plain::Solid => "@solid".into(),
+                    Plain::Gradient => "@gradient".into(),
+                }),
+                Setup {
+                    source: Some(source), ..
+                } => Some(source.to_string()),
+                _ => selected_background
+                    .as_ref()
+                    .map(|name| format!("{}/{name}", saved.theme_id())),
+            },
+            wallpaper_adjustments: saved.wallpaper().adjustments,
             visuals: preferences.visuals,
             typography: preferences.typography,
             text_size: preferences.text_size,
@@ -304,11 +324,16 @@ pub struct AppearanceSetArgs {
     pub expected_revision: Option<u64>,
 }
 
+/// The folder of the person's own wallpapers in their home. Made pictures are in `Generated` inside it.
+pub const OWN_WALLPAPERS: &str = "Pictures/Wallpapers";
+
 /// Filesystem roots for appearance preferences and `crowbar-theme`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearancePaths {
     store: ThemeStore,
     cache_dir: Option<PathBuf>,
+    pub(super) pictures_dir: PathBuf,
+    pub(super) trash: PathBuf,
     pub(super) session_bus: Option<String>,
     pub(super) launcher_socket: Option<PathBuf>,
     pub(super) agent_socket: Option<PathBuf>,
@@ -321,6 +346,15 @@ impl AppearancePaths {
         let config_dir = settings_store::user_crowbar_config_dir()?;
         let mut paths = Self::in_dir(config_dir, PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR));
         paths.cache_dir = crowbar_fs::crowbar_cache_dir().ok();
+        if let Some(home) = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute())
+        {
+            paths.pictures_dir = home.join(OWN_WALLPAPERS);
+        }
+        if let Ok(trash) = crowbar_fs::trash::trash_root() {
+            paths.trash = trash;
+        }
         paths.launcher_socket = crowbar_protocol::launcher::trial_socket(|| paths.store.uses_account_config());
         paths.agent_socket = match std::env::var_os(crowbar_protocol::lever::LEVER_SOCKET_ENV) {
             Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
@@ -336,13 +370,7 @@ impl AppearancePaths {
     /// with the generated per-app theme files (`foot/`, `gtk-3.0/`, `gtk-4.0/`)
     /// where [`ThemeStore::new`] puts them.
     pub fn in_dir(config_dir: PathBuf, system_themes_dir: PathBuf) -> Self {
-        Self {
-            store: ThemeStore::new(config_dir, system_themes_dir),
-            cache_dir: None,
-            launcher_socket: None,
-            agent_socket: None,
-            session_bus: None,
-        }
+        Self::from(&ThemeStore::new(config_dir, system_themes_dir))
     }
 
     /// Override the XDG config directory holding `foot/`, `gtk-3.0/`, `gtk-4.0/`.
@@ -372,6 +400,11 @@ impl AppearancePaths {
     pub fn with_launcher_socket(mut self, path: PathBuf) -> Self {
         self.launcher_socket = Some(path);
         self
+    }
+
+    /// Where the person's own wallpapers are kept. Only [`Self::for_user`] uses their Pictures folder.
+    pub fn pictures_dir(&self) -> &Path {
+        &self.pictures_dir
     }
 
     pub fn config_dir(&self) -> &Path {
@@ -405,6 +438,8 @@ impl From<&ThemeStore> for AppearancePaths {
         Self {
             store: store.clone(),
             cache_dir: None,
+            pictures_dir: store.config_dir().join("Wallpapers"),
+            trash: store.config_dir().join("Trash"),
             launcher_socket: None,
             agent_socket: None,
             session_bus: None,

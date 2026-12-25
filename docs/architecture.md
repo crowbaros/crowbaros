@@ -858,7 +858,9 @@ that takes no other program's word for who is asking.
   and none of the desktop's contracts in `crowbar-protocol`.
 - **Nothing a vendor ships is installed as root.** The vendor-app installer
   runs as the person, and a recipe's root acts go to the root helper behind
-  one ask. Only the programs that install link the installer.
+  one ask. A recipe of the person's own, which the Agent may have written, can
+  add Void packages and runs no other command as root. Only the programs that
+  install link the installer.
 - **Changes from a copy of the system reach the real one as one act.**
   `system-copy apply` and `system-copy undo` are the root helper's own typed
   acts, held to these rules
@@ -892,6 +894,17 @@ that takes no other program's word for who is asking.
   partway can leave some of each. An undo gives back files, not what a running
   program did with them. Another program of root's could still change a file in
   the moment between the last check and the write.
+- **An update of everything is one act.** `software update-everything` takes a
+  snapshot, updates Void's packages and installs the Void packages vendor apps
+  need, behind one ask with a title of its own ([what it does, in
+  order](../base/helpers/README.md#a-whole-update)). The caller supplies only
+  which parts there are and the names of apps and packages. The root helper
+  writes the title from the parts it resolved, so a request that leaves the
+  system alone is asked for as **Install packages for apps** and never as an
+  update of everything. It writes every act and command itself too, and
+  refuses a request that carries one. It alone picks the snapshots that go, by
+  a label no other act gives, and shows them in the ask. No act deletes a
+  snapshot a caller names.
 - **Acting as root in a copy of the system is no act as root.** It needs no
   ask because it has no more authority than the person's account. The copy is
   a tree of files that account owns, and a command in it is user 0 only of a
@@ -982,12 +995,16 @@ that takes no other program's word for who is asking.
   globals.
 - **A thread's browser has a profile of the thread's own**, kept with the
   thread's files and deleted with them. The person's is never read, copied or
-  changed. Google Chrome can start a thread with sign-ins the person saved for
+  changed. This holds for the browsers with a start program in Base: Chromium,
+  Google Chrome, Brave and Microsoft Edge. Any other, such as Zen, opens the
+  person's own profile when a thread starts it or opens a link while it is the
+  default browser. The Agent is told to start one only when the person asks for
+  it. Google Chrome alone can start a thread with sign-ins the person saved for
   the Agent through a launcher action of their own. They are copied one way,
-  when a thread first opens it. Its windows have an app ID of their own, so
-  the shell never takes one for the person's Google Chrome. Threads run as the
-  person's account, so this keeps sign-ins apart and is not a boundary against
-  a thread's processes.
+  when a thread first opens it. Only Google Chrome's windows of a thread have an
+  app ID of their own, so the shell never takes one for the person's. Threads
+  run as the person's account, so this keeps sign-ins apart and is not a
+  boundary against a thread's processes.
 - **A window a thread opens is the thread's.** The thread lists, captures, and
   uses it with no share. Another thread needs a share to reach it, as every
   thread does to reach one of the person's windows.
@@ -1267,6 +1284,18 @@ Three callers reach the same action:
   [`lever/src/service/root_asks.rs`](../lever/src/service/root_asks.rs)). A
   new action reaches every harness with no change to Lever.
 
+**A change that takes long runs as a job.** `crowbar_actions::job` starts the
+`crowbar` command in a process of its own, in a process group of its own, so a closed
+window, a closed terminal or the end of a thread's call leaves it running. It
+stays in its caller's control group, so the root helper still tells a thread's
+from the person's. What it does is a small file in the person's state folder,
+written whole each time, that the app, the command and the Agent read alike. The job
+holds a file lock for as long as it lives. The kernel lets go of that with the
+process, so a job that was cut short is told from one that runs without a
+service to ask. For a thread the job ends with its call until the person says
+yes, so a Stop still takes the ask back. `software update-everything` is the
+first ([its files](../libs/crowbar-actions/README.md#jobs)).
+
 An action that needs root sends a named act to the root helper, and the trust
 model above decides whether it runs. The caller supplies services that
 depend on the host through ports in the dispatch's context (`DispatchContext`, in
@@ -1371,13 +1400,15 @@ The reader applies the same conversion and image checks to local themes
 and public Omarchy themes from GitHub. It returns the palette, verified
 pictures and a report for review. [Color plans](../libs/crowbar-theme/src/editing/)
 resolve role links, opposite tones and corrections in `crowbar-theme`.
-[Generated wallpapers](appearance/theme-spec.md#wallpaper-recipes) keep
-a versioned recipe with the settings and source colors. The appearance
-actions prepare static pixels for a trial or Apply. The shell uses the
-usual bounded wallpaper transfer. [Agent artwork](appearance/architecture.md#agent-artwork)
+[Wallpapers](appearance/architecture.md#wallpapers) of every theme and the
+person's own go with any theme. `crowbar-actions` lists, adds and removes
+them for Settings, the terminal and the Agent. `crowbar-theme` says how one
+is placed, dimmed and tinted, and the shell draws that on the GPU.
+[Agent artwork](appearance/architecture.md#agent-artwork)
 checks Lever's image generation capability without reading thread history.
-Theme Studio and the terminal can request a wallpaper directly from the
-displayed destination. The Agent uses its thread's generator and returns
+Settings, Theme Studio and the terminal can request a wallpaper directly from
+the displayed destination. Settings files it with the person's wallpapers.
+The Agent uses its thread's generator and returns
 one result, which becomes a new theme in the library.
 
 [Portable export](appearance/architecture.md#portable-export) uses
@@ -3163,9 +3194,12 @@ record.
   `crowbar_actions::dbus_props::watch` tells an open page that a service's
   objects changed. The launcher keeps the shell's own switch and its own
   transport, and Studio Settings keeps its own for Wi-Fi. XBPS's package database is XML, and Packages
-  reads it
-  ([`apps/software/src/transactions.rs`](../apps/software/src/transactions.rs)),
-  so `crowbar-actions` links no XML reader. The cost: a change in what one of
+  reads it as such
+  ([`apps/software/src/transactions.rs`](../apps/software/src/transactions.rs))
+  for the installed sizes a preview needs. `crowbar-actions` reads the same
+  database to look past an update of XBPS itself. It cuts entries out as lines of
+  text, since XBPS writes one key or value to a line, and refuses a file
+  written otherwise, so it links no XML reader. The cost: a change in what one of
   them prints breaks its reader, and the reader's tests know only the text
   they were written against. The check that gives each program an owner
   reads names, so it cannot tell when a program changes what it prints.

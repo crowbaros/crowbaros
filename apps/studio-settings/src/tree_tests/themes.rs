@@ -10,7 +10,12 @@ use crowbar_actions::{
     ActionError,
     appearance::{self, AppearanceChange, AppearancePaths, WallpaperChange},
 };
-use crowbar_theme::{Theme, contrast_ratio, typography::TextSize};
+use crowbar_theme::{
+    Theme, contrast_ratio,
+    preferences::Wallpaper,
+    typography::TextSize,
+    wallpaper::{Plain, SetupEdits},
+};
 use crowbar_ui::{TreeReport, assert_window_tree, bind_text_input_keys, capture_window_tree};
 use gpui::{Entity, Role, TestAppContext, Toggled, VisualTestContext, px};
 use std::{
@@ -105,7 +110,7 @@ fn the_window_shows_a_choice_while_it_is_still_being_written(cx: &mut TestAppCon
     let (view, cx) = open(cx, &paths, backends);
     cx.update(|_, cx| {
         view.update(cx, |this, cx| {
-            let page = &mut this.pages.appearance;
+            let page = &mut this.pages.wallpapers.appearance;
             page.use_theme("nullkeel-light", cx);
             page.use_theme("nullkeel-black", cx);
         });
@@ -124,7 +129,7 @@ fn closing_waits_for_the_last_choice_to_be_written(cx: &mut TestAppContext) {
     let (view, cx) = open(cx, &paths, backends);
     cx.update(|window, cx| {
         view.update(cx, |this, cx| {
-            let page = &mut this.pages.appearance;
+            let page = &mut this.pages.wallpapers.appearance;
             page.use_theme("nullkeel-light", cx);
             assert!(!this.request_window_close(window, cx));
         });
@@ -154,7 +159,7 @@ fn a_refusal_brings_the_page_forward_before_the_window_closes(cx: &mut TestAppCo
             cx.update(|window, cx| {
                 view.update(cx, |this, cx| {
                     this.select_page(PageId::Appearance, window, cx);
-                    this.pages.appearance.use_theme(&harbor.id, cx);
+                    this.pages.wallpapers.appearance.use_theme(&harbor.id, cx);
                     this.select_page(PageId::Displays, window, cx);
                 });
             });
@@ -241,10 +246,10 @@ fn the_action_stays_beside_the_sample_and_the_pictures_end_level_with_it(cx: &mu
         let place = |cx: &mut VisualTestContext, role: Role, name: &str| {
             assert_window_tree(cx).find(role, name).unwrap().bounds.unwrap()
         };
-        let sample = format!("Desktop preview: {name} · evening-01.png");
+        let sample = format!("Desktop preview: {name} · Evening 01");
         let sample = place(cx, Role::Image, &sample);
         let folded = place(cx, Role::Button, "Customize");
-        let first = place(cx, Role::RadioButton, "Wallpaper: evening-01.png");
+        let first = place(cx, Role::RadioButton, "Wallpaper: Evening 01");
         let scale = cx.update(|w, _| f64::from(w.scale_factor()));
         assert!((folded.y1 - sample.y1).abs() < 1.5, "{width}: {folded:?} {sample:?}");
         let past = first.y1 - sample.y1 - 4. * scale;
@@ -297,7 +302,7 @@ fn the_gallery_fills_a_wide_window_and_draws_only_what_is_near_it(cx: &mut TestA
             "{width}×{height} draws {} of {themes}",
             cards(&tree)
         );
-        let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
+        let scroll = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.clone());
         assert!(scroll.max_offset().y > px(0.));
         assert!(tree.find(Role::ScrollBar, "Browse themes").is_none());
     }
@@ -463,7 +468,7 @@ fn the_search_and_its_first_match_share_the_smallest_window(cx: &mut TestAppCont
             .bounds
             .unwrap();
         let scale = cx.update(|w, _| f64::from(w.scale_factor()));
-        let viewport = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+        let viewport = cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.bounds());
         assert!(
             card.height() >= 20. * scale && card.y0 + 20. * scale <= f64::from(f32::from(viewport.bottom())) * scale,
             "{width}×{height}: {card:?} in {viewport:?}"
@@ -511,15 +516,15 @@ fn a_long_strip_folds_and_keeps_the_chosen_wallpaper_in_view(cx: &mut TestAppCon
     assert!((2..6).contains(&first), "{first}");
     click_control(cx, Role::Button, "Show all 16 wallpapers");
     assert_eq!(shown(cx), 16);
-    click_control(cx, Role::RadioButton, "Wallpaper: evening-16.png");
-    focused_radio(cx, "Wallpaper: evening-16.png");
+    click_control(cx, Role::RadioButton, "Wallpaper: Evening 16");
+    focused_radio(cx, "Wallpaper: Evening 16");
     for i in (1..16).rev() {
         keypress(cx, "left");
-        focused(cx, Role::RadioButton, &format!("Wallpaper: evening-{i:02}.png"));
+        focused(cx, Role::RadioButton, &format!("Wallpaper: Evening {i:02}"));
     }
     click_control(cx, Role::Button, "Show fewer wallpapers");
     assert_eq!(shown(cx), first);
-    assert!(chosen(&assert_window_tree(cx), "Wallpaper: evening-16.png"));
+    assert!(chosen(&assert_window_tree(cx), "Wallpaper: Evening 16"));
     assert_eq!(
         appearance::get(&paths).unwrap().selected_background.as_deref(),
         Some("evening-16.png")
@@ -549,37 +554,13 @@ fn arrows_cross_between_the_wallpapers_and_the_gallery(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_picture_of_ones_own_is_applied_kept_across_themes_and_released(cx: &mut TestAppContext) {
+fn a_picture_set_from_another_app_leads_the_row_until_a_wallpaper_of_the_theme_is_chosen(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let store = paths.theme_store();
+    let (shown, _) = appearance::load_for_edit(&paths).unwrap();
+    appearance::set_personal_wallpaper(&paths, &shown, (1, 1), 1, 1, &[42; 4]).unwrap();
     let (_, cx) = open(cx, &paths, backends);
-    let picture = dir.path().join("lake.png");
-    let pixels = [7_u8, 88, 164, 255];
-    image::RgbaImage::from_pixel(3, 2, image::Rgba(pixels))
-        .save(&picture)
-        .unwrap();
-    click_control(cx, Role::Button, "Choose image…");
-    assert!(
-        assert_window_tree(cx)
-            .find(Role::Button, "Choose image…")
-            .unwrap()
-            .disabled
-    );
-    cx.simulate_path_prompt_response(|options| {
-        assert!(options.files && !options.directories && !options.multiple);
-        None
-    });
-    cx.run_until_parked();
-    assert_eq!(store.display_appearance().unwrap().revision(), 1);
-    keypress(cx, "ctrl-shift-w");
-    cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
-    cx.run_until_parked();
-    fs::remove_file(&picture).unwrap();
-    let pinned = store.display_appearance().unwrap();
-    assert!(pinned.wallpaper_pinned() && pinned.revision() == 2);
-    let bytes = pinned.wallpaper_bytes(&store).unwrap().unwrap();
-    assert_eq!(crowbar_theme::wallpaper::decode(&bytes).unwrap().1, pixels.repeat(6));
     assert!(chosen(&assert_window_tree(cx), "Wallpaper: Your picture"));
     click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
     let kept = store.display_appearance().unwrap();
@@ -597,38 +578,6 @@ fn a_picture_of_ones_own_is_applied_kept_across_themes_and_released(cx: &mut Tes
     );
     keypress(cx, "ctrl-z");
     assert!(store.display_appearance().unwrap().wallpaper_pinned());
-
-    image::RgbaImage::from_pixel(3, 2, image::Rgba(pixels))
-        .save(&picture)
-        .unwrap();
-    keypress(cx, "ctrl-shift-w");
-    apply_theme(&paths, "nord", None);
-    let elsewhere = store.display_appearance().unwrap();
-    cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
-    cx.run_until_parked();
-    assert_eq!(store.display_appearance().unwrap(), elsewhere);
-    visible(
-        cx,
-        Role::Status,
-        "The wallpaper was not applied. The desktop changed a moment ago, so choose it again.",
-    );
-    assert!(
-        assert_window_tree(cx)
-            .find(Role::Status, "Active theme: Nord")
-            .is_some()
-    );
-
-    fs::write(&picture, b"not a picture").unwrap();
-    keypress(cx, "ctrl-shift-w");
-    cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
-    cx.run_until_parked();
-    visible(cx, Role::Status, "This image is damaged, too large or unsupported.");
-    assert!(
-        !assert_window_tree(cx)
-            .find(Role::Button, "Choose image…")
-            .unwrap()
-            .disabled
-    );
 }
 
 #[gpui::test]
@@ -639,7 +588,7 @@ fn a_theme_without_pictures_shows_the_built_in_one(cx: &mut TestAppContext) {
     apply_theme(&paths, &zenith.id, None);
     let (shown, _) = appearance::load_for_edit(&paths).unwrap();
     let label = shown.choice().builtin_wallpaper().label();
-    appearance::set_personal_wallpaper(&paths, &shown, 1, 1, &[42; 4]).unwrap();
+    appearance::set_personal_wallpaper(&paths, &shown, (1, 1), 1, 1, &[42; 4]).unwrap();
     let (_, cx) = open(cx, &paths, backends);
     assert!(chosen(&assert_window_tree(cx), "Wallpaper: Your picture"));
     click_control(cx, Role::RadioButton, &format!("Wallpaper: {label}"));
@@ -650,6 +599,64 @@ fn a_theme_without_pictures_shows_the_built_in_one(cx: &mut TestAppContext) {
             .is_some()
     );
     focused_radio(cx, &format!("Wallpaper: {label}"));
+}
+
+#[gpui::test]
+fn the_built_in_picture_of_a_theme_stays_in_the_strip_beside_whatever_is_on_the_desktop(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    backends.draw_pictures = true;
+    let store = paths.theme_store();
+    for (index, builtin) in Wallpaper::ALL.into_iter().enumerate() {
+        let file = store.wallpaper_path(builtin);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        image::RgbImage::from_pixel(320, 180, image::Rgb([60 * index as u8, 80, 120]))
+            .save(file)
+            .unwrap();
+    }
+    let zenith = personal(&paths, "Zenith", &[]);
+    apply_theme(&paths, &zenith.id, None);
+    let label = appearance::load_for_edit(&paths)
+        .unwrap()
+        .0
+        .choice()
+        .builtin_wallpaper()
+        .label();
+    cx.executor().allow_parking();
+    let (_, cx) = open(cx, &paths, backends);
+    let change = |wallpaper, keep| {
+        let setup = SetupEdits {
+            keep: Some(keep),
+            ..Default::default()
+        };
+        let change = AppearanceChange {
+            wallpaper,
+            setup,
+            ..Default::default()
+        };
+        appearance::apply(&paths, &change).unwrap();
+    };
+    for (wallpaper, keep) in [
+        (None, false),
+        (Some(WallpaperChange::Plain(Plain::Gradient)), false),
+        (Some(WallpaperChange::Plain(Plain::Solid)), true),
+        (Some(WallpaperChange::Follow), true),
+    ] {
+        let case = format!("{wallpaper:?}, keep {keep}");
+        change(wallpaper, keep);
+        keypress(cx, "f5");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            cx.run_until_parked();
+            let tree = assert_window_tree(cx);
+            let tile = tree.find(Role::RadioButton, &format!("Wallpaper: {label}")).is_some();
+            if tile && cx.debug_bounds("Picture of wallpaper/built-in").is_some() {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "{case}: no picture");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 }
 
 #[gpui::test]
@@ -820,7 +827,7 @@ fn a_change_made_elsewhere_leaves_the_page_and_the_keyboard_where_they_are(cx: &
     keypress(cx, "enter");
     keypress(cx, "pagedown");
     let before = focused_control(cx);
-    let offset = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.scroll.offset());
+    let offset = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.wallpapers.appearance.scroll.offset());
     let position = offset(cx);
     super::tests::allow_motion(&paths);
     notify(cx, &view);
@@ -875,8 +882,8 @@ fn every_control_of_the_tab_is_in_view_when_the_keyboard_is_on_it(cx: &mut TestA
         resize(cx, width, height);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
-                this.pages.appearance.scroll.set_offset(Default::default());
-                window.focus(this.pages.appearance.initial_focus(), cx);
+                this.pages.wallpapers.appearance.scroll.set_offset(Default::default());
+                window.focus(this.pages.wallpapers.appearance.initial_focus(), cx);
             });
         });
         cx.run_until_parked();
@@ -893,7 +900,8 @@ fn every_control_of_the_tab_is_in_view_when_the_keyboard_is_on_it(cx: &mut TestA
         for name in [
             UNDO,
             "Customize",
-            "Choose image…",
+            "Generate wallpaper",
+            "All wallpapers",
             "Wallpaper: Hoarfrost",
             "All themes",
             "Search themes",
@@ -904,7 +912,7 @@ fn every_control_of_the_tab_is_in_view_when_the_keyboard_is_on_it(cx: &mut TestA
                 "{name} at {width}×{height}: {stops:?}"
             );
         }
-        assert!(stops.len() <= 8, "one stop per group at {width}×{height}: {stops:?}");
+        assert!(stops.len() <= 9, "one stop per group at {width}×{height}: {stops:?}");
     }
 }
 
@@ -917,7 +925,7 @@ fn the_gallery_scroll_thumb_is_legible_in_a_compact_window(cx: &mut TestAppConte
     for query in ["nullkeel light", "nullkeel dark"] {
         search_theme(cx, query);
         cx.update(|w, cx| {
-            let page = &view.read(cx).pages.appearance;
+            let page = &view.read(cx).pages.wallpapers.appearance;
             let scale = w.scale_factor();
             let right = f32::from(page.scroll.bounds().right()) * scale;
             let quads = w.painted_quads();
@@ -952,7 +960,7 @@ fn a_saved_picture_can_be_replaced_from_another_app_while_the_page_is_open(cx: &
         },
     );
     notify(cx, &view);
-    assert!(chosen(&assert_window_tree(cx), "Wallpaper: harbor-west.png"));
+    assert!(chosen(&assert_window_tree(cx), "Wallpaper: Harbor West"));
 }
 
 #[gpui::test]
@@ -969,7 +977,7 @@ async fn pictures_arrive_from_the_cache_and_follow_the_file(cx: &mut TestAppCont
     let (view, cx) = open(cx, &paths, backends);
     let shows = |bgra: [u8; 4]| {
         move |this: &mut Settings, _: &mut gpui::Context<Settings>| {
-            let picture = this.pages.appearance.desktop_picture();
+            let picture = this.pages.wallpapers.appearance.settled_picture();
             picture.is_some_and(|image| image.as_bytes(0).unwrap().starts_with(&bgra))
         }
     };
@@ -986,6 +994,6 @@ async fn pictures_arrive_from_the_cache_and_follow_the_file(cx: &mut TestAppCont
     );
     notify(cx, &view);
     cx.condition(&view, shows([130, 90, 191, 255])).await;
-    click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");
+    click_control(cx, Role::RadioButton, "Wallpaper: Harbor East");
     cx.condition(&view, shows([76, 45, 14, 255])).await;
 }

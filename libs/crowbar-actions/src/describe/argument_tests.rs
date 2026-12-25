@@ -5,7 +5,8 @@ use crate::appearance::library::{ThemeArtworkArgs, ThemeCreateArgs, ThemeEditArg
 use crate::appearance::{
     AppearanceChange, AppearanceGetArgs, AppearanceResetArgs, AppearanceSetArgs, AppearanceSyncArgs,
     AppearanceUndoArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs, ThemePreviewArgs,
-    WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
+    WallpaperAddArgs, WallpaperFollowArgs, WallpaperListArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperRemoveArgs,
+    WallpaperSetArgs,
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::bluetooth::{BluetoothDeviceArgs, BluetoothGetArgs, BluetoothScanArgs, BluetoothSetArgs};
@@ -22,6 +23,7 @@ use crate::packs::{FontsAddArgs, FontsRemoveArgs, PackArgs, PacksListArgs};
 use crate::power::{PowerActArgs, PowerGetArgs, PowerSetArgs};
 use crate::services::{ServiceNameArgs, ServicesListArgs};
 use crate::snapshots::{SnapshotLabelArgs, SnapshotsListArgs};
+use crate::software::updates::{SoftwareCheckArgs, SoftwareProgressArgs, SoftwareUpdateEverythingArgs};
 use crate::software::{
     SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
@@ -39,6 +41,7 @@ use crate::windows::{
     WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsUnminimizeArgs,
     WorkspacesShowArgs,
 };
+use crowbar_theme::wallpaper::SetupEdits;
 use serde::de::DeserializeOwned;
 use serde_json::Map;
 
@@ -137,6 +140,9 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::SoftwareInstall => args_type::<SoftwareInstallArgs>(),
         ActionId::SoftwareRemove => args_type::<SoftwareRemoveArgs>(),
         ActionId::SoftwareUpdate => args_type::<SoftwareUpdateArgs>(),
+        ActionId::SoftwareCheck => args_type::<SoftwareCheckArgs>(),
+        ActionId::SoftwareUpdateEverything => args_type::<SoftwareUpdateEverythingArgs>(),
+        ActionId::SoftwareProgress => args_type::<SoftwareProgressArgs>(),
         ActionId::WindowsList => args_type::<WindowsListArgs>(),
         ActionId::WorkspacesShow => args_type::<WorkspacesShowArgs>(),
         ActionId::WindowsMove => args_type::<WindowsMoveArgs>(),
@@ -184,6 +190,10 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::WallpaperNext => args_type::<WallpaperNextArgs>(),
         ActionId::WallpaperPin => args_type::<WallpaperPinArgs>(),
         ActionId::WallpaperFollow => args_type::<WallpaperFollowArgs>(),
+        ActionId::WallpaperList => args_type::<WallpaperListArgs>(),
+        ActionId::WallpaperAdd => args_type::<WallpaperAddArgs>(),
+        ActionId::WallpaperRemove => args_type::<WallpaperRemoveArgs>(),
+        ActionId::WallpaperAdjust => args_type::<SetupEdits>(),
     }
 }
 
@@ -349,7 +359,9 @@ fn stand_in(id: ActionId, at: &str, fill: Fill) -> Option<Value> {
 
 fn decoded_and_not_declared(id: ActionId, at: &str) -> &'static [&'static str] {
     match (id, at) {
+        (ActionId::VendorAppsSave, "recipe.app") => &["plate"],
         (ActionId::VendorAppsSave, "recipe.origin") => &["api"],
+        (ActionId::VendorAppsSave, "recipe.root") => &["install", "remove"],
         _ => &[],
     }
 }

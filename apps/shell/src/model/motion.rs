@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 use crate::theme::Wallpaper;
-use gpui::{AnyWindowHandle, App, DevicePixels, RenderImage, Size, Task};
+use crowbar_theme::{
+    ActiveTheme,
+    wallpaper::{Fit, Ground, Veil},
+};
+use gpui::{AnyWindowHandle, App, DevicePixels, ImageId, RenderImage, Size, Task};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -25,13 +29,38 @@ pub(crate) struct Motion {
 
 pub(crate) enum Picture {
     Builtin(Wallpaper, Arc<RenderImage>),
-    Supplied(Arc<RenderImage>),
+    Supplied(Arc<RenderImage>, (u32, u32)),
+    Plain(Ground),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Drawn {
+    Image(ImageId),
+    Plain(Ground),
 }
 
 impl Picture {
-    pub(crate) fn image(&self) -> &Arc<RenderImage> {
+    pub(crate) fn drawn(&self) -> Drawn {
         match self {
-            Self::Builtin(_, image) | Self::Supplied(image) => image,
+            Self::Builtin(_, image) | Self::Supplied(image, _) => Drawn::Image(image.id),
+            Self::Plain(ground) => Drawn::Plain(*ground),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Look {
+    pub(crate) fit: Fit,
+    pub(crate) canvas: u32,
+    pub(crate) veil: Option<Veil>,
+}
+
+impl Look {
+    pub(crate) fn of(active: &ActiveTheme) -> Self {
+        Self {
+            fit: active.wallpaper.adjustments.fit,
+            canvas: active.colors.canvas,
+            veil: active.veil(),
         }
     }
 }
@@ -40,6 +69,7 @@ pub(crate) struct Outgoing {
     pub(crate) start: Instant,
     pub(crate) layers: Vec<(AnyWindowHandle, Size<DevicePixels>)>,
     pub(crate) picture: Picture,
+    pub(crate) look: Look,
     pub(crate) native: Vec<Arc<RenderImage>>,
     pub(crate) _release: Task<()>,
 }
@@ -62,7 +92,7 @@ impl Motion {
         let Some(fade) = self.fading.take() else {
             return Vec::new();
         };
-        if let Picture::Supplied(image) = fade.picture {
+        if let Picture::Supplied(image, _) = fade.picture {
             cx.drop_image(image, None);
         }
         for image in fade.native {

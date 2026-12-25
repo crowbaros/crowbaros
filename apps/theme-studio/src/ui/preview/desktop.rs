@@ -3,7 +3,6 @@
 use super::Stage;
 use crowbar_ui::{ButtonVariant, Icon, button};
 use gpui::{prelude::*, *};
-use std::sync::Arc;
 
 const DESIGNED: f32 = 720.;
 
@@ -205,10 +204,10 @@ fn dialog(stage: &Stage, k: f32, w: &Window) -> Div {
         )
 }
 
-pub(super) fn view(stage: &Stage, image: Option<Arc<RenderImage>>, width: f32, w: &Window) -> Div {
+pub(super) fn view(stage: &Stage, width: f32, w: &Window) -> Div {
     let k = (width / DESIGNED).clamp(0.55, 1.25);
     let wide = width >= 520.;
-    super::ground(stage, image)
+    super::ground(stage)
         .child(
             div()
                 .absolute()

@@ -11,7 +11,8 @@ use crate::{
     ActiveTheme, Appearance, Theme, ThemeColors,
     accessibility::{self, DisplayColors},
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
-    validate_filename, validate_slug, wallpaper,
+    validate_filename, validate_slug,
+    wallpaper::{self, Source},
 };
 use desktop::Desktop;
 use files::invalid;
@@ -26,7 +27,7 @@ use std::{
 };
 pub use writer::{AppearanceLock, DesktopChange, WallpaperEdit};
 
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 const REVISION_LIMIT: u64 = 1 << 53;
 const RECENT: usize = 16;
 const BACKGROUNDS: usize = 128;
@@ -147,7 +148,10 @@ impl SavedAppearance {
     /// Whether the desktop shows this theme as it is now, with a pinned picture or any wallpaper the
     /// theme lists.
     pub fn shows_edition(&self, theme: &Theme) -> bool {
-        let shows_its_picture = self.wallpaper_pinned()
+        let setup = self.wallpaper();
+        let shows_its_picture = setup.keep
+            || setup.plain.is_some()
+            || setup.source.is_some()
             || self.background().map_or(theme.backgrounds.is_empty(), |name| {
                 theme.backgrounds.iter().any(|entry| entry == name)
             });
@@ -168,14 +172,20 @@ impl SavedAppearance {
             .map(|chosen| chosen.filename.as_str())
     }
 
-    /// Every background this theme has on the desktop, had before the last change or was last shown with.
+    /// Every background of this theme that the desktop shows, with this theme or another one, showed
+    /// before the last change or last showed with the theme.
     pub fn shown_backgrounds(&self, id: &str) -> Vec<String> {
+        let elsewhere = self.wallpaper_sources().filter_map(|source| match source {
+            Source::Theme { id: theme, file } => (theme == id).then_some(file),
+            _ => None,
+        });
         [Some(&self.desktop), self.previous.as_ref()]
             .into_iter()
             .flatten()
             .filter(|desktop| desktop.theme.id == id)
             .filter_map(|desktop| Some(&desktop.wallpaper.background.as_ref()?.filename))
             .chain(self.backgrounds.get(id))
+            .chain(elsewhere)
             .cloned()
             .collect()
     }
@@ -203,9 +213,14 @@ impl SavedAppearance {
         self.desktop.wallpaper.picture.as_ref().map(|picture| &picture.info)
     }
 
-    /// Personal and unidentified pixels stay pinned until an explicit wallpaper choice.
+    /// Whether the wallpaper stays when the theme changes.
     pub fn wallpaper_pinned(&self) -> bool {
-        self.wallpaper_status().pinned()
+        self.wallpaper().keep
+    }
+
+    /// What is shown besides saved pixels, where they came from and how they are shown.
+    pub fn wallpaper(&self) -> &wallpaper::Setup {
+        &self.desktop.wallpaper.setup
     }
 
     /// Identify the saved source without exposing a personal path or picture.
@@ -213,6 +228,8 @@ impl SavedAppearance {
         wallpaper::Status {
             revision: self.revision(),
             origin: self.wallpaper_info().map(|info| info.origin),
+            plain: self.wallpaper().plain.map(|plain| plain.kind),
+            keep: self.wallpaper_pinned(),
         }
     }
 
@@ -233,8 +250,12 @@ impl SavedAppearance {
     }
 
     pub fn active(&self, store: &ThemeStore) -> ActiveTheme {
-        let background_path = self.background().filter(|_| !self.is_reset()).and_then(|name| {
-            let theme = store.get_theme(self.theme_id())?;
+        let shown = match &self.wallpaper().source {
+            Some(Source::Theme { id, file }) => Some((id.as_str(), file.as_str())),
+            _ => self.background().map(|name| (self.theme_id(), name)),
+        };
+        let background_path = shown.filter(|_| !self.is_reset()).and_then(|(id, name)| {
+            let theme = store.get_theme(id)?;
             let name = theme.backgrounds.iter().find(|entry| *entry == name)?;
             store
                 .resolve_background_path(&theme, Some(name))
@@ -276,6 +297,13 @@ impl SavedAppearance {
 
     fn is_reset(&self) -> bool {
         self.revision != 0 && self.last_reset == self.revision
+    }
+
+    /// Where the wallpapers of this desktop and of the one Undo returns to came from.
+    pub fn wallpaper_sources(&self) -> impl Iterator<Item = &Source> {
+        let desktops = [Some(&self.desktop), self.previous.as_ref()];
+        let sources = desktops.into_iter().flatten();
+        sources.filter_map(|desktop| desktop.wallpaper.setup.source.as_ref())
     }
 
     fn pictures(&self) -> Vec<String> {

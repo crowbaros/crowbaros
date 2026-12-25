@@ -4,10 +4,7 @@ use super::{
     Artwork, Attribution, LocalCatalog, MAX_ITEMS, ResolvedBundle, Result, ValidationError, notices::Notices,
     resolution::MAX_ART_BYTES, resolve_bundle,
 };
-use crate::{
-    artwork::{self, Recipe},
-    images,
-};
+use crate::images;
 use image::codecs::png::PngEncoder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -298,26 +295,19 @@ impl Write for PngBytes {
 impl Artwork {
     fn prepare(&mut self, id: &str, remaining: u64) -> Result<()> {
         let field = format!("wallpapers.{id}.file");
-        if artwork::is_recipe(Path::new(&self.file)) {
-            self.bytes = Recipe::decode(&self.bytes)
-                .and_then(|recipe| recipe.encode())
-                .map_err(|error| ValidationError::invalid(&field, error))?;
-            self.file = format!("{id}.{}", artwork::EXTENSION);
-        } else {
-            let image = images::decode(&self.bytes).map_err(|error| ValidationError::invalid(&field, error))?;
-            let mut png = PngBytes {
-                data: Vec::new(),
-                limit: remaining.min(images::MAX_FILE) as usize,
-            };
-            image.write_with_encoder(PngEncoder::new(&mut png)).map_err(|_| {
-                ValidationError::invalid(
-                    &field,
-                    "cannot fit this image as a metadata-free PNG within 64 MiB per file and 128 MiB total",
-                )
-            })?;
-            self.bytes = png.data;
-            self.file = format!("{id}.png");
-        }
+        let image = images::decode(&self.bytes).map_err(|error| ValidationError::invalid(&field, error))?;
+        let mut png = PngBytes {
+            data: Vec::new(),
+            limit: remaining.min(images::MAX_FILE) as usize,
+        };
+        image.write_with_encoder(PngEncoder::new(&mut png)).map_err(|_| {
+            ValidationError::invalid(
+                &field,
+                "cannot fit this image as a metadata-free PNG within 64 MiB per file and 128 MiB total",
+            )
+        })?;
+        self.bytes = png.data;
+        self.file = format!("{id}.png");
         if self.bytes.len() as u64 > remaining {
             return Err(ValidationError::invalid(&field, "wallpapers exceed 128 MiB"));
         }
