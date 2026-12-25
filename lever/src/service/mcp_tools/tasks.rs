@@ -1,5 +1,5 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{ANSWER_ON_HOLD, NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, takes_work};
+use super::super::delegation::{NO_ELIGIBLE_HARNESS, Proposal, TargetsQuery, answer_on_hold, takes_work};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{Approval, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
@@ -307,21 +307,22 @@ impl Service {
         let record = self.recorded();
         let child = task.child.as_ref().filter(|_| task.ended.is_none());
         let mut note = String::new();
-        if child.is_some_and(|child| record.answer_on_hold(&child.thread) == Ok(true)) {
+        if let Some(child) = child
+            && !record.results_to_read(&child.thread)?.is_empty()
+        {
             note.push_str(ITS_ANSWER_ON_HOLD);
         }
-        note.push_str(self.own_answer_on_hold(thread, turn)?);
+        note.push_str(&self.own_answer_on_hold(thread, turn)?);
         Ok(Some(note.trim_start().to_owned()).filter(|note| !note.is_empty()))
     }
 
-    pub(in super::super) fn own_answer_on_hold(&self, thread: &str, turn: u64) -> Result<&'static str, String> {
+    pub(in super::super) fn own_answer_on_hold(&self, thread: &str, turn: u64) -> Result<String, String> {
         let record = self.recorded();
-        Ok(if !record.answer_on_hold(thread)? {
-            ""
-        } else if record.is_assigned_turn(thread, turn)? {
-            ANSWER_ON_HOLD
+        let unread = record.results_to_read(thread)?;
+        Ok(if unread.is_empty() || record.is_assigned_turn(thread, turn)? {
+            answer_on_hold(&unread)
         } else {
-            NOT_THIS_TURN
+            NOT_THIS_TURN.into()
         })
     }
 

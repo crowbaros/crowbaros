@@ -117,7 +117,15 @@ const ANSWERS_THE_ASSIGNMENT: &str =
 const LEAVES_THE_ASSIGNMENT_OPEN: &str =
     " The task your parent gave you stays open until the rest has come back. Only your last answer goes to the parent.";
 
-pub(super) const ANSWER_ON_HOLD: &str = " Your answer to the parent that gave you this task waits for the person until you have read every interrupted result with task_result.";
+pub(super) fn answer_on_hold(unread: &[String]) -> String {
+    if unread.is_empty() {
+        return String::new();
+    }
+    format!(
+        " Your answer to the parent that gave you this task waits for the person until you have read {} with task_result.",
+        unread.join(", ")
+    )
+}
 
 const USE_THE_RESULTS: &str = "Use the evidence for what remains of the request and give one answer, following the person’s latest instructions. \
      Cite the assigned turns you rely on. Name disagreement, missing answers and truncated excerpts that affect it.";
@@ -1001,10 +1009,10 @@ impl Service {
         let failure = failure_guidance(results.iter().map(|result| &result.task));
         let rest = self.rest_of_group(target, &results)?;
         let answers = match record.answer_from(&target.group)? {
-            Some(AssignmentAnswer::Final) => ANSWERS_THE_ASSIGNMENT,
-            Some(AssignmentAnswer::MoreToCome) => LEAVES_THE_ASSIGNMENT_OPEN,
-            Some(AssignmentAnswer::OnHold) => ANSWER_ON_HOLD,
-            None => "",
+            Some(AssignmentAnswer::Final) => ANSWERS_THE_ASSIGNMENT.into(),
+            Some(AssignmentAnswer::MoreToCome) => LEAVES_THE_ASSIGNMENT_OPEN.into(),
+            Some(AssignmentAnswer::OnHold) => answer_on_hold(&record.results_to_read(&target.parent)?),
+            None => String::new(),
         };
         let data = evidence_json(&results)?;
         Ok(TaskDelivery::Send(

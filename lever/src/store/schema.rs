@@ -145,16 +145,24 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END AS prompt_may_have_been_sent
          FROM main.tasks t
          WHERE t.state IN ('interrupted','failed','stopped');
+         CREATE TEMP VIEW released_groups AS
+         SELECT g.id FROM main.task_groups g
+         WHERE g.delivery='held' AND g.report<>'each' AND g.within_task IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM main.tasks o WHERE o.group_id=g.id AND o.state='interrupted'
+               AND o.return_turn IS NULL AND o.read_turn IS NULL);
          CREATE TEMP VIEW task_arrivals AS
          SELECT a.task,a.arrival,a.turn,a.only_read,EXISTS (
              SELECT 1 FROM main.turns r WHERE r.thread_id=a.parent_thread AND r.turn_number=a.turn
                AND r.origin='task-result' AND r.state='interrupted') AS turn_interrupted
          FROM (SELECT t.id AS task,g.parent_thread,CASE
              WHEN t.return_turn IS NOT NULL OR t.read_turn IS NOT NULL AND t.state<>'interrupted' THEN 'arrived'
-             WHEN g.delivery NOT IN ('collecting','ready','held') OR g.report='each' AND t.state='refused' THEN 'never'
+             WHEN g.delivery NOT IN ('collecting','ready','held')
+               OR t.state='refused' AND (g.report='each' OR g.id IN (SELECT id FROM released_groups WHERE id=g.id)) THEN 'never'
              WHEN g.delivery='ready' THEN 'next'
-             WHEN t.state='interrupted' OR g.delivery='held' AND g.report<>'each' THEN 'on-hold'
-             WHEN t.ended_at IS NULL OR g.report<>'each' THEN 'later'
+             WHEN t.state='interrupted' OR g.delivery='held' AND g.report<>'each'
+               AND g.id NOT IN (SELECT id FROM released_groups WHERE id=g.id) THEN 'on-hold'
+             WHEN t.ended_at IS NULL OR g.report<>'each' AND (g.delivery='collecting' OR EXISTS (
+               SELECT 1 FROM main.tasks o WHERE o.group_id=g.id AND o.ended_at IS NULL)) THEN 'later'
              WHEN g.on_hold THEN 'on-hold'
              ELSE 'next' END AS arrival,
            COALESCE(t.return_turn,t.read_turn,g.return_turn,(SELECT max(COALESCE(o.return_turn,o.read_turn))

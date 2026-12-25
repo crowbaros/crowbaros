@@ -428,6 +428,7 @@ fn an_interrupted_task_keeps_its_choice_and_only_its_own_report_waits_for_the_pe
 
 struct Standing {
     report: &'static str,
+    within: bool,
     delivery: &'static str,
     on_hold: bool,
     revision: i64,
@@ -446,10 +447,11 @@ impl Standing {
             for delivery in ["collecting", "ready", "held", "suppressed", "delivered", "manual"] {
                 for state in ["working", "done", "interrupted", "refused"] {
                     for other in ["working", "done", "read", "reported"] {
-                        for bits in 0..128_u8 {
+                        for bits in 0..=u8::MAX {
                             let on = |bit: u8| bits & (1 << bit) != 0;
                             let standing = Self {
                                 report,
+                                within: on(7),
                                 delivery,
                                 state,
                                 other,
@@ -501,7 +503,7 @@ impl Standing {
     }
 
     fn each_reports_alone(&self) -> bool {
-        self.report == "each" || self.returned.is_none() && self.other != "reported"
+        self.report == "each" || self.within || self.returned.is_none() && self.other != "reported"
     }
 
     fn finished_read(&self) -> bool {
@@ -518,8 +520,14 @@ impl Standing {
         store
             .conn
             .execute(
-                "UPDATE task_groups SET report=?1,delivery=?2,on_hold=?3,return_turn=?4",
-                params![self.report, self.delivery, self.on_hold, turn],
+                "UPDATE task_groups SET report=?1,delivery=?2,on_hold=?3,return_turn=?4,within_task=?5",
+                params![
+                    self.report,
+                    self.delivery,
+                    self.on_hold,
+                    turn,
+                    self.within.then_some(&tasks[1])
+                ],
             )
             .unwrap();
         store
@@ -596,11 +604,12 @@ fn check_readers(store: &Store, every: &[Standing]) {
     store.conn.execute_batch("BEGIN").unwrap();
     for standing in every {
         standing.save(store, &tasks);
-        let shown = store.group_tasks("parent", &group).unwrap().remove(0);
+        let [shown, beside] = store.group_tasks("parent", &group).unwrap().try_into().unwrap();
         let state = shown.recovery.map(|recovery| recovery.state);
         let said = format!(
-            "{} {} on_hold={} revision={} {} read={:?} told={:?} returned={:?} {} other={}: {state:?}",
+            "{} within={} {} on_hold={} revision={} {} read={:?} told={:?} returned={:?} {} other={}: {state:?}",
             standing.report,
+            standing.within,
             standing.delivery,
             standing.on_hold,
             standing.revision,
@@ -628,6 +637,11 @@ fn check_readers(store: &Store, every: &[Standing]) {
         let told = state == Some(RecoveryState::ReturnInterrupted { turn: 3 });
         assert!(!interrupted || told, "{said}");
         assert!(!told || interrupted || !open && standing.arrived().is_none(), "{said}");
+        if standing.report == "group" && standing.delivery == "held" && standing.other == "done" {
+            let heard = standing.state != "interrupted" || standing.read.or(standing.returned).is_some();
+            let released = standing.within && !standing.on_hold && ended && heard;
+            assert_eq!(beside.return_pending, released, "{said}");
+        }
         let held = state.is_some_and(RecoveryState::held);
         assert!(!held || !next && standing.arrived().is_none(), "{said}");
 

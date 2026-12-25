@@ -1,4 +1,4 @@
-use super::{NewNotice, NoteRecord, Store, TASK_COLUMNS, UntoldTask, task_summary};
+use super::{NewNotice, NoteRecord, Store, TASK_COLUMNS, TaskReturn, UntoldTask, task_summary};
 use crate::sys;
 use crowbar_protocol::lever::NotePlace;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
@@ -159,7 +159,7 @@ impl Store {
         task: &str,
         turn: u64,
         arrives: bool,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<(String, Option<TaskReturn>)>, String> {
         self.all_or_none("record that the parent read a result", || {
             if !arrives {
                 return Ok(None);
@@ -178,10 +178,22 @@ impl Store {
                 )
                 .optional()
                 .map_err(|e| format!("could not record that the parent read a result: {e}"))?;
-            if let Some(group) = &group {
-                self.close_heard_group(group)?;
-            }
-            Ok(group)
+            let Some(group) = group else { return Ok(None) };
+            self.close_heard_group(&group)?;
+            let released: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM released_groups WHERE id=?1)",
+                    [&group],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("could not check what the interrupted work still holds: {e}"))?;
+            let report = if released {
+                self.report_of(parent, &group)?
+            } else {
+                None
+            };
+            Ok(Some((group, report)))
         })
     }
 

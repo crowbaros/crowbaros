@@ -1,19 +1,30 @@
-use super::asking::{FULL, asks, assign, by_person, parent_on, receipt};
+use super::asking::{FULL, asks, assign, by_person, parent_on, receipt, request};
 use super::branches::{changes, task_rows};
 use super::*;
 
-const READ_FIRST: &str = "Your answer to the parent that gave you this task waits for the person until you have read every interrupted result with task_result.";
 const STILL_WAITS: &str = "Your answer to the parent still waits for the person";
 const ITS_ANSWER_WAITS: &str = "The answer to this task waits for the person";
 
 impl Working {
+    fn read_first(&self, children: &[&str]) -> String {
+        let unread = children.iter().map(|child| self.task_id(child));
+        let unread = unread.collect::<Vec<_>>().join(", ");
+        format!(
+            "Your answer to the parent that gave you this task waits for the person until you have read {unread} with task_result."
+        )
+    }
+
+    fn task_id(&self, child: &str) -> String {
+        self.text("SELECT id FROM tasks WHERE child_thread=?1", child)
+    }
+
     fn breaks_off(&mut self, thread: &str, turn: u64) -> Vec<Value> {
         self.pair.harness.mark_exited(thread);
         self.rows_until(|working| working.turn_state(thread, turn) != "working" && working.task_of(thread) != "working")
     }
 
     fn reads(&mut self, reader: &str, child: &str) -> (Value, Vec<Value>) {
-        let task = self.text("SELECT id FROM tasks WHERE child_thread=?1", child);
+        let task = self.task_id(child);
         let session = self.turn_to(reader);
         let call = tool(&self.pair, &session, "task_result", json!({"task":task}));
         let pair = &mut self.pair;
@@ -55,6 +66,17 @@ impl Working {
         waiting
     }
 
+    fn gives_together(&mut self, giver: &str) -> [String; 2] {
+        let mut group = request("together", &[assign("fake"), assign("fake")]);
+        group["report"] = json!("group");
+        let given = receipt(&self.calls_tool(giver, "delegate", group));
+        [0, 1].map(|n| {
+            let child = given["tasks"][n]["child"].as_str().unwrap().to_owned();
+            self.opens(&child, 1, MODEL);
+            child
+        })
+    }
+
     fn brings_up(&mut self, parent: &str, child: &str) -> Value {
         let row = self.row_of(parent, child);
         let recover = json!({"op":"recover-tasks","thread":parent,"group":row["group"],
@@ -71,7 +93,7 @@ fn an_interrupted_result_the_assigned_turn_read_does_not_keep_its_answer_from_th
     let rows = working.breaks_off(&bottom, 1);
     assert!(changes(&rows, &middle).last().is_some_and(|row| row.2), "{rows:?}");
     let told = working.heard(&middle);
-    assert!(told.contains(READ_FIRST), "{told}");
+    assert!(told.contains(&working.read_first(&[&bottom])), "{told}");
     let (result, rows) = working.reads(&middle, &bottom);
     assert_eq!(
         (&result["state"], &result["note"]),
@@ -97,6 +119,48 @@ fn an_interrupted_result_the_assigned_turn_read_does_not_keep_its_answer_from_th
     assert_eq!(working.task_of(&middle), "done");
     let turns = "SELECT CAST(max(turn_number) AS TEXT) FROM turns WHERE thread_id=?1";
     assert_eq!(working.text(turns, &top), "2");
+}
+
+#[test]
+fn the_rest_of_a_group_comes_back_once_the_assigned_turn_read_what_was_interrupted_in_it() {
+    for ends_later in [false, true] {
+        let mut working = parent_on(HarnessKind::OpenCode, FULL);
+        let top = working.parent.clone();
+        let (middle, _) = working.child_of(&top, "middle", &assign("fake"));
+        let [whole, broken] = working.gives_together(&middle);
+        if !ends_later {
+            working.finishes(&whole, 1);
+        }
+        working.breaks_off(&broken, 1);
+        if ends_later {
+            let told = working.heard(&middle);
+            assert!(told.contains(&working.read_first(&[&broken])), "{told}");
+        }
+        assert_eq!(working.reads(&middle, &broken).0["note"], Value::Null);
+        working.finishes(&middle, 1);
+        assert_eq!(working.task_of(&middle), "working");
+        assert!(working.listed_as_waiting().is_empty());
+        if ends_later {
+            working.finishes(&whole, 1);
+        }
+        let report = working.prompt_in(&middle, 2).unwrap();
+        assert!(report.contains(&format!("Answer 1 of {whole}.")), "{report}");
+        assert!(report.contains("Your answer now goes to the parent"), "{report}");
+        working.finishes(&middle, 2);
+        assert_eq!(working.task_of(&middle), "done");
+        working.finishes(&top, 1);
+        let report = working.prompt_in(&top, 2).unwrap();
+        assert!(report.contains(&format!("Answer 2 of {middle}.")), "{report}");
+
+        assert_eq!(working.brings_up(&middle, &broken)["reply"], "ok");
+        let later = working.prompt_in(&middle, 3).unwrap();
+        assert!(
+            later.contains(&working.task_id(&broken))
+                && !later.contains(&format!("Answer 1 of {whole}."))
+                && !later.contains("Your answer"),
+            "{later}"
+        );
+    }
 }
 
 #[test]
@@ -146,7 +210,7 @@ fn a_report_says_the_answer_waits_when_only_interrupted_work_is_left_and_reading
     working.breaks_off(&broken, 1);
     working.finishes(&whole, 1);
     let report = working.prompt_in(&middle, 2).unwrap();
-    assert!(report.contains(READ_FIRST), "{report}");
+    assert!(report.contains(&working.read_first(&[&broken])), "{report}");
     working.reads(&middle, &broken);
     working.finishes(&middle, 2);
     assert_eq!(working.task_of(&middle), "done");

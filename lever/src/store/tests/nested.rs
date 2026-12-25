@@ -355,6 +355,99 @@ fn a_restart_ends_a_child_whose_own_work_was_not_over() {
 }
 
 #[test]
+fn a_group_released_by_reading_waits_for_every_member_and_reports_no_refusal() {
+    let tree = Tree::new("nested-released");
+    let task = tree.give("top", &["m"]).remove(0);
+    let given = tree
+        .try_give("m", &["one", "two", "three"], &TaskReport::Group)
+        .unwrap();
+    for (child, state) in [("one", TurnState::Done), ("two", TurnState::Interrupted)] {
+        tree.end(child, &state);
+    }
+    let arrivals = || [0, 1, 2].map(|n| tree.arrival(&given[n]));
+    assert_eq!(arrivals(), ["on-hold"; 3]);
+    assert_eq!(tree.store.results_to_read("m").unwrap(), given[1..2]);
+    let read = tree.store.result_read("m", &given[1], 1, true).unwrap().unwrap();
+    assert_eq!(read.1, None);
+    assert_eq!(arrivals(), ["later", "on-hold", "later"]);
+    answer(&tree, "m", "Waiting.");
+    assert!(tree.deliver("m").is_none());
+    tree.end("three", &TurnState::Failed);
+    assert_eq!(tree.deliver("m"), Some((2, vec![given[0].clone(), given[2].clone()])));
+    answer(&tree, "m", "All but one.");
+    assert_eq!(tree.state(&task), "done");
+    close_group(&tree, "m", &given[1]).unwrap();
+    assert_eq!(tree.deliver("m"), Some((3, vec![given[1].clone()])));
+    tree.close();
+
+    let tree = Tree::new("nested-released-refusal");
+    let task = tree.give("top", &["m"]).remove(0);
+    let given = tree.try_give("m", &["one", "two"], &TaskReport::Group).unwrap();
+    tree.end("one", &TurnState::Interrupted);
+    tree.end_turn("two", &TurnState::Failed);
+    tree.store
+        .conn
+        .execute(
+            "UPDATE tasks SET state='refused',ended_at=21,child_thread=NULL,child_turn=NULL WHERE id=?1",
+            [&given[1]],
+        )
+        .unwrap();
+    let read = tree.store.result_read("m", &given[0], 1, true).unwrap().unwrap();
+    assert_eq!((read.1, tree.arrival(&given[1]).as_str()), (None, "never"));
+    answer(&tree, "m", "Neither ran.");
+    assert_eq!(tree.state(&task), "done");
+    assert!(tree.deliver("m").is_none());
+    tree.close();
+}
+
+#[test]
+fn a_group_the_person_gave_its_reader_still_waits_for_their_decision() {
+    let tree = Tree::new("nested-released-top");
+    let given = tree.try_give("top", &["one", "two"], &TaskReport::Group).unwrap();
+    tree.end("one", &TurnState::Done);
+    tree.end("two", &TurnState::Interrupted);
+    let read = tree.store.result_read("top", &given[1], 1, true).unwrap().unwrap();
+    tree.end("top", &TurnState::Done);
+    assert_eq!((read.1, tree.deliver("top")), (None, None));
+    assert_eq!(tree.arrival(&given[0]), "on-hold");
+    tree.close();
+}
+
+#[test]
+fn after_a_restart_every_result_that_holds_an_answer_is_named_until_resumed_work_brings_it() {
+    let mut tree = Tree::new("nested-released-restart");
+    tree.limited = true;
+    let task = tree.give("top", &["m"]).remove(0);
+    let other = tree.give("m", &["other"]).remove(0);
+    tree.limits.set(BranchLimits { levels: 3, active: 8 });
+    tree.end("other", &TurnState::Done);
+    let given = tree
+        .try_give("m", &["one", "two", "three"], &TaskReport::Group)
+        .unwrap();
+    answer(&tree, "m", "Waiting.");
+    tree.keep_sessions();
+    tree.end("one", &TurnState::Done);
+    tree.reopen();
+    close_group(&tree, "m", &other).unwrap();
+    assert_eq!(tree.deliver("m"), Some((2, vec![other])));
+    assert_eq!(tree.store.results_to_read("m").unwrap(), given);
+    let resumed = RecoveryAction::for_task(&tree.summary(&given[1])).unwrap();
+    recover(&tree, "m", &given[1], &resumed).unwrap();
+    assert_eq!(
+        tree.store.results_to_read("m").unwrap(),
+        [given[0].clone(), given[2].clone()]
+    );
+    tree.store.result_read("m", &given[2], 2, true).unwrap();
+    answer(&tree, "m", "Waiting for the resumed one.");
+    assert!(tree.deliver("m").is_none());
+    tree.end("two", &TurnState::Done);
+    assert_eq!(tree.deliver("m"), Some((3, given[..2].to_vec())));
+    answer(&tree, "m", "All.");
+    assert_eq!(tree.state(&task), "done");
+    tree.close();
+}
+
+#[test]
 fn an_interrupted_result_turn_is_not_sent_again_as_the_brief() {
     let mut tree = Tree::new("nested-result-interrupted");
     tree.limited = true;
@@ -744,13 +837,22 @@ impl Order {
         } else if state != "working" {
             self.check_ending(&state);
             self.ended = Some((state, turn));
-        } else if !self.tree.works("m") && self.given.iter().any(|given| self.tree.state(given) == "interrupted") {
-            let on_hold = self.given.iter().any(|given| {
-                self.due(given) && self.tree.delivery(given) == "held" && self.tree.arrival(given) == "on-hold"
-            });
-            assert_eq!(self.tree.summary(&self.task).waiting, on_hold);
-            assert_eq!(self.tree.store.answers_on_hold().unwrap().contains("m"), on_hold);
+        } else if !self.tree.works("m") {
+            let unread = self.unread_interruptions();
+            assert_eq!(self.tree.summary(&self.task).waiting, !unread.is_empty());
+            assert_eq!(
+                self.tree.store.answers_on_hold().unwrap().contains("m"),
+                !unread.is_empty()
+            );
+            assert_eq!(self.tree.store.results_to_read("m").unwrap(), unread);
         }
+    }
+
+    fn unread_interruptions(&self) -> Vec<String> {
+        let unread = |given: &&String| {
+            self.tree.state(given) == "interrupted" && self.tree.delivery(given) == "held" && self.due(given)
+        };
+        self.given.iter().filter(unread).cloned().collect()
     }
 
     fn check_ending(&self, state: &str) {
@@ -833,7 +935,13 @@ impl Order {
                 continue;
             }
             match (0..2).find(|n| self.may(Step::Closes(*n))) {
-                Some(n) => self.take(Step::Closes(n)),
+                Some(n) => {
+                    assert!(
+                        self.ended.is_some() || !self.unread_interruptions().is_empty(),
+                        "the answer waits for the person with nothing left to read"
+                    );
+                    self.take(Step::Closes(n));
+                }
                 None => break,
             }
         }

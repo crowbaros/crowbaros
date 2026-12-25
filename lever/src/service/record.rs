@@ -1142,8 +1142,8 @@ impl<'a> Recorded<'a> {
         self.store.has_given_work(thread)
     }
 
-    pub(super) fn answer_on_hold(&self, thread: &str) -> Result<bool, String> {
-        self.store.answer_on_hold(thread)
+    pub(super) fn results_to_read(&self, thread: &str) -> Result<Vec<String>, String> {
+        self.store.results_to_read(thread)
     }
 
     pub(super) fn answers_on_hold(&self) -> HashSet<String> {
@@ -2300,7 +2300,10 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn result_read(&mut self, parent: &str, task: &str, turn: u64, arrives: bool) -> Result<(), String> {
-        if let Some(group) = self.store.result_read(parent, task, turn, arrives)? {
+        if let Some((group, report)) = self.store.result_read(parent, task, turn, arrives)? {
+            if let Some(report) = report {
+                self.journal.keep_return(report, false);
+            }
             self.journal.group_changed(parent, &group);
         }
         Ok(())

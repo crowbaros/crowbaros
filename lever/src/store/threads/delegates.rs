@@ -895,8 +895,7 @@ impl Store {
                 .map_err(|e| format!("could not hold the interrupted assignment: {e}"))?;
             return Ok(None);
         }
-        let settled = self
-            .conn
+        self.conn
             .execute(
                 "UPDATE task_groups SET delivery='ready'
                  WHERE id=?1 AND delivery='collecting'
@@ -906,7 +905,7 @@ impl Store {
             .map_err(|e| format!("could not mark the results ready: {e}"))?;
         self.conn
             .execute(
-                "UPDATE task_groups SET on_hold=0 WHERE id=?1 AND report='each' AND (delivery='collecting'
+                "UPDATE task_groups SET on_hold=0 WHERE id=?1 AND (delivery='collecting'
                     OR delivery='held' AND EXISTS (SELECT 1 FROM tasks t
                         JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
                         JOIN turns f ON f.thread_id=c.thread_id AND f.turn_number=COALESCE(c.continues,c.turn_number)
@@ -914,26 +913,32 @@ impl Store {
                 [&task.group, &task.id],
             )
             .map_err(|e| format!("could not queue the result: {e}"))?;
+        self.report_of(parent, &task.group)
+    }
+
+    pub(super) fn report_of(&self, parent: &str, group: &str) -> Result<Option<TaskReturn>, String> {
         self.conn
             .query_row(
-                "SELECT COALESCE(p.session_instance,p.harness_instance),(SELECT cwd FROM tasks WHERE id=?3),g.recovery_version>0
-                 FROM task_groups g JOIN threads p ON p.id=?2
-                 WHERE g.id=?1 AND (?4 OR g.report='each' AND NOT g.on_hold AND g.delivery IN ('collecting','held'))",
-                params![task.group, parent, task.id, settled != 0],
+                &format!(
+                    "SELECT COALESCE(p.session_instance,p.harness_instance),t.cwd,g.recovery_version>0,g.parent_turn
+                     FROM task_groups g JOIN threads p ON p.id=g.parent_thread JOIN tasks t ON t.group_id=g.id
+                     WHERE g.id=?1 AND p.id=?2 AND t.state<>'refused' AND {TO_REPORT} LIMIT 1"
+                ),
+                params![group, parent],
                 |row| {
                     Ok(TaskReturn {
                         tasks: Vec::new(),
                         recovered: row.get(2)?,
                         parent: parent.into(),
-                        turn: task.turn,
-                        group: task.group.clone(),
+                        turn: row.get::<_, i64>(3)? as u64,
+                        group: group.into(),
                         instance: row.get(0)?,
                         cwd: row.get(1)?,
                     })
                 },
             )
             .optional()
-            .map_err(|e| format!("could not mark the results ready: {e}"))
+            .map_err(|e| format!("could not check whether the group reports: {e}"))
     }
 
     pub(crate) fn group_results(&self, target: &TaskReturn) -> Result<Vec<TaskResult>, String> {

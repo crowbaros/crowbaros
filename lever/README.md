@@ -3456,7 +3456,8 @@ cannot tell Lever that a repeat went unsent.
 
 In a group that reports together, the report stays on hold while any
 interruption remains unresolved. In one that reports each result, only the
-interrupted task's own report waits.
+interrupted task's own report waits. The same holds in a group that a child gave
+for its task once [it has read](#passing-work-on) every interrupted result in it.
 After the last continuation, the group is `resumed` and follows the usual
 [return order](#what-a-report-holds). A released report is `returning` until claimed.
 For a `claimed` or `return-interrupted` report, or a result the parent
@@ -3972,10 +3973,13 @@ to idle children are refused.
   doesn't answer the task, so the report still comes.
 - **Interrupted work below.** It waits for the person, and so does the child's answer
   until the turn that answers the task has read each interrupted result with
-  `task_result`. After that the answer goes to the parent once nothing else is due.
-  What the person brings back later reaches the child and doesn't change its task.
-  The notice, the report and the `note` in `task_result` say when the answer waits. A child
-  whose turn has ended then shows **Waiting for you** in the thread list too.
+  `task_result`. In a group that reports together, reading them also releases the
+  other results. They come in one report when the last one ends. After a restart the
+  finished results wait as well and have to be read too. Once nothing else is due, the
+  answer goes to the parent. What the person brings back later reaches the child and
+  doesn't change its task. The notice, the report and the `note` in `task_result` say
+  when the answer waits and name the tasks to read. A child whose turn has ended then
+  shows **Waiting for you** in the thread list too.
 - **Questions.** A request waits in the thread that asked. Each row above it says
   **Waiting for you**. The [card](#the-agents-task-tools) for giving work shows in
   the thread that gives it, at every level where the setting asks for one.
@@ -4371,7 +4375,9 @@ moved to another folder, gets no notice there and holds back no other.
 working parent gets the notice, and the reports of other tasks in a group
 that reports each result go on and say that the person decides. Those tasks
 keep **Return pending** until their results arrive. A result on hold is not
-pending, even when the next one to end will bring it along.
+pending, even when the next one to end will bring it along. When a child gave
+the group for its own task and has read what was interrupted, a report of the
+whole group goes on too.
 
 A restart holds what has not arrived. Lever starts no turn for it, and the
 next turn the person starts gets the notice. [Stop](#stop) and

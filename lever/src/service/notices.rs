@@ -132,9 +132,9 @@ impl Service {
         let on_hold = if interrupted {
             self.own_answer_on_hold(parent, turn)?
         } else {
-            ""
+            String::new()
         };
-        let (said, note) = self.words_of_notice(&tasks, &running, on_hold);
+        let (said, note) = self.words_of_notice(&tasks, &running, &on_hold);
         Ok(Some(PendingNotice {
             steer: self.next_notice_number(),
             thread: parent.to_owned(),

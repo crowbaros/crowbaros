@@ -334,7 +334,7 @@ pub(crate) struct RecoveryTurn {
     pub session_empty: bool,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TaskReturn {
     pub tasks: Vec<String>,
     pub recovered: bool,

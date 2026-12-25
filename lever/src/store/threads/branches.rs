@@ -12,6 +12,12 @@ const ON_HOLD: &str = "EXISTS (SELECT 1 FROM task_groups o CROSS JOIN tasks m ON
     CROSS JOIN task_arrivals a ON a.task=m.id
     WHERE o.within_task=t.id AND o.delivery='held' AND a.arrival='on-hold' AND m.read_turn IS NULL AND m.state<>'refused')";
 
+const TO_READ: &str = "SELECT m.id FROM tasks t CROSS JOIN task_groups o ON o.within_task=t.id
+    CROSS JOIN tasks m ON m.group_id=o.id CROSS JOIN task_arrivals a ON a.task=m.id
+    WHERE t.child_thread=?1 AND t.ended_at IS NULL AND o.delivery='held' AND a.arrival='on-hold' AND m.read_turn IS NULL
+      AND m.ended_at IS NOT NULL AND (m.state='interrupted' OR o.on_hold AND m.state<>'refused')
+    ORDER BY o.seq,m.position";
+
 fn results_can_return() -> String {
     format!(
         "EXISTS (SELECT 1 FROM task_groups o WHERE o.within_task=t.id AND (o.delivery IN ('collecting','ready')
@@ -436,13 +442,10 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn answer_on_hold(&self, thread: &str) -> Result<bool, String> {
+    pub(crate) fn results_to_read(&self, thread: &str) -> Result<Vec<String>, String> {
         self.conn
-            .prepare_cached(&format!(
-                "SELECT EXISTS (SELECT 1 FROM tasks t WHERE t.child_thread=?1 AND t.ended_at IS NULL
-                    AND {ON_HOLD})"
-            ))
-            .and_then(|mut q| q.query_row([thread], |row| row.get(0)))
+            .prepare_cached(TO_READ)
+            .and_then(|mut q| q.query_map([thread], |row| row.get(0))?.collect())
             .map_err(failed)
     }
 
