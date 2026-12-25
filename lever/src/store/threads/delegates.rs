@@ -17,13 +17,14 @@ use std::collections::HashSet;
 
 const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
     SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
-      AND live.stop_scope IS NULL AND live.child_thread NOT IN (SELECT child_thread FROM promotions))";
+      AND live.stop_scope IS NULL AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=live.child_thread))";
 
 const REPORTED: &str = "EXISTS (SELECT 1 FROM tasks told WHERE told.group_id=g.id AND told.return_turn=?3)";
 
 const RESULT_COLUMNS: &str = "c.done_when,c.stop_when,t.person_chose,
     t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
-    CASE WHEN t.state IN ('failed','stopped') AND t.child_thread IS NOT NULL THEN NOT EXISTS (
+    CASE WHEN t.ended_at IS NOT NULL AND t.id IN (SELECT task FROM waiting_tasks) THEN 0
+         WHEN t.state IN ('failed','stopped') AND t.child_thread IS NOT NULL THEN NOT EXISTS (
         SELECT 1 FROM undispatched_attempts u WHERE u.thread_id=t.child_thread AND u.turn_number=t.child_turn
           AND u.assignment_start IN ('initial','resume')) END AS prompt_sent,
     CASE WHEN t.state='failed' AND c.state='failed' THEN (
@@ -68,11 +69,20 @@ fn receipt(request: &DelegateGroup, group: String, tasks: &[TaskSummary]) -> Del
                     why: task.why.clone(),
                     overlaps: task.overlaps.clone(),
                 },
+                None if task.waits_to_start() => DelegateOutcome::Waits {
+                    after: task.after.iter().map(|before| before.task.clone()).collect(),
+                    access: task.access,
+                    mode: task.mode.clone(),
+                    why: task.why.clone(),
+                },
                 None => DelegateOutcome::Refused {
-                    refusal: task
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| "The child that took this work was deleted.".into()),
+                    refusal: task.error.clone().unwrap_or_else(|| {
+                        if task.after.is_empty() {
+                            "The child that took this work was deleted.".into()
+                        } else {
+                            "This task was stopped before it started.".into()
+                        }
+                    }),
                 },
             },
         })
@@ -212,7 +222,7 @@ impl Store {
         let failed = |e| format!("could not read the tasks: {e}");
         let mut tasks = self
             .conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON g.id=t.group_id
             WHERE g.parent_thread=?1 AND g.id=?2 ORDER BY t.position"
             ))
@@ -382,8 +392,8 @@ impl Store {
         let failed = |e| format!("could not check the parent's tasks: {e}");
         self.conn
             .prepare(
-                "SELECT DISTINCT t.child_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id
-             WHERE g.parent_thread=?1 AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
+                "SELECT DISTINCT COALESCE(t.child_thread,t.id) FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             WHERE g.parent_thread=?1 AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
                 AND (t.ended_at IS NULL
                  OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
                  OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
@@ -692,108 +702,23 @@ impl Store {
                     .execute("INSERT INTO task_discussions (group_id) VALUES (?1)", [&group])
                     .map_err(|e| format!("could not start the task discussion: {e}"))?;
             }
+            let mut given = Vec::new();
             for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
                 let id = format!("task-{}", sys::random_hex(12));
-                let mode = match plan {
-                    DelegatePlan::Parent { mode, .. } => mode.clone(),
-                    DelegatePlan::Limited { .. } => LIMITED_ACCESS.id(),
-                    DelegatePlan::Refused { .. } => String::new(),
-                };
-                let taken = "This child can no longer take the assignment.";
-                let (child, name) = match plan {
-                    DelegatePlan::Limited {
-                        child,
-                        name,
-                        access,
-                        continuation_key,
-                        session_id,
-                        ..
-                    } => {
-                        if session_id.is_some() {
-                            let key = continuation_key.as_deref().ok_or(taken)?;
-                            if choice.continue_child.as_ref() != Some(child)
-                                || self.saved_limit(child)? != *access
-                                || self.limited_session_id(request, choice, folder, key)? != *session_id
-                            {
-                                return Err(taken.into());
-                            }
-                        }
-                        (Some(child), session_id.is_none().then_some(name))
-                    }
-                    DelegatePlan::Parent {
-                        child,
-                        name,
-                        session_id,
-                        ..
-                    } => {
-                        if session_id.is_some() {
-                            if choice.continue_child.as_ref() != Some(child)
-                                || self.ordinary_session_id(&request.thread, choice, folder)? != *session_id
-                            {
-                                return Err(taken.into());
-                            }
-                            self.set_thread_mode(child, &mode, now)?;
-                        }
-                        (Some(child), session_id.is_none().then_some(name))
-                    }
-                    DelegatePlan::Refused { .. } => (None, None),
-                };
-                if let Some((child, name)) = child.zip(name) {
-                    if choice.continue_child.is_some() {
-                        return Err("The selected child cannot be replaced by a new one.".into());
-                    }
-                    let title = choice.purpose.clone().unwrap_or_else(|| format!("Task with {name}"));
-                    let thread = NewThread {
-                        project: None,
-                        title: &title,
-                        cwd,
-                        harness_instance: Some(&choice.instance),
-                        harness_name: Some(name),
-                        mode: &mode,
-                    };
-                    self.create_thread(child, &thread, now)?;
-                    match plan {
-                        DelegatePlan::Limited {
-                            continuation_key: Some(key),
-                            ..
-                        } => self.set_thread_session_continuation_key(child, Some(key))?,
-                        DelegatePlan::Parent { .. } => {
-                            self.conn
-                                .execute(
-                                    "UPDATE threads SET (project_id,project_state)=
-                                     (SELECT project_id,project_state FROM threads WHERE id=?1)
-                                     WHERE id=?2",
-                                    params![request.thread, child],
-                                )
-                                .map_err(|e| format!("could not save the child's project: {e}"))?;
-                        }
-                        _ => {}
-                    }
-                    self.set_thread_model(child, &choice.model, now)?;
-                    self.set_thread_effort(child, Some(&choice.effort), now)?;
+                if !choice.after.is_empty()
+                    && !matches!(plan, DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. })
+                {
+                    return Err("A task with an order starts after the tasks it names.".into());
                 }
-                let turn = child
-                    .map(|child| {
-                        self.create_turn(child, &request.prompt(choice), None, Some(TurnOrigin::Assignment), now)
-                    })
-                    .transpose()?
-                    .map(|turn| turn as i64);
+                self.check_continued(request, folder, choice, plan, now)?;
+                let (child, turn) = self
+                    .begin_child(&request.thread, cwd, choice, &request.prompt(choice), plan, now)?
+                    .unzip();
                 let (state, ended, error) = match plan {
                     DelegatePlan::Refused { reason, .. } => ("refused", Some(now), Some(reason)),
+                    DelegatePlan::Waits { .. } => ("starting", None, None),
                     _ => ("working", None, None),
                 };
-                if let (Some(child), DelegatePlan::Parent { session_id: None, .. }) = (child, plan) {
-                    self.inherit_access(child, &request.thread)?;
-                }
-                if let (Some(child), Some(turn)) = (child, turn) {
-                    self.record_assignment(
-                        child,
-                        turn,
-                        "initial",
-                        choice.done_when.as_deref(),
-                        choice.stop_when.as_deref(),
-                    )?;
-                }
                 let task_at = self.turn_answer_bytes(&request.thread, request.turn)?;
                 let task_seq = self.next_activity_seq(&request.thread)?;
                 self.conn
@@ -809,7 +734,7 @@ impl Store {
                             choice.model,
                             choice.effort,
                             cwd,
-                            mode,
+                            plan.mode(),
                             state,
                             now,
                             child,
@@ -825,22 +750,153 @@ impl Store {
                         ],
                     )
                     .map_err(|e| format!("could not save the task: {e}"))?;
-                if let DelegatePlan::Parent { own_mode, .. } = plan {
-                    self.conn
-                        .execute(
-                            "UPDATE tasks SET chosen=nullif(?1,access) WHERE id=?2",
-                            params![own_mode, id],
-                        )
-                        .map_err(|e| format!("could not save the child's own mode: {e}"))?;
-                    self.expect_files(&request.thread, &id, &choice.files)?;
+                self.save_own_mode(&request.thread, &id, choice, plan)?;
+                if let DelegatePlan::Waits { allowed, .. } = plan {
+                    self.save_waiting(&id, choice, *allowed, &given)?;
                 }
+                given.push((state != "refused").then_some(id));
             }
+            self.stop_waiting()?;
             let tasks = self.group_tasks(&request.thread, &group)?;
             if tasks.len() != plans.len() {
                 return Err("The group is incomplete.".into());
             }
             Ok((receipt(request, group, &tasks), tasks))
         })
+    }
+
+    fn check_continued(
+        &self,
+        request: &DelegateGroup,
+        folder: &CheckedFolder,
+        choice: &Assignment,
+        plan: &DelegatePlan,
+        now: i64,
+    ) -> Result<(), String> {
+        let taken = "This child can no longer take the assignment.";
+        match plan {
+            DelegatePlan::Limited {
+                child,
+                access,
+                continuation_key,
+                session_id: Some(session),
+                ..
+            } => {
+                let key = continuation_key.as_deref().ok_or(taken)?;
+                if choice.continue_child.as_ref() != Some(child)
+                    || self.saved_limit(child)? != *access
+                    || self.limited_session_id(request, choice, folder, key)?.as_ref() != Some(session)
+                {
+                    return Err(taken.into());
+                }
+            }
+            DelegatePlan::Parent {
+                child,
+                mode,
+                session_id: Some(session),
+                ..
+            } => {
+                if choice.continue_child.as_ref() != Some(child)
+                    || self.ordinary_session_id(&request.thread, choice, folder)?.as_ref() != Some(session)
+                {
+                    return Err(taken.into());
+                }
+                self.set_thread_mode(child, mode, now)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_child(
+        &self,
+        parent: &str,
+        cwd: &str,
+        choice: &Assignment,
+        message: &str,
+        plan: &DelegatePlan,
+        now: i64,
+    ) -> Result<Option<(String, i64)>, String> {
+        let (child, name, session_id) = match plan {
+            DelegatePlan::Limited {
+                child,
+                name,
+                session_id,
+                ..
+            }
+            | DelegatePlan::Parent {
+                child,
+                name,
+                session_id,
+                ..
+            } => (child, name, session_id),
+            DelegatePlan::Waits { .. } | DelegatePlan::Refused { .. } => return Ok(None),
+        };
+        if session_id.is_none() {
+            if choice.continue_child.is_some() {
+                return Err("The selected child cannot be replaced by a new one.".into());
+            }
+            let title = choice.purpose.clone().unwrap_or_else(|| format!("Task with {name}"));
+            let thread = NewThread {
+                project: None,
+                title: &title,
+                cwd,
+                harness_instance: Some(&choice.instance),
+                harness_name: Some(name),
+                mode: &plan.mode(),
+            };
+            self.create_thread(child, &thread, now)?;
+            match plan {
+                DelegatePlan::Limited {
+                    continuation_key: Some(key),
+                    ..
+                } => self.set_thread_session_continuation_key(child, Some(key))?,
+                DelegatePlan::Parent { .. } => {
+                    self.conn
+                        .execute(
+                            "UPDATE threads SET (project_id,project_state)=
+                             (SELECT project_id,project_state FROM threads WHERE id=?1)
+                             WHERE id=?2",
+                            params![parent, child],
+                        )
+                        .map_err(|e| format!("could not save the child's project: {e}"))?;
+                }
+                _ => {}
+            }
+            self.set_thread_model(child, &choice.model, now)?;
+            self.set_thread_effort(child, Some(&choice.effort), now)?;
+        }
+        let turn = self.create_turn(child, message, None, Some(TurnOrigin::Assignment), now)? as i64;
+        if matches!(plan, DelegatePlan::Parent { session_id: None, .. }) {
+            self.inherit_access(child, parent)?;
+        }
+        self.record_assignment(
+            child,
+            turn,
+            "initial",
+            choice.done_when.as_deref(),
+            choice.stop_when.as_deref(),
+        )?;
+        Ok(Some((child.clone(), turn)))
+    }
+
+    pub(super) fn save_own_mode(
+        &self,
+        parent: &str,
+        task: &str,
+        choice: &Assignment,
+        plan: &DelegatePlan,
+    ) -> Result<(), String> {
+        let DelegatePlan::Parent { own_mode, .. } = plan else {
+            return Ok(());
+        };
+        self.conn
+            .execute(
+                "UPDATE tasks SET chosen=nullif(?1,access) WHERE id=?2",
+                params![own_mode, task],
+            )
+            .map_err(|e| format!("could not save the child's own mode: {e}"))?;
+        self.expect_files(parent, task, &choice.files)
     }
 
     pub(super) fn finish_group(&self, parent: &str, task: &TaskSummary) -> Result<Option<TaskReturn>, String> {
@@ -864,15 +920,16 @@ impl Store {
             .map_err(|e| format!("could not mark the results ready: {e}"))?;
         self.conn
             .execute(
-                "UPDATE task_groups SET on_hold=0 WHERE id=?1 AND report='each' AND delivery IN ('collecting','held')",
-                [&task.group],
+                "UPDATE task_groups SET on_hold=0 WHERE id=?1 AND report='each' AND (delivery='collecting'
+                    OR delivery='held' AND EXISTS (SELECT 1 FROM releasing_tasks WHERE task=?2))",
+                [&task.group, &task.id],
             )
             .map_err(|e| format!("could not queue the result: {e}"))?;
         self.conn
             .query_row(
                 "SELECT COALESCE(p.session_instance,p.harness_instance),(SELECT cwd FROM tasks WHERE id=?3),g.recovery_version>0
                  FROM task_groups g JOIN threads p ON p.id=?2
-                 WHERE g.id=?1 AND (?4 OR g.report='each' AND g.delivery IN ('collecting','held'))",
+                 WHERE g.id=?1 AND (?4 OR g.report='each' AND NOT g.on_hold AND g.delivery IN ('collecting','held'))",
                 params![task.group, parent, task.id, settled != 0],
                 |row| {
                     Ok(TaskReturn {
@@ -935,7 +992,7 @@ impl Store {
         let failed = |e| format!("could not read current assignments: {e}");
         let mut statement = self
             .conn
-            .prepare(&format!(
+            .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},{RESULT_COLUMNS},t.cwd AS folder,
                 CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NOT NULL THEN substr(CAST({PARTIAL_ANSWER} AS BLOB),1,?2)

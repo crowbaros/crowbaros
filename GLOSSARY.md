@@ -154,7 +154,7 @@ One stretch of work in a thread. The person's message, the harness or a wait can
 One thread handing part of its work to another through Lever. The thread giving the work is the parent. The thread taking it is the child. A child has its own harness session, record and access. A subagent works within its thread.
 
 **Task**:
-One assignment from a parent to a child. It names the turn that gave the work and the work the child did for it. A later assignment to the same child is another task.
+One assignment from a parent to a child. It names the turn that gave the work and the work the child did for it. A later assignment to the same child is another task. A task can wait for other tasks given in the same request. It has no child until they have succeeded.
 
 **Delegate**:
 A child thread at work on a task from its parent. The brief says what the work is. It has the parent's access and never more. When the parent asks for less, or Lever can't match the two harnesses, it can only read.

@@ -288,8 +288,20 @@ fn the_delegate_prompt_rechecks_the_offer_returned_by_the_child_session() {
 }
 
 fn interrupted_delegate(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, String, Value) {
+    interrupted_delegate_with(dir, book, true)
+}
+
+fn interrupted_delegate_with(
+    dir: &TempDir,
+    book: &TempDir,
+    saved_models: bool,
+) -> (Service, FakeHarnessHandle, Log, String, Value) {
     let (svc, _, _, child) = delegate(dir, book, book);
     drop(svc);
+    if !saved_models {
+        let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+        assert_ne!(db.execute("DELETE FROM harness_catalogs", []).unwrap(), 0);
+    }
     let config = HarnessConfig {
         kind: HarnessKind::Codex,
         ..fake_config()
@@ -333,6 +345,91 @@ fn group_stop_closes_a_pending_recovery_during_the_folder_check() {
     assert_eq!(history["tasks"][0]["child"]["turn"], 1);
     assert_eq!(send_reply(&mut svc, &mut log, &recover)["code"], "refused");
     assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn a_decision_about_interrupted_work_reads_models_lever_has_not_saved_and_ends_with_the_read() {
+    for ends in ["read", "failed", "stop-group", "disconnect"] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let (mut svc, handle, mut log, child, recover) = interrupted_delegate_with(&dir, &book, false);
+        let cwd = book.0.to_str().unwrap();
+        let idle = svc.wait_poll_fds().len();
+        assert!(svc.handle_request(3, true, false, &recover, &mut log).reply.is_none());
+        finish_checks(&mut svc, &mut log, idle);
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        finish_checks(&mut svc, &mut log, idle);
+        assert!(
+            handle
+                .take_calls()
+                .contains(&RecordedCall::ProbeModels { cwd: cwd.into() }),
+            "{ends}"
+        );
+        let result = match ends {
+            "failed" => Err("The harness gave no answer.".into()),
+            _ => Ok(one_model_catalog("org/neon-8")),
+        };
+        let stop = json!({"op":"stop-group","thread":recover["thread"],"group":recover["group"]});
+        match ends {
+            "stop-group" => assert_eq!(send_reply(&mut svc, &mut log, &stop)["reply"], "ok"),
+            "disconnect" => svc.on_peer_gone(3),
+            _ => {}
+        }
+        handle.push_event(HarnessEvent::ModelsProbed {
+            cwd: cwd.into(),
+            result,
+        });
+        let answered = svc.on_harness_readable(&mut log).replies;
+        let answer = answered.into_iter().find(|reply| reply.peer_id == 3);
+        if ends == "read" {
+            finish_checks(&mut svc, &mut log, idle);
+            assert!(handle.take_calls().contains(&RecordedCall::ProbeEfforts {
+                cwd: cwd.into(),
+                model: "org/neon-8".into(),
+            }));
+            handle.push_event(HarnessEvent::EffortsProbed {
+                target: EffortTarget::new(cwd, "org/neon-8"),
+                result: Ok(levels("high")),
+            });
+            svc.on_harness_readable(&mut log);
+            assert_eq!(project_reply(&mut svc, &mut log, 3)["reply"], "ok");
+            drive_harness_start(&mut svc, &mut log, &child);
+            handle.push_event(HarnessEvent::Initialized);
+            svc.on_harness_readable(&mut log);
+            ready(&mut svc, &handle, &mut log, &child, neon());
+            wait_for_project_prompt(&mut svc, &handle, &mut log, &child, 2);
+            assert_eq!(send_reply(&mut svc, &mut log, &recover)["code"], "refused");
+            continue;
+        }
+        if ends == "disconnect" {
+            finish_checks(&mut svc, &mut log, idle);
+            assert!(answer.is_none());
+        } else {
+            let refusal = answer.map_or_else(|| project_reply(&mut svc, &mut log, 3), |reply| reply.message);
+            let reason = match ends {
+                "failed" => "Models for this folder have not been checked",
+                _ => "The assignments were stopped before recovery.",
+            };
+            assert_eq!(refusal["code"], "refused", "{refusal}");
+            assert_eq!(refusal["message"], reason, "{refusal}");
+            assert_eq!(refusal["request"], recover["group"], "{refusal}");
+        }
+        let history = json!({"op":"tasks","thread":recover["thread"]});
+        let task = &send_reply(&mut svc, &mut log, &history)["tasks"][0];
+        assert_eq!(task["child"]["turn"], 1, "{ends}: {task}");
+        if ends != "stop-group" {
+            assert_eq!(task["recovery"]["state"], "unsent", "{ends}: {task}");
+            assert_eq!(task["recovery"]["revision"], recover["revision"], "{ends}: {task}");
+        }
+        assert!(
+            !handle
+                .calls()
+                .iter()
+                .any(|call| matches!(call, RecordedCall::EnsureSession { .. })),
+            "{ends}"
+        );
+    }
 }
 
 fn starting_recovery(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, String, Value) {

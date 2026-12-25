@@ -1,6 +1,7 @@
 mod card;
 mod evidence;
 mod guide;
+mod order;
 mod ordinary;
 mod plan;
 mod recovery;
@@ -26,7 +27,9 @@ use crowbar_protocol::lever::{
 use std::fmt::Write as _;
 
 pub(super) use card::{Card, Proposal};
+pub(super) use order::{NoStart, PlannedStart};
 pub(super) use plan::DelegatePlans;
+pub(super) use recovery::NoRecovery;
 pub(super) use targets::{TargetsQuery, takes_work};
 
 pub(super) struct DelegateCheck<'a> {
@@ -676,7 +679,7 @@ impl Service {
             {
                 None
             }
-            _ => return Err(refused(DelegateStatus::ProjectUnavailable.label())),
+            _ => return Err(refused("Check the project folders in Lever Settings.")),
         };
         Ok(CatalogDirectory {
             cwd: Some(cwd),
@@ -940,18 +943,18 @@ impl Service {
     fn rest_of_group(&self, target: &TaskReturn, results: &[TaskResult]) -> Result<String, String> {
         let record = self.recorded();
         let running = record.tasks_still_running(&target.parent, Some(&target.group))?;
-        let interrupted: Vec<_> = record
-            .group_tasks(&target.parent, &target.group)?
-            .into_iter()
+        let group = record.group_tasks(&target.parent, &target.group)?;
+        let interrupted: Vec<_> = group
+            .iter()
             .filter(|task| task.state == TaskState::Interrupted)
-            .map(|task| task.id)
+            .map(|task| task.id.clone())
             .filter(|id| !results.iter().any(|result| result.task.id == *id))
             .collect();
         let mut rest = String::new();
         if record.results_read(&target.group)? {
             rest.push_str(" This leaves out what you already read with task_result.");
         }
-        if running > 0 {
+        if running.working + running.waiting > 0 {
             let running = super::notices::still_running(running);
             let _ = write!(
                 rest,
@@ -964,6 +967,13 @@ impl Service {
                 " Interrupted work waits for the person’s decision: {}. Tell them.",
                 interrupted.join(", ")
             );
+            if group
+                .iter()
+                .flat_map(|task| task.after.iter().filter(|_| task.waits_to_start()))
+                .any(|before| interrupted.contains(&before.task))
+            {
+                rest.push_str(" Tasks that wait for it stay on hold.");
+            }
         }
         Ok(rest)
     }

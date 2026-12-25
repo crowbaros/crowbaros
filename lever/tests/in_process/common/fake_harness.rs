@@ -459,6 +459,7 @@ impl HarnessFactory for FakeHarnessFactory {
             deferred: false,
             initialized: false,
             probing_models: false,
+            probing_efforts: false,
             listing_sessions: false,
             active_permissions: HashSet::new(),
             active_steers: HashSet::new(),
@@ -482,6 +483,7 @@ pub(crate) struct FakeHarness {
     deferred: bool,
     initialized: bool,
     probing_models: bool,
+    probing_efforts: bool,
     listing_sessions: bool,
     active_permissions: HashSet<u64>,
     active_steers: HashSet<u64>,
@@ -662,11 +664,16 @@ impl Harness for FakeHarness {
             }
             let mut kept = VecDeque::new();
             while let Some(ev) = g.events.pop_front() {
-                let for_the_asker = g.models_go_to_the_asker && matches!(ev, HarnessEvent::ModelsProbed { .. });
-                if self.event_belongs_to_self(&ev) && (!for_the_asker || self.probing_models) {
+                let asked = match ev {
+                    HarnessEvent::ModelsProbed { .. } => self.probing_models,
+                    HarnessEvent::EffortsProbed { .. } => self.probing_efforts,
+                    _ => true,
+                };
+                if self.event_belongs_to_self(&ev) && (asked || !g.models_go_to_the_asker) {
                     match &ev {
                         HarnessEvent::Initialized => self.initialized = true,
                         HarnessEvent::ModelsProbed { .. } => self.probing_models = false,
+                        HarnessEvent::EffortsProbed { .. } => self.probing_efforts = false,
                         HarnessEvent::SessionsListed(_) => self.listing_sessions = false,
                         HarnessEvent::PermissionRequested { handle, .. } => {
                             self.active_permissions.insert(*handle);
@@ -996,6 +1003,7 @@ impl Harness for FakeHarness {
     }
 
     fn probe_efforts(&mut self, cwd: &str, model: &str) {
+        self.probing_efforts = true;
         self.handle
             .inner
             .lock()

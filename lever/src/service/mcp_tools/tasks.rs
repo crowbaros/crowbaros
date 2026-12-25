@@ -28,6 +28,7 @@ pub(super) enum TaskTool {
     Give(Box<Proposal>),
     Result { page: TaskResultPage, cwd: String },
     Stop(TaskChild),
+    StopWaiting(String),
     StopGroup(GroupStop),
 }
 
@@ -195,6 +196,9 @@ impl Service {
                     if result.task.independent {
                         return Err(bad_request("This thread is independent. Only the person can stop it."));
                     }
+                    if result.task.waits_to_start() {
+                        return Ok((caller, TaskTool::StopWaiting(result.task.id)));
+                    }
                     let child = result
                         .task
                         .child
@@ -242,7 +246,7 @@ impl Service {
         };
         let available = match &result.task.child {
             Some(child) => self.recorded().delegate_available(thread, &child.thread),
-            None => result.task.state == TaskState::Refused,
+            None => result.task.state == TaskState::Refused || !result.task.after.is_empty(),
         };
         if !available {
             return task_reply(bad_request("This task’s child is unavailable."));
@@ -318,6 +322,7 @@ impl Service {
                 self.check_assignment(peer, request, members, allowed, cwd, Some(caller))
             }
             TaskTool::Stop(child) => self.cancel_delegate(child, log),
+            TaskTool::StopWaiting(task) => self.stop_waiting_task(&task),
             TaskTool::StopGroup(stop) => self.stop_group(stop, log),
             TaskTool::Result { page, cwd } => self.check_project_folders(
                 peer,

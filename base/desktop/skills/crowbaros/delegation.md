@@ -109,10 +109,19 @@ Everything else is optional. The `delegate` schema has the details.
 | Nothing less than this thread's access will do | `"access":"parent"`. The assignment is refused instead of getting less |
 | An earlier child has the next step | `continue_child` with its ID and a new key. It keeps its conversation and its access |
 | The work needs something said here | `context` with the text you choose |
+| The work needs what another task finds or changes | `after` with the positions of those assignments, counted from 1. Give all of them in one request of up to three, the earlier ones first |
 | The delegates should discuss the work | `messages`. `earlier_turns` also gives them recent conversation |
 | You know which files it will change | `files`, so Lever can warn about an overlap |
 | The work has a clear result or stopping point | `done_when` and `stop_when` |
 | You want one report for the whole group | `"report":"group"` |
+
+Lever starts work with an `after` by itself once the others have succeeded,
+with the access you give now. You can finish your turn. It gives the next task
+up to 16 KiB of each answer. Ask for a file when the result is longer. A task
+counts as successful when its turn ended well, so say in the next brief what to
+do if the result isn’t good enough. If one of the others fails, the work ends
+unsent and you hear why. To wait for a set of tasks yourself, use
+`"report":"group"`.
 
 Use less access only when the work must not be able to change anything.
 `files-only` reads files. `commands` also runs commands that change nothing,
@@ -133,8 +142,8 @@ public purpose labels. Reuse a key only for an identical retry in the same
 turn.
 
 Match the receipt's `tasks` to the assignments in order and keep each task
-ID. An entry has a child and its access, or a refusal. Acceptance records
-the work. A launch can still fail.
+ID. An entry has a child and its access, the tasks it waits for, or a refusal.
+Acceptance records the work. A launch can still fail.
 
 - **One named delegation target on a message.** The person can type `@` in the
   composer (or pass `--delegate` in `crowbar-agent`) to attach one delegation

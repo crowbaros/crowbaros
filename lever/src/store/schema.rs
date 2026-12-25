@@ -82,6 +82,20 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE delegates_to_check (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_children (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE changed_waits (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE start_needs (task TEXT PRIMARY KEY, need TEXT NOT NULL) WITHOUT ROWID;
+         CREATE TEMP TRIGGER wait_over AFTER UPDATE OF state ON main.tasks
+         WHEN OLD.state='starting' AND NEW.state<>'starting'
+         BEGIN
+             INSERT INTO changed_waits VALUES (NEW.id) ON CONFLICT(id) DO NOTHING;
+             DELETE FROM start_needs WHERE task=NEW.id;
+         END;
+         CREATE TEMP TRIGGER prerequisite_changed AFTER UPDATE OF state ON main.tasks
+         WHEN NEW.state<>OLD.state
+         BEGIN
+             INSERT INTO changed_waits SELECT d.task FROM main.task_prerequisites d JOIN main.tasks t ON t.id=d.task
+             WHERE d.prerequisite=NEW.id AND t.state='starting' ON CONFLICT(id) DO NOTHING;
+         END;
          INSERT INTO delegates_to_check SELECT DISTINCT g.parent_thread
              FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id WHERE t.limited_to='parent';
          CREATE TEMP TRIGGER delegate_parent AFTER UPDATE OF mode,cwd,archived,planning_session,harness_instance,session_instance,pre_move_mode
@@ -129,6 +143,24 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END AS prompt_may_have_been_sent
          FROM main.tasks t
          WHERE t.state IN ('interrupted','failed','stopped');
+         CREATE TEMP VIEW resumable_tasks AS
+         SELECT t.id AS task FROM main.tasks t
+           JOIN main.turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+           JOIN main.threads h ON h.id=c.thread_id
+         WHERE t.state='interrupted' AND t.stop_scope IS NULL AND t.limited_to<>'parent'
+           AND c.state='interrupted' AND c.origin='assignment' AND c.mode=t.access
+           AND NOT h.archived AND NOT h.waits_stopped
+           AND NOT EXISTS (SELECT 1 FROM main.promotions p WHERE p.child_thread=t.child_thread)
+           AND NOT EXISTS (SELECT 1 FROM main.turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM main.steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number);
+         CREATE TEMP VIEW decided_tasks AS
+         SELECT t.id AS task FROM main.tasks t
+           JOIN main.turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+         WHERE c.assignment_start IN ('resume','send-again');
+         CREATE TEMP VIEW releasing_tasks AS
+         SELECT t.id AS task FROM main.tasks t
+         WHERE NOT EXISTS (SELECT 1 FROM main.task_prerequisites p WHERE p.task=t.id)
+            OR EXISTS (SELECT 1 FROM decided_tasks d WHERE d.task=t.id);
          CREATE TEMP VIEW task_arrivals AS
          SELECT a.task,a.arrival,a.turn,a.only_read,EXISTS (
              SELECT 1 FROM main.turns r WHERE r.thread_id=a.parent_thread AND r.turn_number=a.turn
@@ -138,6 +170,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              WHEN g.delivery NOT IN ('collecting','ready','held') OR g.report='each' AND t.state='refused' THEN 'never'
              WHEN g.delivery='ready' THEN 'next'
              WHEN t.state='interrupted' OR g.delivery='held' AND g.report<>'each' THEN 'on-hold'
+             WHEN t.ended_at IS NULL AND g.delivery='held' AND g.on_hold AND NOT EXISTS (
+               SELECT 1 FROM main.tasks o JOIN releasing_tasks d ON d.task=o.id
+               WHERE o.group_id=g.id AND o.ended_at IS NULL) THEN 'on-hold'
              WHEN t.ended_at IS NULL OR g.report<>'each' THEN 'later'
              WHEN g.on_hold THEN 'on-hold'
              ELSE 'next' END AS arrival,
@@ -266,7 +301,8 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE tasks SET state='interrupted',ended_at=?1 WHERE ended_at IS NULL",
+        "UPDATE tasks SET state='interrupted',ended_at=?1
+         WHERE ended_at IS NULL AND id NOT IN (SELECT task FROM waiting_tasks)",
         [now],
     )
     .map_err(failed)?;
@@ -681,6 +717,17 @@ CREATE INDEX active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
 CREATE INDEX task_child_history ON tasks(child_thread);
 CREATE INDEX tasks_with_parent_access ON tasks(group_id) WHERE limited_to='parent';
 CREATE UNIQUE INDEX active_child ON tasks(child_thread) WHERE ended_at IS NULL;
+CREATE TABLE waiting_tasks (
+    task TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    assignment TEXT NOT NULL,
+    allowed INTEGER NOT NULL CHECK (allowed IN (0,1))
+);
+CREATE TABLE task_prerequisites (
+    task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    prerequisite TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    PRIMARY KEY (task, prerequisite)
+) WITHOUT ROWID;
+CREATE INDEX task_dependents ON task_prerequisites(prerequisite);
 CREATE TABLE promotions (
     child_thread TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
     parent_thread TEXT NOT NULL,

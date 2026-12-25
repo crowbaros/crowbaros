@@ -451,6 +451,10 @@ impl Service {
         broadcasts(self.start_again(std::time::Instant::now() + elapsed, log))
     }
 
+    pub fn advance_waiting_tasks_after(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {
+        broadcasts(self.advance_waiting_tasks(std::time::Instant::now() + elapsed, log))
+    }
+
     pub fn compact_after_idle(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {
         broadcasts(self.compact_idle_threads(std::time::Instant::now() + elapsed, log))
     }

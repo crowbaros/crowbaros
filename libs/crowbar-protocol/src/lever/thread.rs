@@ -11,8 +11,8 @@ use super::serde_helpers::{
 use super::starts::ProjectStart;
 use super::task_retry::TaskRetry;
 use super::words::{
-    ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, SubagentState, TaskReport,
-    TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
+    ActState, CompactionState, ParentActivity, ProjectIcon, QueuedState, RequestState, StartNeed, SubagentState,
+    TaskReport, TaskState, ThreadState, TurnOrigin, TurnState, on_one_line,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -257,8 +257,10 @@ impl RecoveryState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
     pub access: DelegateAccess,
-    /// The mode the child has now, or the one it was given when it is gone.
-    /// Empty when no child was started.
+    /// The mode the child has now, or the one it was given when it is gone. A
+    /// task that waits for others, or ended before it started, has the mode it
+    /// was approved for: `after` tells that no child had it. Empty for a
+    /// refused task.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mode: String,
     /// Why the child got less access than its parent, or than was chosen for
@@ -327,6 +329,35 @@ pub struct TaskSummary {
     /// thread that worked at the same time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<TaskOverlap>,
+    /// What this task waits for, or waited for if it never started. Empty once
+    /// it has started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<TaskPrerequisite>,
+    /// What the start still needs from the person, once all of `after` have
+    /// succeeded. None while it waits for something that passes by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<StartNeed>,
+}
+
+/// A task that must succeed before another one starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPrerequisite {
+    pub task: String,
+    /// Its place in the group, counted from 0 as in [`TaskSummary::position`].
+    pub position: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    pub state: TaskState,
+}
+
+impl TaskPrerequisite {
+    /// How a sentence names it: its purpose, or its number in the group.
+    pub fn name(&self) -> String {
+        self.purpose.as_ref().map_or_else(
+            || format!("task {}", self.position + 1),
+            |purpose| format!("“{}”", on_one_line(purpose)),
+        )
+    }
 }
 
 /// How Lever knows that two threads work on the same file.
@@ -450,6 +481,40 @@ impl TaskSummary {
     /// once.
     pub fn retry_status(&self) -> Option<String> {
         self.retry.as_ref().map(|retry| retry.status(&self.state))
+    }
+
+    /// Whether this task has yet to start because others must succeed first.
+    pub fn waits_to_start(&self) -> bool {
+        !self.after.is_empty() && self.state == TaskState::Starting
+    }
+
+    /// Whether this task ended because it could not start after the others.
+    pub fn never_started(&self) -> bool {
+        !self.after.is_empty() && self.state == TaskState::Failed
+    }
+
+    /// Which tasks a waiting task still waits for, or what its start needs from
+    /// the person. None once it has started or ended.
+    pub fn wait_status(&self) -> Option<String> {
+        if !self.waits_to_start() {
+            return None;
+        }
+        let (interrupted, unfinished): (Vec<_>, Vec<_>) = self
+            .after
+            .iter()
+            .filter(|task| task.state != TaskState::Done)
+            .partition(|task| task.state == TaskState::Interrupted);
+        let names: Vec<_> = unfinished.iter().chain(&interrupted).map(|task| task.name()).collect();
+        if names.is_empty() {
+            let needs = self.needs.as_ref().and_then(StartNeed::sentence);
+            return Some(needs.map_or_else(|| "Ready to start".into(), |needs| format!("Ready to start. {needs}")));
+        }
+        let held = match interrupted.len() {
+            0 => "",
+            1 => ", which was interrupted",
+            _ => ", which were interrupted",
+        };
+        Some(format!("Waits for {}{held}", names.join(" and ")))
     }
 
     pub fn dispatch_warning(&self) -> Option<&'static str> {
@@ -577,8 +642,9 @@ impl TaskSummary {
             && self != previous
             && (!previous.group_stopped || self.group_stopped)
             && !(self.group_stopped && self.return_pending)
-            && (self.child.is_none() || self.child == previous.child || resumed)
+            && (self.child.is_none() || self.child == previous.child || resumed || previous.waits_to_start())
             && (!previous.independent || self.independent || self.child.is_none())
+            && (previous.waits_to_start() || !self.waits_to_start())
             && if previous.state.is_active() {
                 !(previous.state == TaskState::Working && self.state == TaskState::Starting)
                     && !(self.state.is_active() && TaskRetry::goes_back(previous.retry.as_ref(), self.retry.as_ref()))
@@ -1935,6 +2001,8 @@ mod proofs {
             at: None,
             seq: None,
             overlaps: Vec::new(),
+            after: Vec::new(),
+            needs: None,
         }
     }
 

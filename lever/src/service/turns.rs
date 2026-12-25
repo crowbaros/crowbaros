@@ -28,6 +28,7 @@ use crowbar_protocol::lever::{
 };
 pub(super) use instructions::{Given, SessionStart};
 use retries::AfterFailure;
+pub(super) use retries::{Missing, NextRead};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
 
@@ -445,6 +446,7 @@ pub(super) struct TurnTracker {
     /// How long an assignment waits before its second start, where it is not
     /// Lever's own wait.
     start_again_after: Option<Duration>,
+    task_starts: retries::TaskStarts,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
     harness_children: HashMap<String, HashMap<String, Option<SubagentRun>>>,

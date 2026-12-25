@@ -211,7 +211,11 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   is sent and Lever tries again, the line says `Trying again, attempt 2 of 3`
   with the reason below. It then says `Attempt 2 of 3` while that attempt
   runs and `Finished on attempt 2` if it succeeds. After the last attempt,
-  the failure is followed by `Tried 3 times. No prompt was sent.` Use `--resume ID` on the
+  the failure is followed by `Tried 3 times. No prompt was sent.` A task that
+  [comes after others](../README.md#starting-after-other-tasks) says
+  `waiting to start · Waits for “Check the API”`. When only you can let it go on,
+  it says how, such as `Ready to start. Unlock the keyring to go on.` If it can never start, it says
+  `not started` with the reason below. Use `--resume ID` on the
   child to see the parent link and read the child's answer. Use
   `--stop CHILD` to stop just that thread or `--stop PARENT` to stop the
   parent and all its attached work, even if the parent is idle.
@@ -293,8 +297,8 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 
   A direct request counts as asking under each delegation preference.
   Harness and project limits still apply. The terminal gives one task
-  per command. Up to three attached children can work for the parent at once.
-  The Agent can [give a group](../README.md#the-agents-task-tools)
+  per command, so it has no option for an order. Up to three attached children
+  can work for the parent at once. The Agent can [give a group](../README.md#the-agents-task-tools)
   in one request, let its members exchange messages and hear of [each result or
   of the whole group](../README.md#when-results-return). `tasks` says which
   while the group works. When Lever tells a working Agent that a task ended, the

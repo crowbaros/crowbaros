@@ -1523,25 +1523,47 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(keys(ready), keys(example));
     assert_eq!(keys(&ready["read_only"]), keys(&example["read_only"]));
     record(available, &mut seen_replies, &mut seen_events);
-    std::fs::write(group_fixture.0.join("hold-review"), "").unwrap();
-    let mut group = blocks
+    let give_group = |fixture: &Path, caller: &mut UnixStream, parent: &str, group: &Value| {
+        std::fs::write(fixture.join("hold-review"), "").unwrap();
+        let mut group = group.clone();
+        for assignment in group["assignments"].as_array_mut().unwrap() {
+            assignment["instance"] = json!("fixture");
+            assignment["model"] = json!("fixture");
+        }
+        let call = json!([{"name":"delegate","arguments":group}]);
+        let n = crate::codex::send_calls(fixture, caller, parent, call);
+        let results = crate::codex::tool_results(caller, parent, n);
+        assert_eq!(results["replies"][0]["reply"], "delegated", "{results}");
+        results["replies"][0].clone()
+    };
+    let waits = |b: &Value| {
+        b["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["after"].is_array())
+    };
+    let (ordered, groups): (Vec<_>, Vec<_>) = blocks
         .iter()
-        .find(|b| b["assignments"].is_array() && b["op"].is_null())
-        .unwrap()
-        .clone();
-    for assignment in group["assignments"].as_array_mut().unwrap() {
-        assignment["instance"] = json!("fixture");
-        assignment["model"] = json!("fixture");
+        .filter(|b| b["assignments"].is_array() && b["op"].is_null())
+        .partition(|b| waits(b));
+    let ([ordered], [group, ..]) = (ordered.as_slice(), groups.as_slice()) else {
+        panic!("{ordered:?} {groups:?}")
+    };
+    let group_receipt = &give_group(&group_fixture.0, &mut caller, &parent_id, group);
+    {
+        let fixture = TempDir::new();
+        let (_lever, mut caller, parent) = crate::codex::delegate_parent(&fixture.0);
+        let receipt = give_group(&fixture.0, &mut caller, &parent, ordered);
+        let [first, second, last] = receipt["tasks"].as_array().unwrap().as_slice() else {
+            panic!("{receipt}")
+        };
+        assert!(first["child"].is_string() && second["child"].is_string(), "{receipt}");
+        assert_eq!(last["after"], json!([first["task"], second["task"]]), "{receipt}");
+        let documented = blocks.iter().find(|b| b["after"].is_array()).unwrap();
+        assert_eq!(keys(last), keys(documented));
+        std::fs::remove_file(fixture.0.join("hold-review")).unwrap();
     }
-    let n = crate::codex::send_calls(
-        &group_fixture.0,
-        &mut caller,
-        &parent_id,
-        json!([{"name":"delegate","arguments":group}]),
-    );
-    let results = crate::codex::tool_results(&mut caller, &parent_id, n);
-    let group_receipt = &results["replies"][0];
-    assert_eq!(group_receipt["reply"], "delegated", "{results}");
     record(group_receipt.clone(), &mut seen_replies, &mut seen_events);
     let mut stop = blocks.iter().find(|b| b["op"] == "stop-group").unwrap().clone();
     stop["thread"] = json!(parent_id);
