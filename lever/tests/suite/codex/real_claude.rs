@@ -179,8 +179,12 @@ fn real_claude_gives_work_down_three_levels_with_the_access_of_the_first() {
     let mut person = handshake(&lever.person);
     ready(&mut person, &work);
     let heard = three_levels(&lever, &mut person, &work, "sonnet", "full-access", "Make the calls.");
-    for (level, given) in [(0, true), (1, true), (2, false)] {
-        assert_eq!(heard[level][1] == "mcp__crowbar__delegate", given, "{heard:?}");
+    for (level, given, found) in [
+        (0, true, "mcp__crowbar__delegate"),
+        (1, true, "mcp__crowbar__delegate"),
+        (2, false, "No matching deferred tools found"),
+    ] {
+        assert_eq!(heard[level][1], found, "{heard:?}");
         assert_eq!(heard[level][2]["reply"] == "delegated", given, "{heard:?}");
     }
     assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\nran\nran\n");

@@ -136,6 +136,7 @@ fn real_opencode_gives_work_down_three_levels_with_the_access_of_the_first() {
         assert_eq!(heard[level][1]["reply"] == "delegated", given, "{heard:?}");
         let offered = heard[level][2].as_array().unwrap();
         assert_eq!(offered.contains(&json!("crowbar_delegate")), given, "{offered:?}");
+        assert!(!offered.contains(&json!("crowbar_launch_thread")), "{offered:?}");
     }
     assert_eq!(fs::read_to_string(work.join("made")).unwrap(), "ran\nran\nran\n");
 }

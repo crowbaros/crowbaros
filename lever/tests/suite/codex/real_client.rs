@@ -390,9 +390,6 @@ fn real_codex_in_side_asks_before_it_tells_its_parent_when_the_parent_would_ask(
     a_side_does_what_the_person_asks(CODE_MODE, "workspace-write");
 }
 
-/// Gives `brief` to the instance named `real` under a parent on the same
-/// instance in `mode`. Every delegate gives it on as far as Lever lets it.
-/// Answers with what each of the three heard, from the top down.
 pub(super) fn three_levels(
     lever: &RunningLever,
     person: &mut UnixStream,
@@ -572,12 +569,16 @@ fn real_codex_gives_work_down_three_levels_with_the_access_of_the_first() {
         let dir = TempDir::new();
         let outside = Outside::new(model);
         let write = format!("echo ran >> {}/made", outside.0.display());
-        let calls = json!([
+        let mut calls = json!([
             {"name":"exec_command","native":true,"delegate":true,"arguments":{"cmd":write,"shell":"/bin/bash"}},
             {"name":"delegate","delegate":true,"arguments":{"key":"on","assignments":[
                 {"instance":"real","model":model,"effort":"high","brief":"Give the rest on.","access":"parent"}]}},
             {"name":"delegate_targets","delegate":true,"arguments":{}}
         ]);
+        if model == CODE_MODE {
+            let offered = json!({"name":"offered","delegate":true,"arguments":{}});
+            calls.as_array_mut().unwrap().push(offered);
+        }
         let (_model, instance) = real_codex(&dir.0, model, &calls);
         let lever = start_with_instances(&dir.0, vec![instance]);
         let mut person = handshake(&lever.person);
@@ -586,6 +587,12 @@ fn real_codex_gives_work_down_three_levels_with_the_access_of_the_first() {
         for (level, given) in [(0, true), (1, true), (2, false)] {
             assert_eq!(heard[level][1]["reply"] == "delegated", given, "{heard:?}");
             assert_eq!(heard[level][2]["capacity"].is_object(), given, "{heard:?}");
+            if model == CODE_MODE {
+                let offered = heard[level][3].as_array().unwrap();
+                assert!(offered.contains(&json!("mcp__crowbar__task_message")), "{offered:?}");
+                assert_eq!(offered.contains(&json!("mcp__crowbar__delegate")), given, "{offered:?}");
+                assert!(!offered.contains(&json!("mcp__crowbar__launch_thread")), "{offered:?}");
+            }
         }
         assert_eq!(fs::read_to_string(outside.0.join("made")).unwrap(), "ran\nran\nran\n");
     }
