@@ -98,8 +98,9 @@ the system changes, so there is no ask and no snapshot, which would not hold
 the person's home anyway. A part that fails is named and the rest is still
 updated. Behind the same yes it then removes what updates leave behind: old
 kernels, packages nothing uses and downloaded package files. The running
-kernel and the newest one before it that can boot always stay. When a restart is needed, the result offers one, once. The Agent runs
-the same update behind the same ask.
+kernel and the newest one before it that can boot always stay. When a restart
+is needed, the result offers one, once. The Agent runs the same update behind
+the same ask.
 
 ## Applications and the Command Launcher
 
