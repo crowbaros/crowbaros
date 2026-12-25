@@ -1,22 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Context, check_home, missing_recipe_error, record_version, refuse_systems_root, removal_now};
+use super::{
+    Context, check_home, missing_recipe_error, packages, record_version, refuse_systems_root, removal_now,
+    unmet_packages,
+};
 use crate::digest::Algorithm;
 use crate::output::Output;
 use crate::store::Record;
-use crate::{checksum, journal, origin};
+use crate::{checksum, fetch, journal, leftovers, origin};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::vendor_apps::catalog::{self, CatalogApp};
-use crowbar_actions::vendor_apps::recipe::{App, Entry, Found, Recipe, RecipeFile};
+use crowbar_actions::vendor_apps::catalog::{self, CatalogApp, INSTALL_RECORD};
+use crowbar_actions::vendor_apps::recipe::{App, Entry, Found, Recipe, RecipeFile, Removal, check_keeps, check_name};
 use crowbar_actions::vendor_apps::{
-    CheckedRelease, VendorAppDetails, VendorAppList, VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary,
+    CheckedRelease, VendorAppDetails, VendorAppDiscardResult, VendorAppKeeps, VendorAppList, VendorAppRelease,
+    VendorAppSaveArgs, VendorAppSaveResult, VendorAppSummary, VendorAppsShowArgs,
 };
 
 /// Lists every known vendor-app recipe (shipped and person's own, plus any
 /// installed app whose recipe is missing) with installed status and version.
-pub(crate) fn list_apps(cx: &Context, out: &mut Output<'_>) -> Result<VendorAppList, ActionError> {
+pub(crate) fn list_apps(cx: &Context, out: &Output<'_>) -> Result<VendorAppList, ActionError> {
     refuse_systems_root()?;
-    let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+    let _lock = journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?;
     let installed = cx.home.installed().map_err(ActionError::io)?;
     let (known, warnings) = catalog::read(&cx.places, &cx.home.machine());
     let by_name: BTreeMap<String, CatalogApp> = known.into_iter().map(|app| (app.found.name.clone(), app)).collect();
@@ -93,11 +97,17 @@ fn launcher_entry(name: &str, recipe: Option<&Recipe>, record: Option<&Record>) 
 
 /// Shows one vendor app's recipe, installed status, version, and root acts.
 /// An installed app whose recipe is refused is shown from its record, with
-/// the reason, so that it can still be removed.
-pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result<VendorAppDetails, ActionError> {
+/// the reason, so that it can still be removed. With `release`, its latest
+/// release is looked up too, which is the only part that reads the network.
+pub(crate) fn show_app(
+    cx: &Context,
+    args: &VendorAppsShowArgs,
+    out: &Output<'_>,
+) -> Result<VendorAppDetails, ActionError> {
     refuse_systems_root()?;
-    crowbar_actions::vendor_apps::recipe::check_name(name).map_err(ActionError::invalid_input)?;
-    let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+    let name = args.name.as_str();
+    check_name(name).map_err(ActionError::invalid_input)?;
+    let lock = journal::lock_if_free(&cx.home, out).map_err(ActionError::io)?;
     let record = cx.home.record(name).map_err(ActionError::io)?;
     let (found, recipe_error) = match cx.places.find(name) {
         Err(why) if record.is_some() => (None, Some(why)),
@@ -108,12 +118,17 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
     }
     let (version, version_error) = record_version(cx, name, record.as_ref());
     let installed_path = record.as_ref().map(|_| cx.home.app(name).display().to_string());
+    drop(lock);
+    let removes_packages: Vec<String> = match &record {
+        Some(_) => packages::going_with(cx, name).map_or_default(|going| going.into_iter().collect()),
+        None => Vec::new(),
+    };
     match (found, record) {
         (Some(f), record) => {
             let Entry { description, app, .. } = f.entry.clone();
             let recipe = f.entry.download();
             let recorded = record.as_ref().and_then(|r| r.removal.as_ref());
-            let removal = removal_now(recorded, recipe.remove.as_ref());
+            let removal = removal_now(recorded, Some(recipe));
             let (root_packages, root_install, root_remove) = match &recipe.root {
                 Some(r) => (r.packages.clone(), r.install.clone(), r.remove.clone()),
                 None => Default::default(),
@@ -121,6 +136,11 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
             let root_remove = record.as_ref().map_or(root_remove, |r| r.root_remove.clone());
             let links = recipe.links_for(cx.arch);
             let creates = recipe.install.as_ref().map_or_default(|s| s.creates.clone());
+            let (latest, latest_error) = match args.release.then(|| latest_release(cx, recipe)) {
+                Some(Ok(latest)) => (Some(latest), None),
+                Some(Err(why)) => (None, Some(why)),
+                None => (None, None),
+            };
             Ok(VendorAppDetails {
                 name: name.to_string(),
                 title: app.name,
@@ -138,9 +158,13 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
                 recipe_path: Some(f.path.display().to_string()),
                 recipe_error: None,
                 entry: launcher_entry(name, Some(recipe), record.as_ref()),
-                keeps: removal.as_ref().map_or_default(|r| r.keeps.clone()),
+                missing_packages: unmet_packages(recipe, out),
+                removes_packages,
+                keeps: kept_by(cx, removal.as_ref(), record.is_some()),
                 work: removal.as_ref().map_or_default(|r| r.work.clone()),
-                holds: removal.and_then(|r| r.holds.clone()),
+                holds: removal.and_then(|r| r.holds),
+                latest,
+                latest_error,
                 origin: Some(recipe.origin_summary()),
                 toml: Some(f.toml),
                 installed: record.is_some(),
@@ -175,9 +199,13 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
                 toml: None,
                 origin: Some(rec.origin.clone()),
                 entry: launcher_entry(name, None, Some(&rec)),
-                keeps: rec.removal.as_ref().map_or_default(|r| r.keeps.clone()),
+                missing_packages: Vec::new(),
+                removes_packages,
+                keeps: kept_by(cx, rec.removal.as_ref(), true),
                 work: rec.removal.as_ref().map_or_default(|r| r.work.clone()),
                 holds: rec.removal.as_ref().and_then(|r| r.holds.clone()),
+                latest: None,
+                latest_error: args.release.then(|| "It has no recipe that can be used.".to_string()),
                 installed: true,
                 version,
                 version_error,
@@ -193,10 +221,66 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
     }
 }
 
+fn kept_by(cx: &Context, removal: Option<&Removal>, is_installed: bool) -> Vec<VendorAppKeeps> {
+    let size_of = |path: &String| {
+        let is_measured = is_installed && check_keeps(path).is_ok();
+        is_measured.then(|| leftovers::size(&cx.home.root().join(path)))?
+    };
+    let keeps = removal.map_or(&[][..], |removal| &removal.keeps[..]);
+    keeps
+        .iter()
+        .map(|path| VendorAppKeeps {
+            path: path.clone(),
+            bytes: size_of(path),
+        })
+        .collect()
+}
+
+fn latest_release(cx: &Context, recipe: &Recipe) -> Result<VendorAppRelease, String> {
+    recipe.check_supported()?;
+    let machine = recipe.machine(cx.arch, cx.musl)?;
+    let release = origin::release(recipe, &machine)?;
+    let asset = release.asset(&recipe.asset_of(&machine, &release.tag)?)?;
+    let expected = checksum::expected(&recipe.checksum, &release, asset, &machine)?;
+    Ok(VendorAppRelease {
+        bytes: asset.size.or_else(|| fetch::length(&asset.url, &release.redirects)),
+        checksum_source: expected.source,
+        release: release.tag.clone(),
+    })
+}
+
+pub(crate) fn discard_recipe(
+    cx: &Context,
+    name: &str,
+    out: &Output<'_>,
+) -> Result<VendorAppDiscardResult, ActionError> {
+    refuse_systems_root()?;
+    check_name(name).map_err(ActionError::invalid_input)?;
+    let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
+    let Some(file) = cx.places.file(name) else {
+        return Err(ActionError::invalid_input(format!("There is no recipe for {name}.")));
+    };
+    if !file.mine {
+        return Err(ActionError::invalid_input(format!(
+            "The {name} recipe comes with CrowbarOS, so it stays."
+        )));
+    }
+    if cx.home.app(name).join(INSTALL_RECORD).exists() {
+        return Err(ActionError::conflict(format!(
+            "{name} is installed. Remove it before its recipe."
+        )));
+    }
+    cx.home.remove_recipe(name).map_err(ActionError::io)?;
+    Ok(VendorAppDiscardResult {
+        name: name.to_string(),
+        path: file.path.display().to_string(),
+    })
+}
+
 /// Validates and saves a person's recipe to `~/.config/crowbaros/recipes/<name>.toml`.
 pub(crate) fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
     refuse_systems_root()?;
-    crowbar_actions::vendor_apps::recipe::check_name(&args.name).map_err(ActionError::invalid_input)?;
+    check_name(&args.name).map_err(ActionError::invalid_input)?;
     let (entry, rendered_toml) = match (&args.recipe, &args.toml) {
         (Some(input), None) => {
             let entry = input.clone().named(&args.name).map_err(ActionError::invalid_input)?;

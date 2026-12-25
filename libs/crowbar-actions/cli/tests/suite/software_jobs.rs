@@ -1,0 +1,667 @@
+//! One app installed, updated and removed as the `crowbar` command does it for
+//! a program that follows it, against a stand-in vendor, a stand-in XBPS, and
+//! a stand-in root helper. Nothing of the machine is read or changed.
+
+use super::software_updates::{Machine, says};
+use crowbar_actions::job::{AppOutcome, AppResult, Job, JobKind, JobRequest, JobState, Jobs, StepName, StepState};
+use crowbar_ipc::root_helper::{AskRefusal, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+const SOON: Duration = Duration::from_secs(20);
+const NEEDS_TWO: &str = "\n[root]\npackages = [\"nss\", \"nspr\"]\n";
+
+fn home(machine: &Machine, path: &str) -> PathBuf {
+    machine.dir.0.join("home").join(path)
+}
+
+fn app_file(machine: &Machine, name: &str) -> PathBuf {
+    home(machine, ".local/share/crowbaros/apps").join(name)
+}
+
+fn added(machine: &Machine) -> Value {
+    fs::read(app_file(machine, ".packages.json")).map_or(Value::Null, |text| serde_json::from_slice(&text).unwrap())
+}
+
+fn downloads_left(machine: &Machine) -> usize {
+    let left = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with(".download-");
+    fs::read_dir(app_file(machine, "")).map_or(0, |files| {
+        files.filter(|file| left(&file.as_ref().unwrap().file_name())).count()
+    })
+}
+
+fn jobs(machine: &Machine) -> Jobs {
+    Jobs::at(home(machine, ".local/state/crowbaros/software"))
+}
+
+fn job(machine: &Machine) -> (Job<AppResult>, JobState) {
+    jobs(machine).read(JobKind::App).unwrap().unwrap()
+}
+
+fn state_of(job: &Job<AppResult>, name: StepName) -> StepState {
+    job.step(name).unwrap().state
+}
+
+fn start(machine: &Machine, request: &JobRequest) -> Child {
+    let mut child = machine
+        .command(&["software", "job"])
+        .env("CROWBAR_SOFTWARE_JOB", "1")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let line = serde_json::to_string(request).unwrap();
+    writeln!(child.stdin.take().unwrap(), "{line}\ngo").unwrap();
+    child
+}
+
+fn finish(machine: &Machine, child: Child) -> AppResult {
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let (job, state) = job(machine);
+    assert_eq!(state, JobState::Finished);
+    job.result.unwrap()
+}
+
+fn revision(machine: &Machine, name: &str) -> String {
+    let shown = machine.json(&["vendor-apps", "show", name, "--json"]);
+    format!("{:x}", Sha256::digest(shown["toml"].as_str().unwrap()))
+}
+
+fn install(machine: &Machine, name: &str) -> JobRequest {
+    JobRequest::Install {
+        name: name.into(),
+        revision: revision(machine, name),
+    }
+}
+
+fn answers(machine: &Machine) -> (Receiver<RootRequest>, Sender<Vec<RootReply>>) {
+    let (answer, given) = channel::<Vec<RootReply>>();
+    let given = Mutex::new(given);
+    let asked = machine.root_helper(move |framed| {
+        for word in given.lock().unwrap().iter() {
+            says(framed, &word);
+            if matches!(word.last(), Some(RootReply::Ok { .. } | RootReply::Error { .. })) {
+                return;
+            }
+        }
+    });
+    (asked, answer)
+}
+
+fn act_of(request: RootRequest) -> (String, Value) {
+    match request {
+        RootRequest::Act {
+            act: RootAct::Action { thing, act, args },
+            ..
+        } => (format!("{thing} {act}"), args),
+        other => panic!("not one typed act: {other:?}"),
+    }
+}
+
+fn done() -> Vec<RootReply> {
+    vec![
+        RootReply::Running,
+        RootReply::Ok {
+            result: json!({"exit_code": 0}),
+        },
+    ]
+}
+
+fn a_no() -> Vec<RootReply> {
+    vec![RootReply::Error {
+        code: RootErrorCode::PermissionDenied,
+        message: AskRefusal::Refused.message(),
+    }]
+}
+
+#[test]
+fn an_install_has_its_file_here_and_checked_before_its_one_ask_and_notes_the_packages_it_adds() {
+    let machine = Machine::new();
+    machine.recipe(
+        "needy",
+        "\n[app]\nname = \"Needy Tool\"\n\n[root]\npackages = [\"nano\", \"nss\"]\n",
+    );
+    machine.publish("needy", "1.0");
+    let shown = machine.json(&["vendor-apps", "show", "needy", "--json"]);
+    assert_eq!(shown["missing_packages"], json!(["nss"]));
+    let (asked, answer) = answers(&machine);
+    let child = start(&machine, &install(&machine, "needy"));
+    let request = act_of(asked.recv_timeout(SOON).unwrap());
+    assert_eq!(request, ("software install".into(), json!({"packages": ["nss"]})));
+    let (asking, state) = job(&machine);
+    assert_eq!(state, JobState::Asking);
+    assert_eq!(asking.title, "Needy Tool");
+    assert!(asking.can_stop);
+    assert_eq!(state_of(&asking, StepName::Look), StepState::Done);
+    assert_eq!(state_of(&asking, StepName::Download), StepState::Done);
+    assert_eq!(downloads_left(&machine), 1);
+    assert_eq!(added(&machine), json!({"needy": ["nss"]}));
+    assert!(!app_file(&machine, "needy").exists());
+
+    let second = finish_refused(
+        &machine,
+        &JobRequest::RemovePackages {
+            packages: vec!["nano".into()],
+        },
+    );
+    assert!(
+        second.contains("Needy Tool is being installed. Try again when it is done."),
+        "{second}"
+    );
+
+    machine.installed("ii nano-9_1 Editor\nii nss-3_1 Keys\n");
+    answer.send(done()).unwrap();
+    let result = finish(&machine, child);
+    assert_eq!(result.outcome, AppOutcome::Done, "{result:?}");
+    assert!(!job(&machine).0.can_stop);
+    assert_eq!(machine.version("needy"), "needy 1.0");
+    assert_eq!(added(&machine), json!({"needy": ["nss"]}));
+    assert_eq!(downloads_left(&machine), 0);
+    assert!(asked.try_recv().is_err(), "one ask");
+}
+
+fn finish_refused(machine: &Machine, request: &JobRequest) -> String {
+    let out = start(machine, request).wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let told: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(told["error"]["kind"], "conflict");
+    told["error"]["message"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn an_app_that_needs_nothing_of_root_installs_with_no_ask() {
+    let machine = Machine::new();
+    machine.recipe("tool", "");
+    machine.publish("tool", "1.0");
+    let result = finish(&machine, start(&machine, &install(&machine, "tool")));
+    assert_eq!(result.outcome, AppOutcome::Done, "{result:?}");
+    let (job, _) = job(&machine);
+    assert_eq!(state_of(&job, StepName::Ask), StepState::Skipped);
+    assert_eq!(state_of(&job, StepName::Install), StepState::Done);
+    let download = job.step(StepName::Download).unwrap();
+    assert_eq!(download.state, StepState::Done);
+}
+
+#[test]
+fn a_dead_network_a_wrong_file_a_no_and_a_cancel_leave_no_package_and_nothing_of_the_app() {
+    for cause in ["dead", "wrong", "no", "cancel"] {
+        let machine = Machine::new();
+        machine.recipe("needy", NEEDS_TWO);
+        machine.publish("needy", "1.0");
+        let file = "/download/v1.0/needy.tar.gz".to_string();
+        match cause {
+            "dead" => drop(machine.vendor.routes.lock().unwrap().remove(&file)),
+            "wrong" => drop(machine.vendor.routes.lock().unwrap().insert(file, b"another".to_vec())),
+            _ => {}
+        }
+        let (asked, answer) = answers(&machine);
+        let mut child = start(&machine, &install(&machine, "needy"));
+        if cause == "cancel" {
+            asked.recv_timeout(SOON).unwrap();
+            let id = job(&machine).0.id;
+            jobs(&machine).cancel(&id).unwrap();
+            assert!(!child.wait().unwrap().success());
+            assert_eq!(job(&machine).1, JobState::Cancelled);
+            drop(answer);
+        } else {
+            answer.send(a_no()).unwrap();
+            let result = finish(&machine, child);
+            let expected = if cause == "no" {
+                AppOutcome::Refused
+            } else {
+                AppOutcome::Failed
+            };
+            assert_eq!(result.outcome, expected, "{cause}: {result:?}");
+            assert_eq!(asked.try_recv().is_ok(), cause == "no", "{cause}");
+            assert_eq!(downloads_left(&machine), 0, "{cause}");
+            assert_eq!(added(&machine), Value::Null, "{cause}");
+        }
+        assert!(!app_file(&machine, "needy").exists(), "{cause}");
+        assert_eq!(
+            machine.json(&["vendor-apps", "list", "--json"])["apps"][0]["installed"],
+            false
+        );
+        assert_eq!(
+            downloads_left(&machine),
+            0,
+            "{cause}: what was left goes at the next lock"
+        );
+    }
+}
+
+#[test]
+fn what_fails_after_the_yes_names_the_packages_that_stay_and_a_removal_later_takes_them() {
+    let machine = Machine::new();
+    machine.recipe("needy", NEEDS_TWO);
+    machine.publish("needy", "1.0");
+    let in_the_way = home(&machine, ".local/bin/needy");
+    let (asked, answer) = answers(&machine);
+    let child = start(&machine, &install(&machine, "needy"));
+    asked.recv_timeout(SOON).unwrap();
+    machine.installed("ii nss-3_1 Keys\nii nspr-4_1 Runtime\n");
+    fs::create_dir_all(in_the_way.parent().unwrap()).unwrap();
+    fs::write(&in_the_way, "the person's own").unwrap();
+    answer.send(done()).unwrap();
+    let result = finish(&machine, child);
+    assert_eq!(result.outcome, AppOutcome::Failed);
+    let message = result.error.unwrap().message;
+    assert!(
+        message.contains("The Void packages installed for it stay: nss, nspr."),
+        "{message}"
+    );
+    assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"]}));
+
+    fs::rename(&in_the_way, home(&machine, "moved")).unwrap();
+    let result = finish(&machine, start(&machine, &install(&machine, "needy")));
+    assert_eq!(result.outcome, AppOutcome::Done, "{result:?}");
+    assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"]}));
+
+    let remove = JobRequest::Remove {
+        name: "needy".into(),
+        trash: false,
+    };
+    let child = start(&machine, &remove);
+    let request = act_of(asked.recv_timeout(SOON).unwrap());
+    assert_eq!(
+        request,
+        ("software remove".into(), json!({"packages": ["nspr", "nss"]}))
+    );
+    answer.send(a_no()).unwrap();
+    assert_eq!(finish(&machine, child).outcome, AppOutcome::Refused);
+    assert_eq!(machine.version("needy"), "needy 1.0");
+
+    let child = start(&machine, &remove);
+    asked.recv_timeout(SOON).unwrap();
+    machine.installed("ii mesa-1_1 Drawing\n");
+    answer.send(done()).unwrap();
+    assert_eq!(finish(&machine, child).outcome, AppOutcome::Done);
+    assert!(!app_file(&machine, "needy").exists());
+    assert_eq!(added(&machine), Value::Null);
+}
+
+#[test]
+fn a_removal_leaves_what_base_lists_another_app_names_or_another_package_needs() {
+    let machine = Machine::new();
+    let everything =
+        "ii mesa-1_1 Drawing\nii free-1_1 a\nii shared-1_1 b\nii held-1_1 c\nii lib-1_1 d\nii other-1_1 e\n";
+    let packages = "\n[root]\npackages = [\"free\", \"shared\", \"held\", \"lib\", \"mesa\"]\n";
+    machine.recipe("first", packages);
+    machine.recipe("second", "\n[root]\npackages = [\"shared\"]\n");
+    for name in ["first", "second"] {
+        machine.publish(name, "1.0");
+    }
+    machine.installed("ii other-1_1 e\n");
+    let (asked, answer) = answers(&machine);
+    let child = start(&machine, &install(&machine, "first"));
+    asked.recv_timeout(SOON).unwrap();
+    machine.installed(everything);
+    answer.send(done()).unwrap();
+    assert_eq!(finish(&machine, child).outcome, AppOutcome::Done);
+    assert_eq!(
+        finish(&machine, start(&machine, &install(&machine, "second"))).outcome,
+        AppOutcome::Done
+    );
+    let needs = |name: &str, by: &str| fs::write(machine.dir.0.join(format!("bin/needs-{name}")), by).unwrap();
+    needs("held", "other-1_1\n");
+    needs("lib", "free-1_1\n");
+
+    let shown = machine.json(&["vendor-apps", "show", "first", "--json"]);
+    assert_eq!(shown["removes_packages"], json!(["free", "lib"]));
+    answer.send(done()).unwrap();
+    let removed = machine.json(&["vendor-apps", "remove", "first", "--json"]);
+    let request = act_of(asked.recv_timeout(SOON).unwrap());
+    assert_eq!(
+        request,
+        ("software remove".into(), json!({"packages": ["free", "lib"]}))
+    );
+    assert_eq!(removed["removed_packages"], json!(["free", "lib"]));
+    assert_eq!(removed["root_acts_ran"], 1);
+    assert_eq!(
+        added(&machine),
+        json!({"second": ["shared"]}),
+        "the app that still needs it has it now"
+    );
+
+    machine.installed("ii shared-1_1 b\n");
+    fs::write(machine.dir.0.join("base-packages"), "").unwrap();
+    let removed = machine.json(&["vendor-apps", "remove", "second", "--json"]);
+    assert_eq!(
+        removed["removed_packages"],
+        json!([]),
+        "with no list of Base's, none goes"
+    );
+    assert!(asked.try_recv().is_err());
+}
+
+const KEEPS: &str = "\n[remove]\nkeeps = [\".config/tool\", \".local/state/tool\", \".tool/settings\"]\n\
+                     work = [\".tool/worktrees\"]\nholds = \"settings and sign-in\"\n";
+
+fn with_data(machine: &Machine) {
+    machine.recipe("tool", KEEPS);
+    machine.publish("tool", "1.0");
+    assert!(machine.run(&["vendor-apps", "install", "tool"]).status.success());
+    for path in [".config/tool", ".tool/worktrees/work"] {
+        fs::create_dir_all(home(machine, path)).unwrap();
+        fs::write(home(machine, path).join("file"), "12345").unwrap();
+    }
+    fs::write(home(machine, ".tool/settings"), "123").unwrap();
+}
+
+#[test]
+fn the_trash_takes_what_the_app_keeps_and_never_the_person_s_own_work() {
+    let machine = Machine::new();
+    with_data(&machine);
+    let shown = machine.json(&["vendor-apps", "show", "tool", "--json"]);
+    assert_eq!(
+        shown["keeps"],
+        json!([
+            {"path": ".config/tool", "bytes": 5},
+            {"path": ".local/state/tool", "bytes": null},
+            {"path": ".tool/settings", "bytes": 3}
+        ])
+    );
+    let removed = machine.json(&["vendor-apps", "remove", "tool", "--trash", "--json"]);
+    let full = |path: &str| home(&machine, path).display().to_string();
+    assert_eq!(
+        removed["trashed"],
+        json!([full(".config/tool"), full(".tool/settings")])
+    );
+    assert_eq!(removed["kept"], json!([]));
+    assert_eq!(removed["work"], json!([".tool/worktrees"]));
+    assert!(!home(&machine, ".config/tool").exists());
+    assert!(home(&machine, ".tool/worktrees/work/file").exists());
+    let trash = home(&machine, ".local/share/Trash");
+    assert_eq!(fs::read_to_string(trash.join("files/tool/file")).unwrap(), "12345");
+    assert!(
+        fs::read_to_string(trash.join("info/tool.trashinfo"))
+            .unwrap()
+            .contains("/.config/tool\n")
+    );
+}
+
+#[test]
+fn the_trash_is_refused_with_nothing_removed_while_a_program_uses_the_app_s_folders() {
+    let machine = Machine::new();
+    with_data(&machine);
+    let mut reader = Command::new("/usr/bin/tail")
+        .args(["-f", "/dev/null"])
+        .stdin(fs::File::open(home(&machine, ".config/tool/file")).unwrap())
+        .spawn()
+        .unwrap();
+    let out = machine.run(&["vendor-apps", "remove", "tool", "--trash"]);
+    reader.kill().unwrap();
+    reader.wait().unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        said.contains("Close Tool first, so nothing writes to its folder."),
+        "{said}"
+    );
+    assert!(said.contains("tail -f /dev/null"), "{said}");
+    assert_eq!(machine.version("tool"), "tool 1.0");
+    assert!(home(&machine, ".config/tool/file").exists());
+    machine.json(&["vendor-apps", "remove", "tool", "--trash", "--json"]);
+}
+
+#[test]
+fn a_link_on_the_way_to_what_the_app_keeps_stops_the_removal_before_it_begins() {
+    let machine = Machine::new();
+    with_data(&machine);
+    let shared = machine.dir.0.join("shared");
+    fs::rename(home(&machine, ".config"), &shared).unwrap();
+    symlink(&shared, home(&machine, ".config")).unwrap();
+    let out = machine.run(&["vendor-apps", "remove", "tool", "--trash"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("is a symbolic link"));
+    assert_eq!(machine.version("tool"), "tool 1.0");
+    assert!(shared.join("tool/file").exists());
+}
+
+#[test]
+fn a_recipe_that_names_nothing_to_keep_offers_nothing_and_the_step_before_removal_still_runs() {
+    let machine = Machine::new();
+    let stop = "before = [\"tool\", \"stop\"]\n";
+    machine.recipe(
+        "tool",
+        &format!("\n[remove]\n{stop}keeps = [\".tool\"]\nholds = \"settings\"\n"),
+    );
+    let script = b"#!/bin/sh\n[ \"$1\" = stop ] && : > \"$HOME/stopped\"\necho 'tool 1.0'\n";
+    machine.vendor.publish_github(
+        "example/tool",
+        "v1.0",
+        "tool.tar.gz",
+        super::vendor_apps_actions::tarball("tool", script),
+    );
+    assert!(machine.run(&["vendor-apps", "install", "tool"]).status.success());
+    fs::create_dir_all(home(&machine, ".tool/worktrees")).unwrap();
+    machine.recipe("tool", "");
+    assert_eq!(
+        machine.json(&["vendor-apps", "show", "tool", "--json"])["keeps"],
+        json!([])
+    );
+    let removed = machine.json(&["vendor-apps", "remove", "tool", "--trash", "--json"]);
+    assert_eq!((&removed["kept"], &removed["trashed"]), (&json!([]), &json!([])));
+    assert!(home(&machine, "stopped").exists());
+    assert!(home(&machine, ".tool/worktrees").exists());
+}
+
+#[test]
+fn reading_the_apps_does_not_wait_for_an_install() {
+    let machine = Machine::new();
+    machine.install("tool");
+    let lock = fs::File::open(app_file(&machine, ".lock")).unwrap();
+    lock.lock().unwrap();
+    for act in [&["list"][..], &["show", "tool"]] {
+        let args = [&["vendor-apps"][..], act].concat();
+        let mut child = machine.command(&args).spawn().unwrap();
+        let until = Instant::now() + SOON;
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                child.kill().unwrap();
+                panic!("{act:?} waits for the lock");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).contains("tool 1.0"));
+    }
+}
+
+#[test]
+fn an_install_of_a_recipe_that_changed_since_it_was_read_is_refused() {
+    let machine = Machine::new();
+    machine.recipe("tool", "");
+    machine.publish("tool", "1.0");
+    let read = revision(&machine, "tool");
+    machine.recipe("tool", "\n[app]\nname = \"Another\"\n");
+    let out = machine.run(&["vendor-apps", "install", "tool", "--revision", &read]);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("changed"));
+    let now = revision(&machine, "tool").to_uppercase();
+    assert!(
+        machine
+            .run(&["vendor-apps", "install", "tool", "--revision", &now])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn the_latest_release_and_its_size_are_looked_up_only_when_asked_for() {
+    let machine = Machine::new();
+    machine.recipe("tool", "");
+    machine.publish("tool", "1.0");
+    let size = machine.vendor.routes.lock().unwrap()["/download/v1.0/tool.tar.gz"].len();
+    let shown = machine.json(&["vendor-apps", "show", "tool", "--json"]);
+    assert_eq!((&shown["latest"], &shown["latest_error"]), (&Value::Null, &Value::Null));
+    let shown = machine.json(&["vendor-apps", "show", "tool", "--release", "--json"]);
+    assert_eq!(shown["latest"]["release"], "v1.0");
+    assert_eq!(shown["latest"]["bytes"], size);
+    assert!(!shown["latest"]["checksum_source"].as_str().unwrap().is_empty());
+    machine.vendor.routes.lock().unwrap().clear();
+    let shown = machine.json(&["vendor-apps", "show", "tool", "--release", "--json"]);
+    assert_eq!(shown["latest"], Value::Null);
+    assert!(shown["latest_error"].as_str().unwrap().contains("404"), "{shown}");
+}
+
+#[test]
+fn only_a_recipe_of_the_person_s_own_that_is_not_installed_is_discarded_with_its_icon() {
+    let machine = Machine::new();
+    let own = |file: &str| home(&machine, ".config/crowbaros/recipes").join(file);
+    machine.recipe("shipped", "");
+    machine.own_recipe("mine", "");
+    machine.own_recipe("shipped", "\n[app]\nname = \"Mine now\"\n");
+    machine.publish("mine", "1.0");
+    fs::write(own("mine.svg"), "<svg/>").unwrap();
+    assert!(machine.run(&["vendor-apps", "install", "mine"]).status.success());
+    assert_eq!(machine.run(&["vendor-apps", "discard", "mine"]).status.code(), Some(3));
+    assert!(own("mine.toml").exists());
+    machine.json(&["vendor-apps", "remove", "mine", "--json"]);
+    let discarded = machine.json(&["vendor-apps", "discard", "mine", "--json"]);
+    assert_eq!(discarded, json!({"name": "mine", "path": own("mine.toml")}));
+    assert!(!own("mine.toml").exists() && !own("mine.svg").exists());
+
+    machine.json(&["vendor-apps", "discard", "shipped", "--json"]);
+    let shown = machine.json(&["vendor-apps", "show", "shipped", "--json"]);
+    assert_eq!(
+        (&shown["source"], &shown["title"]),
+        (&json!("shipped"), &json!("Shipped"))
+    );
+    for name in ["shipped", "mine", "../mine"] {
+        assert_eq!(
+            machine.run(&["vendor-apps", "discard", name]).status.code(),
+            Some(2),
+            "{name}"
+        );
+    }
+    assert!(machine.dir.0.join("shipped/shipped.toml").exists());
+}
+
+#[test]
+fn void_packages_come_and_go_by_name_as_a_job_that_shows_how_far_they_are() {
+    let machine = Machine::new();
+    let packages = || vec!["tree".to_string(), "jq".to_string()];
+    let (asked, answer) = answers(&machine);
+    let child = start(&machine, &JobRequest::InstallPackages { packages: packages() });
+    let request = act_of(asked.recv_timeout(SOON).unwrap());
+    assert_eq!(
+        request,
+        ("software install".into(), json!({"packages": ["tree", "jq"]}))
+    );
+    assert_eq!(job(&machine).0.title, "tree, jq");
+    let output = |text: &str| RootReply::Output {
+        stream: OutputStream::Stdout,
+        text: text.into(),
+    };
+    answer
+        .send(vec![RootReply::Running, output("[*] Downloading packages\n")])
+        .unwrap();
+    wait_until(&machine, |job| {
+        state_of(job, StepName::Download) == StepState::Running && !job.can_stop
+    });
+    let id = job(&machine).0.id;
+    assert!(jobs(&machine).cancel(&id).is_err(), "past the yes it goes on");
+    answer
+        .send(vec![output(
+            "tree-1_1.x86_64.xbps: 1000B [avg rate: 1000B/s]\n[*] Collecting package files\ntree-1_1: configuring ...\n",
+        )])
+        .unwrap();
+    wait_until(&machine, |job| state_of(job, StepName::Install) == StepState::Running);
+    answer.send(done()).unwrap();
+    assert_eq!(finish(&machine, child).outcome, AppOutcome::Done);
+    let (installed, _) = job(&machine);
+    let far = |name| installed.step(name).map(|step| (step.done, step.total)).unwrap();
+    assert_eq!(far(StepName::Install), (Some(1), Some(2)));
+    assert!(
+        jobs(&machine)
+            .log(JobKind::App)
+            .contains("[*] Collecting package files")
+    );
+
+    let child = start(&machine, &JobRequest::RemovePackages { packages: packages() });
+    let request = act_of(asked.recv_timeout(SOON).unwrap());
+    assert_eq!(request, ("software remove".into(), json!({"packages": ["tree", "jq"]})));
+    answer.send(done()).unwrap();
+    assert_eq!(finish(&machine, child).outcome, AppOutcome::Done);
+    assert_eq!(state_of(&job(&machine).0, StepName::Remove), StepState::Done);
+}
+
+fn wait_until(machine: &Machine, ready: impl Fn(&Job<AppResult>) -> bool) {
+    let until = Instant::now() + SOON;
+    while !ready(&job(machine).0) {
+        assert!(Instant::now() < until, "{:?}", job(machine).0.steps);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_failed_update_tried_again_as_a_job_leaves_the_list_of_failures_and_what_waits() {
+    let machine = Machine::new();
+    machine.installed("ii mesa-2_1 Drawing\n");
+    machine.install("tool");
+    machine.publish("tool", "2.0");
+    let file = "/download/v2.0/tool.tar.gz".to_string();
+    let right = machine
+        .vendor
+        .routes
+        .lock()
+        .unwrap()
+        .insert(file.clone(), b"broken".to_vec())
+        .unwrap();
+    machine.json(&["software", "check", "--json"]);
+    let report = machine.json(&["software", "update-everything", "--json"]);
+    assert_eq!(report["job"]["result"]["failed"][0]["name"], "tool");
+    let update = JobRequest::Update { name: "tool".into() };
+    let result = finish(&machine, start(&machine, &update));
+    assert_eq!(result.outcome, AppOutcome::Failed);
+    machine.vendor.routes.lock().unwrap().insert(file, right);
+    assert_eq!(finish(&machine, start(&machine, &update)).outcome, AppOutcome::Done);
+    assert_eq!(machine.version("tool"), "tool 2.0");
+    let steps: Vec<_> = job(&machine).0.steps.iter().map(|step| step.state).collect();
+    let done = StepState::Done;
+    assert_eq!(steps, [done, done, StepState::Skipped, done]);
+    let report = machine.json(&["software", "progress", "--json"]);
+    assert_eq!(report["job"]["result"]["failed"], json!([]));
+    assert_eq!(report["job"]["result"]["updated"][0]["name"], "tool");
+    let ready = fs::read(home(&machine, ".local/state/crowbaros/software/ready.json")).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&ready).unwrap()["apps"], json!([]));
+}
+
+#[test]
+fn an_update_of_everything_notes_the_packages_it_adds_for_an_app() {
+    let machine = Machine::new();
+    machine.installed("ii mesa-2_1 Drawing\n");
+    machine.install("needy");
+    machine.publish("needy", "2.0");
+    machine.recipe("needy", NEEDS_TWO);
+    let (asked, answer) = answers(&machine);
+    let child = machine
+        .command(&["software", "update-everything", "--json"])
+        .spawn()
+        .unwrap();
+    for _ in 0..2 {
+        asked.recv_timeout(SOON).unwrap();
+    }
+    assert_eq!(added(&machine), json!({"needy": ["nspr", "nss"]}));
+    machine.installed("ii mesa-2_1 Drawing\nii nss-3_1 Keys\n");
+    let result =
+        json!({"snapshot": "s", "removed_snapshots": [], "apps": [{"name": "needy", "ok": true}], "restart": []});
+    answer.send(vec![RootReply::Running, RootReply::Ok { result }]).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(added(&machine), json!({"needy": ["nss"]}));
+}
+
+#[test]
+fn the_command_a_job_runs_as_is_no_action_and_refuses_anyone_but_its_starter() {
+    let machine = Machine::new();
+    assert_eq!(machine.run(&["software", "job"]).status.code(), Some(2));
+    assert_eq!(machine.run(&["describe", "software", "job"]).status.code(), Some(2));
+}

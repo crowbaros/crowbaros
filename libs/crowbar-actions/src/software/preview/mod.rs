@@ -2,7 +2,7 @@
 //! The preview of a package transaction: the dry runs XBPS is asked for, and
 //! the reader of the rows they print.
 //!
-//! Only [`pending_updates`] runs a process or reads a file. [`DryRun::command`] gives
+//! Only [`pending_updates`] and [`pending_install`] run a process or read a file. [`DryRun::command`] gives
 //! the program and its arguments to the caller that runs it, and
 //! [`summarize_dry_run`] reads what the program printed. The sizes of what
 //! is installed come from XBPS's package database at [`PACKAGE_DATABASE`],
@@ -19,6 +19,7 @@ mod pending;
 #[cfg(test)]
 mod tests;
 
+pub(super) use pending::pending_install;
 pub use pending::{PendingPackage, pending_updates};
 
 use super::DEFAULT_XBPS_QUERY;
@@ -85,7 +86,7 @@ pub fn split_preview_package_identifier(id: &str) -> Result<(&str, &str), Action
 pub enum DryRun<'a> {
     /// Installing the package of this name.
     Install(&'a str),
-    /// Removing the package of this name, with what only it needed.
+    /// Removing the package of this name, and no other.
     Remove(&'a str),
     /// Updating every installed package.
     Updates,
@@ -120,7 +121,7 @@ impl<'a> DryRun<'a> {
         Ok(match *self {
             Self::Install(name) if index_missing => (XBPS_INSTALL, vec!["-M", "-n", "--", name]),
             Self::Install(name) => (XBPS_INSTALL, vec!["-n", "--", name]),
-            Self::Remove(name) => (XBPS_REMOVE, vec!["-R", "-n", "--", name]),
+            Self::Remove(name) => (XBPS_REMOVE, vec!["-n", "--", name]),
             Self::Updates => (XBPS_INSTALL, vec!["-M", "-u", "-n"]),
         })
     }

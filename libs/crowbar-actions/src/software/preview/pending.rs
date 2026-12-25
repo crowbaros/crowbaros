@@ -14,7 +14,7 @@ use super::{
     join_update_dry_runs, parse_package_lists, split_preview_package_identifier,
 };
 use crate::error::ActionError;
-use crate::software::xbps::installed_versions;
+use crate::software::xbps::{installed_versions, needs_index};
 use crate::software::{DEFAULT_XBPS_QUERY, XBPS_INSTALL, has_xbps_stderr_error};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -52,6 +52,16 @@ pub struct PendingPackage {
 pub fn pending_updates() -> Result<Vec<PendingPackage>, ActionError> {
     let rows = update_rows(Path::new(PACKAGE_DATABASE), Path::new(PREVIEW_ROOT_PARENT), output)?;
     pending_from(&rows, &installed_versions()?)
+}
+
+pub(in crate::software) fn pending_install(packages: &[String]) -> Result<Vec<PendingPackage>, ActionError> {
+    let mut args = if needs_index()? {
+        vec!["-M", "-n", "--"]
+    } else {
+        vec!["-n", "--"]
+    };
+    args.extend(packages.iter().map(String::as_str));
+    pending_from(&output((XBPS_INSTALL, args))?, &installed_versions()?)
 }
 
 fn xbps_install() -> Command {

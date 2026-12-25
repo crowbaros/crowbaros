@@ -32,6 +32,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const FOLDER: &str = "software";
@@ -225,6 +226,16 @@ pub enum Progress<'a> {
 
 /// Where a change reports its [`Progress`], from any thread.
 pub type OnProgress<'a> = &'a (dyn Fn(Progress<'_>) + Sync);
+
+/// A place for [`Progress`] that hands its raw output alone to `on_output`.
+pub fn text_alone(on_output: impl FnMut(OutputStream, &str) + Send) -> impl Fn(Progress<'_>) + Sync {
+    let on_output = Mutex::new(on_output);
+    move |progress| {
+        if let Progress::Text(stream, text) = progress {
+            on_output.lock().unwrap_or_else(PoisonError::into_inner)(stream, text);
+        }
+    }
+}
 
 /// Where a job is, from its file and whether its process still lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

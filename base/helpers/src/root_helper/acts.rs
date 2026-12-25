@@ -179,7 +179,7 @@ impl ResolvedAct {
             Self::Command { program, args, .. } => return vec![(program.clone(), args.clone())],
             Self::Software(SoftwareAct::Remove { packages }) => {
                 let mut args = Vec::with_capacity(packages.len() + 2);
-                args.push("-Ry".into());
+                args.push("-y".into());
                 args.push("--".into());
                 args.extend(packages.iter().cloned());
                 ("/usr/bin/xbps-remove", args)

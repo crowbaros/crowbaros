@@ -513,6 +513,9 @@ impl Update<'_> {
         if request.clean_up.is_none() {
             self.tell.writer.end_step(StepName::CleanUp, StepState::Skipped);
         }
+        if needs_root && let Err(e) = planned.note_packages() {
+            self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
+        }
         let before = (self.machine.installed)().ok();
         let downloads = Mutex::new(Downloads {
             void: UpdateOutput::of(pending),
@@ -571,6 +574,9 @@ impl Update<'_> {
                 let _ = go.send(());
                 Ok(UpdateAnswer::default())
             };
+            if needs_root && let Err(e) = planned.settle_packages() {
+                self.tell.say(OutputStream::Stderr, &format!("{e}\n"));
+            }
             let answer = match answer {
                 Ok(answer) => answer,
                 Err(lost) if apps.ended.is_some() => UpdateAnswer {
@@ -960,6 +966,14 @@ impl PlannedUpdates for NoApps {
 
     fn missed(&self) -> &[VendorAppCheckItem] {
         &[]
+    }
+
+    fn note_packages(&self) -> Result<(), ActionError> {
+        Ok(())
+    }
+
+    fn settle_packages(&self) -> Result<(), ActionError> {
+        Ok(())
     }
 
     fn fetch(&self, _: usize, _: OnProgress<'_>, _: &(dyn Fn() -> bool + Sync)) -> Result<(), ActionError> {

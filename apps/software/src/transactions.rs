@@ -190,7 +190,10 @@ pub fn vendor_show(name: &str) -> Result<VendorAppDetails, String> {
 /// into `progress`.
 /// Carries out `op` on a vendor app, and answers how an update went for each
 /// app it was of.
-pub fn vendor_execute(op: &VendorOperation, progress: impl FnMut(&str)) -> Result<Vec<VendorAppUpdateItem>, String> {
+pub fn vendor_execute(
+    op: &VendorOperation,
+    progress: impl FnMut(&str) + Send,
+) -> Result<Vec<VendorAppUpdateItem>, String> {
     vendor_execute_at(&root_helper::default_socket_path(), op, progress)
 }
 
@@ -198,7 +201,7 @@ pub fn vendor_execute(op: &VendorOperation, progress: impl FnMut(&str)) -> Resul
 pub fn vendor_execute_at(
     socket: &Path,
     op: &VendorOperation,
-    mut progress: impl FnMut(&str),
+    mut progress: impl FnMut(&str) + Send,
 ) -> Result<Vec<VendorAppUpdateItem>, String> {
     let went = match op {
         VendorOperation::Install(name) => {
@@ -523,7 +526,7 @@ esac
     fn each_operation_builds_its_dry_run_command() {
         assert_eq!(
             Operation::Remove("test-thing".into()).dry_run_command().unwrap(),
-            ("/usr/bin/xbps-remove", vec!["-R", "-n", "--", "test-thing"])
+            ("/usr/bin/xbps-remove", vec!["-n", "--", "test-thing"])
         );
         assert_eq!(
             Operation::Install("libc++".into()).dry_run_command().unwrap(),

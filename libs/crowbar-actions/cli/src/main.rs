@@ -24,6 +24,7 @@ use crowbar_actions::job::JOB_ENV;
 use crowbar_actions::packs::Packs;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::root_helper;
+use crowbar_actions::software::app_job;
 use crowbar_actions::spelling::SpellingPaths;
 use crowbar_actions::system_copy::SystemCopies;
 use crowbar_actions::time_format::TimeFormatPaths;
@@ -461,6 +462,15 @@ fn main() -> ExitCode {
                     eprintln!("crowbar: {}: {}", err.kind, err.message);
                 }
                 ExitCode::from(err.exit_code())
+            }
+        };
+    }
+    if args == app_job::COMMAND {
+        return match app_job::carry_out(&root_helper::default_socket_path(), &crowbar_vendor_apps::Engine) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("crowbar: {}: {}", error.kind, error.message);
+                ExitCode::from(error.exit_code())
             }
         };
     }

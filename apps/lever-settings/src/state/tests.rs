@@ -85,9 +85,13 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
+        missing_packages: vec![],
+        removes_packages: vec![],
         keeps: vec![],
         work: vec![],
         holds: None,
+        latest: None,
+        latest_error: None,
     }
 }
 
@@ -676,7 +680,7 @@ impl LeverBackend for FakeBackend {
         &self,
         recipe: &str,
         revision: RecipeRevision,
-        on_output: &mut dyn FnMut(&str),
+        on_output: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(), BackendError> {
         let mut inner = self.inner.lock().unwrap();
         let details = recipe_details(recipe);

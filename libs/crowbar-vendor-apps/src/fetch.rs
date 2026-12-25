@@ -106,7 +106,14 @@ pub(crate) fn theme_archive(url: &str) -> Result<Box<dyn Read>, crowbar_actions:
     Ok(Box::new(response.into_body().into_reader()))
 }
 
+#[derive(Clone, Copy)]
+enum Wanted {
+    File,
+    HeadersAlone,
+}
+
 fn follow(
+    wanted: Wanted,
     url: &str,
     accept: &str,
     home: &str,
@@ -116,8 +123,11 @@ fn follow(
     let client = agent(url)?;
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
-        let response = client
-            .get(&current)
+        let request = match wanted {
+            Wanted::File => client.get(&current),
+            Wanted::HeadersAlone => client.head(&current),
+        };
+        let response = request
             .config()
             .timeout_per_read(Some(patience.stalled))
             .timeout_recv_body(Some(patience.whole))
@@ -184,7 +194,7 @@ fn arriving<'a>(
     let (send, pieces) = sync_channel(PIECES_AHEAD);
     let (from, home, hosts) = (url.to_string(), home.to_string(), hosts.to_vec());
     let reading = move || {
-        let (client, response) = match follow(&from, accept, &home, &hosts, patience) {
+        let (client, response) = match follow(Wanted::File, &from, accept, &home, &hosts, patience) {
             Ok(followed) => followed,
             Err(error) => {
                 let _ = answer.send(Err(error));
@@ -267,6 +277,12 @@ fn next_of<T>(pieces: &Receiver<T>, given_up: GivenUp<'_>) -> io::Result<Option<
         Err(RecvTimeoutError::Timeout) => Ok(None),
         Err(RecvTimeoutError::Disconnected) => Err(io::ErrorKind::UnexpectedEof.into()),
     }
+}
+
+pub(crate) fn length(url: &str, hosts: &[String]) -> Option<u64> {
+    let accept = "application/octet-stream";
+    let (_, response) = follow(Wanted::HeadersAlone, url, accept, own_host(url).ok()?, hosts, FOR_TEXT).ok()?;
+    length_of(&response)
 }
 
 fn length_of(response: &ureq::http::Response<ureq::Body>) -> Option<u64> {

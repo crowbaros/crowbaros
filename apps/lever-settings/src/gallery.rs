@@ -655,7 +655,7 @@ impl LeverBackend for GalleryBackend {
         &self,
         _recipe: &str,
         _revision: RecipeRevision,
-        on_output: &mut dyn FnMut(&str),
+        on_output: &mut (dyn FnMut(&str) + Send),
     ) -> Result<(), BackendError> {
         on_output("Downloading Claude Code 2.1.340\n");
         Ok(())
@@ -883,9 +883,13 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
+        missing_packages: vec![],
+        removes_packages: vec![],
         keeps: vec![],
         work: vec![],
         holds: None,
+        latest: None,
+        latest_error: None,
     }
 }
 

@@ -99,7 +99,13 @@ impl VendorAppsPort for Vendors {
     fn list(&self) -> Result<VendorAppList, ActionError> {
         Self::none()
     }
-    fn show(&self, _: &str) -> Result<VendorAppDetails, ActionError> {
+    fn show(&self, _: &VendorAppsShowArgs) -> Result<VendorAppDetails, ActionError> {
+        Self::none()
+    }
+    fn label(&self, name: &str) -> String {
+        titled(name)
+    }
+    fn discard(&self, _: &str) -> Result<VendorAppDiscardResult, ActionError> {
         Self::none()
     }
     fn save(&self, _: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
@@ -108,25 +114,20 @@ impl VendorAppsPort for Vendors {
     fn install(
         &self,
         _: &Path,
-        _: &str,
-        _: &mut dyn FnMut(OutputStream, &str),
+        _: &VendorAppsInstallArgs,
+        _: OnProgress<'_>,
     ) -> Result<VendorAppInstallResult, ActionError> {
         Self::none()
     }
     fn remove(
         &self,
         _: &Path,
-        _: &str,
-        _: &mut dyn FnMut(OutputStream, &str),
+        _: &VendorAppsRemoveArgs,
+        _: OnProgress<'_>,
     ) -> Result<VendorAppRemoveResult, ActionError> {
         Self::none()
     }
-    fn update(
-        &self,
-        _: &Path,
-        _: &[String],
-        _: &mut dyn FnMut(OutputStream, &str),
-    ) -> Result<VendorAppUpdateResult, ActionError> {
+    fn update(&self, _: &Path, _: &[String], _: OnProgress<'_>) -> Result<VendorAppUpdateResult, ActionError> {
         Self::none()
     }
     fn check(&self, _: &[String]) -> Result<VendorAppCheckResult, ActionError> {
@@ -169,6 +170,12 @@ impl PlannedUpdates for Plan {
     }
     fn missed(&self) -> &[VendorAppCheckItem] {
         &self.vendors.missed
+    }
+    fn note_packages(&self) -> Result<(), ActionError> {
+        Ok(())
+    }
+    fn settle_packages(&self) -> Result<(), ActionError> {
+        Ok(())
     }
     fn fetch(&self, app: usize, on: OnProgress<'_>, given_up: &(dyn Fn() -> bool + Sync)) -> Result<(), ActionError> {
         let (name, goes, _) = &self.vendors.apps[app];

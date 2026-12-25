@@ -153,13 +153,16 @@ impl Dir {
             None => Ok(false),
             Some(Kind::Dir) => {
                 // Naming via self's open dir fd avoids re-traversing parent paths; remove_dir_all never follows symlinks.
-                let through = PathBuf::from(format!("/proc/self/fd/{}", self.fd.as_raw_fd())).join(name);
-                std::fs::remove_dir_all(&through)
+                std::fs::remove_dir_all(self.through(name))
                     .map_err(|e| format!("cannot remove {}: {e}", self.path.join(name).display()))?;
                 Ok(true)
             }
             Some(_) => self.remove_file(name),
         }
+    }
+
+    pub(crate) fn through(&self, name: &OsStr) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", self.fd.as_raw_fd())).join(name)
     }
 
     /// Writes `bytes` at `name` in one step, in place of a file there, with

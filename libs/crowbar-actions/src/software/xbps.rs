@@ -161,22 +161,23 @@ pub fn parse_installed(text: &str) -> Result<HashMap<String, String>, ActionErro
 /// `xbps-query -l`.
 pub fn installed_versions() -> Result<HashMap<String, String>, ActionError> {
     let query = InventoryQuery::Installed;
-    let out = query
-        .command()
+    parse_installed(&answer_of(query.command(), &query.to_string())?)
+}
+
+pub(super) fn answer_of(mut command: Command, shown: &str) -> Result<String, ActionError> {
+    let out = command
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| ActionError::unavailable(format!("Could not run {query}: {e}")))?;
+        .map_err(|e| ActionError::unavailable(format!("Could not run {shown}: {e}")))?;
     let said = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() || has_xbps_stderr_error(&said) {
         return Err(ActionError::unavailable(format!(
-            "{query} failed ({}): {}",
+            "{shown} failed ({}): {}",
             out.status,
             said.trim()
         )));
     }
-    let list = String::from_utf8(out.stdout)
-        .map_err(|_| ActionError::corrupt_state(format!("{query} returned invalid text.")))?;
-    parse_installed(&list)
+    String::from_utf8(out.stdout).map_err(|_| ActionError::corrupt_state(format!("{shown} returned invalid text.")))
 }
 
 /// The packages that were installed only for others, that no package needs now
@@ -422,7 +423,7 @@ pub fn install_at(
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable software install result from root helper: {e}")))
 }
 
-/// Removes one or more Void packages recursively through Base's root helper
+/// Removes the named Void packages, and no other, through Base's root helper
 /// behind Fulcrum's ask, streaming XBPS output chunks directly to `on_output`.
 pub fn remove(packages: &[String], on_output: impl FnMut(OutputStream, &str)) -> Result<SoftwareResult, ActionError> {
     remove_at(&root_helper::default_socket_path(), packages, on_output)

@@ -376,8 +376,8 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::SoftwareRemove => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Remove Void packages and their unused dependencies.".to_string(),
-            description: "Remove one or more Void Linux packages recursively (xbps-remove -R) via Base's root helper behind Fulcrum's ask, with no password and no terminal.".to_string(),
+            summary: "Remove the named Void packages.".to_string(),
+            description: "Remove the named Void Linux packages, and no other, via Base's root helper behind Fulcrum's ask, with no password and no terminal. One that another installed package needs is refused. What only they needed stays.".to_string(),
             mutates: true,
             needs_root: true,
             input_schema: json!({

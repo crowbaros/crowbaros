@@ -26,15 +26,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const ARCH: &str = std::env::consts::ARCH;
 const LABEL: &str = "update-20261225-150500";
 
-struct Machine {
-    dir: TempDir,
-    vendor: StandIn,
+pub(super) struct Machine {
+    pub(super) dir: TempDir,
+    pub(super) vendor: StandIn,
     socket: PathBuf,
     lists: Arc<Mutex<VecDeque<RootReply>>>,
 }
 
 impl Machine {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = TempDir::new("updates");
         for folder in ["home", "shipped", "bin"] {
             fs::create_dir_all(dir.0.join(folder)).unwrap();
@@ -48,32 +48,42 @@ impl Machine {
         machine.program(
             "xbps-query",
             "at=$(dirname \"$0\")\ncase \"$1\" in\n  -l) cat \"$at/installed\" ;;\n  -O) cat \"$at/unneeded\" ;;\n  \
-             -f) [ $2 = metapackage ] && exit 2; echo \"/usr/lib/$2.so.2\" ;;\n  -p) ;;\n  *) exit 2 ;;\nesac",
+             -f) [ $2 = metapackage ] && exit 2; echo \"/usr/lib/$2.so.2\" ;;\n  -p) ;;\n  \
+             -L) echo '9 https://repo.example.org (RSA signed)' ;;\n  \
+             -X) cat \"$at/needs-$2\" 2> /dev/null; true ;;\n  *) exit 2 ;;\nesac",
         );
         fs::write(machine.dir.0.join("bin/unneeded"), "").unwrap();
         machine.program(
             "xbps-install",
-            "[ \"$*\" = \"-M -u -n\" ] || exit 9\ngrep -q mesa-1_1 \"$(dirname \"$0\")/installed\" && echo 'mesa-2_1 update x86_64 https://repo.example.org 4000 1000'\ntrue",
+            "case \"$*\" in\n  '-n -- '*) shift 2; for name; do echo \"$name-1_1 install x86_64 https://repo.example.org 4000 1000\"; done; exit ;;\n  \
+             '-M -u -n') ;;\n  *) exit 9 ;;\nesac\ngrep -q mesa-1_1 \"$(dirname \"$0\")/installed\" && echo 'mesa-2_1 update x86_64 https://repo.example.org 4000 1000'\ntrue",
         );
         machine.installed("ii mesa-1_1 Drawing\nii nano-9_1 Editor\n");
+        fs::write(machine.dir.0.join("base-packages"), "mesa\n").unwrap();
         machine
     }
 
-    fn program(&self, name: &str, script: &str) {
+    pub(super) fn program(&self, name: &str, script: &str) {
         let path = self.dir.0.join("bin").join(name);
         fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while let Err(e) = Command::new(&path).stdout(Stdio::null()).status() {
+            let is_held_by_a_fork = e.kind() == std::io::ErrorKind::ExecutableFileBusy;
+            assert!(is_held_by_a_fork && Instant::now() < until, "{name}: {e}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
-    fn installed(&self, rows: &str) {
+    pub(super) fn installed(&self, rows: &str) {
         fs::write(self.dir.0.join("bin/installed"), rows).unwrap();
     }
 
-    fn recipe(&self, name: &str, more: &str) {
+    pub(super) fn recipe(&self, name: &str, more: &str) {
         self.recipe_in("shipped", name, more);
     }
 
-    fn own_recipe(&self, name: &str, more: &str) {
+    pub(super) fn own_recipe(&self, name: &str, more: &str) {
         let folder = "home/.config/crowbaros/recipes";
         fs::create_dir_all(self.dir.0.join(folder)).unwrap();
         self.recipe_in(folder, name, more);
@@ -89,7 +99,7 @@ impl Machine {
         fs::write(self.dir.0.join(format!("{folder}/{name}.toml")), text).unwrap();
     }
 
-    fn publish(&self, name: &str, version: &str) {
+    pub(super) fn publish(&self, name: &str, version: &str) {
         self.publish_using(name, version, "");
     }
 
@@ -103,14 +113,14 @@ impl Machine {
         );
     }
 
-    fn install(&self, name: &str) {
+    pub(super) fn install(&self, name: &str) {
         self.recipe(name, "");
         self.publish(name, "1.0");
         let out = self.run(&["vendor-apps", "install", name]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    pub(super) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_crowbar"));
         command
             .args(args)
@@ -120,6 +130,8 @@ impl Machine {
             .env("CROWBAR_INSTALL_SHIPPED_RECIPES", self.dir.0.join("shipped"))
             .env("CROWBAR_ROOT_HELPER_SOCKET", &self.socket)
             .env("CROWBAR_TEST_XBPS_INSTALL", self.dir.0.join("bin/xbps-install"))
+            .env("CROWBAR_XBPS_QUERY", self.dir.0.join("bin/xbps-query"))
+            .env("CROWBAR_TEST_BASE_PACKAGES", self.dir.0.join("base-packages"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -130,24 +142,24 @@ impl Machine {
         Jobs::at(self.dir.0.join("home/.local/state/crowbaros/software"))
     }
 
-    fn run(&self, args: &[&str]) -> Output {
+    pub(super) fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
 
-    fn json(&self, args: &[&str]) -> Value {
+    pub(super) fn json(&self, args: &[&str]) -> Value {
         let out = self.run(args);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         serde_json::from_slice(&out.stdout).unwrap()
     }
 
-    fn version(&self, name: &str) -> String {
+    pub(super) fn version(&self, name: &str) -> String {
         let out = Command::new(self.dir.0.join("home/.local/bin").join(name))
             .output()
             .unwrap();
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
-    fn root_helper(&self, answer: impl Fn(&mut FramedStream) + Send + 'static) -> Receiver<RootRequest> {
+    pub(super) fn root_helper(&self, answer: impl Fn(&mut FramedStream) + Send + 'static) -> Receiver<RootRequest> {
         let _ = fs::remove_file(&self.socket);
         let listener = UnixListener::bind(&self.socket).unwrap();
         let (tell, told) = channel();
@@ -174,7 +186,7 @@ impl Machine {
     }
 }
 
-fn says(framed: &mut FramedStream, words: &[RootReply]) {
+pub(super) fn says(framed: &mut FramedStream, words: &[RootReply]) {
     for word in words {
         framed
             .write_frame_before(word, Instant::now() + Duration::from_secs(20))

@@ -204,22 +204,17 @@ pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionErr
     }
 }
 
-/// Sends one typed [`RootRequest`] to the root helper at `socket`, streaming
-/// intermediate [`RootReply::Output`] frames to `on_output` with no reply
-/// timeout so interactive asks and long-running package transactions can finish.
-pub fn call_streaming(
-    socket: &Path,
-    request: &RootRequest,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<RootReply, ActionError> {
-    call_told(socket, request, output_alone(on_output))
-}
-
-fn output_alone(mut on_output: impl FnMut(OutputStream, &str)) -> impl FnMut(RootReply) -> Option<UpdateTurn> {
+fn output_alone(mut on_output: impl FnMut(OutputStream, &str)) -> impl FnMut(RootReply) {
     move |reply| {
         if let RootReply::Output { stream, text } = reply {
             on_output(stream, &text);
         }
+    }
+}
+
+fn taking_no_turn(mut on_reply: impl FnMut(RootReply)) -> impl FnMut(RootReply) -> Option<UpdateTurn> {
+    move |reply| {
+        on_reply(reply);
         None
     }
 }
@@ -270,7 +265,7 @@ fn call_streaming_with_handshake_timeout(
         socket,
         request,
         handshake_timeout,
-        output_alone(on_output),
+        taking_no_turn(output_alone(on_output)),
         None,
         ROOT_UID,
     )
@@ -403,6 +398,21 @@ pub fn run_acts_streaming_with_thread(
     thread_id: Option<String>,
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<Value, ActionError> {
+    run_acts_told_with_thread(socket, acts, thread_id, output_alone(on_output))
+}
+
+/// As [`run_acts_streaming`], handing on each [`RootReply`] before the last,
+/// [`RootReply::Running`] at the person's yes among them.
+pub fn run_acts_told(socket: &Path, acts: &[RootAct], on_reply: impl FnMut(RootReply)) -> Result<Value, ActionError> {
+    run_acts_told_with_thread(socket, acts, thread_id_from_env(), on_reply)
+}
+
+fn run_acts_told_with_thread(
+    socket: &Path,
+    acts: &[RootAct],
+    thread_id: Option<String>,
+    on_reply: impl FnMut(RootReply),
+) -> Result<Value, ActionError> {
     if acts.is_empty() {
         return Err(ActionError::invalid_input(
             "At least one root act is required for the root helper.",
@@ -420,7 +430,7 @@ pub fn run_acts_streaming_with_thread(
             thread_id,
         }
     };
-    match call_streaming(socket, &req, on_output)? {
+    match call_told(socket, &req, taking_no_turn(on_reply))? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
         _ => Err(ActionError::internal("Unexpected reply from the root helper.")),

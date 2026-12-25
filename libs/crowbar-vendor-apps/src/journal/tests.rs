@@ -5,7 +5,7 @@ use tempfile::TempDir;
 
 impl Home {
     pub(crate) fn lock(&self) -> Result<Lock, String> {
-        lock(self, &mut Output::Discard)
+        lock(self, &Output::Discard)
     }
 }
 
@@ -25,13 +25,14 @@ pub(crate) fn record(version: &str) -> Record {
         desktop: Vec::new(),
         deb_version: None,
         root_remove: Vec::new(),
+        packages: Vec::new(),
         removal: None,
     }
 }
 
 /// Installs codex of `version` as an install does, linking `codex` to
 /// `codex-<version>`, and returns the journal, not yet committed.
-fn install<'a>(home: &'a Home, lock: &Lock, version: &str, out: &'a mut Output<'static>) -> Journal<'a, 'static> {
+fn install<'a>(home: &'a Home, lock: &Lock, version: &str, out: &'a Output<'static>) -> Journal<'a, 'static> {
     let mut journal = Journal::begin(home, "codex", lock, out).unwrap();
     let staging = home.staging("codex", lock).unwrap();
     let staged = staging.path.join("app");
@@ -56,10 +57,10 @@ fn a_committed_install_keeps_no_journal_nor_anything_set_aside() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let lock = home.lock().unwrap();
-    let mut out1 = Output::Discard;
-    install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
-    let mut out2 = Output::Discard;
-    install(&home, &lock, "2", &mut out2).commit(&mut record("2")).unwrap();
+    let out1 = Output::Discard;
+    install(&home, &lock, "1", &out1).commit(&mut record("1")).unwrap();
+    let out2 = Output::Discard;
+    install(&home, &lock, "2", &out2).commit(&mut record("2")).unwrap();
     assert_eq!(installed(&home), ("codex-2".into(), home.app("codex").join("codex-2")));
     let mut names: Vec<_> = fs::read_dir(home.apps())
         .unwrap()
@@ -82,10 +83,10 @@ fn an_install_dropped_before_its_record_puts_back_the_folder_and_the_link() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
     let lock = home.lock().unwrap();
-    let mut out1 = Output::Discard;
-    install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
-    let mut out2 = Output::Discard;
-    drop(install(&home, &lock, "2", &mut out2));
+    let out1 = Output::Discard;
+    install(&home, &lock, "1", &out1).commit(&mut record("1")).unwrap();
+    let out2 = Output::Discard;
+    drop(install(&home, &lock, "2", &out2));
     assert_eq!(installed(&home), ("codex-1".into(), home.app("codex").join("codex-1")));
     assert!(home.app("codex").join("codex-1").is_file());
 }
@@ -94,12 +95,12 @@ fn an_install_dropped_before_its_record_puts_back_the_folder_and_the_link() {
 fn an_install_stopped_after_its_link_changed_is_put_back_by_the_next_lock() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
-    let mut out1 = Output::Discard;
-    let mut out2 = Output::Discard;
+    let out1 = Output::Discard;
+    let out2 = Output::Discard;
     {
         let lock = home.lock().unwrap();
-        install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
-        std::mem::forget(install(&home, &lock, "2", &mut out2));
+        install(&home, &lock, "1", &out1).commit(&mut record("1")).unwrap();
+        std::mem::forget(install(&home, &lock, "2", &out2));
     }
     drop(home.lock().unwrap());
     assert_eq!(installed(&home), ("codex-1".into(), home.app("codex").join("codex-1")));
@@ -108,10 +109,10 @@ fn an_install_stopped_after_its_link_changed_is_put_back_by_the_next_lock() {
     let other = dir.path().join("other");
     fs::create_dir_all(&other).unwrap();
     let home = Home::at(&other);
-    let mut out3 = Output::Discard;
+    let out3 = Output::Discard;
     {
         let lock = home.lock().unwrap();
-        std::mem::forget(install(&home, &lock, "1", &mut out3));
+        std::mem::forget(install(&home, &lock, "1", &out3));
     }
     drop(home.lock().unwrap());
     assert!(!home.app("codex").exists());
@@ -124,10 +125,10 @@ fn an_install_stopped_after_its_record_keeps_it_and_clears_what_was_set_aside() 
     let home = Home::at(dir.path());
     {
         let lock = home.lock().unwrap();
-        let mut out1 = Output::Discard;
-        install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
-        let mut out2 = Output::Discard;
-        let mut journal = install(&home, &lock, "2", &mut out2);
+        let out1 = Output::Discard;
+        install(&home, &lock, "1", &out1).commit(&mut record("1")).unwrap();
+        let out2 = Output::Discard;
+        let mut journal = install(&home, &lock, "2", &out2);
         journal.state.clean_up_fails = true;
         journal.commit(&mut record("2")).unwrap();
         assert!(home.apps().join(".backup-codex").exists());
@@ -145,8 +146,8 @@ fn a_journal_that_names_a_path_no_install_takes_is_not_followed() {
     let home = Home::at(dir.path());
     fs::write(dir.path().join(".bashrc"), "mine").unwrap();
     let lock = home.lock().unwrap();
-    let mut out = Output::Discard;
-    let mut journal = Journal::begin(&home, "codex", &lock, &mut out).unwrap();
+    let out = Output::Discard;
+    let mut journal = Journal::begin(&home, "codex", &lock, &out).unwrap();
     assert!(journal.take(".bashrc").is_err());
     assert!(journal.take(".local/bin/../../.bashrc").is_err());
     drop(journal);
@@ -220,10 +221,10 @@ fn a_stale_set_aside_copy_goes_before_the_journal_names_the_path() {
     fs::create_dir_all(home.bin()).unwrap();
     std::os::unix::fs::symlink("current", home.bin().join("codex")).unwrap();
     std::os::unix::fs::symlink("stale", home.bin().join(".codex.crowbar-install-backup")).unwrap();
-    let mut out = Output::Discard;
+    let out = Output::Discard;
     {
         let lock = home.lock().unwrap();
-        let mut journal = Journal::begin(&home, "codex", &lock, &mut out).unwrap();
+        let mut journal = Journal::begin(&home, "codex", &lock, &out).unwrap();
         journal.state.stop_after_naming = true;
         assert!(journal.take(".local/bin/codex").is_err());
         std::mem::forget(journal);
@@ -239,8 +240,8 @@ fn a_journal_with_no_id_is_undone_even_beside_a_record_with_none() {
     let home = Home::at(dir.path());
     {
         let lock = home.lock().unwrap();
-        let mut out = Output::Discard;
-        install(&home, &lock, "1", &mut out).commit(&mut record("1")).unwrap();
+        let out = Output::Discard;
+        install(&home, &lock, "1", &out).commit(&mut record("1")).unwrap();
     }
     let mut old = record("1");
     old.install_id = String::new();
@@ -278,12 +279,12 @@ fn a_command_of_the_person_s_own_put_where_a_stopped_install_linked_stays() {
 fn what_cannot_be_put_back_keeps_the_journal_and_the_next_lock_finishes() {
     let dir = TempDir::new().unwrap();
     let home = Home::at(dir.path());
-    let mut out1 = Output::Discard;
-    let mut out2 = Output::Discard;
+    let out1 = Output::Discard;
+    let out2 = Output::Discard;
     {
         let lock = home.lock().unwrap();
-        install(&home, &lock, "1", &mut out1).commit(&mut record("1")).unwrap();
-        std::mem::forget(install(&home, &lock, "2", &mut out2));
+        install(&home, &lock, "1", &out1).commit(&mut record("1")).unwrap();
+        std::mem::forget(install(&home, &lock, "2", &out2));
     }
     let away = dir.path().join("bin-away");
     fs::rename(home.bin(), &away).unwrap();
@@ -291,8 +292,8 @@ fn what_cannot_be_put_back_keeps_the_journal_and_the_next_lock_finishes() {
     {
         let lock = home.lock().unwrap();
         assert!(home.apps().join(".journal-codex.json").exists());
-        let mut out3 = Output::Discard;
-        let error = Journal::begin(&home, "codex", &lock, &mut out3).err().unwrap();
+        let out3 = Output::Discard;
+        let error = Journal::begin(&home, "codex", &lock, &out3).err().unwrap();
         assert!(error.contains("is kept until it can be"), "{error}");
     }
     assert!(home.record("codex").unwrap().is_none());
@@ -318,8 +319,8 @@ fn what_a_step_left_running_past_the_wait_keeps_the_journal_and_nothing_is_put_b
     let mut sleeper;
     {
         let lock = home.lock().unwrap();
-        let mut out = Output::Discard;
-        let mut journal = Journal::begin(&home, "codex", &lock, &mut out).unwrap();
+        let out = Output::Discard;
+        let mut journal = Journal::begin(&home, "codex", &lock, &out).unwrap();
         journal.take_for_step(".local/share/codex").unwrap();
         fs::create_dir_all(home.root().join(".local/share/codex")).unwrap();
         sleeper = std::process::Command::new("sleep")

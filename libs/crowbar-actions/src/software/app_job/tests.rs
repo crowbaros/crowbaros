@@ -1,0 +1,97 @@
+use super::*;
+use crate::error::ErrorKind;
+use crate::job::JobState;
+use proptest::prelude::*;
+
+fn requests() -> [JobRequest; 5] {
+    let name = || "tool".to_string();
+    let packages = || vec!["tree".to_string()];
+    [
+        JobRequest::Install {
+            name: name(),
+            revision: String::new(),
+        },
+        JobRequest::Update { name: name() },
+        JobRequest::Remove {
+            name: name(),
+            trash: true,
+        },
+        JobRequest::InstallPackages { packages: packages() },
+        JobRequest::RemovePackages { packages: packages() },
+    ]
+}
+
+#[test]
+fn a_request_that_is_not_for_one_app_or_names_no_package_is_refused_before_anything_starts() {
+    let packages = |names: &[&str]| names.iter().map(ToString::to_string).collect();
+    for request in [
+        JobRequest::UpdateEverything {
+            without_snapshot: false,
+        },
+        JobRequest::AddWebsite {
+            address: "https://example.org".into(),
+            name: None,
+            icon: None,
+        },
+        JobRequest::InstallPackages {
+            packages: packages(&[]),
+        },
+        JobRequest::InstallPackages {
+            packages: packages(&["--repository"]),
+        },
+        JobRequest::RemovePackages {
+            packages: packages(&["tree", ""]),
+        },
+    ] {
+        assert_eq!(
+            start(&request).unwrap_err().kind,
+            ErrorKind::InvalidInput,
+            "{request:?}"
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+    #[test]
+    fn a_job_can_be_called_off_only_until_it_goes_past_its_ask(
+        request in 0..requests().len(),
+        reached in prop::collection::btree_set(0..4_usize, 0..4),
+        fails in any::<bool>(),
+    ) {
+        let request = requests()[request].clone();
+        let steps = steps_of(&request).unwrap();
+        let ask = steps.iter().position(|step| *step == StepName::Ask).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Jobs::at(dir.path().join("jobs"));
+        let new = NewJob { request, title: "Tool".into(), steps: steps.to_vec(), update: None };
+        let tell = Teller {
+            writer: Arc::new(jobs.hold().unwrap().begin(JobKind::App, new).unwrap()),
+            tether: None,
+        };
+        let read = || jobs.read::<AppResult>(JobKind::App).unwrap().unwrap();
+        for at in reached.into_iter().filter(|at| *at < steps.len()) {
+            tell.report(Progress::Step(steps[at]));
+            let (job, state) = read();
+            prop_assert_eq!(job.can_stop, at <= ask);
+            prop_assert_eq!(state == JobState::Running, at > ask);
+            prop_assert_eq!(state == JobState::Asking, at == ask);
+            for (other, step) in job.steps.iter().enumerate() {
+                let expected = match other.cmp(&at) {
+                    std::cmp::Ordering::Less => matches!(step.state, StepState::Done | StepState::Skipped),
+                    std::cmp::Ordering::Equal => step.state == StepState::Running,
+                    std::cmp::Ordering::Greater => step.state == StepState::Waiting,
+                };
+                prop_assert!(expected, "{:?} while at {}", job.steps, at);
+            }
+        }
+        let error = ActionError::unavailable("no network");
+        tell.finish(fails.then_some(&error));
+        let (job, state) = read();
+        prop_assert_eq!(state, JobState::Finished);
+        let ended = |step: &Step| !matches!(step.state, StepState::Running | StepState::Waiting);
+        prop_assert!(job.steps.iter().all(ended));
+        prop_assert_eq!(job.steps.iter().any(|step| step.state == StepState::Failed) && !fails, false);
+        prop_assert_eq!(job.result.unwrap().outcome == AppOutcome::Done, !fails);
+    }
+}

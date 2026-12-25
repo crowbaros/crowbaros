@@ -1,23 +1,37 @@
+use crowbar_actions::job::{OnProgress, Progress, StepName};
 use crowbar_ipc::root_helper::OutputStream;
 
+#[derive(Clone, Copy)]
 pub(crate) enum Output<'a> {
     Discard,
-    Captured(&'a mut dyn FnMut(OutputStream, &str)),
+    Reported(OnProgress<'a>),
 }
 
 impl Output<'_> {
-    pub(crate) fn chunk(&mut self, stream: OutputStream, text: &str) {
+    fn report(&self, progress: Progress<'_>) {
         match self {
             Self::Discard => {}
-            Self::Captured(sink) => sink(stream, text),
+            Self::Reported(on) => on(progress),
         }
     }
 
-    pub(crate) fn out_line(&mut self, line: &str) {
+    pub(crate) fn chunk(&self, stream: OutputStream, text: &str) {
+        self.report(Progress::Text(stream, text));
+    }
+
+    pub(crate) fn step(&self, step: StepName) {
+        self.report(Progress::Step(step));
+    }
+
+    pub(crate) fn bytes(&self, done: u64, total: Option<u64>) {
+        self.report(Progress::Bytes { done, total });
+    }
+
+    pub(crate) fn out_line(&self, line: &str) {
         self.chunk(OutputStream::Stdout, &format!("{line}\n"));
     }
 
-    pub(crate) fn err_line(&mut self, line: &str) {
+    pub(crate) fn err_line(&self, line: &str) {
         self.chunk(OutputStream::Stderr, &format!("{line}\n"));
     }
 }

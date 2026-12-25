@@ -1,25 +1,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use super::apply::{Preflight, Readied, preflight_install, refuse_mismatch};
+use super::apply::{Checked, Fetched, Preflight, fetch_checked, preflight_install};
 use super::lifecycle::{Lookup, Missed, Newer, look_up, put_if_unchanged, running_now};
 use super::side_by_side::side_by_side;
-use super::{Context, label, refuse_systems_root, unmet_packages};
+use super::{AsRoot, Context, label, packages, refuse_systems_root, unmet_packages};
 use crate::format::appimage::AppImage;
 use crate::output::Output;
 use crate::store::{AppImageVersion, Record};
-use crate::{digest, fetch, journal, version};
+use crate::{journal, version};
 use crowbar_actions::error::ActionError;
-use crowbar_actions::job::{OnProgress, Progress};
+use crowbar_actions::job::OnProgress;
 use crowbar_actions::vendor_apps::{
     PlannedApp, PlannedUpdates, PutInPlace, VendorAppCheckItem, VendorAppCheckStatus, VendorAppProcess,
 };
 use crowbar_ipc::package_use::{PackageFiles, UseSearch};
 use crowbar_ipc::process::start_time;
-use crowbar_ipc::root_helper::OutputStream;
 
-const FETCHED: &str = ".download-";
 const RUNS_A_COMMAND_AS_ROOT: &str = "Its recipe runs a command as root. Update it by itself.";
 
 pub(crate) struct Planned {
@@ -28,22 +27,20 @@ pub(crate) struct Planned {
     ready: Vec<Ready>,
     missed: Vec<VendorAppCheckItem>,
     reached_a_vendor: bool,
+    fetched: Mutex<BTreeMap<usize, Fetched>>,
 }
 
 struct Ready {
     newer: Newer,
     record: Record,
-    expected: digest::Expected,
-}
-
-fn said_to(on: OnProgress<'_>) -> impl FnMut(OutputStream, &str) + '_ {
-    move |stream, text| on(Progress::Text(stream, text))
+    checked: Checked,
 }
 
 pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, ActionError> {
     refuse_systems_root()?;
+    let out = Output::Reported(on);
     let installed = {
-        let _lock = journal::lock(&cx.home, &mut Output::Captured(&mut said_to(on))).map_err(ActionError::io)?;
+        let _lock = journal::lock(&cx.home, &out).map_err(ActionError::io)?;
         cx.home.installed().map_err(ActionError::io)?
     };
     let mut planned = Planned {
@@ -52,13 +49,12 @@ pub(crate) fn plan_updates(cx: Context, on: OnProgress<'_>) -> Result<Planned, A
         ready: Vec::new(),
         missed: Vec::new(),
         reached_a_vendor: false,
+        fetched: Mutex::default(),
     };
     let looked_up = side_by_side(installed.into_iter().collect(), |(name, record)| {
-        planned.clear_fetched(&name);
         let found = look_up(&planned.cx, &name, &record);
         let reached = matches!(found, Ok(Lookup::Newer(_) | Lookup::UpToDate { .. }));
-        let mut out = Output::Captured(&mut said_to(on));
-        let found = found.and_then(|found| planned.get_ready(&name, record, found, &mut out));
+        let found = found.and_then(|found| planned.get_ready(&name, record, found, &out));
         (name, reached, found)
     });
     for (name, reached, found) in looked_up {
@@ -96,7 +92,7 @@ impl Planned {
         name: &str,
         record: Record,
         found: Lookup,
-        out: &mut Output<'_>,
+        out: &Output<'_>,
     ) -> Result<Option<(PlannedApp, Ready)>, Missed> {
         let Lookup::Newer(newer) = found else {
             return Ok(None);
@@ -105,7 +101,7 @@ impl Planned {
         if recipe.root.as_ref().is_some_and(|root| !root.install.is_empty()) {
             return Err(ActionError::unavailable(RUNS_A_COMMAND_AS_ROOT).into());
         }
-        let expected = match preflight_install(
+        let checked = match preflight_install(
             &self.cx,
             &newer.found,
             &newer.release,
@@ -113,7 +109,7 @@ impl Planned {
             Some(&record),
             out,
         )? {
-            Preflight::Proceed(expected) => expected,
+            Preflight::Proceed(checked) => checked,
             Preflight::Skipped(_) => return Ok(None),
         };
         let app = PlannedApp {
@@ -131,25 +127,13 @@ impl Planned {
         let ready = Ready {
             newer: *newer,
             record,
-            expected,
+            checked,
         };
         Ok(Some((app, ready)))
     }
 
-    fn fetched(&self, name: &str) -> PathBuf {
-        self.cx.home.apps().join(format!("{FETCHED}{name}"))
-    }
-
-    fn clear_fetched(&self, name: &str) {
-        let _ = std::fs::remove_file(self.fetched(name));
-    }
-}
-
-impl Drop for Planned {
-    fn drop(&mut self) {
-        for app in &self.apps {
-            self.clear_fetched(&app.name);
-        }
+    fn fetched(&self) -> MutexGuard<'_, BTreeMap<usize, Fetched>> {
+        self.fetched.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -166,23 +150,23 @@ impl PlannedUpdates for Planned {
         &self.missed
     }
 
+    fn note_packages(&self) -> Result<(), ActionError> {
+        let missing = self.apps.iter().filter(|app| !app.packages.is_empty());
+        let missing = missing.map(|app| (app.name.as_str(), &app.packages[..]));
+        packages::note(&self.cx, missing, &Output::Discard)
+    }
+
+    fn settle_packages(&self) -> Result<(), ActionError> {
+        let apps: Vec<&str> = self.apps.iter().map(|app| app.name.as_str()).collect();
+        packages::settle(&self.cx, &apps, &Output::Discard).map(|_| ())
+    }
+
     fn fetch(&self, app: usize, on: OnProgress<'_>, given_up: &(dyn Fn() -> bool + Sync)) -> Result<(), ActionError> {
-        let ready = &self.ready[app];
-        let asset = ready.newer.asset().map_err(ActionError::unavailable)?;
-        let to = self.fetched(&self.apps[app].name);
-        said_to(on)(OutputStream::Stdout, &format!("Downloading {}\n", asset.url));
-        let on_bytes = |done, total: Option<u64>| {
-            on(Progress::Bytes {
-                done,
-                total: total.or(asset.size),
-            });
-        };
-        let got = fetch::download(&asset.url, &to, &ready.newer.release.redirects, &on_bytes, given_up)
-            .map_err(ActionError::unavailable)?;
-        refuse_mismatch(&ready.expected, &got).map_err(|e| {
-            self.clear_fetched(&self.apps[app].name);
-            ActionError::io(e)
-        })
+        let Ready { newer, checked, .. } = &self.ready[app];
+        let out = Output::Reported(on);
+        let fetched = fetch_checked(&self.cx, &newer.found, &newer.release, checked.clone(), given_up, &out)?;
+        self.fetched().insert(app, fetched);
+        Ok(())
     }
 
     fn put(&self, app: usize, on: OnProgress<'_>) -> Result<PutInPlace, ActionError> {
@@ -195,21 +179,16 @@ impl PlannedUpdates for Planned {
                 (process, began)
             })
             .collect();
-        let mut said = said_to(on);
-        let mut out = Output::Captured(&mut said);
-        let fetched = self.fetched(&found.name);
-        let readied = Readied {
-            expected: Some(ready.expected.clone()),
-            fetched: Some(&fetched),
-        };
+        let fetched = self.fetched().remove(&app);
+        let fetched = fetched.ok_or_else(|| ActionError::internal("It was not downloaded."))?;
         let item = put_if_unchanged(
             &self.cx,
             found,
             &ready.newer.release,
             &ready.record,
-            0,
-            readied,
-            &mut out,
+            &AsRoot::default(),
+            &fetched,
+            &Output::Reported(on),
         )?;
         let still_running = ran
             .into_iter()

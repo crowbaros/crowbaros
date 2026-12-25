@@ -449,7 +449,7 @@ fn start(
     if without_snapshot {
         args.push("--without-snapshot");
     }
-    match job::start(&args, tie)? {
+    match job::start(&args, None, tie)? {
         Started::Alone(_) | Started::Over => UpdateReport::read(jobs)?.answer(),
         Started::TakenBack(id) => {
             Err(yes_not_noted(jobs, root_helper_socket, &id).unwrap_or_else(|| taken_back(jobs, &id)))

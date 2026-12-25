@@ -2,20 +2,24 @@
 //! Void package OS actions (`software search`, `software show`,
 //! `software install`, `software remove`, `software update`).
 
+pub mod app_job;
 mod inventory;
 pub mod links;
 mod output;
 mod preview;
+mod removal;
 #[cfg(test)]
 mod tests;
 pub mod updates;
 mod xbps;
 
 pub use inventory::{InventoryPackage, InventoryQuery, PackageState, parse_inventory};
+use preview::pending_install;
 pub use preview::{
     DryRun, InstalledSizes, PACKAGE_DATABASE, PendingPackage, TransactionPreview, XBPS_INSTALL, XBPS_INSTALL_NAME,
     XBPS_REMOVE, is_valid_preview_package_name, pending_updates, split_preview_package_identifier, summarize_dry_run,
 };
+pub use removal::{BASE_PACKAGES, base_packages, needed_by, removable};
 pub use xbps::{
     Carried, has_xbps_stderr_error, install, install_at, installed_versions, needs_index, needs_index_with,
     parse_installed, parse_repos_need_index, parse_search, parse_show, remove, remove_at, repositories_carry, search,

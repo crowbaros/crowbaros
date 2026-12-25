@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::beneath;
 use crate::output::Output;
-use crate::store::{BACKUP, Home, Lock, Record};
+use crate::store::{BACKUP, DOWNLOAD, Home, Lock, Record};
 use crowbar_actions::vendor_apps::catalog::INSTALL_RECORD;
 use crowbar_actions::vendor_apps::recipe::check_name;
 
@@ -168,7 +168,7 @@ impl<'a> JournalState<'a> {
 /// An install under way, until `commit`. Dropped before that, it is undone.
 pub(crate) struct Journal<'a, 'o> {
     pub(crate) state: JournalState<'a>,
-    pub(crate) output: &'a mut Output<'o>,
+    pub(crate) output: &'a Output<'o>,
 }
 
 /// Stops the process here, as a kill would, when a test asks: no
@@ -186,7 +186,7 @@ impl<'a, 'o> Journal<'a, 'o> {
         home: &'a Home,
         app: &str,
         _lock: &Lock,
-        output: &'a mut Output<'o>,
+        output: &'a Output<'o>,
     ) -> Result<Journal<'a, 'o>, String> {
         check_name(app)?;
         refuse_while_kept(home, app, "installed")?;
@@ -356,7 +356,7 @@ fn stop_step(
     id: &str,
     entries: &[Entry],
     wait: std::time::Duration,
-    out: &mut Output<'_>,
+    out: &Output<'_>,
 ) -> Result<(), String> {
     if step.is_none() && !entries.iter().any(|entry| entry.by_step) {
         return Ok(());
@@ -371,7 +371,7 @@ fn stop_step(
 
 /// Says that an install is not put back yet, and why: its journal is kept
 /// for the next run.
-fn report_kept(app: &str, why: &str, out: &mut Output<'_>) {
+fn report_kept(app: &str, why: &str, out: &Output<'_>) {
     out.err_line(&format!(
         "crowbar vendor-apps: {app}'s last install is not put back yet: {why}. Its journal is kept, and the next \
          run tries again"
@@ -379,7 +379,7 @@ fn report_kept(app: &str, why: &str, out: &mut Output<'_>) {
 }
 
 /// Says whether an install was put back whole, or what could not be.
-fn report_undone(app: &str, problems: Vec<String>, stopped: bool, out: &mut Output<'_>) {
+fn report_undone(app: &str, problems: Vec<String>, stopped: bool, out: &Output<'_>) {
     if problems.is_empty() {
         if stopped {
             out.out_line(&format!(
@@ -508,7 +508,7 @@ fn undo(home: &Home, app: &str, entries: &[Entry]) -> Vec<String> {
 /// Puts right an install of `app` that was stopped partway, from its
 /// journal: undone if its record was not written with the journal's id,
 /// else cleaned up. What cannot be put right is said, and the journal kept.
-pub(crate) fn recover(home: &Home, app: &str, out: &mut Output<'_>) -> Result<(), String> {
+pub(crate) fn recover(home: &Home, app: &str, out: &Output<'_>) -> Result<(), String> {
     check_name(app)?;
     let apps = home.apps_dir()?;
     let path = home.apps().join(file_name(app));
@@ -556,8 +556,21 @@ pub(crate) fn recover(home: &Home, app: &str, out: &mut Output<'_>) -> Result<()
 /// an app whose new folder was not finished gets back the folder it
 /// had; and a folder with no record and no earlier one to go back to
 /// goes.
-pub(crate) fn lock(home: &Home, out: &mut Output<'_>) -> Result<Lock, String> {
+pub(crate) fn lock(home: &Home, out: &Output<'_>) -> Result<Lock, String> {
     let lock = home.hold()?;
+    put_right(home, out)?;
+    Ok(lock)
+}
+
+pub(crate) fn lock_if_free(home: &Home, out: &Output<'_>) -> Result<Option<Lock>, String> {
+    let lock = home.hold_if_free()?;
+    if lock.is_some() {
+        put_right(home, out)?;
+    }
+    Ok(lock)
+}
+
+fn put_right(home: &Home, out: &Output<'_>) -> Result<(), String> {
     let apps = home.apps();
     let names: Vec<String> = std::fs::read_dir(&apps)
         .map_err(|e| e.to_string())?
@@ -567,6 +580,9 @@ pub(crate) fn lock(home: &Home, out: &mut Output<'_>) -> Result<Lock, String> {
     for name in &names {
         if name.starts_with(".staging-") {
             let _ = std::fs::remove_dir_all(apps.join(name));
+        }
+        if name.starts_with(DOWNLOAD) && !is_being_downloaded(name) {
+            let _ = std::fs::remove_file(apps.join(name));
         }
     }
     for app in journals(&names, out) {
@@ -600,12 +616,17 @@ pub(crate) fn lock(home: &Home, out: &mut Output<'_>) -> Result<Lock, String> {
             out.err_line(&format!("crowbar vendor-apps: {e}"));
         }
     }
-    Ok(lock)
+    Ok(())
+}
+
+fn is_being_downloaded(file: &str) -> bool {
+    file.rsplit_once('-')
+        .is_some_and(|(_, pid)| pid.parse::<u32>().is_ok() && Path::new("/proc").join(pid).exists())
 }
 
 /// The names of the apps with a journal in the apps' folder. A name that is
 /// not an app's is said, and its file left for the person to look at.
-pub(crate) fn journals(names: &[String], out: &mut Output<'_>) -> Vec<String> {
+pub(crate) fn journals(names: &[String], out: &Output<'_>) -> Vec<String> {
     names
         .iter()
         .filter_map(|n| Some((n, n.strip_prefix(".journal-")?.strip_suffix(".json")?)))

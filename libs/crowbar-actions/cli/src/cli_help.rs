@@ -508,7 +508,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::VendorAppsShow => format!(
-            "Usage: crowbar vendor-apps show <name> [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar vendor-apps show <name> [--release] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::VendorAppsSave => format!(
@@ -517,11 +517,15 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::VendorAppsInstall => format!(
-            "Usage: crowbar vendor-apps install <name> [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar vendor-apps install <name> [--revision <sha256>] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::VendorAppsRemove => format!(
-            "Usage: crowbar vendor-apps remove <name> [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar vendor-apps remove <name> [--trash] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::VendorAppsDiscard => format!(
+            "Usage: crowbar vendor-apps discard <name> [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::VendorAppsUpdate | ActionId::VendorAppsCheck => format!(

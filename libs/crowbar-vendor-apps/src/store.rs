@@ -2,14 +2,15 @@
 //! command keeps of it. Every path comes from HOME alone, never
 //! from the XDG variables, so it is the same for every login.
 
-use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::catalog::{APPS_FOLDER, INSTALL_RECORD, Machine};
+use crowbar_ipc::root_helper::is_valid_xbps_package_name;
 use serde::{Deserialize, Serialize};
 
 use crate::beneath;
@@ -23,6 +24,11 @@ pub(crate) const BACKUP: &str = ".backup-";
 fn recipes_folder() -> PathBuf {
     Path::new(crowbar_fs::PERSON_CONFIG_DIR).join("recipes")
 }
+
+pub(crate) const DOWNLOAD: &str = ".download-";
+
+const ADDED_PACKAGES: &str = ".packages.json";
+const MAX_ADDED_PACKAGES_BYTES: u64 = 1 << 20;
 
 /// The app's folder, as it is made in a staging folder before it is put in
 /// place.
@@ -116,8 +122,19 @@ impl Home {
         Ok(self.recipes().join(file))
     }
 
+    pub(crate) fn remove_recipe(&self, name: &str) -> Result<(), String> {
+        crowbar_actions::vendor_apps::recipe::check_name(name)?;
+        let Some(dir) = beneath::dir(&self.home, &recipes_folder(), false)? else {
+            return Ok(());
+        };
+        for extension in ["toml", "svg", "png"] {
+            dir.remove_file(format!("{name}.{extension}").as_ref())?;
+        }
+        Ok(())
+    }
+
     /// A path from the home, which must stay in it: its folder, and its name.
-    fn in_home<'a>(&self, path: &'a str) -> Result<(&'a Path, &'a std::ffi::OsStr), String> {
+    pub(crate) fn in_home<'a>(&self, path: &'a str) -> Result<(&'a Path, &'a std::ffi::OsStr), String> {
         let relative = Path::new(path);
         let plain = relative
             .components()
@@ -166,9 +183,49 @@ impl Home {
         Ok(Lock { _file: file })
     }
 
+    pub(crate) fn hold_if_free(&self) -> Result<Option<Lock>, String> {
+        let file = self.apps_dir()?.open_file(".lock".as_ref())?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Lock { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(format!("cannot take the apps' lock: {e}")),
+        }
+    }
+
+    pub(crate) fn download(&self, name: &str) -> PathBuf {
+        self.apps().join(format!("{DOWNLOAD}{name}-{}", std::process::id()))
+    }
+
+    pub(crate) fn added_packages(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let read = crowbar_fs::read_regular_bounded(&self.apps().join(ADDED_PACKAGES), MAX_ADDED_PACKAGES_BYTES);
+        let mut added: BTreeMap<String, BTreeSet<String>> = read
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        for packages in added.values_mut() {
+            packages.retain(|name| is_valid_xbps_package_name(name));
+        }
+        added
+    }
+
+    pub(crate) fn write_added_packages(
+        &self,
+        added: &BTreeMap<String, BTreeSet<String>>,
+        _lock: &Lock,
+    ) -> Result<(), String> {
+        let added: BTreeMap<_, _> = added.iter().filter(|(_, packages)| !packages.is_empty()).collect();
+        let apps = self.apps_dir()?;
+        if added.is_empty() {
+            return apps.remove_file(ADDED_PACKAGES.as_ref()).map(|_| ());
+        }
+        let text = serde_json::to_string_pretty(&added).map_err(|e| e.to_string())? + "\n";
+        apps.write(ADDED_PACKAGES.as_ref(), text.as_bytes(), 0o644)
+            .map_err(|e| format!("cannot note the Void packages installed for an app: {e}"))
+    }
+
     /// After a swap that was stopped: the new folder, if it has its record,
     /// stays, and the old one goes; else the old one comes back.
-    pub(crate) fn recover(&self, name: &str, out: &mut Output<'_>) -> Result<(), String> {
+    pub(crate) fn recover(&self, name: &str, out: &Output<'_>) -> Result<(), String> {
         crowbar_actions::vendor_apps::recipe::check_name(name)?;
         let (app, backup) = (self.app(name), self.backup(name));
         if app.join(INSTALL_RECORD).exists() {
@@ -415,6 +472,8 @@ pub(crate) struct Record {
     /// Expanded root commands to run behind one ask when this app is removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) root_remove: Vec<crowbar_actions::vendor_apps::recipe::RootCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) packages: Vec<String>,
     /// What removing the app runs first, and what the app keeps of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) removal: Option<crowbar_actions::vendor_apps::recipe::Removal>,

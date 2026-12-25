@@ -25,11 +25,11 @@ use crate::services::{self, Service, ServiceActResult, ServiceList};
 use crate::snapshots::{SnapshotChange, SnapshotInventory};
 use crate::software::{SoftwarePackage, SoftwareResult, SoftwareSearchResult};
 use crate::sound::SoundSnapshot;
-use crate::text::printable;
+use crate::text::{printable, size as size_of};
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
-    VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
-    VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
+    VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppDiscardResult, VendorAppInstallResult,
+    VendorAppList, VendorAppRemoveResult, VendorAppSaveResult, VendorAppUpdateResult,
     recipe::{Entry, paragraphs},
 };
 use crate::windows::placement::{AppRule, Placement, PlacementReport};
@@ -863,6 +863,10 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             Ok(res) => format!("Removed {}.", printable(&res.name)),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
+        ActionId::VendorAppsDiscard => match serde_json::from_value::<VendorAppDiscardResult>(output.clone()) {
+            Ok(res) => format!("Removed your recipe {}.", printable(&res.path)),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
         ActionId::VendorAppsUpdate => match serde_json::from_value::<VendorAppUpdateResult>(output.clone()) {
             Ok(res) => {
                 if res.results.is_empty() {
@@ -1081,14 +1085,34 @@ fn format_vendor_app_show(details: &VendorAppDetails) -> String {
             printable(&cmd.cwd)
         ));
     }
-    for path in &details.keeps {
-        lines.push(format!("keeps: ~/{}", printable(path)));
+    for (key, packages) in [
+        ("missing-packages", &details.missing_packages),
+        ("removes-packages", &details.removes_packages),
+    ] {
+        if !packages.is_empty() {
+            lines.push(format!("{key}: {}", packages.join(", ")));
+        }
+    }
+    for kept in &details.keeps {
+        let size = kept.bytes.map_or_default(|bytes| format!("  {}", size_of(bytes)));
+        lines.push(format!("keeps: ~/{}{size}", printable(&kept.path)));
     }
     if let Some(holds) = &details.holds {
         lines.push(format!("holds: {}", printable(holds)));
     }
     for path in &details.work {
         lines.push(format!("your-work: ~/{}", printable(path)));
+    }
+    if let Some(latest) = &details.latest {
+        let size = latest.bytes.map_or_default(|bytes| format!(", {}", size_of(bytes)));
+        lines.push(format!(
+            "latest: {}{size}, checked by {}",
+            printable(&latest.release),
+            printable(&latest.checksum_source)
+        ));
+    }
+    if let Some(error) = &details.latest_error {
+        lines.push(format!("latest-error: {}", printable(error)));
     }
     lines.join("\n")
 }
