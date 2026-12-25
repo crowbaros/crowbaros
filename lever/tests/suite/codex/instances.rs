@@ -45,9 +45,9 @@ fn pair(dir: &Path, model: &str, giver: Value, taker: Value, mode: &str) -> Pair
         json!({"op":"send","instance":"giver","model":model,"cwd":pair.folder,"text":"Look"}),
     );
     assert_eq!(sent["reply"], "sent", "{sent}");
-    pair.parent = sent["thread"].as_str().unwrap().to_owned();
-    let parent = pair.parent.clone();
-    pair.ends_well(&parent, 1, mode);
+    let parent = sent["thread"].as_str().unwrap();
+    pair.ends_well(parent, 1, mode);
+    parent.clone_into(&mut pair.parent);
     pair
 }
 

@@ -519,7 +519,7 @@ mod tests {
                         let id = mode.id();
                         let given = access.select(&format!("{GIVEN}{id}"), "/work");
                         let given = given.ok().map(|access| access.selected);
-                        let expected = Some(*mode).filter(|_| !forbidden.contains(&id));
+                        let expected = (!forbidden.contains(&id)).then_some(*mode);
                         assert_eq!(given, expected, "{:?} {id}", access.requirements);
                         assert_eq!(
                             access.select(&format!("choose:{id}"), "/work").is_ok(),
