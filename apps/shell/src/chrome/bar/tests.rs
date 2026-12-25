@@ -10,7 +10,7 @@ use crate::{
 };
 use crowbar_actions::time_format::TimeFormat;
 use crowbar_ui::{TreeReport, assert_window_tree};
-use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, MouseDownEvent, MouseUpEvent, Role, TestAppContext, VisualTestContext, px, size};
 
 const CLOCK: &str = "Calendar, Wed, Sep 30 · 11:59 PM";
 
@@ -1666,6 +1666,18 @@ fn the_updates_icon_and_its_menu_row_open_updates_and_go_once_nothing_waits(cx: 
     let report = resized(&mut win, 1280.);
     assert!(report.find(Role::Button, "Updates, 1 ready").is_some());
     opens(&mut || press(&mut win, &report, "Updates, "));
+    let icon = report.find(Role::Button, "Updates, 1 ready").unwrap();
+    let position = icon.center_logical(win.update(|w, _| w.scale_factor())).unwrap();
+    win.simulate_event(MouseDownEvent {
+        position,
+        click_count: 2,
+        ..Default::default()
+    });
+    win.simulate_event(MouseUpEvent {
+        position,
+        click_count: 2,
+        ..Default::default()
+    });
 
     updates(&model, 28, cx);
     model.update(cx, |m, cx| m.timer.toggle(cx.background_executor().now()));
@@ -1675,6 +1687,8 @@ fn the_updates_icon_and_its_menu_row_open_updates_and_go_once_nothing_waits(cx: 
     menu.simulate_keystrokes("end shift-tab shift-tab");
     focused(&mut menu, "Updates, 28 ready");
     opens(&mut || menu.simulate_keystrokes("enter"));
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err());
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 
     let mut menu = open_menu(&model, &mut win, cx, 213.);

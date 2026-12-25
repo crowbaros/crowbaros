@@ -422,17 +422,9 @@ fn updates_ready(ready: u32) -> String {
 }
 
 fn updates_button(ready: u32, p: Palette) -> Stateful<Div> {
-    let tip: SharedString = match ready {
-        1 => "1 update ready".into(),
-        _ => format!("{ready} updates ready").into(),
-    };
     button("updates", "Updates", TOOL, p.surface, None, p)
         .aria_label(updates_ready(ready))
         .child(p.icon(Icon::Refresh, p.muted, 13.5))
-        .tooltip(move |_, cx| {
-            let label = tip.clone();
-            cx.new(|_| agent_workspaces::ChipTip { label, palette: p }).into()
-        })
 }
 
 fn open_updates(m: &Model) {
@@ -516,8 +508,11 @@ impl Bar {
             })
             .when(fit.updates, |d| {
                 d.child(
-                    updates_button(m.updates_ready, p)
-                        .on_click(cx.listener(|this, _, _, cx| open_updates(this.model.read(cx)))),
+                    updates_button(m.updates_ready, p).on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        if event.click_count() == 1 {
+                            open_updates(this.model.read(cx));
+                        }
+                    })),
                 )
             })
             .when(fit.group != Group::All, |d| {
